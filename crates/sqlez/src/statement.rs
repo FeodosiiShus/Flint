@@ -1,5 +1,6 @@
 use std::ffi::{CStr, CString, c_int};
 use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
 use std::{ptr, slice, str};
 
 use anyhow::{Context as _, Result, bail};
@@ -342,30 +343,21 @@ impl<'a> Statement<'a> {
     }
 
     pub fn exec(&mut self) -> Result<()> {
-        fn logic(this: &mut Statement) -> Result<()> {
-            while this.step()? == StepResult::Row {}
-            Ok(())
-        }
-        let result = logic(self);
-        self.reset();
-        result
+        let mut this = ResetOnDrop(self);
+        while this.step()? == StepResult::Row {}
+        Ok(())
     }
 
-    pub fn map<R>(&mut self, callback: impl FnMut(&mut Statement) -> Result<R>) -> Result<Vec<R>> {
-        fn logic<R>(
-            this: &mut Statement,
-            mut callback: impl FnMut(&mut Statement) -> Result<R>,
-        ) -> Result<Vec<R>> {
-            let mut mapped_rows = Vec::new();
-            while this.step()? == StepResult::Row {
-                mapped_rows.push(callback(this)?);
-            }
-            Ok(mapped_rows)
+    pub fn map<R>(
+        &mut self,
+        mut callback: impl FnMut(&mut Statement) -> Result<R>,
+    ) -> Result<Vec<R>> {
+        let mut this = ResetOnDrop(self);
+        let mut mapped_rows = Vec::new();
+        while this.step()? == StepResult::Row {
+            mapped_rows.push(callback(&mut this)?);
         }
-
-        let result = logic(self, callback);
-        self.reset();
-        result
+        Ok(mapped_rows)
     }
 
     pub fn rows<R: Column>(&mut self) -> Result<Vec<R>> {
@@ -373,26 +365,19 @@ impl<'a> Statement<'a> {
     }
 
     pub fn single<R>(&mut self, callback: impl FnOnce(&mut Statement) -> Result<R>) -> Result<R> {
-        fn logic<R>(
-            this: &mut Statement,
-            callback: impl FnOnce(&mut Statement) -> Result<R>,
-        ) -> Result<R> {
-            anyhow::ensure!(
-                this.step()? == StepResult::Row,
-                "single called with query that returns no rows."
-            );
-            let result = callback(this)?;
+        let mut this = ResetOnDrop(self);
+        anyhow::ensure!(
+            this.step()? == StepResult::Row,
+            "single called with query that returns no rows."
+        );
+        let result = callback(&mut this)?;
 
-            anyhow::ensure!(
-                this.step()? == StepResult::Done,
-                "single called with a query that returns more than one row."
-            );
+        anyhow::ensure!(
+            this.step()? == StepResult::Done,
+            "single called with a query that returns more than one row."
+        );
 
-            Ok(result)
-        }
-        let result = logic(self, callback);
-        self.reset();
-        result
+        Ok(result)
     }
 
     pub fn row<R: Column>(&mut self) -> Result<R> {
@@ -403,32 +388,49 @@ impl<'a> Statement<'a> {
         &mut self,
         callback: impl FnOnce(&mut Statement) -> Result<R>,
     ) -> Result<Option<R>> {
-        fn logic<R>(
-            this: &mut Statement,
-            callback: impl FnOnce(&mut Statement) -> Result<R>,
-        ) -> Result<Option<R>> {
-            if this.step().context("Failed on step call")? != StepResult::Row {
-                return Ok(None);
-            }
-
-            let result = callback(this)
-                .map(|r| Some(r))
-                .context("Failed to parse row result")?;
-
-            anyhow::ensure!(
-                this.step().context("Second step call")? == StepResult::Done,
-                "maybe called with a query that returns more than one row."
-            );
-
-            Ok(result)
+        let mut this = ResetOnDrop(self);
+        if this.step().context("Failed on step call")? != StepResult::Row {
+            return Ok(None);
         }
-        let result = logic(self, callback);
-        self.reset();
-        result
+
+        let result = callback(&mut this)
+            .map(|r| Some(r))
+            .context("Failed to parse row result")?;
+
+        anyhow::ensure!(
+            this.step().context("Second step call")? == StepResult::Done,
+            "maybe called with a query that returns more than one row."
+        );
+
+        Ok(result)
     }
 
     pub fn maybe_row<R: Column>(&mut self) -> Result<Option<R>> {
         self.maybe(|this| this.column::<R>())
+    }
+}
+
+/// Resets the statement however the caller leaves, a panicking callback
+/// included, so the statement can run again.
+struct ResetOnDrop<'statement, 'connection>(&'statement mut Statement<'connection>);
+
+impl<'connection> Deref for ResetOnDrop<'_, 'connection> {
+    type Target = Statement<'connection>;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl DerefMut for ResetOnDrop<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+    }
+}
+
+impl Drop for ResetOnDrop<'_, '_> {
+    fn drop(&mut self) {
+        self.0.reset();
     }
 }
 
@@ -514,6 +516,35 @@ mod test {
         connection2.exec("DELETE FROM blobs").unwrap()().unwrap();
         let mut read = Statement::prepare(&connection1, "SELECT * FROM blobs").unwrap();
         assert_eq!(read.step().unwrap(), StepResult::Done);
+    }
+
+    #[test]
+    fn statement_is_reset_when_callback_panics() {
+        let connection = Connection::open_memory(Some("statement_is_reset_when_callback_panics"));
+        connection
+            .exec(indoc! {"
+                CREATE TABLE numbers (
+                    number INTEGER
+                )"})
+            .unwrap()()
+        .unwrap();
+        connection
+            .exec("INSERT INTO numbers (number) VALUES (1), (2), (3)")
+            .unwrap()()
+        .unwrap();
+
+        let mut statement =
+            Statement::prepare(&connection, "SELECT number FROM numbers ORDER BY number").unwrap();
+
+        let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            statement
+                .map::<()>(|_| panic!("callback panicked"))
+                .unwrap();
+        }));
+        assert!(panic_result.is_err());
+
+        // Without a reset, stepping would resume after the row the callback panicked on.
+        assert_eq!(statement.rows::<i32>().unwrap(), vec![1, 2, 3]);
     }
 
     #[test]
