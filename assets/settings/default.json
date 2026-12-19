@@ -2023,7 +2023,6 @@
       },
     },
     "JavaScript": {
-      "language_servers": ["tsgo", "..."],
       "code_actions_on_format": {
         "source.fixAll.eslint": true,
         "source.fixAll.oxc": true,
@@ -2123,7 +2122,6 @@
       },
     },
     "TSX": {
-      "language_servers": ["tsgo", "..."],
       "code_actions_on_format": {
         "source.fixAll.eslint": true,
         "source.fixAll.oxc": true,
@@ -2138,7 +2136,6 @@
       },
     },
     "TypeScript": {
-      "language_servers": ["tsgo", "..."],
       "code_actions_on_format": {
         "source.fixAll.eslint": true,
         "source.fixAll.oxc": true,

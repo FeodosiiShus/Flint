@@ -1,0 +1,371 @@
+use anyhow::Result;
+use async_trait::async_trait;
+use collections::HashMap;
+use gpui::AsyncApp;
+use language::{
+    LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, PromptResponseContext, Toolchain,
+    language_settings::AllLanguageSettings,
+};
+use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
+use node_runtime::{NodeRuntime, VersionStrategy};
+use project::{Fs, lsp_store::language_server_settings};
+use semver::Version;
+use serde_json::{Value, json};
+use settings::{Settings, SettingsLocation, update_settings_file};
+use std::{
+    ffi::OsString,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use util::{ResultExt, maybe, merge_json_value_into, rel_path::RelPath};
+
+use crate::tsgo::{
+    TSSERVER_LIBRARY, completion_label, editor_features_configuration, enhance_diagnostic_message,
+    find_project_typescript,
+};
+
+const SERVER_NAME: LanguageServerName = LanguageServerName::new_static("vtsls");
+const PACKAGE_NAME: &str = "@vtsls/language-server";
+const SERVER_PATH: &str = "node_modules/@vtsls/language-server/bin/vtsls.js";
+const ACTION_ALWAYS: &str = "Always";
+const ACTION_NEVER: &str = "Never";
+const UPDATE_IMPORTS_MESSAGE_PATTERN: &str = "Update imports for";
+
+fn server_binary_arguments(server_path: &Path) -> Vec<OsString> {
+    vec![server_path.into(), "--stdio".into()]
+}
+
+/// vtsls runs the `tsserver` of a project whose TypeScript tsgo cannot stand in for, so its types
+/// are checked by the TypeScript it builds with; tsgo checks every other project.
+pub struct VtslsLspAdapter {
+    node: NodeRuntime,
+    fs: Arc<dyn Fs>,
+}
+
+impl VtslsLspAdapter {
+    pub fn new(node: NodeRuntime, fs: Arc<dyn Fs>) -> Self {
+        Self { node, fs }
+    }
+}
+
+/// The settings vtsls reads besides the ones it shares with tsgo. `tsdk` points at the project's
+/// own TypeScript, which vtsls would otherwise only find at the root of a workspace folder.
+fn workspace_configuration_for(
+    tsdk: Option<&Path>,
+    typescript_format: Value,
+    javascript_format: Value,
+    override_options: Option<Value>,
+) -> Value {
+    let editor_features = editor_features_configuration();
+    let mut typescript = editor_features.clone();
+    merge_json_value_into(
+        json!({
+            "tsdk": tsdk,
+            // tsserver exits when its heap reaches this, so it is the ceiling a large monorepo
+            // needs, not what a project uses.
+            "tsserver": { "maxTsServerMemory": 8192 },
+            // The project installs its own `@types`; acquiring typings runs a second Node
+            // process that downloads packages into a global cache.
+            "disableAutomaticTypeAcquisition": true,
+        }),
+        &mut typescript,
+    );
+    let mut configuration = json!({
+        "typescript": typescript,
+        "javascript": editor_features,
+        "vtsls": {
+            "typescript": { "format": typescript_format },
+            "javascript": { "format": javascript_format },
+            // tsserver sends every completion entry of the program, auto-imports included;
+            // matching on the server sends only the best ones.
+            "experimental": {
+                "completion": {
+                    "enableServerSideFuzzyMatch": true,
+                    "entriesLimit": 5000,
+                }
+            },
+            "autoUseWorkspaceTsdk": true,
+        },
+    });
+    if let Some(override_options) = override_options {
+        merge_json_value_into(override_options, &mut configuration);
+    }
+    configuration
+}
+
+impl LspInstaller for VtslsLspAdapter {
+    type BinaryVersion = Version;
+
+    async fn fetch_latest_server_version(
+        &self,
+        _: &Arc<dyn LspAdapterDelegate>,
+        _: bool,
+        _: &mut AsyncApp,
+    ) -> Result<Self::BinaryVersion> {
+        self.node.npm_package_latest_version(PACKAGE_NAME).await
+    }
+
+    async fn check_if_user_installed(
+        &self,
+        delegate: &Arc<dyn LspAdapterDelegate>,
+        _: Option<Toolchain>,
+        _: &AsyncApp,
+    ) -> Option<LanguageServerBinary> {
+        let path = delegate.which(SERVER_NAME.as_ref()).await?;
+        let env = delegate.shell_env().await;
+        Some(LanguageServerBinary {
+            path,
+            arguments: vec!["--stdio".into()],
+            env: Some(env),
+        })
+    }
+
+    fn fetch_server_binary(
+        &self,
+        _latest_version: Self::BinaryVersion,
+        container_dir: PathBuf,
+        _: &Arc<dyn LspAdapterDelegate>,
+    ) -> impl Send + Future<Output = Result<LanguageServerBinary>> + use<> {
+        let node = self.node.clone();
+
+        async move {
+            let server_path = container_dir.join(SERVER_PATH);
+            node.npm_install_latest_packages(&container_dir, &[PACKAGE_NAME])
+                .await?;
+            Ok(LanguageServerBinary {
+                path: node.binary_path().await?,
+                env: None,
+                arguments: server_binary_arguments(&server_path),
+            })
+        }
+    }
+
+    fn check_if_version_installed(
+        &self,
+        version: &Self::BinaryVersion,
+        container_dir: &PathBuf,
+        _: &Arc<dyn LspAdapterDelegate>,
+    ) -> impl Send + Future<Output = Option<LanguageServerBinary>> + use<> {
+        let node = self.node.clone();
+        let version = version.clone();
+        let container_dir = container_dir.clone();
+
+        async move {
+            let server_path = container_dir.join(SERVER_PATH);
+            if node
+                .should_install_npm_package(
+                    PACKAGE_NAME,
+                    &server_path,
+                    &container_dir,
+                    VersionStrategy::Latest(&version),
+                )
+                .await
+            {
+                return None;
+            }
+            Some(LanguageServerBinary {
+                path: node.binary_path().await.log_err()?,
+                env: None,
+                arguments: server_binary_arguments(&server_path),
+            })
+        }
+    }
+
+    async fn cached_server_binary(
+        &self,
+        container_dir: PathBuf,
+        _: &dyn LspAdapterDelegate,
+    ) -> Option<LanguageServerBinary> {
+        maybe!(async {
+            let server_path = container_dir.join(SERVER_PATH);
+            anyhow::ensure!(
+                server_path.exists(),
+                "missing executable in directory {container_dir:?}"
+            );
+            Ok(LanguageServerBinary {
+                path: self.node.binary_path().await?,
+                env: None,
+                arguments: server_binary_arguments(&server_path),
+            })
+        })
+        .await
+        .log_err()
+    }
+}
+
+#[async_trait(?Send)]
+impl LspAdapter for VtslsLspAdapter {
+    fn name(&self) -> LanguageServerName {
+        SERVER_NAME
+    }
+
+    /// tsserver learns about installed, upgraded and removed packages only from the changes
+    /// inside `node_modules` its watchers ask for.
+    fn watches_excluded_directories(&self) -> bool {
+        true
+    }
+
+    /// tsserver opens the `tsconfig.json` above each file it is given.
+    fn finds_projects_from_open_files(&self) -> bool {
+        true
+    }
+
+    fn code_action_kinds(&self) -> Option<Vec<CodeActionKind>> {
+        Some(vec![
+            CodeActionKind::QUICKFIX,
+            CodeActionKind::REFACTOR,
+            CodeActionKind::REFACTOR_EXTRACT,
+            CodeActionKind::SOURCE,
+        ])
+    }
+
+    async fn label_for_completion(
+        &self,
+        item: &lsp::CompletionItem,
+        language: &Arc<language::Language>,
+    ) -> Option<language::CodeLabel> {
+        completion_label(item, language)
+    }
+
+    async fn workspace_configuration(
+        self: Arc<Self>,
+        delegate: &Arc<dyn LspAdapterDelegate>,
+        _: Option<Toolchain>,
+        _: Option<Uri>,
+        cx: &mut AsyncApp,
+    ) -> Result<Value> {
+        let mut tsdk = find_project_typescript(self.fs.as_ref(), delegate.worktree_root_path())
+            .await
+            .map(|typescript| typescript.directory.join("lib"));
+        // TypeScript 7 has no `tsserver`; vtsls then runs the TypeScript it bundles.
+        if let Some(lib) = &tsdk
+            && !self.fs.is_file(&lib.join(TSSERVER_LIBRARY)).await
+        {
+            tsdk = None;
+        }
+
+        // `.editorconfig` sections match file paths, so none of them apply to the worktree root,
+        // and vtsls keeps one value per language.
+        let typescript_path = RelPath::from_unix_str("file.ts")?;
+        let javascript_path = RelPath::from_unix_str("file.js")?;
+        let (typescript_format, javascript_format, override_options) = cx.update(|cx| {
+            let format_settings = |language_name: &'static str, path: &RelPath| {
+                let location = Some(SettingsLocation {
+                    worktree_id: delegate.worktree_id(),
+                    path,
+                });
+                let language_settings = AllLanguageSettings::get(location, cx).language(
+                    location,
+                    Some(&LanguageName::new_static(language_name)),
+                    cx,
+                );
+                json!({
+                    "indentSize": language_settings.tab_size,
+                    "tabSize": language_settings.tab_size,
+                    "convertTabsToSpaces": !language_settings.hard_tabs,
+                })
+            };
+            (
+                format_settings("TypeScript", typescript_path),
+                format_settings("JavaScript", javascript_path),
+                language_server_settings(delegate.as_ref(), &SERVER_NAME, cx)
+                    .and_then(|settings| settings.settings.clone()),
+            )
+        });
+
+        Ok(workspace_configuration_for(
+            tsdk.as_deref(),
+            typescript_format,
+            javascript_format,
+            override_options,
+        ))
+    }
+
+    fn diagnostic_message_to_markdown(&self, message: &str) -> Option<String> {
+        enhance_diagnostic_message(message)
+    }
+
+    fn language_ids(&self) -> HashMap<LanguageName, String> {
+        HashMap::from_iter([
+            (LanguageName::new_static("TypeScript"), "typescript".into()),
+            (LanguageName::new_static("JavaScript"), "javascript".into()),
+            (LanguageName::new_static("TSX"), "typescriptreact".into()),
+        ])
+    }
+
+    /// "Always" and "Never" in tsserver's prompt to update imports after a file moves are kept
+    /// in the user's settings, as VS Code keeps them.
+    fn process_prompt_response(&self, context: &PromptResponseContext, cx: &mut AsyncApp) {
+        if !context.message.contains(UPDATE_IMPORTS_MESSAGE_PATTERN) {
+            return;
+        }
+        let setting_value = match context.selected_action.title.as_str() {
+            ACTION_ALWAYS => "always",
+            ACTION_NEVER => "never",
+            _ => return,
+        };
+        let settings = json!({
+            "typescript": { "updateImportsOnFileMove": { "enabled": setting_value } },
+            "javascript": { "updateImportsOnFileMove": { "enabled": setting_value } },
+        });
+        cx.update(|cx| {
+            update_settings_file(self.fs.clone(), cx, move |content, _| {
+                let lsp_settings = content
+                    .project
+                    .lsp
+                    .0
+                    .entry(SERVER_NAME.0.as_ref().into())
+                    .or_default();
+                match &mut lsp_settings.settings {
+                    Some(existing) => merge_json_value_into(settings, existing),
+                    None => lsp_settings.settings = Some(settings),
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_configuration_for;
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn vtsls_runs_the_projects_tsserver_with_the_features_tsgo_has() {
+        let format = json!({ "tabSize": 2 });
+        let configuration = workspace_configuration_for(
+            Some(Path::new("/repo/node_modules/typescript/lib")),
+            format.clone(),
+            format,
+            Some(
+                json!({ "typescript": { "inlayHints": { "enumMemberValues": { "enabled": false } } } }),
+            ),
+        );
+        assert_eq!(
+            configuration["typescript"]["tsdk"],
+            "/repo/node_modules/typescript/lib"
+        );
+        assert_eq!(
+            configuration["typescript"]["disableAutomaticTypeAcquisition"],
+            true
+        );
+        assert_eq!(
+            configuration["javascript"]["referencesCodeLens"]["showOnAllFunctions"],
+            true
+        );
+        assert_eq!(
+            configuration["vtsls"]["experimental"]["completion"]["enableServerSideFuzzyMatch"],
+            true
+        );
+        assert_eq!(
+            configuration["typescript"]["inlayHints"]["enumMemberValues"]["enabled"], false,
+            "the user's `lsp.vtsls.settings` win"
+        );
+        assert_eq!(
+            configuration["typescript"]["inlayHints"]["parameterNames"]["enabled"],
+            "literals"
+        );
+    }
+}

@@ -2,7 +2,7 @@ use crate::available_languages::{AvailableLanguage, LanguageOrigin};
 use crate::{
     CachedLspAdapter, File, Language, LanguageConfig, LanguageId, LanguageMatcher,
     LanguageServerName, LspAdapter, ManifestName, PLAIN_TEXT, ServerActivationRule,
-    ToolchainLister, available_languages::AvailableLanguages,
+    ServerProjectFit, ToolchainLister, available_languages::AvailableLanguages,
     language_settings::all_language_settings, with_parser,
 };
 use anyhow::{Context as _, Result, anyhow};
@@ -53,6 +53,7 @@ struct LanguageRegistryState {
         HashMap<LanguageServerName, Arc<dyn Fn() -> Arc<CachedLspAdapter> + 'static + Send + Sync>>,
     server_activation_rules: HashMap<LanguageServerName, Arc<ServerActivationRule>>,
     server_project_packages: HashMap<LanguageServerName, Arc<[String]>>,
+    server_project_fits: HashMap<LanguageServerName, Arc<dyn ServerProjectFit>>,
     loading_languages: HashMap<LanguageId, Vec<oneshot::Sender<Result<Arc<Language>>>>>,
     subscription: (watch::Sender<()>, watch::Receiver<()>),
     theme: Option<Arc<Theme>>,
@@ -129,6 +130,7 @@ impl LanguageRegistry {
                 available_lsp_adapters: HashMap::default(),
                 server_activation_rules: HashMap::default(),
                 server_project_packages: HashMap::default(),
+                server_project_fits: HashMap::default(),
                 subscription: watch::channel(),
                 theme: Default::default(),
                 version: 0,
@@ -308,6 +310,23 @@ impl LanguageRegistry {
             .get(name)
             .cloned()
             .unwrap_or_else(|| Arc::from([]))
+    }
+
+    /// Lets the project decide whether the server serves each folder, and which installation of
+    /// it runs there; it replaces the server's project packages.
+    pub fn register_server_project_fit(
+        &self,
+        name: LanguageServerName,
+        fit: Arc<dyn ServerProjectFit>,
+    ) {
+        self.state.write().server_project_fits.insert(name, fit);
+    }
+
+    pub fn server_project_fit(
+        &self,
+        name: &LanguageServerName,
+    ) -> Option<Arc<dyn ServerProjectFit>> {
+        self.state.read().server_project_fits.get(name).cloned()
     }
 
     pub fn server_activation_rules(&self) -> Vec<(LanguageServerName, Arc<ServerActivationRule>)> {

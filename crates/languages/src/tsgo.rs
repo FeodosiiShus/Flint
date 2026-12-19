@@ -1,8 +1,11 @@
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use collections::HashMap;
-use gpui::AsyncApp;
-use language::{LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain};
+use collections::{HashMap, HashSet};
+use gpui::{AsyncApp, SharedString};
+use language::{
+    InstalledPackage, LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, ProjectFit,
+    ServerProjectFit, Toolchain,
+};
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
 use node_runtime::{NodeRuntime, VersionStrategy};
 use project::Fs;
@@ -16,7 +19,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-use util::{ResultExt, merge_json_value_into};
+use util::{ResultExt, merge_json_value_into, rel_path::RelPath};
 
 const CODE_LENS_SHOW_LOCATIONS_COMMAND: &str = "editor.action.showReferences";
 const TSGO_EXECUTABLE_NAME: &str = if cfg!(windows) { "tsc.exe" } else { "tsc" };
@@ -24,6 +27,11 @@ const TSRS_EXECUTABLE_NAME: &str = if cfg!(windows) { "tsrs.exe" } else { "tsrs"
 const GO_MEMORY_LIMIT_VARIABLE: &str = "GOMEMLIMIT";
 const MEBIBYTE: u64 = 1024 * 1024;
 const GIBIBYTE: u64 = 1024 * MEBIBYTE;
+pub(crate) const TSSERVER_LIBRARY: &str = "tsserver.js";
+/// Where Yarn Plug'n'Play projects keep the TypeScript editors run, there being no `node_modules`.
+const YARN_TYPESCRIPT_SDK: &str = ".yarn/sdks/typescript";
+/// How many configurations, counting the ones they extend, a probe reads at most.
+const MAX_TSCONFIGS: usize = 256;
 
 /// The native TypeScript language servers: Microsoft's Go port (`tsgo`), and `tsrs`, an
 /// experimental Rust port of it that speaks the same protocol, takes the same settings and uses
@@ -152,6 +160,217 @@ async fn find_project_tsgo(
     None
 }
 
+/// The TypeScript a folder builds with, as Node resolves `typescript` from it.
+pub(crate) async fn find_project_typescript(
+    fs: &dyn Fs,
+    worktree_root: &Path,
+) -> Option<InstalledPackage> {
+    for directory in worktree_root.ancestors() {
+        let yarn_sdk = directory.join(YARN_TYPESCRIPT_SDK);
+        if fs
+            .is_file(&yarn_sdk.join("lib").join(TSSERVER_LIBRARY))
+            .await
+        {
+            let version = fs
+                .load(&yarn_sdk.join("package.json"))
+                .await
+                .ok()
+                .and_then(|manifest| serde_json::from_str::<Value>(&manifest).ok())
+                .and_then(|manifest| Some(manifest.get("version")?.as_str()?.to_owned()));
+            return Some(InstalledPackage {
+                name: TsgoLspAdapter::PROJECT_PACKAGE.to_owned(),
+                directory: yarn_sdk,
+                version,
+            });
+        }
+        if let Some(typescript) =
+            language::installed_package_in(fs, directory, TsgoLspAdapter::PROJECT_PACKAGE).await
+        {
+            return Some(typescript);
+        }
+    }
+    None
+}
+
+/// Which server checks a folder's TypeScript the way the TypeScript it builds with does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectTypeScript {
+    /// tsgo, as TypeScript 7: the project's own when it installs TypeScript 7, Flint's otherwise.
+    Native { installation: Option<SharedString> },
+    /// vtsls, running the `tsserver` of the older TypeScript the project installs.
+    Tsserver {
+        tsdk: PathBuf,
+        installation: SharedString,
+    },
+}
+
+/// TypeScript 6 already has TypeScript 7's defaults, and fails on every option 7 removes unless a
+/// configuration sets `ignoreDeprecations: "6.0"`, so tsgo, many times faster and lighter than
+/// `tsserver`, checks such a project the same as long as none does. Before 6, the defaults
+/// differ (`strict` was off, every `@types` package was included), so only the project's own
+/// `tsserver` gets its types right.
+pub(crate) async fn project_typescript(
+    fs: &dyn Fs,
+    worktree_root: &Path,
+    tsconfigs: &[PathBuf],
+) -> ProjectTypeScript {
+    let Some(typescript) = find_project_typescript(fs, worktree_root).await else {
+        return ProjectTypeScript::Native { installation: None };
+    };
+    let tsdk = typescript.directory.join("lib");
+    match typescript.major_version() {
+        Some(major) if major >= 7 => ProjectTypeScript::Native {
+            installation: Some(typescript.installation()),
+        },
+        Some(6) if !silences_typescript_6_deprecations(fs, tsconfigs).await => {
+            ProjectTypeScript::Native { installation: None }
+        }
+        _ if fs.is_file(&tsdk.join(TSSERVER_LIBRARY)).await => ProjectTypeScript::Tsserver {
+            tsdk,
+            installation: typescript.installation(),
+        },
+        // A TypeScript without `tsserver` leaves tsgo as the only server that can check it.
+        _ => ProjectTypeScript::Native {
+            installation: Some(typescript.installation()),
+        },
+    }
+}
+
+fn is_typescript_configuration(path: &RelPath) -> bool {
+    path.file_name().is_some_and(|file_name| {
+        (file_name.starts_with("tsconfig") || file_name.starts_with("jsconfig"))
+            && file_name.ends_with(".json")
+    })
+}
+
+/// Whether one of the configurations, or one they extend, sets `ignoreDeprecations: "6.0"`.
+async fn silences_typescript_6_deprecations(fs: &dyn Fs, tsconfigs: &[PathBuf]) -> bool {
+    let mut pending = tsconfigs.to_vec();
+    pending.reverse();
+    let mut visited = HashSet::default();
+    while let Some(path) = pending.pop() {
+        if visited.len() >= MAX_TSCONFIGS {
+            break;
+        }
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        let Some(configuration) = fs
+            .load(&path)
+            .await
+            .ok()
+            .and_then(|text| settings::parse_json_with_comments::<Value>(&text).ok())
+        else {
+            continue;
+        };
+        if configuration
+            .pointer("/compilerOptions/ignoreDeprecations")
+            .and_then(Value::as_str)
+            == Some("6.0")
+        {
+            return true;
+        }
+        let extended = match configuration.get("extends") {
+            Some(Value::String(extended)) => vec![extended.as_str()],
+            Some(Value::Array(extended)) => extended.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        for extended in extended {
+            if let Some(extended) = resolve_extended_configuration(fs, &path, extended).await {
+                pending.push(extended);
+            }
+        }
+    }
+    false
+}
+
+/// Resolves `extends` as TypeScript does: a path relative to the configuration, or a module in
+/// `node_modules`, with `.json` added when the name has none.
+async fn resolve_extended_configuration(
+    fs: &dyn Fs,
+    configuration: &Path,
+    extended: &str,
+) -> Option<PathBuf> {
+    let directory = configuration.parent()?;
+    let candidates_at = |base: PathBuf, is_module: bool| {
+        let mut candidates = vec![base.clone()];
+        if !extended.ends_with(".json") {
+            let mut with_extension = base.clone().into_os_string();
+            with_extension.push(".json");
+            candidates.push(PathBuf::from(with_extension));
+        }
+        if is_module {
+            candidates.push(base.join("tsconfig.json"));
+        }
+        candidates
+    };
+    let candidates = if extended.starts_with("./")
+        || extended.starts_with("../")
+        || Path::new(extended).is_absolute()
+    {
+        let path = directory.join(extended);
+        candidates_at(
+            util::paths::normalize_lexically(&path).unwrap_or(path),
+            false,
+        )
+    } else {
+        directory
+            .ancestors()
+            .flat_map(|ancestor| candidates_at(ancestor.join("node_modules").join(extended), true))
+            .collect()
+    };
+    for candidate in candidates {
+        if fs.is_file(&candidate).await {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Starts tsgo or vtsls in each folder, whichever checks it as the TypeScript it builds with.
+pub(crate) struct TypeScriptServerFit {
+    serves_tsserver_projects: bool,
+}
+
+impl TypeScriptServerFit {
+    pub(crate) fn tsgo() -> Self {
+        Self {
+            serves_tsserver_projects: false,
+        }
+    }
+
+    pub(crate) fn vtsls() -> Self {
+        Self {
+            serves_tsserver_projects: true,
+        }
+    }
+}
+
+#[async_trait]
+impl ServerProjectFit for TypeScriptServerFit {
+    fn reads(&self, path: &RelPath) -> bool {
+        is_typescript_configuration(path)
+    }
+
+    async fn probe(
+        &self,
+        worktree_root: &Path,
+        worktree_files: &[PathBuf],
+        fs: &dyn Fs,
+    ) -> ProjectFit {
+        match project_typescript(fs, worktree_root, worktree_files).await {
+            ProjectTypeScript::Native { installation } => ProjectFit {
+                serves: !self.serves_tsserver_projects,
+                installation: installation.filter(|_| !self.serves_tsserver_projects),
+            },
+            ProjectTypeScript::Tsserver { installation, .. } => ProjectFit {
+                serves: self.serves_tsserver_projects,
+                installation: Some(installation).filter(|_| self.serves_tsserver_projects),
+            },
+        }
+    }
+}
+
 /// Go keeps freed heap resident unless a soft memory limit asks it to return pages to the OS.
 fn go_memory_limit(total_memory_bytes: u64) -> String {
     let limit = (total_memory_bytes / 4).clamp(2 * GIBIBYTE, 8 * GIBIBYTE);
@@ -172,8 +391,10 @@ fn default_server_env() -> HashMap<String, String> {
     )])
 }
 
-fn workspace_configuration_with_overrides(override_options: Option<Value>) -> Value {
-    let config = json!({
+/// The `typescript` and `javascript` settings tsgo and vtsls share, under the names VS Code's
+/// TypeScript extension gives them.
+pub(crate) fn editor_features_configuration() -> Value {
+    json!({
         "inlayHints": {
             "parameterNames": {
                 "enabled": "literals",
@@ -209,7 +430,11 @@ fn workspace_configuration_with_overrides(override_options: Option<Value>) -> Va
             "enabled": true,
             "showOnAllFunctions": true
         },
-    });
+    })
+}
+
+fn workspace_configuration_with_overrides(override_options: Option<Value>) -> Value {
+    let config = editor_features_configuration();
 
     // tsgo asks for the `js/ts` section too and lets it override `typescript` and `javascript`;
     // its auto-import memory switches (`preferences.autoImportFileExcludePatterns`,
@@ -412,7 +637,7 @@ impl LspAdapter for TsgoLspAdapter {
     }
 }
 
-fn enhance_diagnostic_message(message: &str) -> Option<String> {
+pub(crate) fn enhance_diagnostic_message(message: &str) -> Option<String> {
     static SINGLE_WORD_REGEX: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"'([^\s']*)'").expect("Failed to create REGEX"));
 
@@ -426,7 +651,7 @@ fn enhance_diagnostic_message(message: &str) -> Option<String> {
     Some(second)
 }
 
-fn completion_label(
+pub(crate) fn completion_label(
     item: &lsp::CompletionItem,
     language: &Arc<language::Language>,
 ) -> Option<language::CodeLabel> {
@@ -465,12 +690,13 @@ fn completion_label(
 #[cfg(test)]
 mod tests {
     use super::{
-        GIBIBYTE, GO_MEMORY_LIMIT_VARIABLE, NativeServer, TSGO_EXECUTABLE_NAME, default_server_env,
-        enhance_diagnostic_message, find_project_tsgo, go_memory_limit,
-        workspace_configuration_with_overrides,
+        GIBIBYTE, GO_MEMORY_LIMIT_VARIABLE, NativeServer, ProjectTypeScript, TSGO_EXECUTABLE_NAME,
+        TypeScriptServerFit, default_server_env, enhance_diagnostic_message, find_project_tsgo,
+        go_memory_limit, project_typescript, workspace_configuration_with_overrides,
     };
     use ::fs::FakeFs;
     use gpui::TestAppContext;
+    use language::{ProjectFit, ServerProjectFit as _};
     use serde_json::json;
     use std::path::{Path, PathBuf};
     use util::path;
@@ -556,6 +782,172 @@ mod tests {
             find(path!("/projects/legacy")).await,
             None,
             "TypeScript before 7 has no native tsc, so Flint's tsgo runs"
+        );
+    }
+
+    fn typescript(version: &str, has_tsserver: bool) -> serde_json::Value {
+        let lib = if has_tsserver {
+            json!({ "tsserver.js": "" })
+        } else {
+            json!({})
+        };
+        json!({ "package.json": format!(r#"{{ "version": "{version}" }}"#), "lib": lib })
+    }
+
+    #[gpui::test]
+    async fn each_project_is_checked_like_the_typescript_it_builds_with(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/projects"),
+            json!({
+                "plain": { "index.js": "" },
+                "seven": { "node_modules": { "typescript": typescript("7.0.1", false) } },
+                "six": {
+                    "node_modules": { "typescript": typescript("6.0.2", true) },
+                    "tsconfig.json": r#"{
+                        // "ignoreDeprecations": "6.0",
+                        "compilerOptions": { "strict": true, },
+                    }"#,
+                },
+                "six-with-removed-options": {
+                    "node_modules": {
+                        "typescript": typescript("6.0.2", true),
+                        "@company": {
+                            "tsconfig": {
+                                "base.json": r#"{ "compilerOptions": { "ignoreDeprecations": "6.0", "baseUrl": "." } }"#,
+                            },
+                        },
+                    },
+                    "packages": {
+                        "web": {
+                            "tsconfig.json": r#"{ "extends": "../../tsconfig.shared" }"#,
+                        },
+                    },
+                    "tsconfig.shared.json": r#"{ "extends": ["@company/tsconfig/base"] }"#,
+                },
+                "monorepo": {
+                    "node_modules": { "typescript": typescript("5.9.3", true) },
+                    "packages": { "web": { "tsconfig.json": "{}" } },
+                },
+                "plug-n-play": {
+                    ".yarn": {
+                        "sdks": {
+                            "typescript": {
+                                "package.json": r#"{ "version": "5.4.5-sdk" }"#,
+                                "lib": { "tsserver.js": "" },
+                            },
+                        },
+                    },
+                },
+            }),
+        )
+        .await;
+
+        let check = |root: &'static str, tsconfigs: &'static [&'static str]| {
+            let fs = fs.clone();
+            async move {
+                let tsconfigs = tsconfigs.iter().map(PathBuf::from).collect::<Vec<_>>();
+                project_typescript(fs.as_ref(), Path::new(root), &tsconfigs).await
+            }
+        };
+        assert_eq!(
+            check(path!("/projects/plain"), &[]).await,
+            ProjectTypeScript::Native { installation: None },
+            "a project without TypeScript is checked by Flint's tsgo"
+        );
+        assert_eq!(
+            check(path!("/projects/seven"), &[]).await,
+            ProjectTypeScript::Native {
+                installation: Some(gpui::SharedString::new_static("typescript@7.0.1"))
+            },
+            "a project on TypeScript 7 runs its own tsgo"
+        );
+        assert_eq!(
+            check(
+                path!("/projects/six"),
+                &[path!("/projects/six/tsconfig.json")]
+            )
+            .await,
+            ProjectTypeScript::Native { installation: None },
+            "TypeScript 6 without removed options checks like 7, so Flint's tsgo stands in"
+        );
+        assert_eq!(
+            check(
+                path!("/projects/six-with-removed-options"),
+                &[path!(
+                    "/projects/six-with-removed-options/packages/web/tsconfig.json"
+                )]
+            )
+            .await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!(
+                    "/projects/six-with-removed-options/node_modules/typescript/lib"
+                )),
+                installation: gpui::SharedString::new_static("typescript@6.0.2"),
+            },
+            "an extended configuration keeping options TypeScript 7 removed needs TypeScript 6"
+        );
+        assert_eq!(
+            check(
+                path!("/projects/monorepo/packages/web"),
+                &[path!("/projects/monorepo/packages/web/tsconfig.json")]
+            )
+            .await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/projects/monorepo/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@5.9.3"),
+            },
+            "a package of a monorepo uses the repository's TypeScript"
+        );
+        assert_eq!(
+            check(path!("/projects/plug-n-play"), &[]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/projects/plug-n-play/.yarn/sdks/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@5.4.5-sdk"),
+            },
+            "Yarn Plug'n'Play projects run the TypeScript of their editor SDK"
+        );
+
+        let fits = |root: &'static str| {
+            let fs = fs.clone();
+            async move {
+                let root = Path::new(root);
+                (
+                    TypeScriptServerFit::tsgo()
+                        .probe(root, &[], fs.as_ref())
+                        .await,
+                    TypeScriptServerFit::vtsls()
+                        .probe(root, &[], fs.as_ref())
+                        .await,
+                )
+            }
+        };
+        assert_eq!(
+            fits(path!("/projects/seven")).await,
+            (
+                ProjectFit {
+                    serves: true,
+                    installation: Some(gpui::SharedString::new_static("typescript@7.0.1"))
+                },
+                ProjectFit {
+                    serves: false,
+                    installation: None
+                },
+            )
+        );
+        assert_eq!(
+            fits(path!("/projects/monorepo")).await,
+            (
+                ProjectFit {
+                    serves: false,
+                    installation: None
+                },
+                ProjectFit {
+                    serves: true,
+                    installation: Some(gpui::SharedString::new_static("typescript@5.9.3"))
+                },
+            ),
+            "exactly one of the two servers serves a project"
         );
     }
 

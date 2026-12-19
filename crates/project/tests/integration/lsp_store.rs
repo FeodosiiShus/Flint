@@ -659,6 +659,116 @@ async fn test_folders_share_a_server_only_with_the_same_project_version(cx: &mut
     assert_eq!(started_servers, 2);
 }
 
+/// Serves the folders whose `checker.json` names it, like the TypeScript servers that each serve
+/// the projects whose TypeScript they check like.
+struct CheckerFileFit {
+    checker: &'static str,
+}
+
+#[async_trait::async_trait]
+impl language::ServerProjectFit for CheckerFileFit {
+    fn reads(&self, path: &util::rel_path::RelPath) -> bool {
+        path.file_name() == Some("checker.json")
+    }
+
+    async fn probe(
+        &self,
+        _: &Path,
+        worktree_files: &[PathBuf],
+        fs: &dyn Fs,
+    ) -> language::ProjectFit {
+        let mut serves = false;
+        for file in worktree_files {
+            serves |= fs.load(file).await.ok().as_deref() == Some(self.checker);
+        }
+        language::ProjectFit {
+            serves,
+            installation: None,
+        }
+    }
+}
+
+fn running_server_names(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    project.update(cx, |project, cx| {
+        project.lsp_store().update(cx, |lsp_store, cx| {
+            buffer.update(cx, |buffer, cx| {
+                lsp_store
+                    .running_language_servers_for_local_buffer(buffer, cx)
+                    .map(|(adapter, _)| adapter.name.0.to_string())
+                    .collect()
+            })
+        })
+    })
+}
+
+#[gpui::test]
+async fn test_a_project_fit_picks_one_of_the_alternative_servers(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "app": { "checker.json": "legacy-checker", "main.rs": "fn main() {}" },
+        }),
+    )
+    .await;
+    let project = Project::test(fs.clone(), [path!("/projects/app").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    for checker in ["native-checker", "legacy-checker"] {
+        language_registry.register_server_project_fit(
+            LanguageServerName::new_static(checker),
+            Arc::new(CheckerFileFit { checker }),
+        );
+    }
+    let _native_checkers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "native-checker",
+            ..FakeLspAdapter::default()
+        },
+    );
+    let _legacy_checkers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "legacy-checker",
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/app/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        running_server_names(&project, &buffer, cx),
+        ["legacy-checker"],
+        "only the server that fits the project starts"
+    );
+
+    fs.save(
+        path!("/projects/app/checker.json").as_ref(),
+        &"native-checker".into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        running_server_names(&project, &buffer, cx),
+        ["native-checker"],
+        "a change to a file the fit reads moves the project to the server that fits it now"
+    );
+}
+
 #[gpui::test]
 async fn test_open_buffer_via_lsp_case_variant_no_duplicate(cx: &mut TestAppContext) {
     init_test(cx);

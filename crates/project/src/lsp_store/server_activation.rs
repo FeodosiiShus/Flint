@@ -8,7 +8,7 @@ use futures::{
 };
 use git::DOT_GIT;
 use gpui::SharedString;
-use language::{LanguageRegistry, ServerActivationRule};
+use language::{LanguageRegistry, ProjectFit, ServerActivationRule, ServerProjectFit};
 use lsp::LanguageServerName;
 use parking_lot::Mutex;
 use settings::WorktreeId;
@@ -16,6 +16,7 @@ use worktree::{PathChange, Snapshot, UpdatedEntriesSet};
 
 const PACKAGE_MANIFEST_NAME: &str = "package.json";
 const MAX_PACKAGE_MANIFESTS: usize = 64;
+const MAX_PROJECT_FIT_FILES: usize = 256;
 /// How many directories above a worktree are searched for the repository root.
 const MAX_ANCESTOR_DIRECTORIES: usize = 8;
 
@@ -36,6 +37,7 @@ pub(crate) struct ProbeRequest {
     /// `None` for a server that only waits for its installation to be known.
     pub(crate) rule: Option<Arc<ServerActivationRule>>,
     pub(crate) project_packages: Arc<[String]>,
+    pub(crate) fit: Option<Arc<dyn ServerProjectFit>>,
     pub(crate) snapshot: Snapshot,
 }
 
@@ -55,21 +57,62 @@ impl GateEntry {
         probe_requests: &UnboundedSender<ProbeRequest>,
         worktree_id: WorktreeId,
         server_name: &LanguageServerName,
-        rule: Option<Arc<ServerActivationRule>>,
-        project_packages: Arc<[String]>,
+        probe: ServerProbe,
         snapshot: Snapshot,
     ) {
         let request = ProbeRequest {
             worktree_id,
             server_name: server_name.clone(),
-            rule,
-            project_packages,
+            rule: probe.rule,
+            project_packages: probe.project_packages,
+            fit: probe.fit,
             snapshot,
         };
         if probe_requests.unbounded_send(request).is_ok() {
             self.probing = true;
             self.stale = false;
         }
+    }
+}
+
+/// What the project is probed for to decide whether a server serves a worktree.
+struct ServerProbe {
+    rule: Option<Arc<ServerActivationRule>>,
+    project_packages: Arc<[String]>,
+    fit: Option<Arc<dyn ServerProjectFit>>,
+}
+
+impl ServerProbe {
+    fn for_server(languages: &LanguageRegistry, server_name: &LanguageServerName) -> Self {
+        let fit = languages.server_project_fit(server_name);
+        Self {
+            rule: languages.server_activation_rule(server_name),
+            project_packages: if fit.is_some() {
+                Arc::from([])
+            } else {
+                languages.server_project_packages(server_name)
+            },
+            fit,
+        }
+    }
+
+    fn is_needed(&self) -> bool {
+        self.rule.is_some() || self.pins_installation()
+    }
+
+    fn pins_installation(&self) -> bool {
+        !self.project_packages.is_empty() || self.fit.is_some()
+    }
+
+    fn affected_by(&self, changes: &UpdatedEntriesSet, snapshot: &Snapshot) -> bool {
+        self.rule
+            .as_ref()
+            .is_some_and(|rule| changes_affect_rule(rule, changes, snapshot))
+            || (self.pins_installation() && changes_affect_installation(changes))
+            || self
+                .fit
+                .as_ref()
+                .is_some_and(|fit| changes.iter().any(|(path, _, _)| fit.reads(path.as_ref())))
     }
 }
 
@@ -98,9 +141,8 @@ impl ServerActivationGate {
         server_name: &LanguageServerName,
         snapshot: impl FnOnce() -> Option<Snapshot>,
     ) -> bool {
-        let rule = self.languages.server_activation_rule(server_name);
-        let project_packages = self.languages.server_project_packages(server_name);
-        if rule.is_none() && project_packages.is_empty() {
+        let probe = ServerProbe::for_server(&self.languages, server_name);
+        if !probe.is_needed() {
             return true;
         }
 
@@ -117,8 +159,7 @@ impl ServerActivationGate {
                 &self.probe_requests,
                 worktree_id,
                 server_name,
-                rule,
-                project_packages,
+                probe,
                 snapshot,
             );
         }
@@ -133,11 +174,7 @@ impl ServerActivationGate {
         worktree_id: WorktreeId,
         server_name: &LanguageServerName,
     ) -> Option<Option<SharedString>> {
-        if self
-            .languages
-            .server_project_packages(server_name)
-            .is_empty()
-        {
+        if !ServerProbe::for_server(&self.languages, server_name).pins_installation() {
             return Some(None);
         }
         self.entries
@@ -197,13 +234,8 @@ impl ServerActivationGate {
             if *entry_worktree_id != worktree_id {
                 continue;
             }
-            let rule = self.languages.server_activation_rule(server_name);
-            let project_packages = self.languages.server_project_packages(server_name);
-            let affected = rule
-                .as_ref()
-                .is_some_and(|rule| changes_affect_rule(rule, changes, snapshot))
-                || (!project_packages.is_empty() && changes_affect_installation(changes));
-            if !affected {
+            let probe = ServerProbe::for_server(&self.languages, server_name);
+            if !probe.affected_by(changes, snapshot) {
                 continue;
             }
             if entry.probing {
@@ -213,8 +245,7 @@ impl ServerActivationGate {
                     &self.probe_requests,
                     worktree_id,
                     server_name,
-                    rule,
-                    project_packages,
+                    probe,
                     snapshot.clone(),
                 );
             }
@@ -238,24 +269,31 @@ pub(crate) async fn probe_installation(
 ) -> Option<SharedString> {
     for directory in worktree_root.ancestors() {
         for package in project_packages {
-            let package_directory = directory.join("node_modules").join(package);
-            let Ok(manifest) = fs
-                .load(&package_directory.join(PACKAGE_MANIFEST_NAME))
-                .await
-            else {
-                continue;
-            };
-            let version = serde_json::from_str::<serde_json::Value>(&manifest)
-                .ok()
-                .and_then(|manifest| Some(manifest.get("version")?.as_str()?.to_owned()));
-            // Without a readable version, only the same installation counts as the same version.
-            return Some(match version {
-                Some(version) => format!("{package}@{version}").into(),
-                None => package_directory.to_string_lossy().into_owned().into(),
-            });
+            if let Some(installed) = language::installed_package_in(fs, directory, package).await {
+                return Some(installed.installation());
+            }
         }
     }
     None
+}
+
+/// Runs the server's project fit on the worktree's files it reads, the shallowest first.
+pub(crate) async fn probe_fit(
+    fit: &dyn ServerProjectFit,
+    snapshot: &Snapshot,
+    fs: &dyn Fs,
+) -> ProjectFit {
+    let mut files = snapshot
+        .files(false, 0)
+        .filter(|entry| fit.reads(&entry.path))
+        .collect::<Vec<_>>();
+    files.sort_by_key(|entry| entry.path.components().count());
+    let files = files
+        .into_iter()
+        .take(MAX_PROJECT_FIT_FILES)
+        .map(|entry| snapshot.absolutize(&entry.path))
+        .collect::<Vec<_>>();
+    fit.probe(snapshot.abs_path(), &files, fs).await
 }
 
 fn changes_affect_rule(
@@ -265,7 +303,7 @@ fn changes_affect_rule(
 ) -> bool {
     changes.iter().any(|(path, _, change)| {
         rule.matches_workspace_file(path.as_unix_str())
-            || (rule.has_package_dependencies()
+            || (rule.reads_manifests()
                 && path.file_name() == Some(PACKAGE_MANIFEST_NAME)
                 && (*change == PathChange::Removed
                     || snapshot
@@ -287,7 +325,7 @@ pub(crate) async fn probe(
         return Some(true);
     }
 
-    if !rule.has_package_dependencies() {
+    if !rule.reads_manifests() {
         return Some(false);
     }
 
@@ -308,7 +346,7 @@ pub(crate) async fn probe(
             inconclusive = true;
             continue;
         };
-        match rule.manifest_declares_dependency(&contents) {
+        match rule.manifest_activates(&contents) {
             Some(true) => return Some(true),
             Some(false) => {}
             None => inconclusive = true,
@@ -367,7 +405,7 @@ async fn ancestors_activate(
             }
         }
         if let Ok(manifest) = fs.load(&directory.join(PACKAGE_MANIFEST_NAME)).await
-            && rule.manifest_declares_dependency(&manifest) == Some(true)
+            && rule.manifest_activates(&manifest) == Some(true)
         {
             return true;
         }
