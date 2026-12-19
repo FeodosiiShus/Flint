@@ -78,7 +78,18 @@ mod window {
         folders: Vec<PathBuf>,
         cx: &mut TestAppContext,
     ) -> (Entity<AgentsWindow>, VisualTestContext) {
-        let handle = cx.add_window(|window, cx| AgentsWindow::new(app_state, folders, window, cx));
+        let services = AgentsServices {
+            commands: crate::usage::tests::FakeCommands::new([]),
+            usage_environment: crate::usage::UsageEnvironment {
+                home: PathBuf::from("/home/nobody"),
+                claude_config_dir: None,
+                codex_home: None,
+                use_keychain: false,
+            },
+            search_path: Some(std::ffi::OsString::new()),
+        };
+        let handle =
+            cx.add_window(|window, cx| AgentsWindow::new(app_state, services, folders, window, cx));
         let view = handle
             .update(cx, |_, _, cx| cx.entity())
             .expect("the window is open");

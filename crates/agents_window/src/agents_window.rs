@@ -34,7 +34,7 @@ pub use zed_actions::agents_window::OpenAgentsWindow;
 
 use harness::{Harness, HarnessModel};
 use usage::{
-    CommandRunner as _, NEAR_LIMIT_PERCENT, SystemCommandRunner, UsageEnvironment, UsageMonitor,
+    CommandRunner, NEAR_LIMIT_PERCENT, SystemCommandRunner, UsageEnvironment, UsageMonitor,
     UsageSources, UsageState,
 };
 use worktree::{CheckoutChoice, WorktreeEntry};
@@ -126,7 +126,10 @@ pub fn open_agents_window(folders: Vec<PathBuf>, cx: &mut App) {
             ),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| AgentsWindow::new(app_state, folders, window, cx)),
+        |window, cx| {
+            let services = AgentsServices::system(cx.background_executor().clone());
+            cx.new(|cx| AgentsWindow::new(app_state, services, folders, window, cx))
+        },
     );
     match handle {
         Ok(handle) => cx.set_global(GlobalAgentsWindow(handle)),
@@ -186,8 +189,27 @@ struct FolderCheckouts {
     worktrees: Vec<WorktreeEntry>,
 }
 
+/// What the window reaches outside the app: programs it runs and where the
+/// harnesses keep their sign-ins. Tests swap these for fakes.
+pub struct AgentsServices {
+    commands: Arc<dyn CommandRunner>,
+    usage_environment: UsageEnvironment,
+    search_path: Option<std::ffi::OsString>,
+}
+
+impl AgentsServices {
+    fn system(executor: gpui::BackgroundExecutor) -> Self {
+        Self {
+            commands: Arc::new(SystemCommandRunner::new(executor)),
+            usage_environment: UsageEnvironment::from_process(),
+            search_path: std::env::var_os("PATH"),
+        }
+    }
+}
+
 pub struct AgentsWindow {
     app_state: Arc<AppState>,
+    services: AgentsServices,
     project: Entity<Project>,
     usage: Entity<UsageMonitor>,
     focus_handle: FocusHandle,
@@ -236,6 +258,7 @@ impl Focusable for AgentsWindow {
 impl AgentsWindow {
     fn new(
         app_state: Arc<AppState>,
+        services: AgentsServices,
         folders: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -257,8 +280,8 @@ impl AgentsWindow {
                 UsageSources {
                     http_client: app_state.client.http_client(),
                     fs: app_state.fs.clone(),
-                    commands: Arc::new(SystemCommandRunner::new(cx.background_executor().clone())),
-                    environment: UsageEnvironment::from_process(),
+                    commands: services.commands.clone(),
+                    environment: services.usage_environment.clone(),
                 },
                 cx,
             )
@@ -281,6 +304,7 @@ impl AgentsWindow {
 
         let mut this = Self {
             app_state,
+            services,
             project,
             usage,
             focus_handle: cx.focus_handle(),
@@ -375,9 +399,16 @@ impl AgentsWindow {
 
     fn detect_harnesses(&mut self, cx: &mut Context<Self>) {
         self._detect_harnesses = cx.spawn(async move |this, cx| {
+            let Ok((search_path, commands)) = this.read_with(cx, |this, _| {
+                (
+                    this.services.search_path.clone(),
+                    this.services.commands.clone(),
+                )
+            }) else {
+                return;
+            };
             let installed = cx
                 .background_spawn(async move {
-                    let search_path = std::env::var_os("PATH");
                     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
                     Harness::ALL
                         .iter()
@@ -394,7 +425,7 @@ impl AgentsWindow {
                 .filter(|(_, installed)| *installed)
                 .filter_map(|(harness, _)| Some((*harness, harness.list_models_command()?)))
                 .map(|(harness, arguments)| {
-                    let commands = SystemCommandRunner::new(cx.background_executor().clone());
+                    let commands = commands.clone();
                     cx.background_spawn(async move {
                         let models = commands
                             .run(harness.program(), arguments)

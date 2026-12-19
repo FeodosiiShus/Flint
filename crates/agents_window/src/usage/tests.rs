@@ -5,13 +5,15 @@ use http_client::FakeHttpClient;
 use parking_lot::Mutex;
 use serde_json::json;
 
-struct FakeCommands {
+pub(crate) struct FakeCommands {
     outputs: HashMap<String, Result<String, String>>,
     calls: Mutex<Vec<String>>,
 }
 
 impl FakeCommands {
-    fn new(outputs: impl IntoIterator<Item = (&'static str, Result<String, String>)>) -> Arc<Self> {
+    pub(crate) fn new(
+        outputs: impl IntoIterator<Item = (&'static str, Result<String, String>)>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             outputs: outputs
                 .into_iter()
