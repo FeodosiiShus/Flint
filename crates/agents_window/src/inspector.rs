@@ -16,7 +16,7 @@ use gpui::{
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
-use ui::{IconButtonShape, Tooltip, prelude::*};
+use ui::{CloseButton, CloseButtonSize, IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
@@ -454,10 +454,8 @@ impl Inspector {
                         }),
                 )
                 .child(
-                    IconButton::new(("inspector-close-tab", index), IconName::Close)
-                        .shape(IconButtonShape::Square)
-                        .icon_size(IconSize::XSmall)
-                        .icon_color(Color::Muted)
+                    CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
+                        .aria_label("Close tab")
                         .tooltip(Tooltip::text("Close Tab"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
