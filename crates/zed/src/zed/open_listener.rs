@@ -181,11 +181,15 @@ impl OpenRequest {
     }
 
     fn parse_git_commit_url(&mut self, commit_path: &str) -> Result<()> {
-        // Format: <sha>?repo=<path>
+        // Format: <revision>?repo=<path>
         let (sha, query) = commit_path
             .split_once('?')
             .context("invalid git commit url: missing query string")?;
         anyhow::ensure!(!sha.is_empty(), "invalid git commit url: missing sha");
+        anyhow::ensure!(
+            !sha.starts_with('-'),
+            "invalid git commit url: revision cannot start with '-'"
+        );
 
         let repo = url::form_urlencoded::parse(query.as_bytes())
             .find_map(|(key, value)| (key == "repo").then_some(value))
@@ -1224,6 +1228,31 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("missing repo query parameter")
+        );
+
+        let request = cx.update(|_| {
+            OpenRequest::parse(RawOpenRequest {
+                urls: vec!["zed://git/commit/HEAD~1?repo=path/to/repo".into()],
+                ..Default::default()
+            })
+            .unwrap()
+        });
+        match request.kind.unwrap() {
+            OpenRequestKind::GitCommit { sha } => assert_eq!(sha, "HEAD~1"),
+            _ => panic!("expected GitCommit variant"),
+        }
+
+        let result = cx.update(|_| {
+            OpenRequest::parse(RawOpenRequest {
+                urls: vec!["zed://git/commit/--output=/tmp/victim.txt?repo=path/to/repo".into()],
+                ..Default::default()
+            })
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("revision cannot start with '-'")
         );
     }
 
