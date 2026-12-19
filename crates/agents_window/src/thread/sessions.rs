@@ -323,6 +323,7 @@ impl AgentThread {
         };
         let previous_id = self.session_id.clone();
         let previous_entries = self.reset_transcript();
+        let previous_title = (self.title.clone(), self.has_agent_title);
         let session_id = schema::SessionId::new(session.id.to_string());
         self.session_id = Some(session_id.clone());
         self.title = session.title.clone().unwrap_or_else(|| UNTITLED.into());
@@ -378,6 +379,8 @@ impl AgentThread {
                     Err(error) => {
                         this.session_id = previous_id;
                         this.entries = previous_entries;
+                        (this.title, this.has_agent_title) = previous_title;
+                        cx.emit(ThreadEvent::TitleChanged);
                         this.push_notice(format!("Could not resume the session: {error:#}"), true);
                     }
                 }
@@ -394,6 +397,12 @@ impl AgentThread {
     /// Codex's `/new` do in the terminal.
     pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
         if self.status.is_running() {
+            // Typed as a command, it would otherwise vanish without a word.
+            self.push_notice(
+                "Stop the running turn before starting a new conversation.",
+                false,
+            );
+            cx.notify();
             return;
         }
         let Some(connection) = self.connection.clone() else {
@@ -402,7 +411,8 @@ impl AgentThread {
         // Kiro starts the new session with the agent the old one ran.
         let new_session_meta = self.kiro_new_session_meta();
         let previous_id = self.session_id.take();
-        self.reset_transcript();
+        let previous_entries = self.reset_transcript();
+        let previous_title = (self.title.clone(), self.has_agent_title);
         self.title = UNTITLED.into();
         self.has_agent_title = false;
         self.status = ThreadStatus::Starting;
@@ -439,7 +449,12 @@ impl AgentThread {
                         this.status = ThreadStatus::Idle;
                     }
                     Err(error) => {
+                        // The agent goes on with the old session, so the
+                        // transcript shows it again.
                         this.session_id = previous_id;
+                        this.entries = previous_entries;
+                        (this.title, this.has_agent_title) = previous_title;
+                        cx.emit(ThreadEvent::TitleChanged);
                         this.push_notice(
                             format!("Could not start a new conversation: {error:#}"),
                             true,

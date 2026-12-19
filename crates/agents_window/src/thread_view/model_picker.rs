@@ -351,6 +351,131 @@ mod tests {
         assert!(grouped_entries(&[]).is_empty());
     }
 
+    fn model_option(current: &str, choices: Vec<OptionChoice>) -> ThreadOption {
+        ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: current.to_string().into(),
+            choices,
+            source: crate::thread::OptionSource::ConfigOption,
+        }
+    }
+
+    fn selected_value(delegate: &ModelPickerDelegate) -> Option<&str> {
+        delegate
+            .entries
+            .get(delegate.selected_index)
+            .and_then(|entry| delegate.choice(entry))
+            .map(|choice| choice.value.as_ref())
+    }
+
+    #[test]
+    fn the_current_model_is_selected_and_a_removed_one_falls_back_to_the_first() {
+        let choices = vec![
+            choice("anthropic/opus", "Opus", Some("anthropic")),
+            choice("openai/gpt", "GPT", Some("openai")),
+        ];
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option("openai/gpt", choices.clone()),
+        );
+        assert_eq!(delegate.selected_index, 3);
+        assert_eq!(selected_value(&delegate), Some("openai/gpt"));
+
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option("anthropic/retired-model", choices.clone()),
+        );
+        assert_eq!(
+            selected_value(&delegate),
+            Some("anthropic/opus"),
+            "a model the agent no longer offers selects the first row, not a header"
+        );
+
+        let picking = ModelPickerDelegate::picking(
+            &model_option("anthropic/opus", choices),
+            "openai/gpt".into(),
+            Rc::new(|_, _, _| {}),
+        );
+        assert_eq!(
+            selected_value(&picking),
+            Some("openai/gpt"),
+            "a role's own model is marked, not the session's"
+        );
+        assert_eq!(picking.current.as_ref(), "openai/gpt");
+    }
+
+    #[test]
+    fn an_empty_model_list_has_nothing_to_pick() {
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option("anything", Vec::new()),
+        );
+        assert!(delegate.entries.is_empty());
+        assert_eq!(delegate.selected_index, 0);
+        assert_eq!(selected_value(&delegate), None);
+        assert_eq!(matched_entries(&[], Vec::new()), Vec::new());
+    }
+
+    #[test]
+    fn models_named_alike_stay_apart_under_their_providers() {
+        let choices = vec![
+            choice(
+                "anthropic/claude-opus-4-5",
+                "Claude Opus 4.5",
+                Some("anthropic"),
+            ),
+            choice(
+                "bedrock/claude-opus-4-5",
+                "Claude Opus 4.5",
+                Some("bedrock"),
+            ),
+            choice("plain-id", "plain-id", None),
+        ];
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option("bedrock/claude-opus-4-5", choices),
+        );
+        assert_eq!(
+            delegate.entries,
+            [
+                ModelEntry::Header("anthropic".into()),
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                },
+                ModelEntry::Header("bedrock".into()),
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 2,
+                    positions: Vec::new()
+                },
+            ]
+        );
+        assert_eq!(
+            selected_value(&delegate),
+            Some("bedrock/claude-opus-4-5"),
+            "the current model is told apart by its id, not its name"
+        );
+        assert_eq!(
+            delegate
+                .candidates
+                .iter()
+                .map(|candidate| candidate.string.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Claude Opus 4.5 anthropic anthropic/claude-opus-4-5",
+                "Claude Opus 4.5 bedrock bedrock/claude-opus-4-5",
+                "plain-id  plain-id",
+            ],
+            "the provider makes alike names searchable apart"
+        );
+    }
+
     #[test]
     fn matches_highlight_only_the_name() {
         let choices = [choice("anthropic/opus", "Opus", Some("anthropic"))];

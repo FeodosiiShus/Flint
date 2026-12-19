@@ -1172,6 +1172,9 @@ async fn do_create_requested_worktree(
         crate::worktree_dialog::PathStatus::NotADirectory => {
             anyhow::bail!("{} is a file", request.path.display())
         }
+        crate::worktree_dialog::PathStatus::UnderAFile(file) => {
+            anyhow::bail!("{} is a file", file.display())
+        }
         crate::worktree_dialog::PathStatus::Unreadable(error) => {
             anyhow::bail!("Cannot read {}: {error}", request.path.display())
         }
@@ -1990,6 +1993,13 @@ mod tests {
         );
         assert_eq!(RemoteBranchName::parse("main"), None);
         assert_eq!(RemoteBranchName::parse("origin/"), None);
+        assert_eq!(RemoteBranchName::parse("/main"), None);
+        assert_eq!(RemoteBranchName::parse("refs/remotes/origin/"), None);
+        assert_eq!(RemoteBranchName::parse(""), None);
+        assert_eq!(
+            RemoteBranchName::parse("origin/ünï/fix").map(|remote| remote.display_name()),
+            Some("origin/ünï/fix".to_string())
+        );
     }
 
     #[test]

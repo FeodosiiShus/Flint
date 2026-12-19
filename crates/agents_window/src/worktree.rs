@@ -297,4 +297,83 @@ mod tests {
                 .is_none()
         );
     }
+    #[gpui::test]
+    async fn the_form_reads_branches_only_from_repositories(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/notes", json!({"todo.md": ""})).await;
+        fs.insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
+        let backend = FolderWorktreeFormBackend {
+            fs: fs.clone(),
+            git_binary: None,
+        };
+        for folder in ["/notes", "/gone"] {
+            let error = cx
+                .update(|cx| {
+                    backend.load_refs(&WorktreeFormRepository::new(PathBuf::from(folder)), cx)
+                })
+                .await
+                .expect_err("not a repository");
+            assert_eq!(
+                format!("{error:#}"),
+                format!("{folder} is not in a git repository")
+            );
+        }
+
+        let refs = cx
+            .update(|cx| {
+                backend.load_refs(&WorktreeFormRepository::new(PathBuf::from("/code/app")), cx)
+            })
+            .await
+            .expect("the repository is read");
+        assert_eq!(refs.anchor_path, PathBuf::from("/code/app"));
+        let mut names = refs
+            .branches
+            .iter()
+            .map(|branch| branch.name().to_string())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["main", "topic"]);
+    }
+
+    #[gpui::test]
+    async fn worktree_folders_keep_unicode_and_spaces(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/my app",
+            json!({".git": {}, "пакеты": {"веб": {"index.ts": ""}}}),
+        )
+        .await;
+        fs.insert_branches(Path::new("/code/my app/.git"), &["main"]);
+        let folder_repository =
+            repository_for_folder(fs.as_ref(), Path::new("/code/my app/пакеты/веб"), None)
+                .await
+                .unwrap()
+                .expect("folder is inside a repository");
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from("/code/my app"),
+            path: PathBuf::from("/code/my trees/ünï fix"),
+            branch: WorktreeBranch::New {
+                name: "ünï-fix".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: None,
+            },
+        };
+        let worktree = create_worktree(&folder_repository, &request).await.unwrap();
+        assert_eq!(
+            session_directory(&folder_repository, &worktree),
+            PathBuf::from("/code/my trees/ünï fix/пакеты/веб")
+        );
+        let worktrees = list_worktrees(folder_repository.repository.as_ref())
+            .await
+            .unwrap();
+        assert!(
+            worktrees.iter().any(|worktree| {
+                worktree.path == Path::new("/code/my trees/ünï fix")
+                    && worktree.branch.as_deref() == Some("ünï-fix")
+            }),
+            "{worktrees:?}"
+        );
+    }
 }

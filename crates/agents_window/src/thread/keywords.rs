@@ -397,6 +397,72 @@ mod tests {
     }
 
     #[test]
+    fn omp_keywords_at_the_edges_repeated_and_side_by_side() {
+        assert_eq!(words(Harness::Omp, "ultrathink"), ["ultrathink"]);
+        assert_eq!(
+            words(Harness::Omp, "ultrathink then ultrathink"),
+            ["ultrathink", "ultrathink"]
+        );
+        assert_eq!(
+            words(Harness::Omp, "ultrathink chillax"),
+            ["ultrathink", "chillax"]
+        );
+        assert_eq!(
+            words(Harness::Omp, "first line\nultrathink\n"),
+            ["ultrathink"]
+        );
+        for punctuated in ["ultrathink!", "ultrathink?", "ultrathink,", "ultrathink..."] {
+            assert_eq!(
+                words(Harness::Omp, punctuated),
+                ["ultrathink"],
+                "{punctuated}"
+            );
+        }
+        for not_lowercase in ["UltraThink", "CHILLAX", "Orchestrate", "jeVify"] {
+            assert!(
+                words(Harness::Omp, not_lowercase).is_empty(),
+                "{not_lowercase}"
+            );
+        }
+        assert!(words(Harness::Omp, "ultrathink2 chillax_ 3jevify").is_empty());
+        assert!(words(Harness::Omp, "").is_empty());
+    }
+
+    #[test]
+    fn claude_keywords_at_the_edges_repeated_and_in_code() {
+        assert_eq!(
+            words(Harness::ClaudeCode, "uLtRaThInK"),
+            ["uLtRaThInK"],
+            "any mix of case"
+        );
+        assert_eq!(
+            words(
+                Harness::ClaudeCode,
+                "ultrathink. Then ultrathink again, ultracode"
+            ),
+            ["ultrathink", "ultrathink", "ultracode"]
+        );
+        assert_eq!(
+            words(Harness::ClaudeCode, "ultrathink ultracode"),
+            ["ultrathink", "ultracode"]
+        );
+        assert_eq!(
+            words(Harness::ClaudeCode, "run `ultrathink`"),
+            ["ultrathink"],
+            "Claude Code reads the word wherever it stands as a word"
+        );
+        for joined in ["ultrathink2", "2ultrathink", "_ultrathink", "ultracodes"] {
+            assert!(words(Harness::ClaudeCode, joined).is_empty(), "{joined}");
+        }
+        assert!(words(Harness::ClaudeCode, "chillax orchestrate").is_empty());
+        assert_eq!(
+            words(Harness::ClaudeCode, "ёж ultrathink ёж"),
+            ["ultrathink"],
+            "letters of other scripts around it keep the offsets right"
+        );
+    }
+
+    #[test]
     fn other_harnesses_have_no_keywords() {
         for harness in [Harness::Codex, Harness::KiroCli] {
             assert!(!has_keywords(harness));

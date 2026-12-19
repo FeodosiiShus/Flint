@@ -1582,3 +1582,115 @@ fn subagents_say_which_model_they_ran_on() {
     assert_eq!(subagents[2].model, None);
     assert_eq!(subagents[2].role, None);
 }
+
+fn set_config_values(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/set_config_option"))
+        .map(|message| message["params"]["value"].clone())
+        .collect()
+}
+
+#[gpui::test]
+async fn a_start_model_is_matched_by_id_or_name_and_otherwise_left_alone(cx: &mut TestAppContext) {
+    let answer = |message: &Value, agent: &FakeAgentHandle| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}))
+    };
+    let current_model = |thread: &Entity<AgentThread>, cx: &mut TestAppContext| {
+        thread.read_with(cx, |thread, _| {
+            thread
+                .option(OptionCategory::Model)
+                .map(|option| option.current.to_string())
+        })
+    };
+
+    let launcher = agent(answer);
+    let thread = start_harness(
+        Harness::Codex,
+        &launcher,
+        Some("hi"),
+        Some("Claude Sonnet 4.5"),
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(set_config_values(&launcher), [json!("claude-sonnet-4.5")]);
+    assert_eq!(
+        current_model(&thread, cx).as_deref(),
+        Some("claude-sonnet-4.5")
+    );
+
+    let launcher = agent(answer);
+    let thread = start_harness(
+        Harness::Codex,
+        &launcher,
+        Some("hi"),
+        Some("retired-model"),
+        cx,
+    );
+    cx.run_until_parked();
+    assert!(
+        set_config_values(&launcher).is_empty(),
+        "a model the agent no longer offers is not asked for"
+    );
+    assert_eq!(current_model(&thread, cx).as_deref(), Some("auto"));
+    assert_eq!(
+        launcher
+            .agent()
+            .received_methods()
+            .last()
+            .map(String::as_str),
+        Some("session/prompt"),
+        "the prompt still goes out"
+    );
+
+    let launcher = agent(answer);
+    let thread = start_harness(Harness::Codex, &launcher, Some("hi"), Some("auto"), cx);
+    cx.run_until_parked();
+    assert!(set_config_values(&launcher).is_empty(), "already the model");
+    assert_eq!(current_model(&thread, cx).as_deref(), Some("auto"));
+}
+
+#[gpui::test]
+async fn options_change_only_on_a_live_session_and_for_new_values(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "auto".into(), cx);
+        thread.set_option("no-such-option", "claude-sonnet-4.5".into(), cx);
+    });
+    cx.run_until_parked();
+    assert!(set_config_values(&launcher).is_empty());
+
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.fail(id, "the folder is gone"),
+            _ => {}
+        }
+    }));
+    let thread = start_harness(
+        Harness::Codex,
+        &launcher,
+        None,
+        Some("claude-sonnet-4.5"),
+        cx,
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        assert!(matches!(thread.status, ThreadStatus::Failed(_)));
+        assert!(thread.option(OptionCategory::Model).is_none());
+        thread.set_option("model", "claude-sonnet-4.5".into(), cx);
+        thread.send("hello".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        launcher.agent().received_methods(),
+        ["initialize", "session/new"],
+        "without a session nothing reaches the agent"
+    );
+}

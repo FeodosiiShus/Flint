@@ -1247,6 +1247,147 @@ mod window {
             assert!(this.checkouts.is_repository);
         });
     }
+
+    #[gpui::test]
+    async fn checkouts_resolve_to_the_folder_the_session_runs_in(cx: &mut TestAppContext) {
+        use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/app",
+            json!({".git": {}, "packages": {"web": {"index.ts": ""}}}),
+        )
+        .await;
+        fs.insert_tree("/code/lib", json!({".git": {}, "lib.rs": ""}))
+            .await;
+        fs.insert_tree("/notes", json!({"todo.md": ""})).await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
+        fs.insert_branches(Path::new("/code/lib/.git"), &["trunk"]);
+        let new_branch = |repository: &str, path: &str, name: &str, base: &str| {
+            CheckoutChoice::NewWorktree(NewWorktreeRequest {
+                repository: PathBuf::from(repository),
+                path: PathBuf::from(path),
+                branch: WorktreeBranch::New {
+                    name: name.to_string(),
+                    base_ref: base.to_string(),
+                    base_remote: None,
+                },
+            })
+        };
+        let web = Path::new("/code/app/packages/web");
+
+        let checkout = resolve_checkout(
+            fs.as_ref(),
+            web,
+            new_branch(
+                "/code/app",
+                "/code/my trees/ünï",
+                "ünï/fix",
+                "refs/heads/main",
+            ),
+            None,
+        )
+        .await
+        .expect("the worktree is made");
+        assert_eq!(
+            checkout.directory,
+            PathBuf::from("/code/my trees/ünï/packages/web"),
+            "the session keeps its place inside the repository"
+        );
+        assert_eq!(checkout.branch.as_deref(), Some("ünï/fix"));
+        assert!(checkout.is_linked_worktree);
+
+        let checkout = resolve_checkout(
+            fs.as_ref(),
+            web,
+            new_branch(
+                "/code/lib",
+                "/code/trees/lib-spike",
+                "spike",
+                "refs/heads/trunk",
+            ),
+            None,
+        )
+        .await
+        .expect("the worktree is made");
+        assert_eq!(
+            checkout.directory,
+            PathBuf::from("/code/trees/lib-spike"),
+            "another repository's worktree starts at its root"
+        );
+
+        let main = resolve_checkout(
+            fs.as_ref(),
+            Path::new("/code/app"),
+            CheckoutChoice::ExistingWorktree {
+                path: PathBuf::from("/code/app"),
+            },
+            None,
+        )
+        .await
+        .expect("the main worktree is listed");
+        assert_eq!(main.directory, PathBuf::from("/code/app"));
+        assert!(!main.is_linked_worktree);
+
+        let error = resolve_checkout(
+            fs.as_ref(),
+            Path::new("/code/app"),
+            CheckoutChoice::ExistingWorktree {
+                path: PathBuf::from("/code/trees/gone"),
+            },
+            None,
+        )
+        .await
+        .err()
+        .expect("the worktree was removed meanwhile");
+        assert_eq!(
+            format!("{error:#}"),
+            "/code/trees/gone is no longer a worktree"
+        );
+
+        let local = resolve_checkout(
+            fs.as_ref(),
+            Path::new("/notes"),
+            CheckoutChoice::Local,
+            None,
+        )
+        .await
+        .expect("any folder works locally");
+        assert_eq!(local.directory, PathBuf::from("/notes"));
+        assert_eq!(local.branch, None);
+        assert!(!local.is_linked_worktree);
+
+        fs.remove_dir(
+            Path::new("/code/lib"),
+            fs::RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .expect("the repository is deleted");
+        let error = resolve_checkout(
+            fs.as_ref(),
+            web,
+            new_branch("/code/lib", "/code/trees/late", "late", "refs/heads/trunk"),
+            None,
+        )
+        .await
+        .err()
+        .expect("the repository is gone");
+        assert_eq!(format!("{error:#}"), "/code/lib is not in a git repository");
+        let error = resolve_checkout(
+            fs.as_ref(),
+            Path::new("/notes"),
+            CheckoutChoice::ExistingWorktree {
+                path: PathBuf::from("/notes"),
+            },
+            None,
+        )
+        .await
+        .err()
+        .expect("a plain folder has no worktrees");
+        assert_eq!(format!("{error:#}"), "/notes is not in a git repository");
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding

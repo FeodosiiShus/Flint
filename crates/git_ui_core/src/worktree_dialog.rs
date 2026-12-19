@@ -473,13 +473,28 @@ pub enum PathStatus {
     Available,
     NotEmpty,
     NotADirectory,
+    /// The path does not exist, and this file stands where one of its folders must go.
+    UnderAFile(PathBuf),
     Unreadable(String),
 }
 
 /// Whether git can put a worktree at `path`: it must not exist, or be an empty directory.
 pub async fn check_worktree_path(fs: &dyn Fs, path: &Path) -> PathStatus {
     match fs.metadata(path).await {
-        Ok(None) => PathStatus::Available,
+        // A missing path below a file reads as missing too, yet git cannot make its folders.
+        Ok(None) => {
+            for ancestor in path.ancestors().skip(1) {
+                match fs.metadata(ancestor).await {
+                    Ok(None) => {}
+                    Ok(Some(metadata)) if !metadata.is_dir => {
+                        return PathStatus::UnderAFile(ancestor.to_path_buf());
+                    }
+                    Ok(Some(_)) => break,
+                    Err(error) => return PathStatus::Unreadable(format!("{error:#}")),
+                }
+            }
+            PathStatus::Available
+        }
         Ok(Some(metadata)) if !metadata.is_dir => PathStatus::NotADirectory,
         Ok(Some(_)) => match fs.read_dir(path).await {
             Ok(mut entries) => {
@@ -1259,6 +1274,7 @@ impl NewWorktreeForm {
                 path.display()
             )),
             PathStatus::NotADirectory => Some(format!("{} is a file", path.display())),
+            PathStatus::UnderAFile(file) => Some(format!("{} is a file", file.display())),
             PathStatus::Unreadable(error) => {
                 Some(format!("Cannot read {}: {error}", path.display()))
             }
@@ -3469,6 +3485,52 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_destination_under_a_file_never_reaches_git(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let before = worktree_refs(&repository, cx).await;
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from(path!("/root/project")),
+            path: PathBuf::from(path!("/root/project/src/main.rs/spike")),
+            branch: WorktreeBranch::New {
+                name: "spike".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: None,
+            },
+        };
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            crate::worktree_service::create_worktree_from_request(
+                workspace,
+                repository.clone(),
+                request,
+                false,
+                window,
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let error = task.await.err().expect("the destination is refused");
+        assert!(
+            format!("{error:#}")
+                .contains(&format!("{} is a file", path!("/root/project/src/main.rs"))),
+            "{error:#}"
+        );
+        assert_eq!(worktree_refs(&repository, cx).await, before);
+        assert_eq!(
+            fs.load(Path::new(path!("/root/project/src/main.rs")))
+                .await
+                .ok()
+                .as_deref(),
+            Some("fn main() {}"),
+            "the file is left as it was"
+        );
+    }
+
+    #[gpui::test]
     async fn a_folder_filled_after_the_check_is_never_removed(cx: &mut TestAppContext) {
         let (fs, project) = repository_project(&["main", "topic"], cx).await;
         let (multi_workspace, cx) =
@@ -3939,6 +4001,251 @@ mod tests {
                 .collect();
             visible.sort_unstable();
             assert_eq!(visible, ["feature/login", "fix/logout"]);
+        });
+    }
+    #[gpui::test]
+    async fn worktree_paths_are_checked_up_to_the_nearest_folder(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/work"),
+            json!({ "busy": { "a.txt": "" }, "empty": {}, "notes.txt": "" }),
+        )
+        .await;
+        let status = |path: &'static str| {
+            let fs = fs.clone();
+            async move { check_worktree_path(fs.as_ref(), Path::new(path)).await }
+        };
+        assert_eq!(status(path!("/work/fresh")).await, PathStatus::Available);
+        assert_eq!(
+            status(path!("/work/new/deeper/fresh")).await,
+            PathStatus::Available,
+            "git makes the missing folders"
+        );
+        assert_eq!(status(path!("/work/empty")).await, PathStatus::Available);
+        assert_eq!(status(path!("/work/busy")).await, PathStatus::NotEmpty);
+        assert_eq!(
+            status(path!("/work/notes.txt")).await,
+            PathStatus::NotADirectory
+        );
+        assert_eq!(
+            status(path!("/work/notes.txt/fresh")).await,
+            PathStatus::UnderAFile(PathBuf::from(path!("/work/notes.txt")))
+        );
+        assert_eq!(
+            status(path!("/work/notes.txt/a/b")).await,
+            PathStatus::UnderAFile(PathBuf::from(path!("/work/notes.txt")))
+        );
+    }
+
+    #[gpui::test]
+    async fn a_location_inside_a_file_is_refused(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let (branch_name_editor, location_editor) = form.read_with(cx, |form, _| {
+            (
+                form.branch_name_editor().clone(),
+                form.location_editor().clone(),
+            )
+        });
+        set_text(&branch_name_editor, "spike", cx);
+        set_text(&location_editor, path!("/root/project/src/main.rs"), cx);
+        let problem = format!("{} is a file", path!("/root/project/src/main.rs"));
+        assert_eq!(request(&form, cx), Err(problem.clone()));
+        form.read_with(cx, |form, cx| {
+            assert_eq!(form.shown_location_problem(cx), Some(problem));
+        });
+
+        set_text(&location_editor, path!("/root/brand new/place"), cx);
+        assert_eq!(
+            request(&form, cx).map(|request| request.path),
+            Ok(PathBuf::from(path!("/root/brand new/place/spike"))),
+            "a location that does not exist yet is made by git"
+        );
+    }
+
+    #[gpui::test]
+    async fn unicode_and_spaces_reach_the_request_intact(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let (branch_name_editor, folder_name_editor, location_editor) =
+            form.read_with(cx, |form, _| {
+                (
+                    form.branch_name_editor().clone(),
+                    form.folder_name_editor().clone(),
+                    form.location_editor().clone(),
+                )
+            });
+        set_text(&branch_name_editor, "  ünï/fix-ß  ", cx);
+        assert_eq!(text(&folder_name_editor, cx), "ünï_fix-ß");
+        set_text(&location_editor, path!("/root/my trees"), cx);
+        let made = request(&form, cx).expect("the form is valid");
+        assert_eq!(made.path, PathBuf::from(path!("/root/my trees/ünï_fix-ß")));
+        assert_eq!(
+            made.branch,
+            WorktreeBranch::New {
+                name: "ünï/fix-ß".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: None,
+            },
+            "the name is trimmed, not otherwise changed"
+        );
+
+        set_text(&folder_name_editor, "  мой проект  ", cx);
+        assert_eq!(
+            request(&form, cx).map(|request| request.path),
+            Ok(PathBuf::from(path!("/root/my trees/мой проект")))
+        );
+        set_text(&branch_name_editor, "ünï fix", cx);
+        assert_eq!(
+            request(&form, cx).err().as_deref(),
+            Some("ünï fix is not a valid branch name")
+        );
+    }
+
+    #[gpui::test]
+    async fn a_remembered_base_that_is_gone_falls_back_to_the_default(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let anchor = PathBuf::from(path!("/root/project"));
+        cx.update(|_, cx| {
+            remember_choices(
+                &anchor,
+                &RememberedChoices {
+                    location: Some(path!("/root/kept").to_string()),
+                    mode: Some(BranchMode::New),
+                    base: Some("deleted-branch".to_string()),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some("main"),
+                "a deleted base is not offered"
+            );
+        });
+        assert_eq!(
+            text(
+                &form.read_with(cx, |form, _| form.location_editor().clone()),
+                cx
+            ),
+            path!("/root/kept"),
+            "the remembered location still comes back"
+        );
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        cx.run_until_parked();
+
+        let store = cx.update(|_, cx| KeyValueStore::global(cx));
+        store
+            .write_kvp(remembered_choices_key(&anchor), "not json".to_string())
+            .await
+            .expect("the store takes the value");
+        assert_eq!(
+            cx.update(|_, cx| remembered_choices(&anchor, cx)),
+            RememberedChoices::default(),
+            "unreadable choices are forgotten, not an error"
+        );
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        assert_eq!(
+            text(
+                &form.read_with(cx, |form, _| form.location_editor().clone()),
+                cx
+            ),
+            path!("/root/worktrees/project")
+        );
+    }
+
+    #[gpui::test]
+    async fn a_repository_without_branches_starts_from_head(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/fresh"], cx);
+        cx.run_until_parked();
+        assert!(backend.answer("/work/fresh", refs_with_branches("/work/fresh", Vec::new())));
+        cx.run_until_parked();
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.read_with(cx, |picker, _| {
+            assert_eq!(names(picker.delegate.entries()), ["HEAD"]);
+        });
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "first", cx);
+        assert_eq!(
+            request(&form, cx).map(|request| request.branch),
+            Ok(WorktreeBranch::New {
+                name: "first".to_string(),
+                base_ref: "HEAD".to_string(),
+                base_remote: None,
+            })
+        );
+
+        form.update_in(cx, |form, window, cx| {
+            form.set_mode(BranchMode::Existing, window, cx)
+        });
+        cx.run_until_parked();
+        list.read_with(cx, |picker, _| {
+            assert!(picker.delegate.entries().is_empty())
+        });
+        assert_eq!(
+            request(&form, cx),
+            Err("Choose the branch to check out".to_string())
+        );
+        form.update(cx, |form, cx| form.open_checked_out_worktree(cx));
+    }
+
+    #[gpui::test]
+    async fn no_repository_to_offer_explains_itself(cx: &mut TestAppContext) {
+        let (_backend, form, cx) = manual_form(&[], cx);
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert!(form.repository().is_none());
+            assert!(!form.is_loading());
+        });
+        assert_eq!(request(&form, cx), Err("Choose a repository".to_string()));
+    }
+
+    #[gpui::test]
+    async fn repositories_that_go_away_are_not_offered(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/one", "/work/two"], cx);
+        cx.run_until_parked();
+        assert!(backend.answer(
+            "/work/one",
+            refs_with_branches("/work/one", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+        form.update_in(cx, |form, window, cx| {
+            form.set_repositories(Vec::new(), None, window, cx)
+        });
+        assert_eq!(
+            request(&form, cx),
+            Err("Choose a repository".to_string()),
+            "a repository that went away is not offered any more"
+        );
+        form.update_in(cx, |form, window, cx| {
+            form.set_repositories(
+                vec![WorktreeFormRepository::new(PathBuf::from("/work/two"))],
+                Some(Path::new("/work/one")),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.repository()
+                    .map(|repository| repository.work_directory.clone()),
+                Some(PathBuf::from("/work/two")),
+                "asked for a repository no longer offered, the form takes the first one"
+            );
+            assert!(form.is_loading());
         });
     }
 }

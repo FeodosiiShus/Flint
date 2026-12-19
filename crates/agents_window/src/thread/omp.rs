@@ -1302,6 +1302,15 @@ impl AgentThread {
         else {
             return false;
         };
+        // A command omp's server lists is one it runs, as for the adapters'
+        // own commands.
+        if self
+            .agent_commands
+            .iter()
+            .any(|command| command.name == name)
+        {
+            return false;
+        }
         match name {
             "new" | "clear" => self.new_conversation(cx),
             "fork" => self.fork_session(cx),
@@ -1512,6 +1521,8 @@ impl AgentThread {
     /// later.
     pub fn fork_session(&mut self, cx: &mut Context<Self>) {
         if self.status.is_running() {
+            self.push_notice("Stop the running turn before forking the session.", false);
+            cx.notify();
             return;
         }
         let (Some(connection), Some(session_id)) =

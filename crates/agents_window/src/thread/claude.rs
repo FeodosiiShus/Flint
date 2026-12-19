@@ -211,4 +211,27 @@ mod tests {
             "a model without xhigh keeps its level"
         );
     }
+
+    #[test]
+    fn ultrathink_is_found_at_the_edges_and_among_other_words() {
+        assert!(says_ultrathink("ultrathink"));
+        assert!(says_ultrathink("fix the build, ultrathink"));
+        assert!(says_ultrathink("uLtRaThInK\nplease"));
+        assert!(says_ultrathink("ultracode and ultrathink"));
+        assert!(says_ultrathink("run `ultrathink`"));
+        assert!(!says_ultrathink(""));
+        assert!(!says_ultrathink("ultrathink2 _ultrathink"));
+    }
+
+    #[test]
+    fn an_unknown_or_missing_level_is_raised_when_xhigh_exists() {
+        assert_eq!(
+            ultrathink_level(&effort("turbo")).as_deref(),
+            Some("xhigh"),
+            "a level the list does not name counts as lower"
+        );
+        let mut empty = effort("default");
+        empty.choices.clear();
+        assert_eq!(ultrathink_level(&empty), None);
+    }
 }

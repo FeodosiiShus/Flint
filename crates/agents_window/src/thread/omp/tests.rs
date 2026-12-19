@@ -1026,3 +1026,328 @@ async fn omps_past_sessions_list_for_resume(cx: &mut TestAppContext) {
             .all(|session| session.cwd == Path::new("/code/app"))
     );
 }
+
+fn prompt_texts(launcher: &Arc<FakeLauncher>) -> Vec<String> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/prompt"))
+        .map(|message| {
+            message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+fn count_requests(launcher: &Arc<FakeLauncher>, name: &str) -> usize {
+    launcher
+        .agent()
+        .received_methods()
+        .into_iter()
+        .filter(|method| method == name)
+        .count()
+}
+
+#[test]
+fn omps_local_commands_are_listed_once_and_apart_from_its_reports() {
+    let names = FLINT_RUN_COMMANDS
+        .iter()
+        .chain(TERMINAL_ONLY_COMMANDS)
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        names.len(),
+        "a name is listed twice: {names:?}"
+    );
+    for name in &names {
+        assert!(
+            !REPORT_COMMANDS.contains(name),
+            "/{name} cannot both run in Flint and be omp's report"
+        );
+        assert!(!name.starts_with('/') && !name.contains(char::is_whitespace));
+    }
+    let commands = local_commands();
+    assert_eq!(commands.len(), names.len());
+    for command in &commands {
+        let runs_in_flint = FLINT_RUN_COMMANDS
+            .iter()
+            .any(|(name, _)| command.name == *name);
+        assert_eq!(
+            !command.description.ends_with("(in omp's terminal)"),
+            runs_in_flint,
+            "{}",
+            command.name
+        );
+    }
+}
+
+#[gpui::test]
+async fn new_and_clear_start_a_fresh_omp_session(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| match method(message) {
+        Some("session/prompt") => agent.respond(&message["id"], json!({"stopReason": "end_turn"})),
+        Some("session/close") => agent.respond(&message["id"], json!({})),
+        _ => {}
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("hello".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/new".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/new"), 2);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.is_empty(), "the transcript starts over");
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+
+    thread.update(cx, |thread, cx| thread.send("again".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.send("  /clear everything  ".into(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/new"), 3);
+    thread.read_with(cx, |thread, _| assert!(thread.entries.is_empty()));
+
+    thread.update(cx, |thread, cx| thread.send("/newer".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        prompt_texts(&launcher),
+        ["hello", "again", "/newer"],
+        "only the exact names are Flint's"
+    );
+    assert_eq!(count_requests(&launcher, "session/new"), 3);
+}
+
+#[gpui::test]
+async fn omps_session_commands_wait_for_the_turn(cx: &mut TestAppContext) {
+    // The turn never ends.
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        assert!(thread.status.is_running());
+        thread.send("/fork".into(), cx);
+        thread.send("/new".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/fork"), 0);
+    assert_eq!(count_requests(&launcher, "session/new"), 1);
+    assert_eq!(prompt_texts(&launcher), ["work"]);
+    thread.read_with(cx, |thread, _| {
+        let notices = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Notice { text, .. } => Some(text.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            notices,
+            [
+                "Stop the running turn before forking the session.",
+                "Stop the running turn before starting a new conversation."
+            ]
+        );
+        assert_eq!(thread.session_id(), Some(session_id().as_str()));
+    });
+}
+
+#[gpui::test]
+async fn a_command_omps_server_lists_goes_to_omp(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "tree", "description": "omp's own tree"},
+        ]}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        let tree = thread
+            .commands
+            .iter()
+            .filter(|command| command.name == "tree")
+            .collect::<Vec<_>>();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].description.as_ref(), "omp's own tree");
+        thread.send("/tree".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["/tree"]);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.omp.wants_terminal, None));
+}
+
+#[gpui::test]
+async fn other_harnesses_leave_omps_commands_to_their_agent(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        }
+    });
+    let thread = cx.new(|cx| {
+        AgentThread::start(
+            StartOptions {
+                harness: Harness::Codex,
+                command: AgentCommand {
+                    program: PathBuf::from("codex-acp"),
+                    arguments: Vec::new(),
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                client_version: "0.0.0".into(),
+            },
+            None,
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    for command in ["/tree", "/fork", "/settings"] {
+        thread.update(cx, |thread, cx| thread.send(command.into(), cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(prompt_texts(&launcher), ["/tree", "/fork", "/settings"]);
+    assert_eq!(count_requests(&launcher, "session/fork"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal, None);
+        assert!(!thread.commands.iter().any(|command| command.name == "tree"));
+    });
+}
+
+#[gpui::test]
+async fn roles_wait_for_omps_settings_to_load(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let cli = FakeOmpCli::new(false, false);
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_omp_cli(cli.clone());
+        thread.set_model_role("default", Some("fakeco/fake-small".into()), cx);
+        thread.set_agent_model("scout", Some("fakeco/fake-small".into()), cx);
+        thread.set_agent_enabled("scout", false, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cli.calls.lock().is_empty(),
+        "nothing is written over settings Flint has not read"
+    );
+    assert_eq!(count_requests(&launcher, "session/set_config_option"), 0);
+}
+
+#[gpui::test]
+async fn the_default_role_without_a_session_model_is_only_saved(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let cli = FakeOmpCli::new(false, false);
+    let thread = thread_with_cli(&cli, &launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread
+            .options
+            .retain(|option| option.category != crate::thread::OptionCategory::Model);
+        thread.set_model_role("default", Some("otherco/other-pro:high".into()), cx);
+        thread.set_agent_model("scout", Some("otherco/other-pro".into()), cx);
+    });
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.set_agent_model("scout", None, cx));
+    cx.run_until_parked();
+    let settings = cli.settings.lock().clone();
+    assert_eq!(
+        settings["modelRoles"]["default"],
+        json!("otherco/other-pro:high")
+    );
+    assert_eq!(
+        settings["task.agentModelOverrides"],
+        json!({}),
+        "a cleared override is removed, not kept empty"
+    );
+    assert_eq!(count_requests(&launcher, "session/set_config_option"), 0);
+}
+
+#[test]
+fn agent_models_read_roles_through_and_fall_back() {
+    let agent = |name: &str, models: &[&str]| TaskAgent {
+        name: name.to_string().into(),
+        description: None,
+        models: models
+            .iter()
+            .map(|model| SharedString::from(model.to_string()))
+            .collect(),
+        thinking: None,
+        source: AgentSource::User,
+    };
+    let roles = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(role, model)| (role.to_string(), json!(model)))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let config = OmpConfig {
+        roles: roles(&[
+            ("default", "fakeco/fake-large"),
+            ("smol", "fakeco/fake-small"),
+        ]),
+        agent_models: roles(&[("fixer", "@smol"), ("writer", "otherco/other-pro")]),
+        disabled_agents: Vec::new(),
+        agents: Vec::new(),
+    };
+    assert_eq!(
+        config
+            .agent_model(&agent("scout", &["@missing", "openai/gpt-5"]))
+            .as_deref(),
+        Some("fakeco/fake-large"),
+        "a role omp does not know runs on the default role"
+    );
+    assert_eq!(
+        config
+            .agent_model(&agent("fixer", &["openai/gpt-5"]))
+            .as_deref(),
+        Some("fakeco/fake-small"),
+        "the override wins and is read through its role"
+    );
+    assert_eq!(
+        config.agent_model(&agent("writer", &["@smol"])).as_deref(),
+        Some("otherco/other-pro")
+    );
+    assert_eq!(
+        config.agent_model(&agent("plain", &[])),
+        None,
+        "no model means the session's own"
+    );
+    assert_eq!(
+        config
+            .agent_model(&agent("local", &["ollama/llama3:8b"]))
+            .as_deref(),
+        Some("ollama/llama3:8b")
+    );
+
+    let without_default = OmpConfig {
+        roles: roles(&[("smol", "fakeco/fake-small")]),
+        ..config
+    };
+    assert_eq!(
+        without_default.agent_model(&agent("scout", &["@slow"])),
+        None,
+        "neither the role nor a default: the session's model"
+    );
+    assert_eq!(
+        split_thinking("fakeco/fake:auto"),
+        ("fakeco/fake", Some("auto"))
+    );
+    assert_eq!(split_thinking("no-provider"), ("no-provider", None));
+    assert_eq!(split_thinking(""), ("", None));
+}
