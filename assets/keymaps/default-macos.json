@@ -53,6 +53,7 @@
         }
       ],
       "cmd-alt-,": "zed::OpenSettingsFile",
+      "cmd-alt-a": "agents_window::OpenAgentsWindow",
       "cmd-q": "zed::Quit",
       "cmd-h": "zed::Hide",
       "alt-cmd-h": "zed::HideOthers",
@@ -1690,4 +1691,37 @@
       "cmd-w": "workspace::CloseWindow",
     },
   },
+  {
+    "context": "AgentsWindow",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-n": "agents_window::NewSession",
+      "cmd-w": "agents_window::CloseSession",
+      "cmd-shift-]": "agents_window::NextSession",
+      "cmd-shift-[": "agents_window::PreviousSession",
+      "cmd-shift-o": "agents_window::OpenSessionFolder",
+      "cmd-r": "agents_window::RefreshUsage"
+    }
+  },
+  {
+    "context": "AgentsWindow && composer",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "agents_window::StartSession"
+    }
+  },
+  {
+    "context": "AgentsWindow > Terminal",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-n": "agents_window::NewSession"
+    }
+  },
+  {
+    "context": "AgentsWindow > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "agents_window::StartSession"
+    }
+  }
 ]

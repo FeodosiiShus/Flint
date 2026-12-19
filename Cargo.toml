@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/agents_window",
     "crates/askpass",
     "crates/assets",
     "crates/bench_metrics",
@@ -146,6 +147,7 @@ edition = "2024"
 # Workspace member crates
 #
 
+agents_window = { path = "crates/agents_window" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 bench_metrics = { path = "crates/bench_metrics" }

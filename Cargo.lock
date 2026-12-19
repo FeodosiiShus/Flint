@@ -61,6 +61,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agents_window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "editor",
+ "fs",
+ "futures",
+ "git",
+ "gpui",
+ "http_client",
+ "log",
+ "parking_lot",
+ "project",
+ "release_channel",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "smol",
+ "terminal",
+ "terminal_view",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "which",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12083,6 +12117,7 @@ dependencies = [
 name = "zed"
 version = "1.24.0"
 dependencies = [
+ "agents_window",
  "anyhow",
  "askpass",
  "assets",
