@@ -7,6 +7,8 @@ use gpui::SharedString;
 use ui::IconName;
 use util::shell::ShellKind;
 
+use crate::acp::AgentCommand;
+
 /// A command-line coding agent the agents window can run in a terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Harness {
@@ -161,6 +163,52 @@ impl Harness {
         }
         anyhow::ensure!(models.len() > 1, "{} listed no models", self.name());
         Ok(models)
+    }
+
+    /// How to start the harness as an Agent Client Protocol server, or `None`
+    /// when what it needs is not installed. `locate` finds a program on the
+    /// user's `PATH`.
+    ///
+    /// Claude Code and Codex speak the protocol through adapters that drive
+    /// the user's own CLI, so they keep its login and settings.
+    pub fn acp_command(self, locate: impl Fn(&str) -> Option<PathBuf>) -> Option<AgentCommand> {
+        let program = locate(self.program())?;
+        let adapter = |adapter: &str, package: &str, variable: &str| {
+            let environment = vec![(variable.to_string(), program.to_string_lossy().into_owned())];
+            if let Some(adapter) = locate(adapter) {
+                return Some(AgentCommand {
+                    program: adapter,
+                    arguments: Vec::new(),
+                    environment,
+                });
+            }
+            Some(AgentCommand {
+                program: locate("npx")?,
+                arguments: vec!["-y".to_string(), package.to_string()],
+                environment,
+            })
+        };
+        match self {
+            Harness::KiroCli => Some(AgentCommand {
+                arguments: ["acp", "--agent-engine=v3", "--auth-method=cli"]
+                    .map(String::from)
+                    .to_vec(),
+                program,
+                environment: Vec::new(),
+            }),
+            Harness::Omp => Some(AgentCommand {
+                program,
+                arguments: vec!["acp".to_string()],
+                // Without a terminal omp's tools would wait on a pty nobody reads.
+                environment: vec![("PI_NO_PTY".to_string(), "1".to_string())],
+            }),
+            Harness::ClaudeCode => adapter(
+                "claude-agent-acp",
+                "@agentclientprotocol/claude-agent-acp",
+                "CLAUDE_CODE_EXECUTABLE",
+            ),
+            Harness::Codex => adapter("codex-acp", "@agentclientprotocol/codex-acp", "CODEX_PATH"),
+        }
     }
 
     /// The arguments after the program name that start an interactive session.
@@ -413,6 +461,53 @@ mod tests {
         assert!(Harness::Omp.runs_as("omp"));
         assert!(!Harness::Omp.runs_as("ompx"));
         assert!(!Harness::ClaudeCode.runs_as("codex"));
+    }
+
+    #[test]
+    fn harnesses_start_as_protocol_servers() {
+        let installed = |programs: &'static [&'static str]| {
+            move |program: &str| {
+                programs
+                    .contains(&program)
+                    .then(|| PathBuf::from(format!("/bin/{program}")))
+            }
+        };
+        let command = |command: Option<AgentCommand>| {
+            command.map(|command| {
+                let mut words = vec![command.program.to_string_lossy().into_owned()];
+                words.extend(command.arguments);
+                words.extend(
+                    command
+                        .environment
+                        .into_iter()
+                        .map(|(name, value)| format!("{name}={value}")),
+                );
+                words.join(" ")
+            })
+        };
+        let everything = installed(&["kiro-cli", "omp", "claude", "codex", "npx", "codex-acp"]);
+        assert_eq!(
+            command(Harness::KiroCli.acp_command(&everything)).as_deref(),
+            Some("/bin/kiro-cli acp --agent-engine=v3 --auth-method=cli")
+        );
+        assert_eq!(
+            command(Harness::Omp.acp_command(&everything)).as_deref(),
+            Some("/bin/omp acp PI_NO_PTY=1")
+        );
+        assert_eq!(
+            command(Harness::ClaudeCode.acp_command(&everything)).as_deref(),
+            Some("/bin/npx -y @agentclientprotocol/claude-agent-acp CLAUDE_CODE_EXECUTABLE=/bin/claude")
+        );
+        assert_eq!(
+            command(Harness::Codex.acp_command(&everything)).as_deref(),
+            Some("/bin/codex-acp CODEX_PATH=/bin/codex")
+        );
+        assert_eq!(command(Harness::KiroCli.acp_command(installed(&["omp"]))), None);
+        assert_eq!(
+            command(Harness::ClaudeCode.acp_command(installed(&["claude"]))),
+            None,
+            "the adapter needs npx when it is not installed"
+        );
     }
 
     #[test]

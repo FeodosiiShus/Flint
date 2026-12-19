@@ -1,4 +1,6 @@
+mod acp;
 mod harness;
+mod thread;
 mod usage;
 mod worktree;
 
