@@ -5113,6 +5113,8 @@ impl BufferSnapshot {
 
     /// The imports to fold when a file is first opened, as IntelliJ folds them: each run of
     /// top-level imports (comments between them included) and each JavaScript re-export.
+    /// A fold starts after the first import's keyword, so a folded run reads `import ...`,
+    /// `use ...` or `#include ...` the way IntelliJ shows it, not a bare placeholder.
     ///
     /// Only the syntax tree decides. A grammar's `folds.scm` names every foldable block (Java's
     /// marks class and method bodies), so following it would hide the code instead.
@@ -5138,7 +5140,7 @@ impl BufferSnapshot {
             {
                 previous.end = range.end;
             } else if (is_import || is_re_export) && range.start < range.end {
-                regions.push(range);
+                regions.push(self.after_leading_keyword(node).unwrap_or(range.start)..range.end);
             }
             previous_was_import = is_import;
         }
@@ -5152,7 +5154,25 @@ impl BufferSnapshot {
                 .sum();
             region.end = (region.end - line_breaks).max(region.start);
         }
+        regions.retain(|region| region.start < region.end);
         regions
+    }
+
+    /// The offset after a node's first token and the blanks that follow it on its line.
+    fn after_leading_keyword(&self, node: tree_sitter::Node) -> Option<usize> {
+        let mut leaf = node;
+        while let Some(child) = leaf.child(0) {
+            leaf = child;
+        }
+        if leaf.byte_range() == node.byte_range() {
+            return None;
+        }
+        let blanks: usize = self
+            .chars_at(leaf.end_byte())
+            .take_while(|character| matches!(character, ' ' | '\t'))
+            .map(char::len_utf8)
+            .sum();
+        Some(leaf.end_byte() + blanks)
     }
 
     /// For each grammar in the language, runs the provided
