@@ -58,8 +58,8 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
     let oxlint_adapter = Arc::new(oxlint::OxlintLspAdapter::new(node.clone(), fs.clone()));
     let python_toolchain_provider = Arc::new(python::PythonToolchainProvider::new(fs.clone()));
     let rust_lsp_adapter = Arc::new(rust::RustLspAdapter);
-    let tsgo_adapter = Arc::new(tsgo::TsgoLspAdapter::new(node.clone()));
-    let tsrs_adapter = Arc::new(tsgo::TsgoLspAdapter::tsrs(node.clone()));
+    let tsgo_adapter = Arc::new(tsgo::TsgoLspAdapter::new(node.clone(), fs.clone()));
+    let tsrs_adapter = Arc::new(tsgo::TsgoLspAdapter::tsrs(node.clone(), fs.clone()));
     let yaml_lsp_adapter = Arc::new(yaml::YamlLspAdapter::new(node));
 
     let built_in_languages = [
@@ -208,6 +208,18 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
     }
 
     server_activation::register(&languages);
+    languages.register_server_project_packages(
+        LanguageServerName::new_static("tsgo"),
+        &[tsgo::TsgoLspAdapter::PROJECT_PACKAGE],
+    );
+    languages.register_server_project_packages(
+        LanguageServerName::new_static("biome"),
+        &[biome::PROJECT_PACKAGE],
+    );
+    languages.register_server_project_packages(
+        LanguageServerName::new_static("oxlint"),
+        &[oxlint::PROJECT_PACKAGE],
+    );
 
     let mut subscription = languages.subscribe();
     let mut prev_language_settings = languages.language_settings();

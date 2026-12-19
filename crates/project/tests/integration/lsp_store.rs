@@ -228,6 +228,437 @@ async fn test_removing_invisible_worktree_cleans_reused_lsp_bookkeeping(cx: &mut
     });
 }
 
+fn workspace_folder_capabilities() -> lsp::ServerCapabilities {
+    lsp::ServerCapabilities {
+        workspace: Some(lsp::WorkspaceServerCapabilities {
+            workspace_folders: Some(lsp::WorkspaceFoldersServerCapabilities {
+                supported: Some(true),
+                change_notifications: Some(lsp::OneOf::Left(true)),
+            }),
+            file_operations: None,
+        }),
+        ..lsp::ServerCapabilities::default()
+    }
+}
+
+fn running_server_ids(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    cx: &mut TestAppContext,
+) -> Vec<LanguageServerId> {
+    project.update(cx, |project, cx| {
+        project.lsp_store().update(cx, |lsp_store, cx| {
+            buffer.update(cx, |buffer, cx| {
+                lsp_store
+                    .running_language_servers_for_local_buffer(buffer, cx)
+                    .map(|(_, server)| server.server_id())
+                    .collect()
+            })
+        })
+    })
+}
+
+#[gpui::test]
+async fn test_folders_of_a_window_share_one_language_server(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { "main.rs": "fn main() {}" },
+            "api": { "lib.rs": "pub fn api() {}" },
+        }),
+    )
+    .await;
+
+    let project = Project::test(
+        fs,
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/api").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (web_buffer, _web_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/web/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let (api_buffer, _api_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/api/lib.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        fake_servers.next().now_or_never().is_none(),
+        "the second folder reuses the first folder's server instead of starting another"
+    );
+    let web_servers = running_server_ids(&project, &web_buffer, cx);
+    assert_eq!(web_servers.len(), 1);
+    assert_eq!(
+        running_server_ids(&project, &api_buffer, cx),
+        web_servers,
+        "both folders' files are served by one server"
+    );
+    assert_eq!(
+        fake_server.server.workspace_folders(),
+        [
+            Uri::from_file_path(path!("/projects/api")).unwrap(),
+            Uri::from_file_path(path!("/projects/web")).unwrap(),
+        ]
+        .into_iter()
+        .collect(),
+        "each folder is a workspace folder of the shared server"
+    );
+
+    let web_worktree_id =
+        web_buffer.read_with(cx, |buffer, cx| buffer.file().unwrap().worktree_id(cx));
+    project.update(cx, |project, cx| {
+        project.remove_worktree(web_worktree_id, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        running_server_ids(&project, &api_buffer, cx),
+        web_servers,
+        "removing the folder that started the server keeps it for the other folder"
+    );
+    assert_eq!(
+        fake_server.server.workspace_folders(),
+        [Uri::from_file_path(path!("/projects/api")).unwrap()]
+            .into_iter()
+            .collect(),
+        "the removed folder leaves the shared server's workspace folders"
+    );
+}
+
+#[gpui::test]
+async fn test_folders_with_different_server_settings_keep_their_own_servers(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { "main.rs": "fn main() {}" },
+            "api": {
+                ".zed": {
+                    "settings.json": r#"{ "lsp": { "the-fake-server": { "initialization_options": { "api": true } } } }"#
+                },
+                "lib.rs": "pub fn api() {}",
+            },
+        }),
+    )
+    .await;
+
+    let project = Project::test(
+        fs,
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/api").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-fake-server",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (web_buffer, _web_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/web/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    fake_servers.next().await.unwrap();
+    cx.run_until_parked();
+    let (api_buffer, _api_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/api/lib.rs"), cx)
+        })
+        .await
+        .unwrap();
+    fake_servers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let web_servers = running_server_ids(&project, &web_buffer, cx);
+    let api_servers = running_server_ids(&project, &api_buffer, cx);
+    assert_eq!(web_servers.len(), 1);
+    assert_eq!(api_servers.len(), 1);
+    assert_ne!(
+        web_servers, api_servers,
+        "a folder that starts the server with other options gets a server of its own"
+    );
+}
+
+async fn open_in_two_folders_after_the_first_server_runs(
+    adapter: FakeLspAdapter,
+    cx: &mut TestAppContext,
+) -> (Vec<LanguageServerId>, Vec<LanguageServerId>, usize) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { "main.rs": "fn main() {}" },
+            "api": { "lib.rs": "pub fn api() {}" },
+        }),
+    )
+    .await;
+    let project = Project::test(
+        fs,
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/api").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp("Rust", adapter);
+
+    let (web_buffer, _web_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/web/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    fake_servers.next().await.unwrap();
+    cx.run_until_parked();
+    let (api_buffer, _api_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/api/lib.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    let mut started_servers = 1;
+    while fake_servers.next().now_or_never().flatten().is_some() {
+        started_servers += 1;
+    }
+    (
+        running_server_ids(&project, &web_buffer, cx),
+        running_server_ids(&project, &api_buffer, cx),
+        started_servers,
+    )
+}
+
+#[gpui::test]
+async fn test_a_running_server_without_workspace_folders_is_shared_only_if_it_finds_projects_itself(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let (web_servers, api_servers, started_servers) =
+        open_in_two_folders_after_the_first_server_runs(FakeLspAdapter::default(), cx).await;
+    assert_eq!(
+        started_servers, 2,
+        "a server that cannot take another workspace folder would never learn about the second folder"
+    );
+    assert_ne!(web_servers, api_servers);
+
+    let (web_servers, api_servers, started_servers) =
+        open_in_two_folders_after_the_first_server_runs(
+            FakeLspAdapter {
+                finds_projects_from_open_files: true,
+                ..FakeLspAdapter::default()
+            },
+            cx,
+        )
+        .await;
+    assert_eq!(
+        started_servers, 1,
+        "a server that finds each file's project itself, like tsgo, serves both folders"
+    );
+    assert_eq!(web_servers.len(), 1);
+    assert_eq!(web_servers, api_servers);
+}
+
+#[gpui::test]
+async fn test_a_shared_server_serves_only_the_folders_its_activation_rule_matches(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { ".linterrc": "", "main.rs": "fn main() {}" },
+            "docs": { "notes.rs": "fn notes() {}" },
+            "api": { ".linterrc": "", "lib.rs": "pub fn api() {}" },
+        }),
+    )
+    .await;
+    let project = Project::test(
+        fs,
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/docs").as_ref(),
+            path!("/projects/api").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_activation(
+        LanguageServerName::new_static("the-linter"),
+        language::ServerActivationRule::new(&["**/.linterrc"], &[]),
+    );
+    let mut linters = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-linter",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let mut buffers = Vec::new();
+    for path in [
+        path!("/projects/web/main.rs"),
+        path!("/projects/docs/notes.rs"),
+        path!("/projects/api/lib.rs"),
+    ] {
+        let (buffer, handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        buffers.push((buffer, handle));
+    }
+    let linter = linters.next().await.unwrap();
+    cx.run_until_parked();
+    assert!(
+        linters.next().now_or_never().is_none(),
+        "one linter serves every folder that configures it"
+    );
+
+    let web_servers = running_server_ids(&project, &buffers[0].0, cx);
+    assert_eq!(web_servers.len(), 1);
+    assert!(
+        running_server_ids(&project, &buffers[1].0, cx).is_empty(),
+        "a folder without the linter's configuration is not linted by the shared linter"
+    );
+    assert_eq!(running_server_ids(&project, &buffers[2].0, cx), web_servers);
+    assert_eq!(
+        linter.server.workspace_folders(),
+        [
+            Uri::from_file_path(path!("/projects/api")).unwrap(),
+            Uri::from_file_path(path!("/projects/web")).unwrap(),
+        ]
+        .into_iter()
+        .collect(),
+    );
+}
+
+#[gpui::test]
+async fn test_folders_share_a_server_only_with_the_same_project_version(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let typescript = |version: &str| json!({ "typescript": { "package.json": format!(r#"{{ "version": "{version}" }}"#) } });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { "node_modules": typescript("7.0.1"), "main.rs": "fn main() {}" },
+            "admin": { "node_modules": typescript("7.0.1"), "main.rs": "fn main() {}" },
+            "legacy": { "node_modules": typescript("7.1.0"), "main.rs": "fn main() {}" },
+        }),
+    )
+    .await;
+    let project = Project::test(
+        fs,
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/admin").as_ref(),
+            path!("/projects/legacy").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_project_packages(
+        LanguageServerName::new_static("the-type-checker"),
+        &["typescript"],
+    );
+    let mut type_checkers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-type-checker",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let mut server_ids = Vec::new();
+    let mut handles = Vec::new();
+    for path in [
+        path!("/projects/web/main.rs"),
+        path!("/projects/admin/main.rs"),
+        path!("/projects/legacy/main.rs"),
+    ] {
+        let (buffer, handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        server_ids.push(running_server_ids(&project, &buffer, cx));
+        handles.push(handle);
+    }
+    let mut started_servers = 0;
+    while type_checkers.next().now_or_never().flatten().is_some() {
+        started_servers += 1;
+    }
+
+    assert_eq!(server_ids[0].len(), 1);
+    assert_eq!(
+        server_ids[1], server_ids[0],
+        "folders on the same TypeScript share one type checker"
+    );
+    assert_eq!(server_ids[2].len(), 1);
+    assert_ne!(
+        server_ids[2], server_ids[0],
+        "a folder on another TypeScript version gets a type checker of its own"
+    );
+    assert_eq!(started_servers, 2);
+}
+
 #[gpui::test]
 async fn test_open_buffer_via_lsp_case_variant_no_duplicate(cx: &mut TestAppContext) {
     init_test(cx);

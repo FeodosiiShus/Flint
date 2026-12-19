@@ -252,6 +252,12 @@ impl EslintSettingsOverrides {
 
 #[async_trait(?Send)]
 impl LspAdapter for EsLintLspAdapter {
+    /// The ESLint server reads each file's working directory and workspace folder from
+    /// `workspace/configuration`, which answers for the folder holding the file.
+    fn finds_projects_from_open_files(&self) -> bool {
+        true
+    }
+
     fn code_action_kinds(&self) -> Option<Vec<CodeActionKind>> {
         Some(vec![
             CodeActionKind::QUICKFIX,

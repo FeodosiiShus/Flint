@@ -654,6 +654,13 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         false
     }
 
+    /// Whether the server finds the project of every file it opens by itself (its
+    /// `tsconfig.json`, its ESLint configuration), so one running instance can serve the files
+    /// of each folder of a window even though it never takes `didChangeWorkspaceFolders`.
+    fn finds_projects_from_open_files(&self) -> bool {
+        false
+    }
+
     /// File watchers the editor registers for the server, like VS Code's
     /// `synchronize.fileEvents`, for a server that relies on its client to report changes to its
     /// configuration files instead of registering watchers itself.
@@ -979,6 +986,7 @@ pub struct FakeLspAdapter {
     pub pulls_diagnostics_only_on_save: Option<fn(Option<&Value>) -> bool>,
     pub formats_projects_without_prettier: bool,
     pub watches_excluded_directories: bool,
+    pub finds_projects_from_open_files: bool,
     pub client_file_watchers: Vec<lsp::FileSystemWatcher>,
     pub diagnostics_pull_delay: Option<std::time::Duration>,
 
@@ -1601,6 +1609,7 @@ impl Default for FakeLspAdapter {
             pulls_diagnostics_only_on_save: None,
             formats_projects_without_prettier: false,
             watches_excluded_directories: false,
+            finds_projects_from_open_files: false,
             client_file_watchers: Vec::new(),
             diagnostics_pull_delay: None,
             label_for_completion: None,
@@ -1720,6 +1729,10 @@ impl LspAdapter for FakeLspAdapter {
 
     fn watches_excluded_directories(&self) -> bool {
         self.watches_excluded_directories
+    }
+
+    fn finds_projects_from_open_files(&self) -> bool {
+        self.finds_projects_from_open_files
     }
 
     fn client_file_watchers(&self) -> Vec<lsp::FileSystemWatcher> {

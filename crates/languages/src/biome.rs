@@ -18,6 +18,7 @@ use util::{ResultExt as _, rel_path::RelPath};
 
 const SERVER_NAME: LanguageServerName = LanguageServerName::new_static("biome");
 /// The `@biomejs/biome` npm package's launcher, a Node script that spawns the platform binary.
+pub(crate) const PROJECT_PACKAGE: &str = "@biomejs/biome";
 const PROJECT_LAUNCHER: &str = "node_modules/@biomejs/biome/bin/biome";
 /// The section Biome's server asks for in `workspace/configuration`.
 const CONFIGURATION_SECTION: &str = "biome";

@@ -7,6 +7,7 @@ use futures::{
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
 use git::DOT_GIT;
+use gpui::SharedString;
 use language::{LanguageRegistry, ServerActivationRule};
 use lsp::LanguageServerName;
 use parking_lot::Mutex;
@@ -18,16 +19,32 @@ const MAX_PACKAGE_MANIFESTS: usize = 64;
 /// How many directories above a worktree are searched for the repository root.
 const MAX_ANCESTOR_DIRECTORIES: usize = 8;
 
+/// Files whose change can move a project to another installed version of a package.
+const INSTALLATION_FILES: &[&str] = &[
+    PACKAGE_MANIFEST_NAME,
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+];
+
 pub(crate) struct ProbeRequest {
     pub(crate) worktree_id: WorktreeId,
     pub(crate) server_name: LanguageServerName,
-    pub(crate) rule: Arc<ServerActivationRule>,
+    /// `None` for a server that only waits for its installation to be known.
+    pub(crate) rule: Option<Arc<ServerActivationRule>>,
+    pub(crate) project_packages: Arc<[String]>,
     pub(crate) snapshot: Snapshot,
 }
 
 #[derive(Default)]
 struct GateEntry {
     active: Option<bool>,
+    /// The project's own installation of the server, once probed: `Some(None)` when the
+    /// project installs none and the server runs the copy Flint provides.
+    installation: Option<Option<SharedString>>,
     probing: bool,
     stale: bool,
 }
@@ -38,13 +55,15 @@ impl GateEntry {
         probe_requests: &UnboundedSender<ProbeRequest>,
         worktree_id: WorktreeId,
         server_name: &LanguageServerName,
-        rule: Arc<ServerActivationRule>,
+        rule: Option<Arc<ServerActivationRule>>,
+        project_packages: Arc<[String]>,
         snapshot: Snapshot,
     ) {
         let request = ProbeRequest {
             worktree_id,
             server_name: server_name.clone(),
             rule,
+            project_packages,
             snapshot,
         };
         if probe_requests.unbounded_send(request).is_ok() {
@@ -79,9 +98,11 @@ impl ServerActivationGate {
         server_name: &LanguageServerName,
         snapshot: impl FnOnce() -> Option<Snapshot>,
     ) -> bool {
-        let Some(rule) = self.languages.server_activation_rule(server_name) else {
+        let rule = self.languages.server_activation_rule(server_name);
+        let project_packages = self.languages.server_project_packages(server_name);
+        if rule.is_none() && project_packages.is_empty() {
             return true;
-        };
+        }
 
         let mut entries = self.entries.lock();
         let entry = entries
@@ -97,11 +118,49 @@ impl ServerActivationGate {
                 worktree_id,
                 server_name,
                 rule,
+                project_packages,
                 snapshot,
             );
         }
 
         entry.active.unwrap_or(false)
+    }
+
+    /// The version of the server the worktree's project installs, `Some(None)` when it installs
+    /// none, and `None` while that is not known yet.
+    pub(crate) fn installation(
+        &self,
+        worktree_id: WorktreeId,
+        server_name: &LanguageServerName,
+    ) -> Option<Option<SharedString>> {
+        if self
+            .languages
+            .server_project_packages(server_name)
+            .is_empty()
+        {
+            return Some(None);
+        }
+        self.entries
+            .lock()
+            .get(&(worktree_id, server_name.clone()))
+            .and_then(|entry| entry.installation.clone())
+    }
+
+    /// Records which version of the server the project installs; returns whether it is new.
+    pub(crate) fn record_installation(
+        &self,
+        worktree_id: WorktreeId,
+        server_name: &LanguageServerName,
+        installation: Option<SharedString>,
+    ) -> bool {
+        let mut entries = self.entries.lock();
+        let Some(entry) = entries.get_mut(&(worktree_id, server_name.clone())) else {
+            return false;
+        };
+        let installation = Some(installation);
+        let changed = entry.installation != installation;
+        entry.installation = installation;
+        changed
     }
 
     pub(crate) fn record(
@@ -133,17 +192,18 @@ impl ServerActivationGate {
         changes: &UpdatedEntriesSet,
         snapshot: &Snapshot,
     ) {
-        let rules = self.languages.server_activation_rules();
-        if rules.is_empty() {
-            return;
-        }
-
         let mut entries = self.entries.lock();
-        for (server_name, rule) in rules {
-            let Some(entry) = entries.get_mut(&(worktree_id, server_name.clone())) else {
+        for ((entry_worktree_id, server_name), entry) in entries.iter_mut() {
+            if *entry_worktree_id != worktree_id {
                 continue;
-            };
-            if !changes_affect_rule(&rule, changes, snapshot) {
+            }
+            let rule = self.languages.server_activation_rule(server_name);
+            let project_packages = self.languages.server_project_packages(server_name);
+            let affected = rule
+                .as_ref()
+                .is_some_and(|rule| changes_affect_rule(rule, changes, snapshot))
+                || (!project_packages.is_empty() && changes_affect_installation(changes));
+            if !affected {
                 continue;
             }
             if entry.probing {
@@ -152,13 +212,50 @@ impl ServerActivationGate {
                 entry.send_probe(
                     &self.probe_requests,
                     worktree_id,
-                    &server_name,
+                    server_name,
                     rule,
+                    project_packages,
                     snapshot.clone(),
                 );
             }
         }
     }
+}
+
+fn changes_affect_installation(changes: &UpdatedEntriesSet) -> bool {
+    changes.iter().any(|(path, _, _)| {
+        path.file_name()
+            .is_some_and(|file_name| INSTALLATION_FILES.contains(&file_name))
+    })
+}
+
+/// The version of the first of `project_packages` that Node resolves from the worktree, looking
+/// in `node_modules` of the worktree root and every directory above it.
+pub(crate) async fn probe_installation(
+    project_packages: &[String],
+    worktree_root: &Path,
+    fs: &dyn Fs,
+) -> Option<SharedString> {
+    for directory in worktree_root.ancestors() {
+        for package in project_packages {
+            let package_directory = directory.join("node_modules").join(package);
+            let Ok(manifest) = fs
+                .load(&package_directory.join(PACKAGE_MANIFEST_NAME))
+                .await
+            else {
+                continue;
+            };
+            let version = serde_json::from_str::<serde_json::Value>(&manifest)
+                .ok()
+                .and_then(|manifest| Some(manifest.get("version")?.as_str()?.to_owned()));
+            // Without a readable version, only the same installation counts as the same version.
+            return Some(match version {
+                Some(version) => format!("{package}@{version}").into(),
+                None => package_directory.to_string_lossy().into_owned().into(),
+            });
+        }
+    }
+    None
 }
 
 fn changes_affect_rule(
@@ -407,6 +504,92 @@ mod tests {
         assert!(rule.matches_workspace_file("notes/.obsidian"));
         assert!(!rule.matches_workspace_file("src/tailwind.rs"));
         assert!(!rule.matches_workspace_file("tailwind.config.json"));
+    }
+
+    #[gpui::test]
+    fn a_server_pinned_by_the_project_waits_for_its_installation(cx: &mut TestAppContext) {
+        let languages = Arc::new(LanguageRegistry::test(cx.executor()));
+        let type_checker = LanguageServerName::new_static("type-checker");
+        languages.register_server_project_packages(type_checker.clone(), &["typescript"]);
+        let gate = ServerActivationGate::new(languages).0;
+        let worktree_id = WorktreeId::from_usize(1);
+
+        assert_eq!(
+            gate.installation(
+                worktree_id,
+                &LanguageServerName::new_static("unpinned-server")
+            ),
+            Some(None),
+            "a server no project pins always runs Flint's copy"
+        );
+        assert!(!gate.is_active(worktree_id, &type_checker, || None));
+        assert_eq!(gate.installation(worktree_id, &type_checker), None);
+
+        assert!(gate.record_installation(
+            worktree_id,
+            &type_checker,
+            Some("typescript@7.0.0".into())
+        ));
+        assert!(gate.record(worktree_id, &type_checker, Some(true)));
+        assert!(gate.is_active(worktree_id, &type_checker, || None));
+        assert_eq!(
+            gate.installation(worktree_id, &type_checker),
+            Some(Some("typescript@7.0.0".into()))
+        );
+        assert!(
+            !gate.record_installation(worktree_id, &type_checker, Some("typescript@7.0.0".into())),
+            "the same version again is no change"
+        );
+    }
+
+    #[gpui::test]
+    async fn probe_installation_finds_the_version_node_resolves(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/repo"),
+            json!({
+                "node_modules": {
+                    "typescript": { "package.json": r#"{ "name": "typescript", "version": "7.0.1" }"# },
+                },
+                "packages": {
+                    "legacy": {
+                        "node_modules": {
+                            "typescript": { "package.json": r#"{ "version": "5.9.3" }"# },
+                        },
+                    },
+                    "web": {},
+                },
+            }),
+        )
+        .await;
+        fs.insert_tree(path!("/elsewhere"), json!({ "app": {} }))
+            .await;
+        let packages = ["typescript".to_string()];
+
+        assert_eq!(
+            probe_installation(
+                &packages,
+                Path::new(path!("/repo/packages/legacy")),
+                fs.as_ref()
+            )
+            .await,
+            Some("typescript@5.9.3".into()),
+            "the nearest node_modules wins"
+        );
+        assert_eq!(
+            probe_installation(
+                &packages,
+                Path::new(path!("/repo/packages/web")),
+                fs.as_ref()
+            )
+            .await,
+            Some("typescript@7.0.1".into()),
+            "a package of a monorepo resolves the repository's installation"
+        );
+        assert_eq!(
+            probe_installation(&packages, Path::new(path!("/elsewhere/app")), fs.as_ref()).await,
+            None
+        );
     }
 
     #[gpui::test]

@@ -5,6 +5,7 @@ use gpui::AsyncApp;
 use language::{LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain};
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
 use node_runtime::{NodeRuntime, VersionStrategy};
+use project::Fs;
 use project::lsp_store::language_server_settings;
 use regex::Regex;
 use semver::Version;
@@ -92,23 +93,63 @@ impl NativeServer {
 
 pub struct TsgoLspAdapter {
     node: NodeRuntime,
+    fs: Arc<dyn Fs>,
     server: NativeServer,
 }
 
 impl TsgoLspAdapter {
-    pub fn new(node: NodeRuntime) -> Self {
+    /// The package whose version a project pins; folders resolving different versions of it
+    /// never share a tsgo.
+    pub const PROJECT_PACKAGE: &str = "typescript";
+
+    pub fn new(node: NodeRuntime, fs: Arc<dyn Fs>) -> Self {
         TsgoLspAdapter {
             node,
+            fs,
             server: NativeServer::Tsgo,
         }
     }
 
-    pub fn tsrs(node: NodeRuntime) -> Self {
+    pub fn tsrs(node: NodeRuntime, fs: Arc<dyn Fs>) -> Self {
         TsgoLspAdapter {
             node,
+            fs,
             server: NativeServer::Tsrs,
         }
     }
+}
+
+/// The native `tsc` of the TypeScript 7 a project installs, as Node resolves it from the
+/// worktree: hoisted next to `typescript` (npm, Yarn, Bun), beside the real `typescript`
+/// directory in pnpm's store, or nested inside `typescript` when npm could not hoist it.
+async fn find_project_tsgo(
+    fs: &dyn Fs,
+    worktree_root: &Path,
+    platform_package: &str,
+) -> Option<PathBuf> {
+    let executable = Path::new("lib").join(TSGO_EXECUTABLE_NAME);
+    for directory in worktree_root.ancestors() {
+        let node_modules = directory.join("node_modules");
+        let typescript = node_modules.join(TsgoLspAdapter::PROJECT_PACKAGE);
+        let mut candidates = vec![
+            node_modules.join(platform_package).join(&executable),
+            typescript
+                .join("node_modules")
+                .join(platform_package)
+                .join(&executable),
+        ];
+        if let Ok(real_typescript) = fs.canonicalize(&typescript).await
+            && let Some(store_node_modules) = real_typescript.parent()
+        {
+            candidates.push(store_node_modules.join(platform_package).join(&executable));
+        }
+        for candidate in candidates {
+            if fs.is_file(&candidate).await {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// Go keeps freed heap resident unless a soft memory limit asks it to return pages to the OS.
@@ -188,6 +229,31 @@ fn workspace_configuration_with_overrides(override_options: Option<Value>) -> Va
 
 impl LspInstaller for TsgoLspAdapter {
     type BinaryVersion = Version;
+
+    /// A project on TypeScript 7 runs its own `tsc --lsp`, so its types are checked by the
+    /// version it builds with; other projects run the copy Flint keeps up to date.
+    async fn check_if_user_installed(
+        &self,
+        delegate: &Arc<dyn LspAdapterDelegate>,
+        _: Option<Toolchain>,
+        _: &AsyncApp,
+    ) -> Option<LanguageServerBinary> {
+        if self.server != NativeServer::Tsgo {
+            return None;
+        }
+        let platform_package = self.server.current_platform_package_name().log_err()?;
+        let executable = find_project_tsgo(
+            self.fs.as_ref(),
+            delegate.worktree_root_path(),
+            &platform_package,
+        )
+        .await?;
+        Some(LanguageServerBinary {
+            path: executable,
+            arguments: vec!["--lsp".into(), "--stdio".into()],
+            env: None,
+        })
+    }
 
     async fn fetch_latest_server_version(
         &self,
@@ -278,6 +344,12 @@ impl LspAdapter for TsgoLspAdapter {
     /// inside `node_modules` its watchers ask for, and keeps stale types until it restarts
     /// otherwise.
     fn watches_excluded_directories(&self) -> bool {
+        true
+    }
+
+    /// tsgo opens the `tsconfig.json` above each file it is given and announces no workspace
+    /// folder support, so the window's other folders reach it through their files alone.
+    fn finds_projects_from_open_files(&self) -> bool {
         true
     }
 
@@ -393,11 +465,99 @@ fn completion_label(
 #[cfg(test)]
 mod tests {
     use super::{
-        GIBIBYTE, GO_MEMORY_LIMIT_VARIABLE, NativeServer, default_server_env,
-        enhance_diagnostic_message, go_memory_limit, workspace_configuration_with_overrides,
+        GIBIBYTE, GO_MEMORY_LIMIT_VARIABLE, NativeServer, TSGO_EXECUTABLE_NAME, default_server_env,
+        enhance_diagnostic_message, find_project_tsgo, go_memory_limit,
+        workspace_configuration_with_overrides,
     };
+    use ::fs::FakeFs;
+    use gpui::TestAppContext;
     use serde_json::json;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use util::path;
+
+    #[gpui::test]
+    async fn a_project_on_typescript_7_runs_its_own_tsc(cx: &mut TestAppContext) {
+        const PLATFORM_PACKAGE: &str = "@typescript/typescript-darwin-arm64";
+        let tsc = |package_directory: &str| -> PathBuf {
+            Path::new(package_directory)
+                .join("lib")
+                .join(TSGO_EXECUTABLE_NAME)
+        };
+        let native_package = json!({ "lib": { (TSGO_EXECUTABLE_NAME): "" } });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/projects"),
+            json!({
+                "hoisted": {
+                    "node_modules": {
+                        "typescript": {},
+                        "@typescript": { "typescript-darwin-arm64": native_package.clone() },
+                    },
+                    "packages": { "web": {} },
+                },
+                "nested": {
+                    "node_modules": {
+                        "typescript": {
+                            "node_modules": {
+                                "@typescript": { "typescript-darwin-arm64": native_package.clone() },
+                            },
+                        },
+                    },
+                },
+                "pnpm": {
+                    "node_modules": {
+                        ".pnpm": {
+                            "typescript@7.0.1": {
+                                "node_modules": {
+                                    "typescript": {},
+                                    "@typescript": { "typescript-darwin-arm64": native_package },
+                                },
+                            },
+                        },
+                    },
+                },
+                "legacy": { "node_modules": { "typescript": {} } },
+            }),
+        )
+        .await;
+        fs.insert_symlink(
+            path!("/projects/pnpm/node_modules/typescript"),
+            PathBuf::from(path!(
+                "/projects/pnpm/node_modules/.pnpm/typescript@7.0.1/node_modules/typescript"
+            )),
+        )
+        .await;
+
+        let find = |root: &'static str| {
+            let fs = fs.clone();
+            async move { find_project_tsgo(fs.as_ref(), Path::new(root), PLATFORM_PACKAGE).await }
+        };
+        assert_eq!(
+            find(path!("/projects/hoisted/packages/web")).await,
+            Some(tsc(path!(
+                "/projects/hoisted/node_modules/@typescript/typescript-darwin-arm64"
+            ))),
+            "a package of a monorepo runs the repository's TypeScript"
+        );
+        assert_eq!(
+            find(path!("/projects/nested")).await,
+            Some(tsc(path!(
+                "/projects/nested/node_modules/typescript/node_modules/@typescript/typescript-darwin-arm64"
+            )))
+        );
+        assert_eq!(
+            find(path!("/projects/pnpm")).await,
+            Some(tsc(path!(
+                "/projects/pnpm/node_modules/.pnpm/typescript@7.0.1/node_modules/@typescript/typescript-darwin-arm64"
+            ))),
+            "pnpm keeps the native package next to the real typescript directory"
+        );
+        assert_eq!(
+            find(path!("/projects/legacy")).await,
+            None,
+            "TypeScript before 7 has no native tsc, so Flint's tsgo runs"
+        );
+    }
 
     #[test]
     fn go_memory_limit_is_a_quarter_of_ram_clamped_to_two_to_eight_gibibytes() {

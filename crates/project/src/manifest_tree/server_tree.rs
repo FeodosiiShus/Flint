@@ -330,10 +330,18 @@ impl LanguageServerTree {
             !configured.disabled
                 && LanguageServerName(configured.name.clone().into()) == *server_name
         });
-        explicitly_enabled
-            || self.activation.is_active(worktree_id, server_name, || {
-                self.worktree_snapshot(worktree_id, cx)
-            })
+        let active = self.activation.is_active(worktree_id, server_name, || {
+            self.worktree_snapshot(worktree_id, cx)
+        });
+        if explicitly_enabled {
+            // Settings can start a server whatever its activation rule says, but which of its
+            // versions the project installs is still known only once the probe reports.
+            self.activation
+                .installation(worktree_id, server_name)
+                .is_some()
+        } else {
+            active
+        }
     }
 
     fn worktree_snapshot(&self, worktree_id: WorktreeId, cx: &App) -> Option<Snapshot> {
