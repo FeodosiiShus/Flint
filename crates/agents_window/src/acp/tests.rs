@@ -16,7 +16,9 @@ impl FakeAgentHandle {
     }
 
     pub(crate) fn fail(&self, id: &Value, message: &str) {
-        self.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}}));
+        self.send(
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}}),
+        );
     }
 
     pub(crate) fn update(&self, session_id: &str, update: Value) {
@@ -96,7 +98,6 @@ impl AgentLauncher for FakeLauncher {
         self.agents.lock().push(handle.clone());
         let script = self.script.clone();
         let agent = executor.spawn({
-            let handle = handle.clone();
             async move {
                 while let Some(line) = from_client.next().await {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -123,7 +124,7 @@ pub(crate) fn method(message: &Value) -> Option<&str> {
 fn connect(
     launcher: &FakeLauncher,
     cx: &mut TestAppContext,
-) -> (Arc<AcpConnection>, mpsc::UnboundedReceiver<AgentEvent>) {
+) -> (Rc<AcpConnection>, mpsc::UnboundedReceiver<AgentEvent>) {
     let command = AgentCommand {
         program: PathBuf::from("agent"),
         arguments: Vec::new(),
@@ -137,7 +138,8 @@ fn connect(
 
 #[gpui::test]
 async fn requests_get_their_own_responses(cx: &mut TestAppContext) {
-    let launcher = FakeLauncher::new(|message, agent| match method(message) {
+    let launcher = FakeLauncher::new(|message, agent| {
+        match method(message) {
         Some("initialize") => agent.respond(
             &message["id"],
             json!({"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": true}}}),
@@ -145,6 +147,7 @@ async fn requests_get_their_own_responses(cx: &mut TestAppContext) {
         Some("echo") => agent.respond(&message["id"], message["params"].clone()),
         Some("broken") => agent.fail(&message["id"], "no such thing"),
         _ => {}
+    }
     });
     let (connection, _events) = connect(&launcher, cx);
 
@@ -191,7 +194,11 @@ async fn agent_requests_reach_the_window_or_are_refused(cx: &mut TestAppContext)
             "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
         }),
     );
-    agent.ask("read-1", "fs/read_text_file", json!({"sessionId": "s", "path": "/etc/hosts"}));
+    agent.ask(
+        "read-1",
+        "fs/read_text_file",
+        json!({"sessionId": "s", "path": "/etc/hosts"}),
+    );
     agent.send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {
         "sessionId": "s",
         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}},

@@ -29,7 +29,9 @@ fn config_options(model: &str) -> Value {
 
 /// Answers the session setup the way Kiro and omp do, and hands prompts to
 /// `on_prompt`.
-fn agent(on_prompt: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static) -> Arc<FakeLauncher> {
+fn agent(
+    on_prompt: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -220,7 +222,9 @@ async fn a_turn_streams_into_the_thread(cx: &mut TestAppContext) {
             ["compact", "model"]
         );
         assert_eq!(thread.commands[1].hint.as_deref(), Some("model id"));
-        let model = thread.option(OptionCategory::Model).expect("a model option");
+        let model = thread
+            .option(OptionCategory::Model)
+            .expect("a model option");
         assert_eq!(model.current_name(), "Auto");
         let mode = thread.option(OptionCategory::Mode).expect("a mode option");
         assert!(mode.is_legacy_mode);
@@ -237,16 +241,24 @@ async fn a_turn_streams_into_the_thread(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_chosen_model_is_set_before_the_first_prompt(cx: &mut TestAppContext) {
-    let launcher = agent(|message, agent| agent.respond(&message["id"], json!({"stopReason": "end_turn"})));
+    let launcher =
+        agent(|message, agent| agent.respond(&message["id"], json!({"stopReason": "end_turn"})));
     let thread = start(&launcher, Some("hi"), Some("claude-sonnet-4.5"), cx);
     cx.run_until_parked();
 
     assert_eq!(
         launcher.agent().received_methods(),
-        ["initialize", "session/new", "session/set_config_option", "session/prompt"]
+        [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/prompt"
+        ]
     );
     thread.read_with(cx, |thread, _| {
-        let model = thread.option(OptionCategory::Model).expect("a model option");
+        let model = thread
+            .option(OptionCategory::Model)
+            .expect("a model option");
         assert_eq!(model.current, "claude-sonnet-4.5");
         assert_eq!(model.current_name(), "Claude Sonnet 4.5");
     });
@@ -280,7 +292,10 @@ async fn approvals_pause_the_turn_until_answered(cx: &mut TestAppContext) {
         assert_eq!(thread.permissions[0].title, "pnpm test");
         assert_eq!(
             summary(thread),
-            ["user: run the tests", "tool: pnpm test Execute Pending diffs=0"]
+            [
+                "user: run the tests",
+                "tool: pnpm test Execute Pending diffs=0"
+            ]
         );
         thread.permissions[0].request_id.clone()
     });
@@ -309,7 +324,11 @@ async fn approvals_pause_the_turn_until_answered(cx: &mut TestAppContext) {
     thread.update(cx, |thread, cx| thread.cancel(cx));
     cx.run_until_parked();
     assert_eq!(
-        launcher.agent().received_methods().last().map(String::as_str),
+        launcher
+            .agent()
+            .received_methods()
+            .last()
+            .map(String::as_str),
         Some("session/cancel")
     );
 }
@@ -373,16 +392,22 @@ async fn options_change_through_the_agent_and_roll_back_on_failure(cx: &mut Test
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
         assert_eq!(
-            thread.option(OptionCategory::Model).map(|option| option.current.clone()),
+            thread
+                .option(OptionCategory::Model)
+                .map(|option| option.current.clone()),
             Some("claude-sonnet-4.5".into())
         );
     });
 
-    thread.update(cx, |thread, cx| thread.set_option("model", "broken".into(), cx));
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "broken".into(), cx)
+    });
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
         assert_eq!(
-            thread.option(OptionCategory::Model).map(|option| option.current.clone()),
+            thread
+                .option(OptionCategory::Model)
+                .map(|option| option.current.clone()),
             Some("claude-sonnet-4.5".into())
         );
         assert!(matches!(
@@ -391,10 +416,16 @@ async fn options_change_through_the_agent_and_roll_back_on_failure(cx: &mut Test
         ));
     });
 
-    thread.update(cx, |thread, cx| thread.set_option("mode", "plan".into(), cx));
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "plan".into(), cx)
+    });
     cx.run_until_parked();
     assert_eq!(
-        launcher.agent().received_methods().last().map(String::as_str),
+        launcher
+            .agent()
+            .received_methods()
+            .last()
+            .map(String::as_str),
         Some("session/set_mode")
     );
 }
