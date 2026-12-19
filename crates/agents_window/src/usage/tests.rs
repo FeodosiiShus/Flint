@@ -26,7 +26,7 @@ impl FakeCommands {
 
 #[async_trait]
 impl CommandRunner for FakeCommands {
-    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
+    async fn run(&self, program: &str, arguments: &[&str], _timeout: Duration) -> Result<String> {
         self.calls
             .lock()
             .push(format!("{program} {}", arguments.join(" ")));
@@ -354,12 +354,7 @@ async fn claude_usage_is_fetched_with_the_stored_token(cx: &mut TestAppContext) 
             }
         }
     });
-    let sources = UsageSources {
-        http_client,
-        fs,
-        commands: FakeCommands::new([]),
-        environment: environment(false),
-    };
+    let sources = UsageSources::new(http_client, fs, FakeCommands::new([]), environment(false));
     let report = fetch_usage(Harness::ClaudeCode, &sources).await.unwrap();
     assert_eq!(report.plan.as_deref(), Some("Pro"));
     assert_eq!(percent(&report), [("5h".to_string(), 7.)]);
@@ -387,13 +382,9 @@ async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
             .body(AsyncBody::empty())
             .unwrap())
     });
-    let commands = FakeCommands::new([("security", Err("user denied access".to_string()))]);
-    let sources = UsageSources {
-        http_client,
-        fs,
-        commands: commands.clone(),
-        environment: environment(true),
-    };
+    let commands =
+        FakeCommands::new([("/usr/bin/security", Err("user denied access".to_string()))]);
+    let sources = UsageSources::new(http_client, fs, commands.clone(), environment(true));
 
     let codex = fetch_usage(Harness::Codex, &sources).await;
     assert!(matches!(codex, Err(UsageError::NeedsUser(_))), "{codex:?}");
@@ -405,13 +396,16 @@ async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
     );
     assert_eq!(
         commands.calls.lock().as_slice(),
-        ["security find-generic-password -s Claude Code-credentials -w"]
+        ["/usr/bin/security find-generic-password -s Claude Code-credentials -w"]
     );
 
     let kiro = fetch_usage(Harness::KiroCli, &sources).await;
     assert!(matches!(kiro, Err(UsageError::NeedsUser(_))), "{kiro:?}");
     let omp = fetch_usage(Harness::Omp, &sources).await;
-    assert!(matches!(omp, Err(UsageError::NeedsUser(_))), "{omp:?}");
+    assert!(
+        matches!(omp, Err(UsageError::Failed(_))),
+        "a failing omp is retried on the timer: {omp:?}"
+    );
 }
 
 #[gpui::test]
@@ -423,13 +417,21 @@ async fn the_monitor_stops_polling_harnesses_that_need_the_user(cx: &mut TestApp
             {"window": {"label": "5h"}, "amount": {"usedFraction": 0.25}}]}]})
         .to_string()),
     )]);
-    let sources = UsageSources {
-        http_client: FakeHttpClient::with_404_response(),
+    let sources = UsageSources::new(
+        FakeHttpClient::with_404_response(),
         fs,
-        commands: commands.clone(),
-        environment: environment(true),
-    };
+        commands.clone(),
+        environment(true),
+    );
     let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    cx.run_until_parked();
+    assert!(
+        commands.calls.lock().is_empty(),
+        "nothing is read before the window says which harnesses are installed"
+    );
+    monitor.update(cx, |monitor, cx| {
+        monitor.watch_harnesses(Harness::ALL.to_vec(), cx)
+    });
     cx.run_until_parked();
 
     monitor.read_with(cx, |monitor, _| {
@@ -450,7 +452,7 @@ async fn the_monitor_stops_polling_harnesses_that_need_the_user(cx: &mut TestApp
             .calls
             .lock()
             .iter()
-            .filter(|call| call.starts_with("security"))
+            .filter(|call| call.starts_with("/usr/bin/security"))
             .count()
     };
     assert_eq!(keychain_reads(), 1);
@@ -466,4 +468,79 @@ async fn the_monitor_stops_polling_harnesses_that_need_the_user(cx: &mut TestApp
     monitor.update(cx, |monitor, cx| monitor.refresh(cx));
     cx.run_until_parked();
     assert_eq!(keychain_reads(), 2, "refreshing by hand asks again");
+}
+
+#[gpui::test]
+async fn the_claude_token_is_kept_until_it_is_refused(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let statuses = Arc::new(Mutex::new(vec![200, 401, 200]));
+    let http_client = FakeHttpClient::create({
+        let statuses = statuses.clone();
+        move |_| {
+            let status = statuses.lock().remove(0);
+            async move {
+                Ok(http_client::Response::builder()
+                    .status(status)
+                    .body(AsyncBody::from(
+                        json!({"five_hour": {"utilization": 7, "resets_at": null}}).to_string(),
+                    ))
+                    .unwrap())
+            }
+        }
+    });
+    let commands = FakeCommands::new([(
+        "/usr/bin/security",
+        Ok(json!({"claudeAiOauth": {"accessToken": "keychain-token",
+            "expiresAt": 4_000_000_000_000i64}})
+        .to_string()),
+    )]);
+    let sources = UsageSources::new(http_client, fs, commands.clone(), environment(true));
+    let keychain_reads = || commands.calls.lock().len();
+
+    fetch_usage(Harness::ClaudeCode, &sources).await.unwrap();
+    assert_eq!(keychain_reads(), 1);
+
+    let refused = fetch_usage(Harness::ClaudeCode, &sources).await;
+    assert!(
+        matches!(refused, Err(UsageError::NeedsUser(_))),
+        "{refused:?}"
+    );
+    assert_eq!(keychain_reads(), 1, "the kept token is used");
+
+    fetch_usage(Harness::ClaudeCode, &sources).await.unwrap();
+    assert_eq!(keychain_reads(), 2, "a refused token is read again");
+}
+
+#[gpui::test]
+async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let commands = FakeCommands::new([("/usr/bin/security", Err("denied".to_string()))]);
+    let sources = UsageSources::new(
+        FakeHttpClient::with_404_response(),
+        fs,
+        commands.clone(),
+        environment(true),
+    );
+    let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    monitor.update(cx, |monitor, cx| {
+        monitor.retry(Harness::ClaudeCode, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        commands.calls.lock().is_empty(),
+        "harnesses that are not installed are never read"
+    );
+
+    monitor.update(cx, |monitor, cx| {
+        monitor.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert!(monitor.waiting_for_user.contains(&Harness::ClaudeCode))
+    });
+    assert_eq!(commands.calls.lock().len(), 1);
+
+    monitor.update(cx, |monitor, cx| monitor.retry(Harness::ClaudeCode, cx));
+    cx.run_until_parked();
+    assert_eq!(commands.calls.lock().len(), 2);
 }

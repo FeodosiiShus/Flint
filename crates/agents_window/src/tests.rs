@@ -33,6 +33,11 @@ fn sessions_show_whether_the_agent_is_working_waiting_or_gone() {
     );
     assert_eq!(
         next_activity(Starting, signals(10, 9_000, false, false)),
+        Starting,
+        "a slow shell still has time to start the harness"
+    );
+    assert_eq!(
+        next_activity(Starting, signals(10, 16_000, false, false)),
         Exited
     );
 }
@@ -87,6 +92,7 @@ mod window {
                 use_keychain: false,
             },
             search_path: Some(std::ffi::OsString::new()),
+            git_binary: None,
         };
         let handle =
             cx.add_window(|window, cx| AgentsWindow::new(app_state, services, folders, window, cx));
@@ -231,6 +237,17 @@ mod window {
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, Some(first)));
 
         cx.dispatch_action(CloseSession);
+        assert!(
+            cx.has_pending_prompt(),
+            "a running agent is not stopped silently"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(titles(&view, &mut cx), ["second", "first"]);
+
+        cx.dispatch_action(CloseSession);
+        cx.simulate_prompt_answer("Stop Agent");
+        cx.run_until_parked();
         assert_eq!(titles(&view, &mut cx), ["second"]);
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, Some(second)));
 
@@ -259,5 +276,46 @@ mod window {
         view.read_with(&cx, |this, _| {
             assert_eq!(this.sessions[0].activity, SessionActivity::Exited)
         });
+    }
+
+    #[gpui::test]
+    async fn a_finished_shell_keeps_its_session(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), &mut *cx);
+        let id = add_session(&view, Harness::Codex, "build", &mut cx);
+        let terminal = view.read_with(&cx, |this, _| this.sessions[0].terminal.clone());
+
+        terminal.update(&mut cx, |_, cx| cx.emit(terminal::Event::CloseTerminal));
+        cx.run_until_parked();
+
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.active_session, Some(id));
+            assert_eq!(this.sessions[0].activity, SessionActivity::Exited);
+        });
+        cx.dispatch_action(CloseSession);
+        assert!(
+            !cx.has_pending_prompt(),
+            "a finished session closes without asking"
+        );
+        view.read_with(&cx, |this, _| assert!(this.sessions.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn closing_the_window_asks_while_agents_run(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), &mut *cx);
+        assert!(cx.simulate_close(), "an empty window closes at once");
+
+        add_session(&view, Harness::ClaudeCode, "refactor", &mut cx);
+        assert!(!cx.simulate_close());
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| assert_eq!(this.sessions.len(), 1));
+
+        view.update(&mut cx, |this, _| {
+            this.sessions[0].activity = SessionActivity::Exited
+        });
+        assert!(cx.simulate_close(), "nothing runs, so nothing is asked");
     }
 }

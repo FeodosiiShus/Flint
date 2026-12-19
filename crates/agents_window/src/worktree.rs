@@ -33,21 +33,29 @@ pub struct FolderRepository {
     pub work_directory: PathBuf,
 }
 
-pub async fn repository_for_folder(fs: &dyn Fs, folder: &Path) -> Option<FolderRepository> {
+/// Finds the repository that contains `folder`, using the user's own git
+/// like the rest of Flint does.
+pub async fn repository_for_folder(
+    fs: &dyn Fs,
+    folder: &Path,
+    git_binary: Option<&Path>,
+) -> Result<Option<FolderRepository>> {
     for directory in folder.ancestors() {
         let dot_git = directory.join(".git");
         if fs.metadata(&dot_git).await.ok().flatten().is_none() {
             continue;
         }
-        let repository = fs.open_repo(&dot_git, None).ok()?;
-        let relative_folder = folder.strip_prefix(directory).ok()?.to_path_buf();
-        return Some(FolderRepository {
+        let repository = fs
+            .open_repo(&dot_git, git_binary)
+            .with_context(|| format!("opening the repository at {}", directory.display()))?;
+        let relative_folder = folder.strip_prefix(directory)?.to_path_buf();
+        return Ok(Some(FolderRepository {
             repository,
             relative_folder,
             work_directory: directory.to_path_buf(),
-        });
+        }));
     }
-    None
+    Ok(None)
 }
 
 pub async fn list_worktrees(repository: &dyn GitRepository) -> Result<Vec<WorktreeEntry>> {
@@ -111,8 +119,7 @@ pub fn new_worktree_path(
     Ok(directory.join(branch).join(project_name))
 }
 
-/// Creates a worktree on a new branch and returns the directory the session
-/// should start in.
+/// Creates a worktree on a new branch and returns its root.
 pub async fn create_worktree(
     folder_repository: &FolderRepository,
     branch: &str,
@@ -141,7 +148,7 @@ pub async fn create_worktree(
         )
         .await
         .with_context(|| format!("creating worktree for branch {branch}"))?;
-    Ok(session_directory(folder_repository, &path))
+    Ok(path)
 }
 
 pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) -> PathBuf {
@@ -195,8 +202,9 @@ mod tests {
         .await;
 
         let folder_repository =
-            repository_for_folder(fs.as_ref(), Path::new("/code/app/packages/web"))
+            repository_for_folder(fs.as_ref(), Path::new("/code/app/packages/web"), None)
                 .await
+                .unwrap()
                 .expect("folder is inside a repository");
         assert_eq!(folder_repository.work_directory, PathBuf::from("/code/app"));
         assert_eq!(
@@ -204,11 +212,11 @@ mod tests {
             PathBuf::from("packages/web")
         );
 
-        let directory = create_worktree(&folder_repository, "agent-one", "../worktrees")
+        let worktree = create_worktree(&folder_repository, "agent-one", "../worktrees")
             .await
             .unwrap();
         assert_eq!(
-            directory,
+            session_directory(&folder_repository, &worktree),
             PathBuf::from("/code/worktrees/app/agent-one/app/packages/web")
         );
 
@@ -242,8 +250,9 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/notes", json!({"todo.md": ""})).await;
         assert!(
-            repository_for_folder(fs.as_ref(), Path::new("/notes"))
+            repository_for_folder(fs.as_ref(), Path::new("/notes"), None)
                 .await
+                .unwrap()
                 .is_none()
         );
     }
