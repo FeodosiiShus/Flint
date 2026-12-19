@@ -20,7 +20,17 @@ pub fn headless() -> gpui::Application {
 
 /// Returns the default [`Platform`] for the current OS.
 pub fn current_platform(headless: bool) -> Rc<dyn Platform> {
-    Rc::new(gpui_macos::MacPlatform::new(headless))
+    #[cfg(target_os = "macos")]
+    {
+        Rc::new(gpui_macos::MacPlatform::new(headless))
+    }
+
+    // Flint ships for macOS only; the Linux platform exists so the app can be
+    // built, run and checked in Linux development containers.
+    #[cfg(target_os = "linux")]
+    {
+        gpui_linux::current_platform(headless)
+    }
 }
 
 /// Returns the current platform's text system for benchmark contexts, built once per
@@ -43,9 +53,18 @@ pub fn bench_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
 #[cfg(any(feature = "bench-support", feature = "test-support"))]
 pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>
 {
-    Ok(Some(Box::new(
-        gpui_macos::metal_renderer::MetalHeadlessRenderer::new(),
-    )))
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Some(Box::new(
+            gpui_macos::metal_renderer::MetalHeadlessRenderer::new(),
+        )))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        gpui_wgpu::WgpuHeadlessRenderer::new()
+            .map(|renderer| Some(Box::new(renderer) as Box<dyn gpui::PlatformHeadlessRenderer>))
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

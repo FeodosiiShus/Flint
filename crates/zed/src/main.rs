@@ -271,9 +271,15 @@ fn main() {
     {
         false
     } else {
+        #[cfg(target_os = "macos")]
         {
             use zed::mac_only_instance::*;
             ensure_only_instance() != IsOnlyInstance::Yes
+        }
+        // The Linux build only runs in development containers, one copy at a time.
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
         }
     };
     if failed_single_instance_check {

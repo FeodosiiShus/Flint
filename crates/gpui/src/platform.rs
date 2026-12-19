@@ -2,6 +2,10 @@ mod app_menu;
 mod keyboard;
 mod keystroke;
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[expect(missing_docs)]
+pub mod layer_shell;
+
 /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
 pub mod popup;
 
@@ -1290,6 +1294,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
+    fn set_exclusive_zone(&self, _zone: Pixels) {}
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
@@ -1367,6 +1374,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Screen Recording permission.
     fn capture_composited_image(&self) -> Result<RgbaImage> {
         anyhow::bail!("capturing a composited window is not supported on this platform")
+    }
+
+    /// Captures the window for screenshots of the running app. `scene` is the frame on
+    /// screen, for platforms whose window server cannot return what was presented.
+    fn capture_presented_image(&self, _scene: &Scene) -> Result<RgbaImage> {
+        self.capture_composited_image()
     }
 }
 
@@ -2661,6 +2674,11 @@ pub enum WindowKind {
 
     /// A floating window that appears on top of its parent window
     Floating,
+
+    /// A Wayland LayerShell window, used to draw overlays or backgrounds for applications such as
+    /// docks, notifications or wallpapers.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    LayerShell(layer_shell::LayerShellOptions),
 
     /// A window that appears on top of its parent window and blocks interaction with it
     /// until the modal window is closed
