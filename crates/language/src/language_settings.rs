@@ -866,9 +866,9 @@ mod tests {
             });
 
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
-                servers(&["tsgo", "server-a", "server-b", "eslint"]),
-                "default settings should start TypeScript with tsgo ahead of the other servers"
+                resolved_language_servers(&store, None, "Svelte"),
+                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
+                "default settings should start Svelte with its language server ahead of the other servers"
             );
             assert_eq!(
                 resolved_language_servers(&store, None, "Rust"),
@@ -879,8 +879,8 @@ mod tests {
                 .set_user_settings(r#"{"language_servers": ["!server-b", "..."]}"#, cx)
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
-                servers(&["tsgo", "server-a", "server-b", "eslint"]),
+                resolved_language_servers(&store, None, "Svelte"),
+                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
                 "the per-language list should fully replace the user's global list"
             );
             assert_eq!(
@@ -924,8 +924,8 @@ mod tests {
                 "project's global list should replace the user's global list"
             );
             assert_eq!(
-                resolved_language_servers(&store, root_location, "TypeScript"),
-                servers(&["tsgo", "server-a", "server-b", "eslint"]),
+                resolved_language_servers(&store, root_location, "Svelte"),
+                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
                 "the per-language list should fully replace the project's global list"
             );
 
@@ -957,13 +957,13 @@ mod tests {
                     root.clone(),
                     LocalSettingsKind::Settings,
                     Some(
-                        r#"{"languages": {"TypeScript": {"language_servers": ["server-b", "..."]}}}"#,
+                        r#"{"languages": {"Svelte": {"language_servers": ["server-b", "..."]}}}"#,
                     ),
                     cx,
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, root_location, "TypeScript"),
+                resolved_language_servers(&store, root_location, "Svelte"),
                 servers(&["server-b", "server-a", "eslint"]),
                 "project's per-language configuration should override the user's global disable"
             );
@@ -977,13 +977,13 @@ mod tests {
                 .set_user_settings(
                     r#"{
                         "language_servers": ["!server-b", "..."],
-                        "languages": {"TypeScript": {"language_servers": ["server-b", "..."]}}
+                        "languages": {"Svelte": {"language_servers": ["server-b", "..."]}}
                     }"#,
                     cx,
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
+                resolved_language_servers(&store, None, "Svelte"),
                 servers(&["server-b", "server-a", "eslint"]),
                 "per-language configuration should win over a global disable from the same file"
             );
@@ -1002,7 +1002,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, root_location, "TypeScript"),
+                resolved_language_servers(&store, root_location, "Svelte"),
                 servers(&["server-b", "server-a", "eslint"]),
                 "user's per-language list should win over the project's global disable"
             );
@@ -1076,8 +1076,8 @@ mod tests {
                 "user's own disable should still apply outside of the project"
             );
             assert_eq!(
-                resolved_language_servers(&store, root_location, "TypeScript"),
-                servers(&["tsgo", "server-a", "server-b", "eslint"]),
+                resolved_language_servers(&store, root_location, "Svelte"),
+                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
                 "a language with its own list should ignore global lists from every file"
             );
 
@@ -1108,8 +1108,8 @@ mod tests {
                 "a global list without '...' should be exhaustive for languages without their own list"
             );
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
-                servers(&["tsgo", "server-a", "server-b", "eslint"]),
+                resolved_language_servers(&store, None, "Svelte"),
+                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
                 "a global list, exhaustive or not, never applies to languages with their own list"
             );
 
@@ -1117,13 +1117,13 @@ mod tests {
                 .set_user_settings(
                     r#"{
                         "language_servers": ["!eslint", "..."],
-                        "languages": {"TypeScript": {"language_servers": ["server-b", "..."]}}
+                        "languages": {"Svelte": {"language_servers": ["server-b", "..."]}}
                     }"#,
                     cx,
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
+                resolved_language_servers(&store, None, "Svelte"),
                 servers(&["server-b", "server-a", "eslint"]),
                 "authoring a per-language list opts the language out of the global list entirely"
             );
@@ -1134,35 +1134,35 @@ mod tests {
 
             store
                 .set_user_settings(
-                    r#"{"languages": {"TypeScript": {"language_servers": ["!tsgo", "..."]}}}"#,
+                    r#"{"languages": {"Svelte": {"language_servers": ["!svelte-language-server", "..."]}}}"#,
                     cx,
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
+                resolved_language_servers(&store, None, "Svelte"),
                 servers(&["server-a", "server-b", "eslint"]),
                 "a per-language disable should win over the shipped explicit enable"
             );
             store
                 .set_user_settings(
-                    r#"{"languages": {"TypeScript": {"language_servers": ["!server-b", "..."]}}}"#,
+                    r#"{"languages": {"Svelte": {"language_servers": ["!server-b", "..."]}}}"#,
                     cx,
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
+                resolved_language_servers(&store, None, "Svelte"),
                 servers(&["server-a", "eslint"]),
                 "a per-language list replaces the shipped one, dropping its explicit enable"
             );
 
             store
                 .set_user_settings(
-                    r#"{"languages": {"TypeScript": {"language_servers": ["eslint"]}}}"#,
+                    r#"{"languages": {"Svelte": {"language_servers": ["eslint"]}}}"#,
                     cx,
                 )
                 .unwrap();
             assert_eq!(
-                resolved_language_servers(&store, None, "TypeScript"),
+                resolved_language_servers(&store, None, "Svelte"),
                 servers(&["eslint"]),
                 "an exhaustive per-language list should pin exactly the listed servers"
             );
