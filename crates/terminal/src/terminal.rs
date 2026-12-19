@@ -1591,6 +1591,8 @@ impl Terminal {
 
                 self.breadcrumb_text = title;
                 cx.emit(Event::BreadcrumbsChanged);
+                // An agent CLI's tab shows the session name it puts in the title.
+                cx.emit(Event::TitleChanged);
             }
             TerminalBackendEvent::ResetTitle => {
                 self.breadcrumb_text = String::new();
@@ -3012,10 +3014,19 @@ impl Terminal {
                         let argv = fpi.argv.as_slice();
                         // An agent CLI runs as `node …/cli.js` or `python …`; its name says
                         // what the tab is, its interpreter's command line does not.
-                        let process_name = match foreground_process_command_from_argv(argv)
+                        let harness = foreground_process_command_from_argv(argv)
                             .as_deref()
-                            .and_then(ai_harness_for_command)
+                            .and_then(ai_harness_for_command);
+                        if harness.is_some()
+                            && let Some(session) = agent_session_title(&self.breadcrumb_text)
                         {
+                            return if truncate {
+                                truncate_and_trailoff(&session, MAX_CHARS)
+                            } else {
+                                session
+                            };
+                        }
+                        let process_name = match harness {
                             Some(harness) => harness.name.to_string(),
                             None => format!(
                                 "{}{}",
@@ -3371,6 +3382,26 @@ const AI_HARNESSES: &[AiHarness] = &[
     },
 ];
 
+/// The session name an agent CLI puts in the terminal title, without the
+/// state glyph it puts before it: omp writes `π > name` (a spinner or `!` in
+/// place of `>` while it works or waits), Claude Code `✳ name`.
+fn agent_session_title(terminal_title: &str) -> Option<String> {
+    let mut title = terminal_title.trim();
+    if let Some(after_brand) = title.strip_prefix('π') {
+        title = after_brand.trim_start();
+    }
+    let mut characters = title.chars();
+    if let Some(first) = characters.next()
+        && !first.is_alphanumeric()
+    {
+        let rest = characters.as_str();
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            title = rest.trim_start();
+        }
+    }
+    (!title.is_empty()).then(|| title.to_string())
+}
+
 fn ai_harness_for_command(command: &str) -> Option<&'static AiHarness> {
     AI_HARNESSES
         .iter()
@@ -3645,6 +3676,29 @@ mod tests {
         assert_eq!(normalize_path_command_name("zsh"), Some("zsh".into()));
         assert_eq!(normalize_path_command_name("-zsh"), None);
         assert_eq!(normalize_path_command_name("pwsh.exe"), Some("pwsh".into()));
+    }
+
+    #[test]
+    fn test_agent_tabs_show_the_session_name_from_the_title() {
+        assert_eq!(
+            agent_session_title("π > Explore the AGWA repo").as_deref(),
+            Some("Explore the AGWA repo")
+        );
+        assert_eq!(
+            agent_session_title("π ⠙ Fix login").as_deref(),
+            Some("Fix login")
+        );
+        assert_eq!(agent_session_title("π: agwa").as_deref(), Some("agwa"));
+        assert_eq!(
+            agent_session_title("✳ Review the diff").as_deref(),
+            Some("Review the diff")
+        );
+        assert_eq!(agent_session_title("π >"), None);
+        assert_eq!(agent_session_title(""), None);
+        assert_eq!(
+            agent_session_title("3 tests failing").as_deref(),
+            Some("3 tests failing")
+        );
     }
 
     #[test]

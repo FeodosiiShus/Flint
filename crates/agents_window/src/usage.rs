@@ -18,8 +18,6 @@ use serde_json::Value;
 use crate::harness::Harness;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
-/// Usage at or above this share of a window is shown as close to the limit.
-pub const NEAR_LIMIT_PERCENT: f32 = 85.;
 const MAX_WINDOWS: usize = 4;
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 /// macOS asks the user before handing out a Keychain item, so the read waits
@@ -39,14 +37,6 @@ pub struct UsageReport {
     pub plan: Option<SharedString>,
     pub windows: Vec<UsageWindow>,
     pub credits: Option<SharedString>,
-}
-
-impl UsageReport {
-    pub fn most_used(&self) -> Option<&UsageWindow> {
-        self.windows
-            .iter()
-            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,12 +231,6 @@ impl UsageMonitor {
             self.waiting_for_user.remove(&harness);
             self.fetch(vec![harness], cx).detach();
         }
-    }
-
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.waiting_for_user.clear();
-        let harnesses = self.watched.iter().copied().collect();
-        self.fetch(harnesses, cx).detach();
     }
 
     fn fetch(&mut self, harnesses: Vec<Harness>, cx: &mut Context<Self>) -> Task<()> {
@@ -1000,6 +984,335 @@ fn parse_omp_usage(output: &str) -> Result<UsageReport> {
         windows: keep_most_used(windows),
         credits,
     })
+}
+
+/// Providers whose subscription is one monthly bucket; others only report a
+/// monthly side counter, which omp leaves out too.
+const MONTHLY_SUBSCRIPTION_PROVIDERS: &[&str] = &[
+    "alibaba-token-plan",
+    "cursor",
+    "google-ai-ultra",
+    "opencode-go",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowClass {
+    FiveHour,
+    Daily,
+    SevenDay,
+    Monthly,
+}
+
+impl WindowClass {
+    fn label(self) -> &'static str {
+        match self {
+            WindowClass::FiveHour => "5h",
+            WindowClass::Daily => "1d",
+            WindowClass::SevenDay => "7d",
+            WindowClass::Monthly => "mo",
+        }
+    }
+}
+
+struct QuotaCandidate {
+    limit_id: Option<String>,
+    class: WindowClass,
+    fraction: f64,
+    resets_at: Option<DateTime<Utc>>,
+}
+
+struct ScopeGroup {
+    key: String,
+    priority: u8,
+    tier: Option<String>,
+    candidates: Vec<QuotaCandidate>,
+}
+
+fn normalized(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn window_class(
+    window_id: Option<&str>,
+    duration_ms: Option<f64>,
+    monthly_provider: bool,
+) -> Option<WindowClass> {
+    match window_id {
+        Some("5h") => return Some(WindowClass::FiveHour),
+        Some("7d") => return Some(WindowClass::SevenDay),
+        Some("daily" | "24h" | "1d") => return Some(WindowClass::Daily),
+        _ => {}
+    }
+    const HOUR_MS: f64 = 3_600_000.;
+    if let Some(duration_ms) = duration_ms {
+        let near = |target: f64| (duration_ms - target).abs() <= 60_000.;
+        if near(5. * HOUR_MS) {
+            return Some(WindowClass::FiveHour);
+        }
+        if near(24. * HOUR_MS) {
+            return Some(WindowClass::Daily);
+        }
+        if near(7. * 24. * HOUR_MS) {
+            return Some(WindowClass::SevenDay);
+        }
+    }
+    (monthly_provider && matches!(window_id, Some("monthly" | "30d")))
+        .then_some(WindowClass::Monthly)
+}
+
+/// Cursor reports several monthly rails; its dashboard's own come first.
+fn cursor_monthly_priority(limit_id: Option<&str>) -> u8 {
+    match limit_id {
+        Some("cursor:usd:individual-auto") => 0,
+        Some("cursor:usd:individual-plan" | "cursor:usd:individual-overall") => 1,
+        Some(id) if id.starts_with("cursor:usd:individual-") => 2,
+        _ => 3,
+    }
+}
+
+/// The subscription windows omp shows for the model in use, picked out of
+/// its usage reports the way its own status line picks them: only the
+/// model's provider, limits scoped to another model left out, and exact-model
+/// scopes before provider-wide ones, untiered before tiered.
+pub fn omp_quota(
+    reports: &Value,
+    provider: &str,
+    model_id: &str,
+    now: DateTime<Utc>,
+) -> Option<UsageReport> {
+    let monthly_provider = MONTHLY_SUBSCRIPTION_PROVIDERS.contains(&provider);
+    let active_model = model_id.trim().to_lowercase();
+    let mut groups: Vec<ScopeGroup> = Vec::new();
+    let mut reset_reports = Vec::new();
+    for report in reports.as_array()? {
+        if report.get("provider").and_then(Value::as_str) != Some(provider) {
+            continue;
+        }
+        if report.get("resetCredits").is_some_and(Value::is_object) {
+            reset_reports.push(report);
+        }
+        let plan = report
+            .pointer("/metadata/subscriptionPlan")
+            .or_else(|| report.pointer("/metadata/planType"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|plan| !plan.is_empty());
+        for limit in report
+            .get("limits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(scope), Some(fraction)) = (
+                limit.get("scope"),
+                limit
+                    .pointer("/amount/usedFraction")
+                    .and_then(Value::as_f64),
+            ) else {
+                continue;
+            };
+            let duration_ms = limit.pointer("/window/durationMs").and_then(Value::as_f64);
+            let Some(class) = window_class(
+                scope.get("windowId").and_then(Value::as_str),
+                duration_ms,
+                monthly_provider,
+            ) else {
+                continue;
+            };
+            let limit_model = normalized(scope.get("modelId"));
+            if limit_model
+                .as_ref()
+                .is_some_and(|limit_model| *limit_model != active_model)
+            {
+                continue;
+            }
+            let tier = scope
+                .get("tier")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|tier| !tier.is_empty())
+                .or(plan)
+                .map(str::to_string);
+            let normalized_tier = tier.as_deref().map(str::to_lowercase);
+            let key = format!(
+                "{}\0{}",
+                limit_model.as_deref().unwrap_or_default(),
+                normalized_tier.as_deref().unwrap_or_default()
+            );
+            let priority = match (limit_model.is_some(), normalized_tier.is_some()) {
+                (true, false) => 0,
+                (true, true) => 1,
+                (false, false) => 2,
+                (false, true) => 3,
+            };
+            let candidate = QuotaCandidate {
+                limit_id: limit.get("id").and_then(Value::as_str).map(str::to_string),
+                class,
+                fraction,
+                resets_at: limit
+                    .pointer("/window/resetsAt")
+                    .and_then(Value::as_f64)
+                    .and_then(|milliseconds| {
+                        Utc.timestamp_millis_opt(milliseconds as i64).single()
+                    }),
+            };
+            match groups.iter_mut().find(|group| group.key == key) {
+                Some(group) => group.candidates.push(candidate),
+                None => groups.push(ScopeGroup {
+                    key,
+                    priority,
+                    tier,
+                    candidates: vec![candidate],
+                }),
+            }
+        }
+    }
+
+    let selected = groups
+        .iter()
+        .fold(None::<&ScopeGroup>, |selected, group| match selected {
+            Some(selected) if selected.priority <= group.priority => Some(selected),
+            _ => Some(group),
+        });
+    let mut windows: Vec<(WindowClass, UsageWindow)> = Vec::new();
+    let mut monthly_priority = u8::MAX;
+    for candidate in selected
+        .map(|group| group.candidates.as_slice())
+        .unwrap_or_default()
+    {
+        let window = UsageWindow {
+            label: candidate.class.label().into(),
+            used_percent: (candidate.fraction * 100.) as f32,
+            resets_at: candidate.resets_at,
+        };
+        if candidate.class == WindowClass::Monthly {
+            let priority = cursor_monthly_priority(candidate.limit_id.as_deref());
+            if priority < monthly_priority {
+                windows.retain(|(class, _)| *class != WindowClass::Monthly);
+                windows.push((WindowClass::Monthly, window));
+                monthly_priority = priority;
+            }
+        } else if !windows.iter().any(|(class, _)| *class == candidate.class) {
+            windows.push((candidate.class, window));
+        }
+    }
+    windows.sort_by_key(|(class, _)| *class as u8);
+    let credits = match reset_reports.as_slice() {
+        [report] => report
+            .get("resetCredits")
+            .and_then(|credits| reset_credits_text(credits, now)),
+        _ => None,
+    };
+    if windows.is_empty() && credits.is_none() {
+        return None;
+    }
+    Some(UsageReport {
+        plan: selected
+            .and_then(|group| group.tier.clone())
+            .map(SharedString::from),
+        windows: windows.into_iter().map(|(_, window)| window).collect(),
+        credits,
+    })
+}
+
+/// Banked resets, as omp shows them: `✦ 1 exp 6d 13h`.
+fn reset_credits_text(credits: &Value, now: DateTime<Utc>) -> Option<SharedString> {
+    let banked = credits
+        .get("availableCount")
+        .and_then(Value::as_f64)?
+        .max(0.) as u64;
+    if banked == 0 {
+        return None;
+    }
+    let redeemable = credits
+        .get("redeemableCount")
+        .and_then(Value::as_f64)
+        .map(|count| count.max(0.) as u64)
+        .unwrap_or(banked);
+    let mut soonest: Option<DateTime<Utc>> = None;
+    let mut latest_expired: Option<DateTime<Utc>> = None;
+    for credit in credits
+        .get("credits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(expiry) = credit
+            .get("expiresAt")
+            .and_then(Value::as_str)
+            .and_then(parse_timestamp)
+        else {
+            continue;
+        };
+        if expiry > now {
+            soonest = Some(soonest.map_or(expiry, |soonest| soonest.min(expiry)));
+        } else {
+            latest_expired = Some(latest_expired.map_or(expiry, |latest| latest.max(expiry)));
+        }
+    }
+    let mut text = format!("✦ {banked}");
+    if redeemable != banked {
+        text.push_str(&format!(" ({redeemable} usable)"));
+    }
+    match soonest.or(latest_expired) {
+        Some(expiry) if expiry > now => {
+            let milliseconds = (expiry - now).num_milliseconds() as f64;
+            let hours = (milliseconds / 3_600_000.).ceil().max(1.) as i64;
+            text.push_str(&format!(" exp {}", hour_span(hours)));
+        }
+        Some(_) => text.push_str(" expired"),
+        None => {}
+    }
+    Some(text.into())
+}
+
+fn minute_span(minutes: i64) -> String {
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    match minutes % 60 {
+        0 => format!("{}h", minutes / 60),
+        rest => format!("{}h {rest}m", minutes / 60),
+    }
+}
+
+fn hour_span(hours: i64) -> String {
+    if hours < 24 {
+        return format!("{hours}h");
+    }
+    match hours % 24 {
+        0 => format!("{}d", hours / 24),
+        rest => format!("{}d {rest}h", hours / 24),
+    }
+}
+
+/// One window as omp's status line shows it: `5h 9% (2h 47m)`, `7d 14% (5d 6h)`.
+pub fn quota_text(window: &UsageWindow, now: DateTime<Utc>) -> String {
+    let label = match window.label.as_ref() {
+        "Weekly" => "7d",
+        "Monthly" => "mo",
+        label => label,
+    };
+    let percent = if label == "mo" {
+        window.used_percent.floor()
+    } else {
+        window.used_percent.round()
+    };
+    let mut text = format!("{label} {percent:.0}%");
+    if let Some(resets_at) = window.resets_at {
+        let milliseconds = (resets_at - now).num_milliseconds().max(0) as f64;
+        let reset = if matches!(label, "5h" | "1d") {
+            minute_span((milliseconds / 60_000.).round() as i64)
+        } else {
+            hour_span((milliseconds / 3_600_000.).round() as i64)
+        };
+        text.push_str(&format!(" ({reset})"));
+    }
+    text
 }
 
 /// The sidebar has room for a few bars; the windows closest to their limit

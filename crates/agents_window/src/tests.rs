@@ -6,26 +6,6 @@ pub(crate) struct TestServices(pub(crate) Arc<dyn Fn() -> AgentsServices>);
 impl Global for TestServices {}
 
 #[test]
-fn reset_times_read_as_time_remaining() {
-    let now = chrono::DateTime::parse_from_rfc3339("2026-12-19T10:00:00Z")
-        .unwrap()
-        .to_utc();
-    let at = |offset_minutes: i64| now + chrono::Duration::minutes(offset_minutes);
-    assert_eq!(format_reset_from(at(-5), now), "now");
-    assert_eq!(format_reset_from(at(42), now), "in 42m");
-    assert_eq!(format_reset_from(at(185), now), "in 3h 5m");
-    assert_eq!(format_reset_from(at(3 * 24 * 60 + 120), now), "in 3d 2h");
-}
-
-#[test]
-fn elapsed_times_are_compact() {
-    assert_eq!(format_elapsed(Duration::from_secs(5)), "now");
-    assert_eq!(format_elapsed(Duration::from_secs(5 * 60)), "5m");
-    assert_eq!(format_elapsed(Duration::from_secs(2 * 3600)), "2h");
-    assert_eq!(format_elapsed(Duration::from_secs(3 * 86400)), "3d");
-}
-
-#[test]
 fn tool_steps_read_like_a_log_of_what_happened() {
     use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
     let tool = |kind, status, paths: &[&str]| thread::ToolEntry {
@@ -36,6 +16,7 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         paths: paths.iter().map(PathBuf::from).collect(),
         diffs: Vec::new(),
         output: None,
+        raw_output: None,
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
     assert_eq!(
@@ -105,6 +86,7 @@ mod window {
     fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
             let app_state = AppState::test(cx);
+            cx.set_global(db::AppDatabase::test_new());
             editor::init(cx);
             app_state
         })
@@ -199,6 +181,7 @@ mod window {
             this.add_session(
                 NewAgentSession {
                     harness,
+                    project: PathBuf::from("/code/app"),
                     directory: PathBuf::from("/code/app"),
                     branch: None,
                     is_linked_worktree: false,
@@ -571,6 +554,443 @@ mod window {
         cx.run_until_parked();
         assert!(cx.simulate_close(), "nothing runs, so nothing is asked");
     }
+
+    /// Runs commands the way a missing program would, and records them.
+    #[derive(Default)]
+    struct RecordingCommands {
+        calls: parking_lot::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl CommandRunner for RecordingCommands {
+        async fn run(
+            &self,
+            program: &str,
+            arguments: &[&str],
+            _timeout: Duration,
+        ) -> anyhow::Result<String> {
+            self.calls
+                .lock()
+                .push(format!("{program} {}", arguments.join(" ")));
+            anyhow::bail!("{program} is not installed")
+        }
+    }
+
+    /// A folder holding a stand-in for every harness's program, to put on
+    /// the search path.
+    struct FakePrograms(PathBuf);
+
+    impl FakePrograms {
+        fn new(name: &str) -> Self {
+            let directory =
+                std::env::temp_dir().join(format!("agents-window-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&directory).unwrap();
+            for program in ["kiro-cli", "omp", "claude", "codex", "npx"] {
+                let path = directory.join(program);
+                std::fs::write(&path, "#!/bin/sh\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+            }
+            Self(directory)
+        }
+    }
+
+    impl Drop for FakePrograms {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn open_with_services(
+        app_state: Arc<AppState>,
+        folders: Vec<PathBuf>,
+        launcher: Arc<FakeLauncher>,
+        commands: Arc<RecordingCommands>,
+        search_path: Option<std::ffi::OsString>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentsWindow>, VisualTestContext) {
+        let services = AgentsServices {
+            commands,
+            launcher,
+            usage_environment: crate::usage::UsageEnvironment {
+                home: PathBuf::from("/home/nobody"),
+                claude_config_dir: None,
+                codex_home: None,
+                use_keychain: false,
+            },
+            search_path,
+            git_binary: None,
+        };
+        let handle =
+            cx.add_window(|window, cx| AgentsWindow::new(app_state, services, folders, window, cx));
+        let view = handle
+            .update(cx, |_, _, cx| cx.entity())
+            .expect("the window is open");
+        let cx = VisualTestContext::from_window(handle.into(), cx);
+        (view, cx)
+    }
+
+    fn usage_was_fetched(
+        view: &Entity<AgentsWindow>,
+        harness: Harness,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        view.read_with(cx, |this, cx| {
+            !matches!(
+                this.usage.read(cx).state(harness),
+                crate::usage::UsageState::Loading
+            )
+        })
+    }
+
+    /// An agent that offers a model choice and takes whichever it is set to.
+    fn agent_with_models() -> Arc<FakeLauncher> {
+        let model_option = |current: &str| {
+            json!([{
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": current,
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "opus", "name": "Opus"},
+                    {"value": "sonnet", "name": "Sonnet"},
+                ],
+            }])
+        };
+        Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => agent.respond(
+                        id,
+                        json!({"sessionId": "s", "configOptions": model_option("default")}),
+                    ),
+                    Some("session/set_config_option") => {
+                        let value = message["params"]["value"].as_str().unwrap_or_default();
+                        agent.respond(id, json!({"configOptions": model_option(value)}));
+                    }
+                    Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                    _ => {}
+                }
+            },
+        ))
+    }
+
+    fn chosen_models(agent: &FakeAgentHandle) -> Vec<String> {
+        agent
+            .received
+            .lock()
+            .iter()
+            .filter(|message| method(message) == Some("session/set_config_option"))
+            .map(|message| {
+                format!(
+                    "{}={}",
+                    message["params"]["configId"].as_str().unwrap_or_default(),
+                    message["params"]["value"].as_str().unwrap_or_default()
+                )
+            })
+            .collect()
+    }
+
+    fn start(
+        view: &Entity<AgentsWindow>,
+        harness: Harness,
+        prompt: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update_in(cx, |this, window, cx| {
+            this.active_session = None;
+            this.installed = Harness::ALL
+                .iter()
+                .map(|harness| (*harness, Some(kiro_command())))
+                .collect();
+            this.select_harness(harness, cx);
+            this.prompt_editor
+                .update(cx, |editor, cx| editor.set_text(prompt, window, cx));
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Waits for the database to hold what the window wrote to it.
+    fn stored(key: &str, cx: &mut VisualTestContext) -> Option<String> {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            let value = cx
+                .update(|_, cx| db::kvp::KeyValueStore::global(cx).read_kvp(key))
+                .unwrap();
+            if value.is_some() {
+                return value;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[gpui::test]
+    async fn the_new_session_page_offers_kiro_omp_claude_and_codex(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.selected_harness,
+                Harness::KiroCli,
+                "Kiro CLI comes first"
+            );
+        });
+        let positions = ["kiro-cli", "omp", "claude", "codex"]
+            .map(|program| {
+                let selector: &'static str =
+                    Box::leak(format!("harness-pill-{program}").into_boxed_str());
+                cx.debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{program} is offered"))
+                    .origin
+                    .x
+            })
+            .to_vec();
+        let mut sorted = positions.clone();
+        sorted.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        assert_eq!(
+            positions, sorted,
+            "pills read Kiro CLI, omp, Claude Code, Codex"
+        );
+    }
+
+    #[gpui::test]
+    async fn usage_is_fetched_only_for_harnesses_with_a_live_session(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let programs = FakePrograms::new("usage");
+        let commands = Arc::new(RecordingCommands::default());
+        let (view, mut cx) = open_with_services(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            commands.clone(),
+            Some(programs.0.clone().into_os_string()),
+            cx,
+        );
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            for harness in Harness::ALL {
+                assert!(this.is_installed(harness), "{harness:?} is found");
+            }
+        });
+        for harness in Harness::ALL {
+            assert!(
+                !usage_was_fetched(&view, harness, &mut cx),
+                "the new session page does not fetch {harness:?} usage"
+            );
+        }
+        assert!(
+            commands.calls.lock().is_empty(),
+            "{:?}",
+            commands.calls.lock()
+        );
+
+        view.update_in(&mut cx, |this, window, cx| {
+            this.select_harness(Harness::Omp, cx);
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            !usage_was_fetched(&view, Harness::Omp, &mut cx),
+            "omp sessions fetch their own numbers"
+        );
+        assert!(
+            commands.calls.lock().is_empty(),
+            "{:?}",
+            commands.calls.lock()
+        );
+
+        view.update_in(&mut cx, |this, window, cx| {
+            this.new_session(&NewSession, window, cx);
+            this.select_harness(Harness::ClaudeCode, cx);
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(usage_was_fetched(&view, Harness::ClaudeCode, &mut cx));
+        for harness in [Harness::KiroCli, Harness::Codex, Harness::Omp] {
+            assert!(!usage_was_fetched(&view, harness, &mut cx), "{harness:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn the_last_harness_and_model_are_used_for_the_next_session(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = agent_with_models();
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+
+        start(&view, Harness::ClaudeCode, "first", &mut cx);
+        assert_eq!(chosen_models(&launcher.agent()), Vec::<String>::new());
+        let thread = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .thread
+                .clone()
+        });
+        thread.update(&mut cx, |thread, cx| {
+            thread.set_option("model", "sonnet".into(), cx)
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.remembered_models
+                    .get(&Harness::ClaudeCode)
+                    .map(|model| model.as_ref()),
+                Some("sonnet")
+            );
+        });
+
+        start(&view, Harness::ClaudeCode, "second", &mut cx);
+        assert_eq!(chosen_models(&launcher.agent()), ["model=sonnet"]);
+        start(&view, Harness::KiroCli, "third", &mut cx);
+        assert_eq!(
+            chosen_models(&launcher.agent()),
+            Vec::<String>::new(),
+            "Kiro CLI has no remembered model"
+        );
+        assert_eq!(
+            stored(LAST_HARNESS_KEY, &mut cx).as_deref(),
+            Some("kiro-cli")
+        );
+        assert_eq!(
+            stored(&model_key(Harness::ClaudeCode), &mut cx).as_deref(),
+            Some("sonnet")
+        );
+
+        let (restarted, mut restarted_cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            &mut cx,
+        );
+        restarted_cx.run_until_parked();
+        restarted.read_with(&restarted_cx, |this, _| {
+            assert_eq!(this.selected_harness, Harness::KiroCli);
+            assert_eq!(
+                this.remembered_models
+                    .get(&Harness::ClaudeCode)
+                    .map(|model| model.as_ref()),
+                Some("sonnet")
+            );
+        });
+        start(
+            &restarted,
+            Harness::ClaudeCode,
+            "after a restart",
+            &mut restarted_cx,
+        );
+        assert_eq!(chosen_models(&launcher.agent()), ["model=sonnet"]);
+    }
+
+    #[gpui::test]
+    async fn sidebar_rows_are_titled_by_the_conversation(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = echo_agent();
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        start(&view, Harness::Codex, "", &mut cx);
+        assert_eq!(titles(&view, &mut cx), ["New session"]);
+        view.read_with(&cx, |this, cx| {
+            let session = this.active_session().expect("a session is active");
+            let subtitle = session_subtitle(session);
+            assert_eq!(subtitle, "app");
+            for harness in Harness::ALL {
+                assert!(!session.thread.read(cx).title.contains(harness.name()));
+                assert!(!subtitle.contains(harness.name()));
+            }
+        });
+
+        let thread_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        thread_view.update_in(&mut cx, |thread_view, window, cx| {
+            thread_view.composer().update(cx, |editor, cx| {
+                editor.set_text("rename the invoice module", window, cx)
+            });
+        });
+        cx.dispatch_action(SendMessage);
+        cx.run_until_parked();
+        assert_eq!(titles(&view, &mut cx), ["rename the invoice module"]);
+
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "session_info_update", "title": "Invoice module rename"}),
+        );
+        cx.run_until_parked();
+        assert_eq!(titles(&view, &mut cx), ["Invoice module rename"]);
+    }
+
+    #[gpui::test]
+    async fn the_sidebar_groups_sessions_by_folder(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        cx.run_until_parked();
+        for (folder, prompt) in [
+            ("/code/app", "one"),
+            ("/code/lib", "two"),
+            ("/code/app", "three"),
+        ] {
+            view.update(&mut cx, |this, cx| {
+                this.select_folder(PathBuf::from(folder), cx)
+            });
+            start(&view, Harness::KiroCli, prompt, &mut cx);
+        }
+        let order = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                this.sessions_in_sidebar_order()
+                    .into_iter()
+                    .map(|session| {
+                        format!(
+                            "{}: {}",
+                            folder_name(&session.project),
+                            session.thread.read(cx).title
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(order(&mut cx), ["app: three", "app: one", "lib: two"]);
+        cx.dispatch_action(NextSession);
+        cx.dispatch_action(NextSession);
+        view.read_with(&cx, |this, cx| {
+            let title = this
+                .active_session()
+                .expect("a session is active")
+                .thread
+                .read(cx)
+                .title
+                .to_string();
+            assert_eq!(
+                title, "two",
+                "sessions are stepped through in sidebar order"
+            );
+        });
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
@@ -624,13 +1044,19 @@ mod keyboard {
     }
 
     struct Setup {
+        app_state: Arc<AppState>,
         launcher: Arc<FakeLauncher>,
         code_window: AnyWindowHandle,
     }
 
     async fn setup(cx: &mut TestAppContext) -> Setup {
+        setup_with_files(json!({"a.rs": "a\n"}), cx).await
+    }
+
+    async fn setup_with_files(files: Value, cx: &mut TestAppContext) -> Setup {
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
+            cx.set_global(db::AppDatabase::test_new());
             release_channel::init(semver::Version::new(0, 0, 0), cx);
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
@@ -665,12 +1091,22 @@ mod keyboard {
                 git_binary: None,
             })));
         });
-        app_state
-            .fs
-            .as_fake()
-            .insert_tree("/code/app", json!({"a.rs": "a\n"}))
-            .await;
-        let project = Project::test(app_state.fs.clone(), [Path::new("/code/app")], cx).await;
+        app_state.fs.as_fake().insert_tree("/code/app", files).await;
+        let code_window = open_code_window(&app_state, "/code/app", cx).await;
+        Setup {
+            app_state,
+            launcher,
+            code_window,
+        }
+    }
+
+    /// Opens `folder` in a code window and brings that window to the front.
+    async fn open_code_window(
+        app_state: &Arc<AppState>,
+        folder: &str,
+        cx: &mut TestAppContext,
+    ) -> AnyWindowHandle {
+        let project = Project::test(app_state.fs.clone(), [Path::new(folder)], cx).await;
         let code_window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
         code_window
             .update(cx, |multi_workspace, window, cx| {
@@ -681,10 +1117,15 @@ mod keyboard {
             })
             .expect("the code window is open");
         cx.run_until_parked();
-        Setup {
-            launcher,
-            code_window: code_window.into(),
-        }
+        code_window.into()
+    }
+
+    /// Brings `window` to the front the way clicking it would.
+    fn click_window(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        cx.run_until_parked();
     }
 
     fn agents_window(cx: &mut TestAppContext) -> WindowHandle<AgentsWindow> {
@@ -844,6 +1285,7 @@ mod keyboard {
         let Setup {
             code_window,
             launcher,
+            ..
         } = setup(cx).await;
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
@@ -954,6 +1396,7 @@ mod keyboard {
         let Setup {
             code_window,
             launcher,
+            ..
         } = setup(cx).await;
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
@@ -995,5 +1438,319 @@ mod keyboard {
         );
         press(window, "enter", cx);
         assert_eq!(user_messages(agents, cx), ["/cl now"]);
+    }
+
+    /// Opens a menu the way clicking its button does, outside any update of
+    /// the window's view.
+    fn show_menu(
+        handle: WindowHandle<AgentsWindow>,
+        menu: impl FnOnce(&AgentsWindow) -> PopoverMenuHandle<ContextMenu>,
+        cx: &mut TestAppContext,
+    ) {
+        let menu = read(handle, cx, |this, _| menu(this));
+        cx.update_window(handle.into(), |_, window, cx| menu.show(window, cx))
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        // The menu takes focus two frames after it opens.
+        for _ in 0..2 {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            })
+            .expect("the agents window is open");
+            cx.run_until_parked();
+        }
+    }
+
+    fn is_focused(
+        handle: WindowHandle<AgentsWindow>,
+        cx: &mut TestAppContext,
+        focus_handle: impl FnOnce(&AgentsWindow, &App) -> FocusHandle,
+    ) -> bool {
+        handle
+            .update(cx, |this, window, cx| {
+                focus_handle(this, cx).is_focused(window)
+            })
+            .expect("the agents window is open")
+    }
+
+    /// Presses cmd-i in the agents window and checks it brings `code_window`
+    /// to the front, then goes back to the agents with cmd-i there.
+    #[track_caller]
+    fn assert_cmd_i_round_trip(
+        agents: WindowHandle<AgentsWindow>,
+        code_window: AnyWindowHandle,
+        state: &str,
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(active_window(cx), Some(agents.into()), "{state}");
+        press(agents.into(), "cmd-i", cx);
+        assert_eq!(
+            active_window(cx),
+            Some(code_window),
+            "cmd-i returns to the code with {state}"
+        );
+        press(code_window, "cmd-i", cx);
+        assert_eq!(
+            active_window(cx),
+            Some(agents.into()),
+            "cmd-i in the code window shows the agents again after {state}"
+        );
+    }
+
+    #[gpui::test]
+    async fn cmd_i_returns_to_the_code_from_every_focus(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } =
+            setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        install_kiro(agents, cx);
+
+        assert!(is_focused(agents, cx, |this, cx| this
+            .prompt_editor
+            .focus_handle(cx)));
+        assert_cmd_i_round_trip(agents, code_window, "the task box focused", cx);
+
+        agents
+            .update(cx, |this, window, cx| {
+                this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx)
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        assert!(read(agents, cx, |this, _| this.checkouts.is_repository));
+        assert!(is_focused(agents, cx, |this, cx| this
+            .branch_editor
+            .focus_handle(cx)));
+        assert_cmd_i_round_trip(agents, code_window, "the branch name focused", cx);
+        agents
+            .update(cx, |this, window, cx| {
+                this.set_checkout_mode(CheckoutMode::Local, None, window, cx)
+            })
+            .expect("the agents window is open");
+
+        show_menu(agents, |this| this.folder_menu.clone(), cx);
+        cx.run_until_parked();
+        assert!(
+            agents
+                .update(cx, |this, window, cx| this
+                    .folder_menu
+                    .is_focused(window, cx))
+                .expect("the agents window is open"),
+            "the folder menu is open and focused"
+        );
+        assert_cmd_i_round_trip(agents, code_window, "the folder menu open", cx);
+        agents
+            .update(cx, |this, _, cx| this.folder_menu.hide(cx))
+            .expect("the agents window is open");
+        cx.run_until_parked();
+
+        show_menu(agents, |this| this.checkout_menu.clone(), cx);
+        cx.run_until_parked();
+        assert!(read(agents, cx, |this, _| this.checkout_menu.is_deployed()));
+        assert_cmd_i_round_trip(agents, code_window, "the checkout menu open", cx);
+        agents
+            .update(cx, |this, _, cx| this.checkout_menu.hide(cx))
+            .expect("the agents window is open");
+        cx.run_until_parked();
+
+        agents
+            .update(cx, |_, window, cx| window.blur(cx))
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        assert!(
+            agents
+                .update(cx, |_, window, cx| window.focused(cx).is_none())
+                .expect("the agents window is open")
+        );
+        assert_cmd_i_round_trip(agents, code_window, "nothing focused", cx);
+
+        agents
+            .update(cx, |this, window, cx| {
+                window.focus(&this.prompt_editor.focus_handle(cx), cx)
+            })
+            .expect("the agents window is open");
+        install_kiro(agents, cx);
+        type_text(agents.into(), "quick fix", cx);
+        press(agents.into(), "cmd-enter", cx);
+        assert_eq!(user_messages(agents, cx), ["quick fix"]);
+        assert!(is_focused(agents, cx, |this, cx| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .read(cx)
+                .composer()
+                .focus_handle(cx)
+        }));
+        assert_cmd_i_round_trip(agents, code_window, "the session's message box focused", cx);
+
+        agents
+            .update(cx, |_, window, cx| window.blur(cx))
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        assert_cmd_i_round_trip(
+            agents,
+            code_window,
+            "a session open and nothing focused",
+            cx,
+        );
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            2,
+            "no window was opened"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_menu_command_returns_to_the_code_from_the_agents(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        // The Agents item of the app menu dispatches to the active window
+        // instead of going through a key binding.
+        cx.update(|cx| cx.dispatch_action(&ToggleAgentsWindow));
+        cx.run_until_parked();
+        let agents = agents_window(cx);
+        assert_eq!(active_window(cx), Some(agents.into()));
+
+        cx.update(|cx| cx.dispatch_action(&ToggleAgentsWindow));
+        cx.run_until_parked();
+        assert_eq!(active_window(cx), Some(code_window));
+
+        cx.update(|cx| cx.dispatch_action(&ToggleAgentsWindow));
+        cx.run_until_parked();
+        agents
+            .update(cx, |_, window, cx| window.blur(cx))
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        cx.update(|cx| cx.dispatch_action(&ToggleAgentsWindow));
+        cx.run_until_parked();
+        assert_eq!(
+            active_window(cx),
+            Some(code_window),
+            "the menu goes back even when nothing in the agents window has focus"
+        );
+    }
+
+    #[gpui::test]
+    async fn cmd_i_returns_to_the_code_window_it_came_from(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window: app_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/lib", json!({"lib.rs": ""}))
+            .await;
+        let lib_window = open_code_window(&app_state, "/code/lib", cx).await;
+        assert_eq!(active_window(cx), Some(lib_window));
+
+        press(lib_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        assert_eq!(active_window(cx), Some(agents.into()));
+        press(agents.into(), "cmd-i", cx);
+        assert_eq!(
+            active_window(cx),
+            Some(lib_window),
+            "the window that opened the agents, not the first code window"
+        );
+
+        click_window(app_window, cx);
+        press(app_window, "cmd-i", cx);
+        assert_eq!(active_window(cx), Some(agents.into()));
+        click_window(lib_window, cx);
+        click_window(agents.into(), cx);
+        press(agents.into(), "cmd-i", cx);
+        assert_eq!(
+            active_window(cx),
+            Some(app_window),
+            "the window that last toggled to the agents"
+        );
+
+        press(app_window, "cmd-i", cx);
+        app_window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the code window is open");
+        cx.run_until_parked();
+        click_window(agents.into(), cx);
+        press(agents.into(), "cmd-i", cx);
+        assert_eq!(
+            active_window(cx),
+            Some(lib_window),
+            "another code window when the one it came from closed"
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn cmd_i_round_trips_again_and_again(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        install_kiro(agents, cx);
+        for round in 0..6 {
+            assert_cmd_i_round_trip(agents, code_window, &format!("round {round}"), cx);
+            if round == 2 {
+                // Coming back to the window looks for harnesses again.
+                install_kiro(agents, cx);
+                type_text(agents.into(), "quick fix", cx);
+                press(agents.into(), "cmd-enter", cx);
+            }
+            if round == 4 {
+                press(agents.into(), "cmd-n", cx);
+            }
+        }
+        assert_eq!(read(agents, cx, |this, _| this.sessions.len()), 1);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn the_checkout_menu_starts_a_session_in_a_new_worktree(cx: &mut TestAppContext) {
+        let Setup {
+            code_window,
+            launcher,
+            ..
+        } = setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        let window: AnyWindowHandle = agents.into();
+        install_kiro(agents, cx);
+        assert!(read(agents, cx, |this, _| this.checkouts.is_repository));
+
+        show_menu(agents, |this| this.checkout_menu.clone(), cx);
+        cx.run_until_parked();
+        assert!(
+            agents
+                .update(cx, |this, window, cx| this
+                    .checkout_menu
+                    .is_focused(window, cx))
+                .expect("the agents window is open")
+        );
+        // The menu opens on "Work in the folder"; "New worktree" is next.
+        press(window, "down", cx);
+        press(window, "enter", cx);
+        read(agents, cx, |this, _| {
+            assert_eq!(this.checkout_mode, CheckoutMode::NewWorktree);
+            assert!(!this.checkout_menu.is_deployed());
+        });
+        assert!(is_focused(agents, cx, |this, cx| this
+            .branch_editor
+            .focus_handle(cx)));
+
+        type_text(window, "agent-one", cx);
+        press(window, "cmd-enter", cx);
+        read(agents, cx, |this, _| {
+            assert_eq!(this.error, None);
+            let session = this.active_session().expect("a session started");
+            assert_eq!(session.branch.as_deref(), Some("agent-one"));
+            assert_eq!(session.project, PathBuf::from("/code/app"));
+            assert_ne!(session.directory, PathBuf::from("/code/app"));
+            assert_eq!(session_subtitle(session), "app · agent-one");
+        });
+        let (_, directory) = launcher.launched.lock()[0].clone();
+        assert!(
+            directory.ends_with("agent-one/app"),
+            "{}",
+            directory.display()
+        );
     }
 }

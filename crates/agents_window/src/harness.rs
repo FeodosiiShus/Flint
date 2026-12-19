@@ -17,34 +17,21 @@ pub enum Harness {
     Omp,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HarnessModel {
-    /// The value passed to the harness's model flag; empty for the harness's
-    /// own default.
-    pub id: SharedString,
-    pub label: SharedString,
-}
-
-impl HarnessModel {
-    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-        }
-    }
-
-    pub fn harness_default() -> Self {
-        Self::new("", "Default model")
-    }
-}
-
 impl Harness {
+    /// In the order the composer offers them.
     pub const ALL: [Harness; 4] = [
-        Harness::ClaudeCode,
-        Harness::Codex,
         Harness::KiroCli,
         Harness::Omp,
+        Harness::ClaudeCode,
+        Harness::Codex,
     ];
+
+    /// The harness whose [`Self::program`] is `program`.
+    pub fn from_program(program: &str) -> Option<Harness> {
+        Harness::ALL
+            .into_iter()
+            .find(|harness| harness.program() == program)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -82,78 +69,6 @@ impl Harness {
             Harness::KiroCli => "curl -fsSL https://cli.kiro.dev/install | bash",
             Harness::Omp => "bun install -g @oh-my-pi/pi-coding-agent",
         }
-    }
-
-    /// Models offered before the harness reports its own list. The first entry
-    /// lets the harness pick its configured default.
-    pub fn known_models(self) -> Vec<HarnessModel> {
-        let mut models = vec![HarnessModel::harness_default()];
-        match self {
-            Harness::ClaudeCode => models.extend([
-                HarnessModel::new("opus", "Opus"),
-                HarnessModel::new("sonnet", "Sonnet"),
-                HarnessModel::new("haiku", "Haiku"),
-                HarnessModel::new("fable", "Fable"),
-                HarnessModel::new("opusplan", "Opus plan, Sonnet build"),
-            ]),
-            Harness::KiroCli => models.push(HarnessModel::new("auto", "Auto")),
-            Harness::Codex | Harness::Omp => {}
-        }
-        models
-    }
-
-    /// The command that prints the models the harness can use right now, as
-    /// JSON, for harnesses whose model list changes with the account.
-    pub fn list_models_command(self) -> Option<&'static [&'static str]> {
-        match self {
-            Harness::ClaudeCode => None,
-            Harness::Codex => Some(&["debug", "models"]),
-            Harness::KiroCli => Some(&["chat", "--list-models", "--format", "json"]),
-            Harness::Omp => Some(&["models", "--json"]),
-        }
-    }
-
-    /// Reads the output of [`Self::list_models_command`], keeping the
-    /// harness default first.
-    pub fn parse_models(self, output: &str) -> anyhow::Result<Vec<HarnessModel>> {
-        let json: serde_json::Value = serde_json::from_str(output.trim())?;
-        let entries = json
-            .get("models")
-            .and_then(serde_json::Value::as_array)
-            .or_else(|| json.as_array())
-            .ok_or_else(|| anyhow::anyhow!("{} printed no model list", self.name()))?;
-        let mut models = vec![HarnessModel::harness_default()];
-        for entry in entries {
-            let model = match entry {
-                serde_json::Value::String(id) => Some(HarnessModel::new(id.clone(), id.clone())),
-                serde_json::Value::Object(fields) => {
-                    let text = |key: &str| {
-                        fields
-                            .get(key)
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|value| !value.is_empty())
-                    };
-                    if text("visibility").is_some_and(|visibility| visibility != "list") {
-                        continue;
-                    }
-                    let id = ["selector", "slug", "model_id", "modelId", "id"]
-                        .into_iter()
-                        .find_map(text);
-                    let label = ["display_name", "name", "model_name", "modelName"]
-                        .into_iter()
-                        .find_map(text);
-                    id.map(|id| HarnessModel::new(id.to_string(), label.unwrap_or(id).to_string()))
-                }
-                _ => None,
-            };
-            if let Some(model) = model
-                && !models.iter().any(|existing| existing.id == model.id)
-            {
-                models.push(model);
-            }
-        }
-        anyhow::ensure!(models.len() > 1, "{} listed no models", self.name());
-        Ok(models)
     }
 
     /// How to start the harness as an Agent Client Protocol server, or `None`
@@ -208,12 +123,12 @@ pub fn find_program(program: &str, search_path: Option<OsString>, cwd: &Path) ->
     which::which_in(program, search_path, cwd).ok()
 }
 
-pub fn session_title(harness: Harness, prompt: Option<&str>) -> SharedString {
+pub fn session_title(prompt: Option<&str>) -> SharedString {
     const MAX_TITLE_CHARS: usize = 48;
     let Some(prompt) =
         prompt.and_then(|prompt| prompt.lines().map(str::trim).find(|line| !line.is_empty()))
     else {
-        return harness.name().into();
+        return crate::thread::UNTITLED.into();
     };
     if prompt.chars().count() <= MAX_TITLE_CHARS {
         return prompt.to_string().into();
@@ -228,62 +143,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_harness_offers_its_default_model_first() {
+    fn harnesses_are_offered_kiro_first_and_found_by_program() {
+        assert_eq!(
+            Harness::ALL,
+            [
+                Harness::KiroCli,
+                Harness::Omp,
+                Harness::ClaudeCode,
+                Harness::Codex
+            ]
+        );
         for harness in Harness::ALL {
-            assert_eq!(
-                harness.known_models().first(),
-                Some(&HarnessModel::harness_default()),
-                "{harness:?}"
-            );
+            assert_eq!(Harness::from_program(harness.program()), Some(harness));
         }
-    }
-
-    #[test]
-    fn model_lists_are_read_from_each_harness() {
-        let ids = |models: Vec<HarnessModel>| {
-            models
-                .into_iter()
-                .map(|model| format!("{}={}", model.id, model.label))
-                .collect::<Vec<_>>()
-        };
-        let codex = Harness::Codex
-            .parse_models(
-                r#"{"models":[
-                    {"slug":"gpt-5.5-codex","display_name":"GPT-5.5 Codex","visibility":"list"},
-                    {"slug":"internal","display_name":"Hidden","visibility":"hide"},
-                    {"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list"}]}"#,
-            )
-            .unwrap();
-        assert_eq!(
-            ids(codex),
-            [
-                "=Default model",
-                "gpt-5.5-codex=GPT-5.5 Codex",
-                "gpt-5.5=GPT-5.5"
-            ]
-        );
-        let omp = Harness::Omp
-            .parse_models(
-                r#"{"models":[{"provider":"anthropic","id":"claude-opus","selector":"anthropic/claude-opus","name":"Claude Opus"}]}"#,
-            )
-            .unwrap();
-        assert_eq!(
-            ids(omp),
-            ["=Default model", "anthropic/claude-opus=Claude Opus"]
-        );
-        let kiro = Harness::KiroCli
-            .parse_models(r#"[{"model_id":"auto","model_name":"Auto"},"claude-sonnet-4.5","auto"]"#)
-            .unwrap();
-        assert_eq!(
-            ids(kiro),
-            [
-                "=Default model",
-                "auto=Auto",
-                "claude-sonnet-4.5=claude-sonnet-4.5"
-            ]
-        );
-        assert!(Harness::Codex.parse_models("not json").is_err());
-        assert!(Harness::Omp.parse_models(r#"{"models":[]}"#).is_err());
+        assert_eq!(Harness::from_program("vim"), None);
     }
 
     #[test]
@@ -340,13 +213,13 @@ mod tests {
 
     #[test]
     fn session_titles_come_from_the_first_prompt_line() {
-        assert_eq!(session_title(Harness::Codex, None).as_ref(), "Codex");
+        assert_eq!(session_title(None).as_ref(), "New session");
         assert_eq!(
-            session_title(Harness::Codex, Some("\n  Add tests \nmore")).as_ref(),
+            session_title(Some("\n  Add tests \nmore")).as_ref(),
             "Add tests"
         );
         let long = "a".repeat(80);
-        let title = session_title(Harness::Omp, Some(&long));
+        let title = session_title(Some(&long));
         assert_eq!(title.chars().count(), 48);
         assert!(title.ends_with('…'));
     }

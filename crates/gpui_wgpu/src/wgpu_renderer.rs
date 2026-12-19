@@ -2397,7 +2397,8 @@ impl WgpuHeadlessRenderer {
             return Ok(());
         }
 
-        let texture = core
+        let texture = self
+            .core
             .resources
             .device
             .create_texture(&wgpu::TextureDescriptor {

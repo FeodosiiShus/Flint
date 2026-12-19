@@ -421,16 +421,16 @@ The title bar works like WebStorm's [main toolbar](https://www.jetbrains.com/hel
 
 Widget look, from IntelliJ's main toolbar combo widget (`ToolbarComboButton`, `MainToolbar.Dropdown.*`):
 
-- The VCS widget and the worktree button are 30 px pills (26 px in compact density, the `MainToolbar.Button.size` height) with a 6 px radius in every density (`MainToolbar.Dropdown.arc` 12), 10 px padding on the left and 6 px on the right, a 6 px gap between the icon and the text and 2 px before the ˅ (`ToolbarComboButtonUI.iconTextGap` 6, `BEFORE_CHEVRON_GAP` 2). The text is in the normal text colour at the UI font size. The icon and the ˅ are 16 px and the arrows 12 px; they are not scaled by `ui_font_size`, only by `title_bar.icon_size` (by N/14 for `icon_size` N, so a 16 px icon becomes 16·N/14), and the pills grow to keep 4 px above and below a scaled icon. The branch, worktree and ˅ icons use the theme's `icon` colour (`#c3c5cb`, IntelliJ's `icon-default-stroke`).
-- The pill is transparent until hovered, like IntelliJ: white at 0% rest and 9% (`#FFFFFF17`) when hovered and while its popup is open in dark themes, and the matching blacks in light themes. Like `ToolbarComboButtonUI` it has no pressed colour. There is no outline, except the 2 px `border.focused` focus ring while it has keyboard focus.
+- The VCS widget and the worktree button are 30 px Liquid Glass capsules (26 px in compact density, the `MainToolbar.Button.size` height), fully rounded in every density, 10 px padding on the left and 6 px on the right, a 6 px gap between the icon and the text and 2 px before the ˅ (`ToolbarComboButtonUI.iconTextGap` 6, `BEFORE_CHEVRON_GAP` 2). The text is in the normal text colour at the UI font size. The icon and the ˅ are 16 px and the arrows 12 px; they are not scaled by `ui_font_size`, only by `title_bar.icon_size` (by N/14 for `icon_size` N, so a 16 px icon becomes 16·N/14), and the pills grow to keep 4 px above and below a scaled icon. The branch, worktree and ˅ icons use the theme's `icon` colour (`#c3c5cb`, IntelliJ's `icon-default-stroke`).
+- The capsule, like the Search Everywhere field, is a translucent white fill over the glass title bar (6% at rest, 10% when hovered and while its popup is open in dark themes; 50% and 75% in light themes) with a 1 px hairline edge (white at 12% in dark themes, black at 10% in light themes) and a faint highlight along its top edge. The Search Everywhere field also brightens while pressed; the widgets, like `ToolbarComboButtonUI`, have no pressed colour. With Reduce Transparency the capsules take the theme's opaque element colours and `border.variant` edge. A 2 px `border.focused` focus ring shows while a capsule has keyboard focus.
 
-Project gradient: like WebStorm's colored project headers, the title bar is tinted with a project color, fading out from the left edge to the middle. The color is always IntelliJ's violet project color `#955ae0` (`RecentProject.Color7` `Avatar.Start`), whatever the project. It appears only when a project is open and no background image is set, as in WebStorm's Islands.
+Project gradient (off by default, so the title bar stays neutral glass like macOS 26 toolbars): like WebStorm's colored project headers, the title bar is tinted with a faint wash of a project color (14% at the left edge), fading out towards the middle. The color is always IntelliJ's violet project color `#955ae0` (`RecentProject.Color7` `Avatar.Start`), whatever the project. It appears only when a project is open and no background image is set, as in WebStorm's Islands.
 
 The gradient, the Search Everywhere button and the worktree button can be turned on or off in `settings.json` or in Settings → Window & Layout → Title Bar:
 
 ```json
 "title_bar": {
-  "show_project_gradient": true,
+  "show_project_gradient": false,
   "show_search_button": true,
   "show_worktree_name": false
 }

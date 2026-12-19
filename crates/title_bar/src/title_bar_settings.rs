@@ -24,7 +24,7 @@ impl Settings for TitleBarSettings {
             open_menus_on_hover: content.open_menus_on_hover.unwrap(),
             button_layout: content.button_layout.unwrap_or_default().into_layout(),
             show_search_button: content.show_search_button.unwrap_or(true),
-            show_project_gradient: content.show_project_gradient.unwrap_or(true),
+            show_project_gradient: content.show_project_gradient.unwrap_or(false),
         }
     }
 }
