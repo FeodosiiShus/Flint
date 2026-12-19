@@ -21,7 +21,11 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
 /// Usage at or above this share of a window is shown as close to the limit.
 pub const NEAR_LIMIT_PERCENT: f32 = 85.;
 const MAX_WINDOWS: usize = 4;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+/// macOS asks the user before handing out a Keychain item, so the read waits
+/// for them to answer.
+const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(180);
+const SECURITY_PROGRAM: &str = "/usr/bin/security";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageWindow {
@@ -79,7 +83,9 @@ impl std::fmt::Display for UsageError {
 /// Runs a local program and returns its standard output.
 #[async_trait]
 pub trait CommandRunner: Send + Sync {
-    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String>;
+    /// Stops the program once `timeout` passes, because a harness that does
+    /// not know a flag may start an interactive session instead of exiting.
+    async fn run(&self, program: &str, arguments: &[&str], timeout: Duration) -> Result<String>;
 }
 
 pub struct SystemCommandRunner {
@@ -94,20 +100,18 @@ impl SystemCommandRunner {
 
 #[async_trait]
 impl CommandRunner for SystemCommandRunner {
-    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
+    async fn run(&self, program: &str, arguments: &[&str], timeout: Duration) -> Result<String> {
         let mut command = util::command::new_command(program);
         command
             .args(arguments)
             .stdin(util::command::Stdio::null())
             .kill_on_drop(true);
-        // A harness that does not know a flag may start an interactive
-        // session instead of exiting, so it must not run forever.
         let output = smol::future::or(async { Some(command.output().await) }, async {
-            self.executor.timer(COMMAND_TIMEOUT).await;
+            self.executor.timer(timeout).await;
             None
         })
         .await
-        .with_context(|| format!("{program} did not finish in {COMMAND_TIMEOUT:?}"))?
+        .with_context(|| format!("{program} did not finish in {timeout:?}"))?
         .with_context(|| format!("running {program}"))?;
         if !output.status.success() {
             bail!(
@@ -147,14 +151,37 @@ impl UsageEnvironment {
 }
 
 pub struct UsageSources {
-    pub http_client: Arc<dyn HttpClient>,
-    pub fs: Arc<dyn Fs>,
-    pub commands: Arc<dyn CommandRunner>,
-    pub environment: UsageEnvironment,
+    http_client: Arc<dyn HttpClient>,
+    fs: Arc<dyn Fs>,
+    commands: Arc<dyn CommandRunner>,
+    environment: UsageEnvironment,
+    /// Claude Code keeps its token in the Keychain, and every read can ask
+    /// the user, so the token is kept until it expires or is refused.
+    claude_credentials: parking_lot::Mutex<Option<ClaudeCredentials>>,
+}
+
+impl UsageSources {
+    pub fn new(
+        http_client: Arc<dyn HttpClient>,
+        fs: Arc<dyn Fs>,
+        commands: Arc<dyn CommandRunner>,
+        environment: UsageEnvironment,
+    ) -> Self {
+        Self {
+            http_client,
+            fs,
+            commands,
+            environment,
+            claude_credentials: parking_lot::Mutex::new(None),
+        }
+    }
 }
 
 pub struct UsageMonitor {
     states: HashMap<Harness, UsageState>,
+    /// Only installed harnesses are polled, so nothing asks for a Keychain
+    /// item of a harness the user does not have.
+    watched: HashSet<Harness>,
     waiting_for_user: HashSet<Harness>,
     sources: Arc<UsageSources>,
     _refresh: Task<()>,
@@ -164,11 +191,18 @@ impl UsageMonitor {
     pub fn new(sources: UsageSources, cx: &mut Context<Self>) -> Self {
         let refresh = cx.spawn(async move |this, cx| {
             loop {
-                let Ok(fetch) = this.update(cx, |this, cx| this.fetch(false, cx)) else {
+                cx.background_executor().timer(REFRESH_INTERVAL).await;
+                let Ok(fetch) = this.update(cx, |this, cx| {
+                    let harnesses = this
+                        .watched
+                        .difference(&this.waiting_for_user)
+                        .copied()
+                        .collect();
+                    this.fetch(harnesses, cx)
+                }) else {
                     break;
                 };
                 fetch.await;
-                cx.background_executor().timer(REFRESH_INTERVAL).await;
             }
         });
         Self {
@@ -176,6 +210,7 @@ impl UsageMonitor {
                 .into_iter()
                 .map(|harness| (harness, UsageState::Loading))
                 .collect(),
+            watched: HashSet::default(),
             waiting_for_user: HashSet::default(),
             sources: Arc::new(sources),
             _refresh: refresh,
@@ -186,18 +221,35 @@ impl UsageMonitor {
         self.states.get(&harness).unwrap_or(&UsageState::Loading)
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.fetch(true, cx).detach();
+    /// Polls exactly these harnesses from now on, fetching the new ones now.
+    pub fn watch_harnesses(&mut self, harnesses: Vec<Harness>, cx: &mut Context<Self>) {
+        let added = harnesses
+            .iter()
+            .filter(|harness| !self.watched.contains(harness))
+            .copied()
+            .collect::<Vec<_>>();
+        self.watched = harnesses.into_iter().collect();
+        if !added.is_empty() {
+            self.fetch(added, cx).detach();
+        }
     }
 
-    fn fetch(&mut self, requested_by_user: bool, cx: &mut Context<Self>) -> Task<()> {
-        if requested_by_user {
-            self.waiting_for_user.clear();
+    /// Asks again for one harness, as after one of its sessions ends and may
+    /// have refreshed its sign-in.
+    pub fn retry(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        if self.watched.contains(&harness) {
+            self.waiting_for_user.remove(&harness);
+            self.fetch(vec![harness], cx).detach();
         }
-        let harnesses = Harness::ALL
-            .into_iter()
-            .filter(|harness| !self.waiting_for_user.contains(harness))
-            .collect::<Vec<_>>();
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.waiting_for_user.clear();
+        let harnesses = self.watched.iter().copied().collect();
+        self.fetch(harnesses, cx).detach();
+    }
+
+    fn fetch(&mut self, harnesses: Vec<Harness>, cx: &mut Context<Self>) -> Task<()> {
         let sources = self.sources.clone();
         cx.spawn(async move |this, cx| {
             let fetches = harnesses.into_iter().map(|harness| {
@@ -230,15 +282,20 @@ pub async fn fetch_usage(
 ) -> std::result::Result<UsageReport, UsageError> {
     match harness {
         Harness::ClaudeCode => {
-            let credentials = claude_credentials(sources).await?;
-            if credentials
-                .expires_at
-                .is_some_and(|expires_at| expires_at <= Utc::now())
-            {
-                return Err(UsageError::NeedsUser(
-                    "Claude Code's sign-in expired. Run claude once to refresh it.".into(),
-                ));
-            }
+            let cached = sources.claude_credentials.lock().clone();
+            let credentials = match cached.filter(|credentials| !credentials.is_expired()) {
+                Some(credentials) => credentials,
+                None => {
+                    let credentials = claude_credentials(sources).await?;
+                    if credentials.is_expired() {
+                        return Err(UsageError::NeedsUser(
+                            "Claude Code's sign-in expired. Run claude once to refresh it.".into(),
+                        ));
+                    }
+                    *sources.claude_credentials.lock() = Some(credentials.clone());
+                    credentials
+                }
+            };
             let request = Request::builder()
                 .method(Method::GET)
                 .uri(CLAUDE_USAGE_URL)
@@ -251,7 +308,15 @@ pub async fn fetch_usage(
                 .header("User-Agent", "claude-code/2.1.0")
                 .body(AsyncBody::empty())
                 .context("building the Claude usage request")?;
-            let body = send(sources.http_client.as_ref(), request).await?;
+            let body = match send(sources.http_client.as_ref(), request).await {
+                Ok(body) => body,
+                Err(error) => {
+                    if matches!(error, UsageError::NeedsUser(_)) {
+                        sources.claude_credentials.lock().take();
+                    }
+                    return Err(error);
+                }
+            };
             let mut report = parse_claude_usage(&body)?;
             report.plan = credentials.plan;
             Ok(report)
@@ -299,11 +364,8 @@ pub async fn fetch_usage(
         Harness::Omp => {
             let output = sources
                 .commands
-                .run("omp", &["usage", "--json"])
-                .await
-                .map_err(|error| {
-                    UsageError::NeedsUser(format!("omp usage --json failed: {error:#}"))
-                })?;
+                .run("omp", &["usage", "--json"], COMMAND_TIMEOUT)
+                .await?;
             Ok(parse_omp_usage(&output)?)
         }
     }
@@ -339,11 +401,18 @@ async fn send(
     Ok(body)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ClaudeCredentials {
     access_token: String,
     expires_at: Option<DateTime<Utc>>,
     plan: Option<SharedString>,
+}
+
+impl ClaudeCredentials {
+    fn is_expired(&self) -> bool {
+        self.expires_at
+            .is_some_and(|expires_at| expires_at <= Utc::now())
+    }
 }
 
 async fn claude_credentials(sources: &UsageSources) -> Result<ClaudeCredentials, UsageError> {
@@ -360,7 +429,11 @@ async fn claude_credentials(sources: &UsageSources) -> Result<ClaudeCredentials,
             let service = claude_keychain_service(environment.claude_config_dir.as_deref());
             sources
                 .commands
-                .run("security", &["find-generic-password", "-s", &service, "-w"])
+                .run(
+                    SECURITY_PROGRAM,
+                    &["find-generic-password", "-s", &service, "-w"],
+                    KEYCHAIN_TIMEOUT,
+                )
                 .await
                 .map_err(|_| {
                     UsageError::NeedsUser(
@@ -739,6 +812,7 @@ async fn kiro_credentials(sources: &UsageSources) -> Result<KiroCredentials, Usa
                 "SELECT key, value FROM auth_kv WHERE key IN ('kirocli:odic:token', 'kirocli:social:token') \
                  UNION ALL SELECT key, value FROM state WHERE key = 'api.codewhisperer.profile';",
             ],
+            COMMAND_TIMEOUT,
         )
         .await?;
     parse_kiro_credentials(&rows)

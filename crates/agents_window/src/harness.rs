@@ -5,6 +5,7 @@ use std::{
 
 use gpui::SharedString;
 use ui::IconName;
+use util::shell::ShellKind;
 
 /// A command-line coding agent the agents window can run in a terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -186,25 +187,61 @@ impl Harness {
 
     /// The line typed into the session's shell, so the harness runs with the
     /// user's login environment and the shell stays when it exits.
-    pub fn shell_command(self, model: Option<&str>, prompt: Option<&str>) -> String {
+    pub fn shell_command(
+        self,
+        model: Option<&str>,
+        prompt: Option<&str>,
+        shell_kind: ShellKind,
+    ) -> String {
+        let mut arguments = self.arguments(model, None);
+        if let Some(prompt) = prompt.map(str::trim).filter(|prompt| !prompt.is_empty()) {
+            // A prompt such as "-h" must not be read as a flag.
+            arguments.push("--".to_string());
+            arguments.push(prompt.to_string());
+        }
         std::iter::once(self.program().to_string())
-            .chain(self.arguments(model, prompt))
-            .map(|argument| quote(&argument))
+            .chain(arguments)
+            .map(|argument| quote(&argument, shell_kind))
             .collect::<Vec<_>>()
             .join(" ")
     }
 }
 
-fn quote(argument: &str) -> String {
+fn quote(argument: &str, shell_kind: ShellKind) -> String {
+    // `[`, `]` and `=` are left out because zsh globs and expands them.
     let is_plain = !argument.is_empty()
-        && argument.chars().all(|character| {
-            character.is_ascii_alphanumeric() || "-_./:=@+,%[]".contains(character)
-        });
+        && argument
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_./:@+,%".contains(character));
     if is_plain {
-        argument.to_string()
-    } else {
-        format!("'{}'", argument.replace('\'', r"'\''"))
+        return argument.to_string();
     }
+    match shell_kind {
+        ShellKind::Fish => format!("'{}'", argument.replace('\\', r"\\").replace('\'', r"\'")),
+        // csh expands `!` and ends a word at a newline even inside quotes.
+        ShellKind::Csh | ShellKind::Tcsh => format!(
+            "'{}'",
+            argument
+                .replace('\'', r"'\''")
+                .replace('!', r"\!")
+                .replace('\n', "\\\n")
+        ),
+        ShellKind::Rc => format!("'{}'", argument.replace('\'', "''")),
+        ShellKind::Posix => posix_quote(argument),
+        ShellKind::PowerShell
+        | ShellKind::Pwsh
+        | ShellKind::Nushell
+        | ShellKind::Cmd
+        | ShellKind::Xonsh
+        | ShellKind::Elvish => shell_kind
+            .try_quote(argument)
+            .map(|quoted| quoted.into_owned())
+            .unwrap_or_else(|| posix_quote(argument)),
+    }
+}
+
+fn posix_quote(argument: &str) -> String {
+    format!("'{}'", argument.replace('\'', r"'\''"))
 }
 
 /// Finds the harness's executable on a `PATH`-style search list.
@@ -233,34 +270,81 @@ mod tests {
 
     #[test]
     fn each_harness_starts_with_its_own_model_flag() {
-        assert_eq!(Harness::ClaudeCode.shell_command(None, None), "claude");
+        let posix = ShellKind::Posix;
         assert_eq!(
-            Harness::ClaudeCode.shell_command(Some("opus"), Some("fix the build")),
-            "claude --model opus 'fix the build'"
+            Harness::ClaudeCode.shell_command(None, None, posix),
+            "claude"
         );
         assert_eq!(
-            Harness::Codex.shell_command(Some("gpt-5.5-codex"), None),
+            Harness::ClaudeCode.shell_command(Some("opus"), Some("fix the build"), posix),
+            "claude --model opus -- 'fix the build'"
+        );
+        assert_eq!(
+            Harness::Codex.shell_command(Some("gpt-5.5-codex"), None, posix),
             "codex -m gpt-5.5-codex"
         );
         assert_eq!(
-            Harness::KiroCli.shell_command(Some("claude-sonnet-4.5"), Some("hi")),
-            "kiro-cli chat --model claude-sonnet-4.5 hi"
+            Harness::KiroCli.shell_command(Some("claude-sonnet-4.5"), Some("hi"), posix),
+            "kiro-cli chat --model claude-sonnet-4.5 -- hi"
         );
         assert_eq!(
-            Harness::Omp.shell_command(Some("anthropic/claude-opus"), None),
+            Harness::Omp.shell_command(Some("anthropic/claude-opus"), None, posix),
             "omp --model anthropic/claude-opus"
         );
-        assert_eq!(Harness::Omp.shell_command(Some(""), Some("  ")), "omp");
+        assert_eq!(
+            Harness::Omp.shell_command(Some(""), Some("  "), posix),
+            "omp"
+        );
     }
 
     #[test]
     fn prompts_reach_the_harness_as_one_argument() {
         assert_eq!(
-            Harness::Codex.shell_command(None, Some("don't run `rm -rf $HOME`; echo")),
-            r"codex 'don'\''t run `rm -rf $HOME`; echo'"
+            Harness::Codex.shell_command(
+                None,
+                Some("don't run `rm -rf $HOME`; echo"),
+                ShellKind::Posix
+            ),
+            r"codex -- 'don'\''t run `rm -rf $HOME`; echo'"
         );
         let arguments = Harness::ClaudeCode.arguments(Some("sonnet"), Some(" two\nlines "));
         assert_eq!(arguments, ["--model", "sonnet", "two\nlines"]);
+    }
+
+    #[test]
+    fn prompts_that_look_like_flags_stay_prompts() {
+        assert_eq!(
+            Harness::ClaudeCode.shell_command(None, Some("--help"), ShellKind::Posix),
+            "claude -- --help"
+        );
+    }
+
+    #[test]
+    fn zsh_globs_and_assignments_are_quoted() {
+        assert_eq!(
+            Harness::Codex.shell_command(None, Some("fix[1]"), ShellKind::Posix),
+            "codex -- 'fix[1]'"
+        );
+        assert_eq!(
+            Harness::Omp.shell_command(Some("=ls"), None, ShellKind::Posix),
+            "omp --model '=ls'"
+        );
+    }
+
+    #[test]
+    fn fish_reads_backslashes_inside_single_quotes() {
+        assert_eq!(
+            Harness::Codex.shell_command(None, Some(r"it's a\'; rm x"), ShellKind::Fish),
+            r"codex -- 'it\'s a\\\'; rm x'"
+        );
+    }
+
+    #[test]
+    fn csh_history_and_newlines_are_escaped() {
+        assert_eq!(
+            Harness::Codex.shell_command(None, Some("run !!\nnow"), ShellKind::Tcsh),
+            "codex -- 'run \\!\\!\\\nnow'"
+        );
     }
 
     #[test]
