@@ -107,7 +107,7 @@
       "cmd-shift-r": ["pane::DeploySearch", { "replace_enabled": true }],
       "cmd-e": "file_finder::Toggle",
       "cmd-k": "git::Commit",
-      "cmd-t": "git::UpdateProject",
+      "cmd-t": "workspace::NewCenterTerminal",
       "cmd-alt-n": "git::NewBranch",
       "cmd-shift-o": ["search_everywhere::Toggle", { "tab": "files" }],
       "cmd-shift-n": ["search_everywhere::Toggle", { "tab": "files" }],
@@ -177,6 +177,8 @@
       "shift-pagedown": "terminal::ScrollPageDown",
     },
   },
+  // The Workspace's cmd-t opens a terminal tab; IntelliJ's Update Project keeps it in the branches popup.
+  { "context": "BranchesPopup", "bindings": { "cmd-t": "git::UpdateProject" } },
   { "context": "GitPanel", "bindings": { "cmd-9": "workspace::CloseActiveDock" } },
   { "context": "SearchPanel", "bindings": { "cmd-3": "workspace::CloseActiveDock" } },
   { "context": "ProjectPanel", "bindings": { "cmd-1": "workspace::CloseActiveDock" } },

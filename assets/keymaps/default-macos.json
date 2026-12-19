@@ -786,7 +786,7 @@
       "cmd-k cmd-p": "workspace::ReopenLastPicker",
       "cmd-k cmd-s": "zed::OpenKeymap",
       "cmd-k cmd-shift-t": "theme::ToggleMode",
-      "cmd-t": "project_symbols::Toggle",
+      "cmd-t": "workspace::NewCenterTerminal",
       "cmd-p": "file_finder::Toggle",
       "cmd-shift-p": "command_palette::Toggle",
       "cmd-shift-m": "diagnostics::Deploy",
