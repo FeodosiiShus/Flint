@@ -365,7 +365,7 @@ impl ServerProjectFit for TypeScriptServerFit {
             },
             ProjectTypeScript::Tsserver { installation, .. } => ProjectFit {
                 serves: self.serves_tsserver_projects,
-                installation: Some(installation).filter(|_| self.serves_tsserver_projects),
+                installation: self.serves_tsserver_projects.then_some(installation),
             },
         }
     }
