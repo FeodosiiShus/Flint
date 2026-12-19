@@ -1240,6 +1240,25 @@ impl NewWorktreeForm {
         }
     }
 
+    /// The branch problem to show under the field: a field the user has not filled in yet keeps
+    /// Create disabled without greeting them with an error.
+    pub fn shown_branch_problem(&self, cx: &App) -> Option<String> {
+        if self.mode == BranchMode::New
+            && self.branch_name_editor.read(cx).text(cx).trim().is_empty()
+        {
+            return None;
+        }
+        self.branch_problem(cx)
+    }
+
+    /// The location problem to show, quiet while the folder name is still empty.
+    pub fn shown_location_problem(&self, cx: &App) -> Option<String> {
+        if self.folder_name(cx).is_empty() {
+            return None;
+        }
+        self.location_problem(cx)
+    }
+
     /// The request the form describes, or why it cannot be made yet.
     pub fn request(&self, cx: &App) -> Result<NewWorktreeRequest, String> {
         let Some(repository) = &self.repository else {
@@ -1448,7 +1467,7 @@ impl NewWorktreeForm {
         });
         rows.push(form_row("Branch", mode_toggle).into_any_element());
 
-        let problem = self.branch_problem(cx);
+        let problem = self.shown_branch_problem(cx);
         if self.mode == BranchMode::New {
             rows.push(
                 form_row("Name", text_field(&self.branch_name_editor, cx)).into_any_element(),
@@ -1563,7 +1582,7 @@ impl NewWorktreeForm {
 
     fn render_location_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let preview = self.worktree_path(cx);
-        let problem = self.location_problem(cx);
+        let problem = self.shown_location_problem(cx);
         let location_row = h_flex()
             .flex_1()
             .min_w_0()
@@ -3173,6 +3192,33 @@ mod tests {
                 path!("/root/project")
             ))
         );
+    }
+
+    #[gpui::test]
+    async fn an_untouched_form_shows_no_errors_but_cannot_be_created(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        form.read_with(cx, |form, cx| {
+            assert_eq!(form.shown_branch_problem(cx), None);
+            assert_eq!(form.shown_location_problem(cx), None);
+            assert_eq!(
+                form.request(cx).err().as_deref(),
+                Some("Specify name for the new branch")
+            );
+        });
+
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "topic", cx);
+        form.read_with(cx, |form, cx| {
+            assert_eq!(
+                form.shown_branch_problem(cx).as_deref(),
+                Some("Branch topic already exists; choose Existing Branch to check it out"),
+                "a name the user typed is checked at once"
+            );
+        });
     }
 
     #[gpui::test]

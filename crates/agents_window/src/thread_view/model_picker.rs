@@ -222,7 +222,11 @@ impl PickerDelegate for ModelPickerDelegate {
         let entry = self.entries.get(index)?;
         let (choice, positions) = match entry {
             ModelEntry::Header(group) => {
-                return Some(ListSubHeader::new(group.clone()).into_any_element());
+                return Some(
+                    ListSubHeader::new(group.clone())
+                        .inset(true)
+                        .into_any_element(),
+                );
             }
             ModelEntry::Choice { index, positions } => (self.choices.get(*index)?, positions),
         };
@@ -237,14 +241,16 @@ impl PickerDelegate for ModelPickerDelegate {
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
+                // `Color::Hidden` still paints a faint mark, so other rows keep the
+                // column but draw nothing in it.
                 .start_slot(
-                    Icon::new(IconName::Check)
-                        .size(IconSize::Small)
-                        .color(if is_current {
-                            Color::Accent
-                        } else {
-                            Color::Hidden
-                        }),
+                    div()
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::Small)
+                                .color(Color::Accent),
+                        )
+                        .when(!is_current, |slot| slot.invisible()),
                 )
                 .child(
                     h_flex()
