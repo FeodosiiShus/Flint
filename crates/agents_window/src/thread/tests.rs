@@ -137,6 +137,7 @@ fn summary(thread: &AgentThread) -> Vec<String> {
                 "turn: in={:?} out={:?} cost={:?}",
                 stats.input_tokens, stats.output_tokens, stats.cost
             ),
+            ThreadEntry::Subagent(id) => format!("subagent: {id}"),
         })
         .collect()
 }
@@ -227,10 +228,12 @@ async fn a_turn_streams_into_the_thread(cx: &mut TestAppContext) {
         let changed = thread.changed_files();
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].line_counts(), (2, 1));
+        // Kiro's terminal commands follow the ones the agent lists.
         assert_eq!(
             thread
                 .commands
                 .iter()
+                .take(2)
                 .map(|command| command.name.to_string())
                 .collect::<Vec<_>>(),
             ["compact", "model"]
@@ -356,7 +359,8 @@ async fn messages_sent_during_a_turn_wait_for_it(cx: &mut TestAppContext) {
             *pending_turn.lock() = Some(message["id"].clone());
         }
     });
-    let thread = start(&launcher, Some("first"), None, cx);
+    // Kiro hands such messages to the running turn instead.
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
     cx.run_until_parked();
     thread.update(cx, |thread, cx| thread.send("second".into(), cx));
     thread.update(cx, |thread, cx| thread.send("third".into(), cx));
@@ -657,6 +661,8 @@ fn finished_subagents_take_their_results() {
         paths: Vec::new(),
         diffs: Vec::new(),
         output: None,
+        raw_input: None,
+        tool_name: None,
         raw_output: Some(json!({"details": {
             "progress": [{"index": 0, "id": "0-Scout", "agent": "scout", "status": "running",
                 "task": "Map", "toolCount": 3, "tokens": 100}],
@@ -1385,90 +1391,7 @@ async fn diffs_are_worked_out_once_when_the_agent_sends_them(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-async fn kiro_lists_commands_and_reports_context_and_credits(cx: &mut TestAppContext) {
-    let launcher = kiro_agent(|message, agent| {
-        if method(message) != Some("session/prompt") {
-            return;
-        }
-        agent.send(
-            json!({"jsonrpc": "2.0", "method": "_kiro.dev/metadata", "params": {
-                "sessionId": "session-1", "contextUsagePercentage": 21.99,
-            }}),
-        );
-        agent.send(
-            json!({"jsonrpc": "2.0", "method": "_kiro.dev/metadata", "params": {
-                "sessionId": "session-1", "contextUsagePercentage": 30.4,
-                "meteringUsage": [
-                    {"value": 0.69, "unit": "credit", "unitPlural": "credits"},
-                    {"value": 4096, "unit": "token", "unitPlural": "tokens"},
-                ],
-                "turnDurationMs": 2943,
-            }}),
-        );
-        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
-    });
-    let thread = start(&launcher, None, None, cx);
-    cx.run_until_parked();
-    let agent = launcher.agent();
-    agent.update(
-        "session-1",
-        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
-            {"name": "compact", "description": "Summarize the conversation"},
-        ]}),
-    );
-    agent.send(
-        json!({"jsonrpc": "2.0", "method": "_kiro.dev/commands/available", "params": {
-            "sessionId": "session-1",
-            "commands": [
-                {"name": "/compact", "description": "Duplicate of the protocol's"},
-                {"name": "/effort", "description": "Set the reasoning effort",
-                    "meta": {"inputType": "selection", "hint": "low|medium|high|max"}},
-                {"name": "/editor", "description": "Open $EDITOR", "meta": {"local": true}},
-                {"name": "/", "description": "No name"},
-                {"description": "Nothing at all"},
-            ],
-        }}),
-    );
-    cx.run_until_parked();
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(command_names(thread), ["compact", "effort"]);
-        assert_eq!(thread.commands[0].description, "Summarize the conversation");
-        assert_eq!(
-            thread.commands[1].hint.as_deref(),
-            Some("low|medium|high|max")
-        );
-    });
-
-    thread.update(cx, |thread, cx| thread.send("hi".into(), cx));
-    cx.run_until_parked();
-    thread.update(cx, |thread, cx| thread.send("again".into(), cx));
-    cx.run_until_parked();
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.context_percent, Some(30.4));
-        assert!(thread.context.is_none());
-        let credits = thread.credits.expect("Kiro's credits");
-        assert!((credits - 1.38).abs() < 1e-9, "{credits}");
-        let turn = thread.last_turn.clone().expect("the turn's credits");
-        assert_eq!(turn.credits, Some(0.69));
-        assert_eq!(turn.cost, None);
-    });
-
-    agent.update(
-        "session-1",
-        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
-    );
-    cx.run_until_parked();
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(
-            command_names(thread),
-            ["compact", "effort"],
-            "Kiro's own list stays when the protocol's empties"
-        );
-    });
-}
-
-#[gpui::test]
-async fn kiro_and_omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) {
+async fn omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|_, _| {});
     let thread = start(&launcher, None, None, cx);
     cx.run_until_parked();
@@ -1476,34 +1399,6 @@ async fn kiro_and_omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) 
     let notify = |method: &str, params: Value| {
         agent.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
     };
-    notify(
-        "_kiro.dev/compaction/status",
-        json!({"sessionId": "session-1", "status": {"type": "started"}, "summary": null}),
-    );
-    notify(
-        "_kiro.dev/compaction/status",
-        json!({"sessionId": "session-1", "status": "completed"}),
-    );
-    notify(
-        "_kiro.dev/compaction/status",
-        json!({"sessionId": "session-1", "status": {"type": "failed"}, "message": "too long"}),
-    );
-    notify(
-        "_kiro.dev/agent/switched",
-        json!({"sessionId": "session-1", "agentName": "reviewer", "previousAgentName": "kiro_default"}),
-    );
-    notify(
-        "_kiro.dev/mcp/server_init_failure",
-        json!({"sessionId": "session-1", "serverName": "cron", "error": "spawn failed"}),
-    );
-    notify(
-        "_kiro.dev/mcp/oauth_request",
-        json!({"sessionId": "session-1", "serverName": "github", "url": "https://example.invalid/sign-in"}),
-    );
-    notify(
-        "_kiro.dev/clear/status",
-        json!({"sessionId": "session-1", "status": "completed"}),
-    );
     notify(
         "_omp/compaction/start",
         json!({"sessionId": "session-1", "reason": "threshold"}),
@@ -1535,22 +1430,6 @@ async fn kiro_and_omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) 
     );
     // Malformed, unknown, or about another session: nothing happens.
     notify(
-        "_kiro.dev/commands/available",
-        json!({"sessionId": "session-1"}),
-    );
-    notify(
-        "_kiro.dev/metadata",
-        json!({"sessionId": "session-1", "contextUsagePercentage": "full"}),
-    );
-    notify(
-        "_kiro.dev/agent/switched",
-        json!({"sessionId": "session-1"}),
-    );
-    notify(
-        "_kiro.dev/compaction/status",
-        json!({"sessionId": "session-1", "status": 3}),
-    );
-    notify(
         "_omp/compaction/start",
         json!({"sessionId": "another-session"}),
     );
@@ -1564,21 +1443,10 @@ async fn kiro_and_omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) 
             [
                 "notice: Compacting the conversation… (error: false)",
                 "notice: Compacted the conversation. (error: false)",
-                "notice: Compacting failed: too long (error: true)",
-                "notice: Switched to the reviewer agent. (error: false)",
-                "notice: The cron MCP server failed to start: spawn failed (error: true)",
-                "notice: The github MCP server asks you to sign in at https://example.invalid/sign-in (error: false)",
-                "notice: Cleared the conversation. (error: false)",
-                "notice: Compacting the conversation… (error: false)",
-                "notice: Compacted the conversation. (error: false)",
                 "notice: Compacting failed: model refused (error: true)",
                 "notice: Retrying (2/5) in 2s after: overloaded (error: false)",
                 "notice: Retrying failed: still overloaded (error: true)",
             ]
-        );
-        assert_eq!(
-            thread.option(OptionCategory::Mode).map(|mode| mode.current.clone()),
-            Some("reviewer".into())
         );
         assert_eq!(thread.context_percent, None);
     });
@@ -1599,7 +1467,10 @@ async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(command_names(thread), ["review", "$frontend-design"]);
+        assert_eq!(
+            command_names(thread),
+            ["review", "$frontend-design", "new", "diff"]
+        );
         assert_eq!(thread.commands[0].hint, None, "a blank hint is no hint");
         assert_eq!(thread.commands[0].invocation(), "/review");
         assert_eq!(thread.commands[1].invocation(), "$frontend-design");
@@ -1609,7 +1480,9 @@ async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
         json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
     );
     cx.run_until_parked();
-    thread.read_with(cx, |thread, _| assert!(thread.commands.is_empty()));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(command_names(thread), ["new", "diff"], "Flint's own stay")
+    });
 }
 
 #[gpui::test]
@@ -1673,6 +1546,8 @@ fn subagents_say_which_model_they_ran_on() {
         paths: Vec::new(),
         diffs: Vec::new(),
         output: None,
+        raw_input: None,
+        tool_name: None,
         raw_output: Some(json!({"details": {
             "progress": [
                 {"index": 0, "id": "0-Scout", "agent": "scout", "status": "running",

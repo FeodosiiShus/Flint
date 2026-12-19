@@ -476,9 +476,13 @@ impl AgentsWindow {
         if !self.folders.contains(&folder) {
             self.folders.insert(0, folder.clone());
         }
+        // Reading the same folder again, as after each start, keeps what the composer shows
+        // until the new listing arrives.
+        if self.selected_folder.as_ref() != Some(&folder) {
+            self.selected_worktree = None;
+            self.checkouts = FolderCheckouts::default();
+        }
         self.selected_folder = Some(folder.clone());
-        self.selected_worktree = None;
-        self.checkouts = FolderCheckouts::default();
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         self._refresh_checkouts = cx.spawn(async move |this, cx| {
@@ -515,6 +519,14 @@ impl AgentsWindow {
                     }
                     if !checkouts.is_repository {
                         this.checkout_mode = CheckoutMode::Local;
+                    }
+                    if this.selected_worktree.as_ref().is_some_and(|selected| {
+                        !checkouts
+                            .worktrees
+                            .iter()
+                            .any(|worktree| &worktree.path == selected)
+                    }) {
+                        this.selected_worktree = None;
                     }
                     this.checkouts = checkouts;
                     cx.notify();
@@ -1053,6 +1065,7 @@ impl AgentsWindow {
         let prompt = Some(prompt).filter(|prompt| !prompt.trim().is_empty());
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
+        let creates_worktree = matches!(checkout, CheckoutChoice::NewWorktree(_));
 
         self.starting = true;
         self.error = None;
@@ -1087,6 +1100,9 @@ impl AgentsWindow {
                     );
                     this.prompt_editor
                         .update(cx, |editor, cx| editor.set_text("", window, cx));
+                    if creates_worktree && let Some(form) = this.worktree_form.clone() {
+                        form.update(cx, |form, cx| form.start_over(window, cx));
+                    }
                 })?;
                 anyhow::Ok(())
             }

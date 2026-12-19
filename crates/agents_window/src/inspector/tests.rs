@@ -486,3 +486,34 @@ fn the_terminal_is_ghostty_when_it_is_installed() {
         ("x-terminal-emulator".to_string(), Vec::new())
     );
 }
+
+#[gpui::test]
+async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = cx.add_window_view({
+        let thread = thread.clone();
+        |window, cx| Inspector::new(root(), thread, fs, None, window, cx)
+    });
+    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
+    cx.run_until_parked();
+    // Every streamed chunk notifies, so copying each changed file's texts per update would cost
+    // as much as the files are long.
+    thread.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    let thread_diffs = thread.read_with(cx, |thread, _| {
+        thread
+            .changed_diffs()
+            .iter()
+            .map(|computed| computed.file.clone())
+            .collect::<Vec<_>>()
+    });
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.changes.len(), thread_diffs.len());
+        for (change, thread_diff) in inspector.changes.iter().zip(&thread_diffs) {
+            assert!(Arc::ptr_eq(&change.diff, thread_diff));
+        }
+    });
+}

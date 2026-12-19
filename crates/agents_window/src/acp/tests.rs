@@ -151,7 +151,7 @@ async fn requests_get_their_own_responses(cx: &mut TestAppContext) {
     });
     let (connection, _events) = connect(&launcher, cx);
 
-    let initialize = connection.initialize("1.2.3".into()).await.unwrap();
+    let initialize = connection.initialize("1.2.3".into(), None).await.unwrap();
     ensure_supported_protocol(&initialize).unwrap();
     assert!(initialize.agent_capabilities.prompt_capabilities.image);
     let sent = launcher.agent().received.lock()[0].clone();

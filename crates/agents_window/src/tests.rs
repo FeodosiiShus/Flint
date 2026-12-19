@@ -17,6 +17,8 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         diffs: Vec::new(),
         output: None,
         raw_output: None,
+        raw_input: None,
+        tool_name: None,
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
     assert_eq!(
@@ -356,7 +358,8 @@ mod window {
                 .into_iter()
                 .map(|command| command.name.to_string())
                 .collect::<Vec<_>>();
-            assert_eq!(commands, ["compact", "context"]);
+            // The agent's own commands come first, then Kiro's terminal ones.
+            assert_eq!(commands, ["compact", "context", "code", "config", "copy"]);
             thread_view.composer().update(cx, |editor, cx| {
                 editor.set_text("and add a test", window, cx)
             });
@@ -1183,6 +1186,67 @@ mod window {
             );
         });
     }
+
+    #[gpui::test]
+    async fn the_chosen_worktree_stays_chosen_for_the_next_session(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        fs.insert_tree("/code/trees/topic", json!({"a.rs": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
+        fs.add_linked_worktree_for_repo(
+            Path::new("/code/app/.git"),
+            true,
+            git::repository::Worktree {
+                path: PathBuf::from("/code/trees/topic"),
+                ref_name: Some("refs/heads/topic".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+            },
+        )
+        .await;
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        let topic = PathBuf::from("/code/trees/topic");
+        view.update_in(&mut cx, |this, window, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.selected_harness = Harness::KiroCli;
+            this.set_checkout_mode(
+                CheckoutMode::ExistingWorktree,
+                Some(topic.clone()),
+                window,
+                cx,
+            );
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            assert_eq!(
+                this.active_session()
+                    .map(|session| session.directory.clone()),
+                Some(topic.clone())
+            );
+            this.new_session(&NewSession, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.checkout_mode, CheckoutMode::ExistingWorktree);
+            assert_eq!(
+                this.selected_worktree,
+                Some(topic.clone()),
+                "the checkout chip still names the worktree the last session ran in"
+            );
+            assert!(this.checkouts.is_repository);
+        });
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
@@ -1618,9 +1682,10 @@ mod keyboard {
             })
         };
         type_text(window, "/", cx);
-        assert_eq!(offered(cx), ["compact", "clear", "model"]);
+        // The agent's own commands come first, then Kiro's terminal ones.
+        assert_eq!(offered(cx)[..3], ["compact", "clear", "model"]);
         type_text(window, "c", cx);
-        assert_eq!(offered(cx), ["compact", "clear"]);
+        assert_eq!(offered(cx)[..2], ["compact", "clear"]);
         type_text(window, "l", cx);
         assert_eq!(offered(cx), ["clear"]);
         type_text(window, " now", cx);
@@ -2066,5 +2131,55 @@ mod keyboard {
             assert_eq!(this.error.as_deref(), Some("HEAD is a reserved keyword"));
         });
         assert!(launcher.launched.lock().is_empty());
+    }
+
+    #[gpui::test]
+    async fn the_worktree_form_knows_the_worktree_its_last_session_made(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_branches(Path::new("/code/app/.git"), &["main"]);
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        let window: AnyWindowHandle = agents.into();
+        install_kiro(agents, cx);
+        let form = show_worktree_form(agents, cx);
+        type_text(window, "agent-one", cx);
+        press(window, "cmd-enter", cx);
+        assert_eq!(read(agents, cx, |this, _| this.sessions.len()), 1);
+
+        press(window, "cmd-n", cx);
+        form.read_with(cx, |form, cx| {
+            let refs = form.loaded_refs().expect("the branches are loaded");
+            assert!(
+                refs.entries(git_ui_core::worktree_dialog::BranchMode::Existing)
+                    .iter()
+                    .any(|entry| entry.name.as_ref() == "agent-one"
+                        && entry.checked_out_at
+                            == Some(PathBuf::from("/code/worktrees/app/agent-one"))),
+                "the branch the session made is listed as checked out in its worktree"
+            );
+            assert_eq!(
+                form.branch_name_editor().read(cx).text(cx),
+                "",
+                "the next worktree gets a name of its own"
+            );
+        });
+
+        show_worktree_form(agents, cx);
+        type_text(window, "agent-one", cx);
+        press(window, "cmd-enter", cx);
+        read(agents, cx, |this, _| {
+            assert_eq!(this.sessions.len(), 1);
+            assert_eq!(
+                this.error.as_deref(),
+                Some("Branch agent-one already exists; choose Existing Branch to check it out")
+            );
+        });
     }
 }

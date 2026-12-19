@@ -1,7 +1,10 @@
 //! A searchable list of a session's models, grouped by provider the way
 //! omp's own model picker is: omp can offer hundreds of models.
 
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{App, Context, DismissEvent, SharedString, Task, WeakEntity, Window};
@@ -19,8 +22,13 @@ pub(crate) enum ModelEntry {
     Choice { index: usize, positions: Vec<usize> },
 }
 
+/// What picking a model does instead of switching the session's model, as
+/// for one of omp's roles.
+pub(crate) type OnPick = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
 pub(crate) struct ModelPickerDelegate {
     thread: WeakEntity<AgentThread>,
+    on_pick: Option<OnPick>,
     option_id: SharedString,
     current: SharedString,
     choices: Arc<[OptionChoice]>,
@@ -47,6 +55,7 @@ impl ModelPickerDelegate {
             .collect();
         let mut delegate = Self {
             thread,
+            on_pick: None,
             option_id: option.id.clone(),
             current: option.current.clone(),
             choices,
@@ -55,6 +64,21 @@ impl ModelPickerDelegate {
             selected_index: 0,
         };
         delegate.entries = grouped_entries(&delegate.choices);
+        delegate.selected_index = delegate
+            .entries
+            .iter()
+            .position(|entry| matches!(entry, ModelEntry::Choice { index, .. } if delegate.choices.get(*index).is_some_and(|choice| choice.value == delegate.current)))
+            .or_else(|| first_choice(&delegate.entries))
+            .unwrap_or(0);
+        delegate
+    }
+
+    /// A picker over the same models whose pick goes to `on_pick`, with
+    /// `current` marked.
+    pub(crate) fn picking(option: &ThreadOption, current: SharedString, on_pick: OnPick) -> Self {
+        let mut delegate = Self::new(WeakEntity::new_invalid(), option);
+        delegate.on_pick = Some(on_pick);
+        delegate.current = current;
         delegate.selected_index = delegate
             .entries
             .iter()
@@ -201,10 +225,14 @@ impl PickerDelegate for ModelPickerDelegate {
             return;
         };
         let value = choice.value.clone();
-        let option_id = self.option_id.clone();
-        self.thread
-            .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
-            .ok();
+        if let Some(on_pick) = self.on_pick.clone() {
+            on_pick(value, window, cx);
+        } else {
+            let option_id = self.option_id.clone();
+            self.thread
+                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
+                .ok();
+        }
         self.dismissed(window, cx);
     }
 

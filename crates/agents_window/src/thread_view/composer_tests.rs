@@ -7,7 +7,7 @@ use crate::{
     thread::StartOptions,
     usage::{UsageEnvironment, UsageSources, tests::FakeCommands},
 };
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
 use picker::PickerDelegate as _;
 use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
@@ -200,13 +200,27 @@ async fn commands_complete_with_their_hints_from_the_keyboard(cx: &mut TestAppCo
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
 
     cx.simulate_input("/");
-    assert_eq!(suggested(&view, cx), ["/compact", "/review", "/model"]);
+    assert_eq!(
+        suggested(&view, cx),
+        [
+            "/compact",
+            "/review",
+            "/model",
+            "/clear",
+            "/diff",
+            "/memory",
+            "/agents",
+            "/permissions",
+            "/hooks",
+        ],
+        "Flint's commands come after the agent's own"
+    );
     assert_eq!(selected(&view, cx), Some(0));
-    cx.simulate_keystrokes("down down down");
-    assert_eq!(selected(&view, cx), Some(0), "the list wraps around");
     cx.simulate_keystrokes("up");
-    assert_eq!(selected(&view, cx), Some(2));
-    cx.simulate_keystrokes("up enter");
+    assert_eq!(selected(&view, cx), Some(8), "the list wraps around");
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(&view, cx), Some(0));
+    cx.simulate_keystrokes("down enter");
     assert_eq!(composer_text(&view, cx), "/review ");
     assert!(suggested(&view, cx).is_empty());
     assert!(
@@ -219,7 +233,7 @@ async fn commands_complete_with_their_hints_from_the_keyboard(cx: &mut TestAppCo
 
     clear(&view, cx);
     cx.simulate_input("/mo");
-    assert_eq!(suggested(&view, cx), ["/model"]);
+    assert_eq!(suggested(&view, cx), ["/model", "/memory"]);
     cx.simulate_keystrokes("tab");
     assert_eq!(composer_text(&view, cx), "/model ");
 
@@ -258,7 +272,7 @@ async fn codex_skills_complete_with_a_dollar(cx: &mut TestAppContext) {
     );
     let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
     cx.simulate_input("/");
-    assert_eq!(suggested(&view, cx), ["/review"]);
+    assert_eq!(suggested(&view, cx), ["/review", "/new", "/diff"]);
     clear(&view, cx);
     cx.simulate_input("$fr");
     assert_eq!(suggested(&view, cx), ["$frontend-design"]);
@@ -578,4 +592,169 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
     let last_row = view.read_with(cx, |view, _| view.timeline.item_count() - 1);
     assert_eq!(rows.last(), Some(&last_row), "{rows:?}");
     assert!(!rows.contains(&0));
+}
+
+#[gpui::test]
+async fn shift_tab_steps_through_the_modes_and_clear_starts_over(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([]),
+        json!([{
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "plan",
+            "options": [
+                {"value": "default", "name": "Manual"},
+                {"value": "acceptEdits", "name": "Accept edits"},
+                {"value": "plan", "name": "Plan"},
+            ],
+        }]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let requests = |name: &str| {
+        launcher
+            .agent()
+            .received
+            .lock()
+            .iter()
+            .filter(|message| method(message) == Some(name))
+            .map(|message| message["params"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(
+        requests("session/set_config_option"),
+        [json!({"sessionId": "session-1", "configId": "mode", "value": "default"})],
+        "the list wraps around, as Claude Code's does"
+    );
+    assert_eq!(composer_text(&view, cx), "", "the key types nothing");
+
+    cx.simulate_input("/clear");
+    cx.simulate_keystrokes("enter enter");
+    cx.run_until_parked();
+    assert!(prompts(&launcher).is_empty(), "Flint runs /clear itself");
+    assert_eq!(requests("session/new").len(), 2);
+    assert_eq!(composer_text(&view, cx), "");
+}
+
+#[gpui::test]
+async fn pasted_images_go_with_the_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"image": true}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let image = |bytes: &[u8]| {
+        ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes.to_vec(),
+        ))
+    };
+
+    cx.write_to_clipboard(image(b"first"));
+    cx.simulate_input("Why is this red? ");
+    cx.simulate_keystrokes("cmd-v");
+    cx.write_to_clipboard(image(b"second"));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(
+        composer_text(&view, cx),
+        "Why is this red? [Image #1] [Image #2] "
+    );
+    // The second marker is deleted, and its image with it.
+    cx.simulate_keystrokes(&["backspace"; 11].join(" "));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let prompts = prompts(&launcher);
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        prompts[0],
+        json!([
+            {"type": "text", "text": "Why is this red? [Image #1]"},
+            {"type": "image", "data": "Zmlyc3Q=", "mimeType": "image/png"},
+        ])
+    );
+}
+
+#[gpui::test]
+async fn resume_lists_past_conversations_to_pick_from(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "loadSession": true, "sessionCapabilities": {"list": {}}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/list") => agent.respond(
+                id,
+                json!({"sessions": [
+                    {"sessionId": "old-1", "cwd": "/code/app", "title": "Fix the build"},
+                    {"sessionId": "old-2", "cwd": "/code/app", "title": "Write the docs"},
+                ]}),
+            ),
+            Some("session/load") => {
+                agent.update(
+                    "old-2",
+                    json!({"sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": "Write the docs"}}),
+                );
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+
+    cx.simulate_input("/resume");
+    cx.simulate_keystrokes("enter enter");
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |view, _| view.history_menu.is_deployed()),
+        "/resume opens the list"
+    );
+    assert!(prompts(&launcher).is_empty());
+
+    // The list takes focus two frames after it opens.
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.simulate_input("docs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let loads = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/load"))
+        .map(|message| message["params"]["sessionId"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(loads, [json!("old-2")]);
+    view.read_with(cx, |view, cx| {
+        assert!(!view.history_menu.is_deployed());
+        let thread = view.thread.read(cx);
+        assert_eq!(thread.session_id(), Some("old-2"));
+        assert_eq!(thread.title.as_ref(), "Write the docs");
+    });
 }

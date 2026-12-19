@@ -1,0 +1,829 @@
+//! Claude Code and Codex sessions, driven by fake agents that answer with
+//! frames taken from claude-agent-acp and codex-acp: their `initialize` and
+//! `session/new` as the adapters sent them, and turns built from the
+//! adapters' own scenario snapshots.
+
+use super::{
+    child_sessions::{ChildEntry, ChildState},
+    sessions::{ClaudeFile, FlintCommand},
+    *,
+};
+use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
+use gpui::TestAppContext;
+use parking_lot::Mutex;
+use serde_json::json;
+
+const CLAUDE_SESSION: &str = include_str!("fixtures/claude_session.json");
+const CODEX_SESSION: &str = include_str!("fixtures/codex_session.json");
+const CLAUDE_SUBAGENTS: &str = include_str!("fixtures/claude_subagents.jsonl");
+const CODEX_SUBAGENTS: &str = include_str!("fixtures/codex_subagents.jsonl");
+
+/// Answers a request before the replay does; returns whether it did.
+type Hook = dyn Fn(&Value, &FakeAgentHandle) -> bool + Send + Sync;
+
+struct Adapter {
+    initialize: Value,
+    new_session: Value,
+    commands: Option<Value>,
+}
+
+fn adapter(fixture: &str) -> Adapter {
+    let session: Value = serde_json::from_str(fixture).unwrap();
+    Adapter {
+        initialize: session["initialize"].clone(),
+        new_session: session["session/new"].clone(),
+        commands: session.get("commands").cloned(),
+    }
+}
+
+/// A turn's frames, cut after each request the agent makes: the next part
+/// is sent once the client answers it.
+fn turn(frames: &str) -> Vec<Vec<Value>> {
+    let mut parts = vec![Vec::new()];
+    for line in frames.lines().filter(|line| !line.trim().is_empty()) {
+        let frame: Value = serde_json::from_str(&line.replace("<session>", "session-1")).unwrap();
+        let is_request = frame.get("id").is_some() && frame.get("method").is_some();
+        parts.last_mut().unwrap().push(frame);
+        if is_request {
+            parts.push(Vec::new());
+        }
+    }
+    parts
+}
+
+#[derive(Default)]
+struct Replay {
+    prompt_id: Option<Value>,
+    next_part: usize,
+}
+
+/// An adapter that answers the session setup with `adapter`'s frames,
+/// applies option changes to its options, and replays `parts` for every
+/// prompt.
+fn replaying_agent(
+    adapter: Adapter,
+    parts: Vec<Vec<Value>>,
+    hook: impl Fn(&Value, &FakeAgentHandle) -> bool + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    let hook: Box<Hook> = Box::new(hook);
+    let options = Mutex::new(adapter.new_session["configOptions"].clone());
+    let replay = Mutex::new(Replay::default());
+    let send_part = move |agent: &FakeAgentHandle, replay: &mut Replay| {
+        let Some(part) = parts.get(replay.next_part) else {
+            return;
+        };
+        replay.next_part += 1;
+        for frame in part {
+            agent.send(frame.clone());
+        }
+        let waits = part
+            .last()
+            .is_some_and(|frame| frame.get("id").is_some() && frame.get("method").is_some());
+        if !waits && let Some(prompt_id) = replay.prompt_id.take() {
+            agent.respond(&prompt_id, json!({"stopReason": "end_turn"}));
+        }
+    };
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        if hook(message, agent) {
+            return;
+        }
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, adapter.initialize.clone()),
+            Some("session/new") => {
+                agent.respond(id, adapter.new_session.clone());
+                if let Some(commands) = &adapter.commands {
+                    agent.update("session-1", commands.clone());
+                }
+            }
+            Some("session/set_config_option") => {
+                let mut options = options.lock();
+                if let Some(option) = options.as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["id"] == message["params"]["configId"])
+                }) {
+                    option["currentValue"] = message["params"]["value"].clone();
+                }
+                agent.respond(id, json!({"configOptions": options.clone()}));
+            }
+            Some("session/prompt") => {
+                let mut replay = replay.lock();
+                replay.prompt_id = Some(id.clone());
+                replay.next_part = 0;
+                send_part(agent, &mut replay);
+            }
+            Some(_) => {}
+            // The client answered a request of the turn.
+            None => send_part(agent, &mut replay.lock()),
+        }
+    }))
+}
+
+fn start(
+    harness: Harness,
+    launcher: &Arc<FakeLauncher>,
+    prompt: Option<&str>,
+    cx: &mut TestAppContext,
+) -> Entity<AgentThread> {
+    let launcher = launcher.clone();
+    cx.new(|cx| {
+        AgentThread::start(
+            StartOptions {
+                harness,
+                command: AgentCommand {
+                    program: PathBuf::from("claude-agent-acp"),
+                    arguments: Vec::new(),
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                client_version: "0.0.0".into(),
+            },
+            prompt.map(ToOwned::to_owned),
+            launcher,
+            None,
+            cx,
+        )
+    })
+}
+
+fn root_entries(thread: &AgentThread) -> Vec<String> {
+    thread
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ThreadEntry::User { text } => Some(format!("user: {text}")),
+            ThreadEntry::Assistant { text, .. } => Some(format!("agent: {text}")),
+            ThreadEntry::Tool(tool) => Some(format!("tool: {}", tool.title)),
+            ThreadEntry::Subagent(id) => Some(format!("subagent: {id}")),
+            ThreadEntry::Notice { text, is_error } => {
+                Some(format!("notice: {text} (error: {is_error})"))
+            }
+            ThreadEntry::Thought { .. } | ThreadEntry::TurnEnd(_) => None,
+        })
+        .collect()
+}
+
+fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some(name))
+        .map(|message| message["params"].clone())
+        .collect()
+}
+
+fn effort(thread: &AgentThread) -> String {
+    thread
+        .options
+        .iter()
+        .find(|option| option.id == "effort")
+        .map(|option| option.current.to_string())
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+async fn the_client_takes_subagents_as_child_sessions(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), Vec::new(), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+    let initialize = requests(&launcher, "initialize");
+    assert!(
+        initialize[0]["clientCapabilities"]["subagents"].is_object(),
+        "without it Claude Code mixes a subagent's words into its own: {initialize:?}"
+    );
+}
+
+#[gpui::test]
+async fn claude_subagents_keep_their_own_transcripts(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(CLAUDE_SUBAGENTS), |_, _| {
+        false
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Plan the build"), cx);
+    cx.run_until_parked();
+
+    let request_id = thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            root_entries(thread),
+            [
+                "user: Plan the build",
+                "tool: Plan the work",
+                "subagent: agent_outer"
+            ],
+            "the subagents' words stay out of the main transcript"
+        );
+        let permission = &thread.permissions[0];
+        assert_eq!(permission.child_session.as_deref(), Some("agent_outer"));
+        assert_eq!(permission.tool_call_id.as_ref(), "toolu_outer_bash");
+        let tool = thread.permission_tool(permission).unwrap();
+        assert_eq!(tool.tool_name.as_deref(), Some("Bash"));
+        assert_eq!(tool.raw_input.as_ref().unwrap()["command"], "make");
+        assert_eq!(tool.output.as_deref(), Some("make"));
+        let outer = thread.children.get("agent_outer").unwrap();
+        assert_eq!(outer.state, ChildState::NeedsInput);
+        assert!(outer.can_cancel);
+        permission.request_id.clone()
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.answer_permission(
+            &request_id,
+            Some(schema::PermissionOptionId::new("allow-once")),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            root_entries(thread),
+            [
+                "user: Plan the build",
+                "tool: Plan the work",
+                "subagent: agent_outer",
+                "agent: Done.",
+            ]
+        );
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let outer = thread.children.get("agent_outer").unwrap();
+        assert_eq!(outer.label().as_ref(), "Plan the work");
+        assert_eq!(outer.description.as_deref(), Some("Plan"));
+        assert_eq!(
+            outer.task.as_deref(),
+            Some("Plan it"),
+            "both views of the task count once"
+        );
+        assert_eq!(outer.answer.as_deref(), Some("Plan: do X."));
+        assert_eq!(outer.state, ChildState::Idle);
+        assert_eq!(outer.stop_reason.as_deref(), Some("end_turn"));
+        assert!(!outer.can_cancel && outer.duration.is_some());
+        assert_eq!(outer.entries.len(), 3, "{:?}", outer.entries);
+        assert_eq!(
+            outer.entries[0],
+            ChildEntry::Message("Looking at the spec.".into())
+        );
+        assert_eq!(outer.entries[1], ChildEntry::Child("agent_inner".into()));
+        let ChildEntry::Tool(make) = &outer.entries[2] else {
+            panic!("expected the make tool, got {:?}", outer.entries[2]);
+        };
+        assert_eq!(make.status, ToolCallStatus::Completed);
+
+        let inner = thread.children.get("agent_inner").unwrap();
+        assert_eq!(inner.parent.as_ref(), "agent_outer");
+        assert_eq!(inner.task.as_deref(), Some("Read spec.md"));
+        assert_eq!(inner.answer.as_deref(), Some("The spec says X."));
+        let grep = inner.tools().next().unwrap();
+        assert_eq!(grep.tool_name.as_deref(), Some("Grep"));
+        assert_eq!(grep.raw_input.as_ref().unwrap()["pattern"], "TODO");
+        assert_eq!(grep.output.as_deref(), Some("src/a.ts"));
+        assert!(!thread.children.any_running());
+    });
+}
+
+#[gpui::test]
+async fn codex_subagents_show_their_work(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CODEX_SESSION), turn(CODEX_SUBAGENTS), |_, _| false);
+    let thread = start(Harness::Codex, &launcher, Some("Weather?"), cx);
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            root_entries(thread),
+            [
+                "user: Weather?",
+                "tool: spawnAgent",
+                "subagent: child-thread",
+                "agent: Paris is sunny.",
+            ]
+        );
+        let child = thread.children.get("child-thread").unwrap();
+        assert_eq!(child.label().as_ref(), "weather");
+        assert_eq!(child.task.as_deref(), Some("Find the weather in Paris."));
+        assert!(
+            !child
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ChildEntry::Received(_))),
+            "the linked views of the task are one message: {:?}",
+            child.entries
+        );
+        assert_eq!(child.tool_count(), 1);
+        assert_eq!(
+            child.entries.last(),
+            Some(&ChildEntry::Message("Sunny, 21°C.".into()))
+        );
+        assert!(child.is_running() && child.can_cancel);
+    });
+
+    thread.update(cx, |thread, cx| thread.cancel_child("child-thread", cx));
+    cx.run_until_parked();
+    let cancels = requests(&launcher, "session/cancel");
+    assert_eq!(cancels, [json!({"sessionId": "child-thread"})]);
+
+    launcher.agent().exit();
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let child = thread.children.get("child-thread").unwrap();
+        assert_eq!(
+            child.state,
+            ChildState::Unknown,
+            "nothing reports it any more"
+        );
+        assert!(!child.can_cancel);
+    });
+}
+
+#[gpui::test]
+async fn updates_of_sessions_not_shown_are_left_out(cx: &mut TestAppContext) {
+    let frames = r#"
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"not ours"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session>","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ours"}}}}
+"#;
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(frames), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(root_entries(thread), ["user: Hi", "agent: ours"]);
+    });
+}
+
+#[gpui::test]
+async fn ultrathink_raises_the_effort_for_its_turn(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.send("Ultrathink: why does the build fail?".into(), cx)
+    });
+    cx.run_until_parked();
+
+    let calls = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter_map(|message| match method(message) {
+            Some("session/set_config_option") => Some(format!(
+                "{}={}",
+                message["params"]["configId"].as_str().unwrap(),
+                message["params"]["value"].as_str().unwrap()
+            )),
+            Some("session/prompt") => Some("prompt".to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls, ["effort=xhigh", "prompt", "effort=default"]);
+    thread.read_with(cx, |thread, _| assert_eq!(effort(thread), "default"));
+}
+
+#[gpui::test]
+async fn ultrathink_leaves_a_higher_effort_and_other_harnesses_alone(cx: &mut TestAppContext) {
+    let mut claude = adapter(CLAUDE_SESSION);
+    for option in claude.new_session["configOptions"].as_array_mut().unwrap() {
+        if option["id"] == "effort" {
+            option["currentValue"] = json!("max");
+        }
+    }
+    let launcher = replaying_agent(claude, turn(""), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, Some("ultrathink"), cx);
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/set_config_option").is_empty());
+    thread.read_with(cx, |thread, _| assert_eq!(effort(thread), "max"));
+
+    let launcher = replaying_agent(adapter(CODEX_SESSION), turn(""), |_, _| false);
+    let codex = start(Harness::Codex, &launcher, Some("ultrathink about it"), cx);
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/set_config_option").is_empty());
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    codex.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn a_refused_ultrathink_still_sends_the_prompt(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), |message, agent| {
+        if method(message) == Some("session/set_config_option") {
+            agent.fail(
+                &message["id"],
+                "effort xhigh is not available for this model",
+            );
+            return true;
+        }
+        false
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("ultrathink"), cx);
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/set_config_option").len(), 1);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(effort(thread), "default", "the refused level is not shown");
+        assert!(root_entries(thread).iter().any(|entry| {
+            entry.starts_with("notice: Could not raise the effort for ultrathink")
+                && entry.ends_with("(error: true)")
+        }));
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+}
+
+fn listing_agent(
+    load: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    replaying_agent(adapter(CLAUDE_SESSION), turn(""), move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/list") => {
+                let page = if message["params"]["cursor"] == "page-2" {
+                    json!({"sessions": [
+                        {"sessionId": "old-2", "cwd": "/code/app", "title": "  "},
+                    ]})
+                } else {
+                    json!({"sessions": [
+                        {"sessionId": "session-1", "cwd": "/code/app", "title": "This one"},
+                        {"sessionId": "old-1", "cwd": "/code/app", "title": "Fix the build",
+                            "updatedAt": "2026-05-10T11:55:00Z"},
+                    ], "nextCursor": "page-2"})
+                };
+                agent.respond(id, page);
+                true
+            }
+            Some("session/load") => {
+                load(message, agent);
+                true
+            }
+            Some("session/close") => {
+                agent.respond(id, json!({}));
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+#[gpui::test]
+async fn past_sessions_are_listed_and_replayed(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        let session = message["params"]["sessionId"].as_str().unwrap();
+        agent.update(
+            session,
+            json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Fix the build"}}),
+        );
+        agent.update(
+            session,
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Fixed."}}),
+        );
+        agent.respond(&message["id"], json!({}));
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+
+    let sessions = thread
+        .update(cx, |thread, cx| thread.list_sessions(cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|session| (session.id.to_string(), session.title.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("old-1".to_string(), Some("Fix the build".into())),
+            ("old-2".to_string(), None),
+        ],
+        "every page, without the session shown now"
+    );
+    let cursors = requests(&launcher, "session/list")
+        .iter()
+        .map(|params| params["cursor"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(cursors, [Value::Null, json!("page-2")]);
+
+    let first = sessions[0].clone();
+    thread.update(cx, |thread, cx| thread.resume_session(first, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            root_entries(thread),
+            ["user: Fix the build", "agent: Fixed."]
+        );
+        assert_eq!(thread.session_id(), Some("old-1"));
+        assert_eq!(thread.title.as_ref(), "Fix the build");
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+    assert_eq!(
+        requests(&launcher, "session/load"),
+        [json!({"sessionId": "old-1", "cwd": "/code/app", "mcpServers": []})]
+    );
+    assert_eq!(
+        requests(&launcher, "session/close"),
+        [json!({"sessionId": "session-1"})]
+    );
+}
+
+#[gpui::test]
+async fn a_session_that_fails_to_load_leaves_the_current_one(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        agent.fail(&message["id"], "Session not found");
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    let sessions = thread
+        .update(cx, |thread, cx| thread.list_sessions(cx))
+        .await
+        .unwrap();
+    let first = sessions[0].clone();
+    thread.update(cx, |thread, cx| thread.resume_session(first, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let entries = root_entries(thread);
+        assert_eq!(entries[0], "user: Hi");
+        assert!(
+            entries
+                .last()
+                .unwrap()
+                .starts_with("notice: Could not resume the session"),
+            "{entries:?}"
+        );
+        assert_eq!(thread.session_id(), Some("session-1"));
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+    assert!(requests(&launcher, "session/close").is_empty());
+}
+
+#[gpui::test]
+async fn clear_starts_a_new_conversation_on_the_same_agent(cx: &mut TestAppContext) {
+    let sessions_started = Mutex::new(0);
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), {
+        let new_session = adapter(CLAUDE_SESSION).new_session;
+        move |message, agent| match method(message) {
+            Some("session/new") => {
+                let mut started = sessions_started.lock();
+                *started += 1;
+                let mut response = new_session.clone();
+                response["sessionId"] = json!(format!("session-{started}"));
+                agent.respond(&message["id"], response);
+                true
+            }
+            Some("session/close") => {
+                agent.respond(&message["id"], json!({}));
+                true
+            }
+            _ => false,
+        }
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        assert_eq!(
+            thread.flint_command("/clear"),
+            Some(FlintCommand::NewConversation)
+        );
+        assert_eq!(thread.flint_command("/resume"), Some(FlintCommand::Resume));
+        assert_eq!(thread.flint_command("/clear now"), None);
+        assert_eq!(thread.flint_command("/new"), None, "Codex's name only");
+        assert_eq!(
+            thread.flint_command("/diff"),
+            Some(FlintCommand::ShowChanges)
+        );
+        assert_eq!(
+            thread.flint_command("/hooks"),
+            Some(FlintCommand::OpenFile(ClaudeFile::Settings))
+        );
+        assert_eq!(
+            thread.flint_command("/memory"),
+            Some(FlintCommand::OpenFile(ClaudeFile::Memory))
+        );
+        thread.new_conversation(cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.is_empty());
+        assert_eq!(thread.session_id(), Some("session-2"));
+        assert_eq!(thread.title.as_ref(), UNTITLED);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.option(OptionCategory::Thinking).is_some());
+    });
+    assert_eq!(
+        requests(&launcher, "session/close"),
+        [json!({"sessionId": "session-1"})]
+    );
+}
+
+#[gpui::test]
+async fn flint_lists_the_session_commands_the_adapters_leave_out(cx: &mut TestAppContext) {
+    let names = |thread: &Entity<AgentThread>, cx: &mut TestAppContext| {
+        thread.read_with(cx, |thread, _| {
+            thread
+                .commands
+                .iter()
+                .map(|command| command.name.to_string())
+                .filter(|name| ["clear", "new", "resume"].contains(&name.as_str()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let launcher = replaying_agent(adapter(CODEX_SESSION), turn(""), |_, _| false);
+    let codex = start(Harness::Codex, &launcher, None, cx);
+    cx.run_until_parked();
+    assert_eq!(names(&codex, cx), ["new", "resume"]);
+    codex.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.flint_command(" /new "),
+            Some(FlintCommand::NewConversation)
+        );
+        assert_eq!(
+            thread.flint_command("/memory"),
+            None,
+            "Codex keeps AGENTS.md"
+        );
+        assert!(
+            thread
+                .commands
+                .iter()
+                .any(|command| command.name == "review"),
+            "the adapter's own commands stay"
+        );
+    });
+
+    let mut claude = adapter(CLAUDE_SESSION);
+    claude.commands = Some(
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "clear", "description": "The agent's own clear"},
+        ]}),
+    );
+    let launcher = replaying_agent(claude, turn(""), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    assert_eq!(names(&thread, cx), ["clear", "resume"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.flint_command("/clear"),
+            None,
+            "the agent runs its own /clear"
+        );
+        assert_eq!(
+            thread.commands[0].description.as_ref(),
+            "The agent's own clear"
+        );
+    });
+
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), |_, _| false);
+    let kiro = start(Harness::KiroCli, &launcher, None, cx);
+    cx.run_until_parked();
+    kiro.read_with(cx, |thread, _| assert!(thread.flint_commands().is_empty()));
+}
+
+fn signing_in_agent(authenticate: Result<(), &'static str>) -> Arc<FakeLauncher> {
+    let signed_in = Arc::new(Mutex::new(false));
+    replaying_agent(adapter(CODEX_SESSION), turn(""), move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/new") if !*signed_in.lock() => {
+                agent.fail(id, "Authentication required");
+                true
+            }
+            Some("authenticate") => {
+                match authenticate {
+                    Ok(()) => {
+                        *signed_in.lock() = true;
+                        agent.respond(id, json!({}));
+                    }
+                    Err(message) => agent.fail(id, message),
+                }
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+#[gpui::test]
+async fn signing_in_starts_the_session_and_sends_the_waiting_prompt(cx: &mut TestAppContext) {
+    let launcher = signing_in_agent(Ok(()));
+    let thread = start(Harness::Codex, &launcher, Some("Hello"), cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert_eq!(
+            thread
+                .features
+                .auth_methods
+                .iter()
+                .map(|method| method.id.to_string())
+                .collect::<Vec<_>>(),
+            ["api-key", "chat-gpt"]
+        );
+    });
+    thread.update(cx, |thread, cx| thread.sign_in("api-key".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "authenticate"),
+        [json!({"methodId": "api-key"})]
+    );
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.needs_sign_in());
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.session_id(), Some("session-1"));
+        assert!(thread.option(OptionCategory::Model).is_some());
+    });
+}
+
+#[gpui::test]
+async fn a_failed_sign_in_can_be_tried_again(cx: &mut TestAppContext) {
+    let launcher = signing_in_agent(Err("Invalid API key"));
+    let thread = start(Harness::Codex, &launcher, Some("Hello"), cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.sign_in("api-key".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let ThreadStatus::Failed(reason) = &thread.status else {
+            panic!("expected a failure, got {:?}", thread.status);
+        };
+        assert!(reason.contains("Invalid API key"), "{reason}");
+        assert!(thread.needs_sign_in(), "the sign-in buttons stay");
+    });
+    assert!(requests(&launcher, "session/prompt").is_empty());
+}
+
+#[gpui::test]
+async fn shift_tab_steps_through_codex_collaboration_modes(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CODEX_SESSION), turn(""), |_, _| false);
+    let thread = start(Harness::Codex, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cycle_mode(cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cycle_mode(cx));
+    cx.run_until_parked();
+    let values = requests(&launcher, "session/set_config_option")
+        .iter()
+        .map(|params| format!("{}={}", params["configId"], params["value"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            r#""collaboration_mode"="plan""#,
+            r#""collaboration_mode"="default""#
+        ]
+    );
+}
+
+#[gpui::test]
+async fn claude_signs_in_from_a_terminal(cx: &mut TestAppContext) {
+    let mut claude = adapter(CLAUDE_SESSION);
+    claude.initialize["authMethods"] = json!([
+        {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal",
+         "args": ["--cli", "auth", "login", "--claudeai"],
+         "_meta": {"terminal-auth": {"command": "node",
+            "args": ["claude-agent-acp.js", "--cli", "auth", "login", "--claudeai"],
+            "label": "Claude Login"}}},
+    ]);
+    let logged_in = Mutex::new(false);
+    let launcher = replaying_agent(claude, turn(""), move |message, agent| {
+        match method(message) {
+            Some("session/new") if !*logged_in.lock() => {
+                *logged_in.lock() = true;
+                agent.fail(&message["id"], "Authentication required");
+                true
+            }
+            Some("authenticate") => {
+                agent.fail(&message["id"], "Unsupported authentication method");
+                true
+            }
+            _ => false,
+        }
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hello"), cx);
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "initialize")[0]["clientCapabilities"]["_meta"],
+        json!({"terminal-auth": true}),
+        "claude-agent-acp lists its logins only to clients that run them"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in());
+        assert_eq!(
+            thread.features.auth_methods[0].terminal_command.as_deref(),
+            Some("node claude-agent-acp.js --cli auth login --claudeai")
+        );
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.sign_in("claude-ai-login".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        requests(&launcher, "authenticate").is_empty(),
+        "the login ran in the terminal"
+    );
+    assert_eq!(requests(&launcher, "session/new").len(), 2);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}

@@ -72,7 +72,9 @@ struct FileTab {
 }
 
 struct ChangedFile {
-    diff: FileDiff,
+    /// Shared with the thread: every streamed chunk refreshes the changes, which must not copy
+    /// the files' texts each time.
+    diff: Arc<FileDiff>,
     lines: Arc<[DiffLine]>,
     added: usize,
     removed: usize,
@@ -239,11 +241,11 @@ impl Inspector {
             .changed_diffs()
             .iter()
             .map(|computed| {
-                let diff = FileDiff::clone(&computed.file);
+                let diff = computed.file.clone();
                 let (added, removed) = self
                     .changes
                     .iter()
-                    .find(|previous| previous.diff == diff)
+                    .find(|previous| Arc::ptr_eq(&previous.diff, &diff) || previous.diff == diff)
                     .map(|previous| (previous.added, previous.removed))
                     .unwrap_or((computed.added, computed.removed));
                 ChangedFile {
@@ -274,7 +276,9 @@ impl Inspector {
                 .iter()
                 .find(|previous| previous.diff.path == change.diff.path);
             match previous {
-                Some(previous) if previous.diff.new_text == change.diff.new_text => {}
+                Some(previous)
+                    if Arc::ptr_eq(&previous.diff, &change.diff)
+                        || previous.diff.new_text == change.diff.new_text => {}
                 Some(_) => edited_files.push(change.diff.path.clone()),
                 None => {
                     new_files.push(change.diff.path.clone());

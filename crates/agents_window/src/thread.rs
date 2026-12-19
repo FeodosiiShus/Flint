@@ -25,10 +25,21 @@ use crate::{
     harness::Harness,
 };
 
+pub mod child_sessions;
+pub mod claude;
+pub mod elicitation;
 pub mod keywords;
+pub mod kiro;
 pub mod mentions;
+pub mod omp;
+pub mod sessions;
 
+use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
+use sessions::AgentFeatures;
+
+/// A request that sets an option, answered with the agent's options after it.
+type OptionRequest = LocalBoxFuture<'static, Result<Option<Vec<SessionConfigOption>>>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadStatus {
@@ -69,6 +80,9 @@ pub enum ThreadEntry {
         is_error: bool,
     },
     TurnEnd(TurnStats),
+    /// A subagent Claude Code or Codex runs as a child session, by its id in
+    /// [`AgentThread::children`].
+    Subagent(SharedString),
 }
 
 /// What one turn took, as the agent reports it when the turn ends.
@@ -111,6 +125,10 @@ pub struct ToolEntry {
     /// The agent's own result data. omp's `task` tool reports its subagents
     /// here while they run.
     pub raw_output: Option<Value>,
+    /// The tool's arguments, such as Claude Code's Bash `command`.
+    pub raw_input: Option<Value>,
+    /// The agent's own name for the tool, such as Claude Code's `Grep`.
+    pub tool_name: Option<SharedString>,
 }
 
 impl ToolEntry {
@@ -413,6 +431,11 @@ pub struct PendingPermission {
     pub request_id: Value,
     pub title: SharedString,
     pub options: Vec<schema::PermissionOption>,
+    pub tool_call_id: SharedString,
+    /// The subagent that asks, when a child session does.
+    pub child_session: Option<SharedString>,
+    /// What Kiro asks consent for, which an "always" answer keeps.
+    pub consent: Option<kiro::Consent>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -569,6 +592,16 @@ pub struct AgentThread {
     pub credits: Option<f64>,
     turn_credits: Option<f64>,
     pub permissions: Vec<PendingPermission>,
+    /// Forms the agent waits on, such as omp's `ask` and plan approval.
+    pub elicitations: Vec<elicitation::Elicitation>,
+    /// The id of the assistant message being written, so that the next
+    /// message of the same turn starts an entry of its own.
+    assistant_message_id: Option<String>,
+    /// omp's settings and the moves only its terminal offers.
+    pub omp: omp::OmpState,
+    /// The command the agent was started with, which omp's command line and
+    /// terminal run as well.
+    agent_command: AgentCommand,
     pub accepts_images: bool,
     /// Whether mentioned files can travel inside the prompt.
     accepts_embedded_context: bool,
@@ -576,6 +609,14 @@ pub struct AgentThread {
     pub supports_steering: bool,
     changed_files: Vec<ComputedDiff>,
     queued_prompt: Option<String>,
+    /// Images pasted for the next turn, sent after its text.
+    pending_images: Vec<schema::ImageContent>,
+    /// Subagents that run as child sessions, of this session or of each
+    /// other.
+    pub children: ChildSessions,
+    pub features: AgentFeatures,
+    effort_raise: Option<claude::EffortRaise>,
+    kiro: Option<kiro::KiroState>,
     connection: Option<Rc<AcpConnection>>,
     session_id: Option<schema::SessionId>,
     language_registry: Option<Arc<LanguageRegistry>>,
@@ -620,17 +661,32 @@ impl AgentThread {
             options: Vec::new(),
             commands: Vec::new(),
             agent_commands: Vec::new(),
-            extension_commands: Vec::new(),
+            extension_commands: match harness {
+                Harness::KiroCli => kiro::local_commands(),
+                Harness::Omp => omp::local_commands(),
+                Harness::ClaudeCode | Harness::Codex => Vec::new(),
+            },
             context: None,
             context_percent: None,
             credits: None,
             turn_credits: None,
             permissions: Vec::new(),
+            elicitations: Vec::new(),
+            assistant_message_id: None,
+            omp: omp::OmpState::new((harness == Harness::Omp).then(|| {
+                Arc::new(omp::ProcessOmpCli::new(&command, &directory)) as Arc<dyn omp::OmpCli>
+            })),
+            agent_command: command.clone(),
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
             changed_files: Vec::new(),
             queued_prompt: None,
+            pending_images: Vec::new(),
+            children: ChildSessions::default(),
+            features: AgentFeatures::default(),
+            effort_raise: None,
+            kiro: (harness == Harness::KiroCli).then(kiro::KiroState::default),
             connection: None,
             session_id: None,
             language_registry,
@@ -669,10 +725,37 @@ impl AgentThread {
                 }
             }
         });
+        let client_meta = match harness {
+            Harness::KiroCli => Some(kiro::client_meta(
+                kiro::read_settings_file(util::paths::home_dir()).as_ref(),
+            )),
+            Harness::ClaudeCode => Some(claude::client_meta()),
+            Harness::Omp | Harness::Codex => None,
+        };
         this._turn = cx.spawn(async move |this, cx| {
             let session = async {
-                let initialize = connection.initialize(client_version).await?;
+                let initialize = connection.initialize(client_version, client_meta).await?;
                 acp::ensure_supported_protocol(&initialize)?;
+                // Kept even when the session fails: a missing login is
+                // answered with the sign-ins it lists.
+                let features = AgentFeatures::from_initialize(&initialize);
+                this.update(cx, |this, _| {
+                    this.features = features;
+                    this.merge_commands();
+                    if let Some(kiro) = this.kiro.as_mut() {
+                        kiro.read_initialize(&initialize);
+                    }
+                    let prompt_capabilities = &initialize.agent_capabilities.prompt_capabilities;
+                    this.accepts_images = prompt_capabilities.image;
+                    this.accepts_embedded_context = prompt_capabilities.embedded_context;
+                    this.supports_steering = initialize
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get("steering"))
+                        .and_then(|steering| steering.get("supported"))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                })?;
                 // Read as JSON first: Kiro's legacy `models` are not part of
                 // the typed response.
                 let raw_session: Value = connection
@@ -684,21 +767,11 @@ impl AgentThread {
                 let session: schema::NewSessionResponse =
                     serde_json::from_value(raw_session.clone())
                         .context("reading the session/new response")?;
-                anyhow::Ok((initialize, session, raw_session))
+                anyhow::Ok((session, raw_session))
             }
             .await;
             let model_request = this.update(cx, |this, cx| match session {
-                Ok((initialize, session, raw_session)) => {
-                    let prompt_capabilities = &initialize.agent_capabilities.prompt_capabilities;
-                    this.accepts_images = prompt_capabilities.image;
-                    this.accepts_embedded_context = prompt_capabilities.embedded_context;
-                    this.supports_steering = initialize
-                        .meta
-                        .as_ref()
-                        .and_then(|meta| meta.get("steering"))
-                        .and_then(|steering| steering.get("supported"))
-                        .and_then(Value::as_bool)
-                        == Some(true);
+                Ok((session, raw_session)) => {
                     this.session_id = Some(session.session_id);
                     this.options = thread_options(
                         session.config_options.as_deref().unwrap_or_default(),
@@ -709,6 +782,9 @@ impl AgentThread {
                     {
                         this.options.push(models);
                     }
+                    this.decorate_kiro_options(
+                        session.config_options.as_deref().unwrap_or_default(),
+                    );
                     this.status = ThreadStatus::Idle;
                     cx.emit(ThreadEvent::StatusChanged);
                     cx.notify();
@@ -727,7 +803,10 @@ impl AgentThread {
                 task.await;
             }
             this.update(cx, |this, cx| {
-                if let Some(prompt) = this.queued_prompt.take() {
+                // Without a session the prompt waits for a sign-in.
+                if this.session_id.is_some()
+                    && let Some(prompt) = this.queued_prompt.take()
+                {
                     this.run_turn(prompt, cx);
                 }
             })
@@ -736,11 +815,22 @@ impl AgentThread {
         this
     }
 
+    /// Adds images to the next turn the agent runs, as a pasted screenshot
+    /// goes with the message in the terminal.
+    pub fn attach_images(&mut self, images: Vec<schema::ImageContent>) {
+        if self.accepts_images {
+            self.pending_images.extend(images);
+        }
+    }
+
     /// Sends a message: it starts a turn, joins the running turn when the
     /// agent supports steering, or waits for the running turn to end.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty()
+            || self.run_kiro_command(&text, cx)
+            || self.run_omp_local_command(&text, cx)
+        {
             return;
         }
         self.entries.push(ThreadEntry::User {
@@ -758,6 +848,8 @@ impl AgentThread {
             self.run_turn(text, cx);
         } else if in_turn && self.supports_steering {
             self.steer(text, cx);
+        } else if in_turn && self.kiro.is_some() {
+            self.kiro_steer(text, cx);
         } else {
             self.queue(text);
         }
@@ -839,8 +931,27 @@ impl AgentThread {
         let delivery = self.mention_delivery();
         let directory = self.directory.clone();
         let fs = self.fs.clone();
+        let effort_request = self.raise_effort_for(&text);
+        let images = std::mem::take(&mut self.pending_images);
         self._turn = cx.spawn(async move |this, cx| {
-            let prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
+            if let Some(effort_request) = effort_request {
+                let result = effort_request.await;
+                this.update(cx, |this, cx| match result {
+                    Ok(Some(config_options)) => this.replace_config_options(&config_options),
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.drop_effort_raise();
+                        this.push_notice(
+                            format!("Could not raise the effort for ultrathink: {error:#}"),
+                            true,
+                        );
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            let mut prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
+            prompt.extend(images.into_iter().map(ContentBlock::Image));
             let request = schema::PromptRequest::new(session_id, prompt);
             let response: Result<schema::PromptResponse> = connection
                 .request(AGENT_METHOD_NAMES.session_prompt, request)
@@ -852,7 +963,10 @@ impl AgentThread {
 
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         self.end_thoughts();
+        self.restore_effort(cx);
         self.permissions.clear();
+        self.cancel_elicitations();
+        let kiro_usage = self.take_kiro_turn_usage();
         match response {
             Ok(response) => {
                 let notice = match response.stop_reason {
@@ -870,7 +984,9 @@ impl AgentThread {
                         is_error: false,
                     });
                 }
-                if let Some(stats) = self.turn_stats(response.usage.as_ref()) {
+                if let Some(stats) =
+                    self.turn_stats(response.usage.as_ref().or(kiro_usage.as_ref()))
+                {
                     self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
                     self.last_turn = Some(stats);
                 }
@@ -883,10 +999,14 @@ impl AgentThread {
                     cx.notify();
                     return;
                 }
-                self.entries.push(ThreadEntry::Notice {
-                    text: format!("{error:#}").into(),
-                    is_error: true,
-                });
+                // Kiro already showed why the turn failed; its prompt error
+                // only repeats it as "Internal error".
+                if !self.take_kiro_turn_error() {
+                    self.entries.push(ThreadEntry::Notice {
+                        text: format!("{error:#}").into(),
+                        is_error: true,
+                    });
+                }
                 self.status = ThreadStatus::Idle;
             }
         }
@@ -990,7 +1110,9 @@ impl AgentThread {
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.queued_prompt = None;
-        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
+        let (Some(connection), Some(session_id)) =
+            (self.connection.clone(), self.session_id.clone())
+        else {
             return;
         };
         for permission in self.permissions.drain(..) {
@@ -1003,10 +1125,11 @@ impl AgentThread {
                 )
                 .log_err();
         }
+        self.cancel_elicitations();
         connection
             .notify(
                 AGENT_METHOD_NAMES.session_cancel,
-                schema::CancelNotification::new(session_id.clone()),
+                schema::CancelNotification::new(session_id),
             )
             .log_err();
         cx.notify();
@@ -1016,6 +1139,18 @@ impl AgentThread {
         &mut self,
         request_id: &Value,
         option_id: Option<schema::PermissionOptionId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.answer_permission_with_meta(request_id, option_id, None, cx);
+    }
+
+    /// Answers with `meta` beside the choice, such as the consent Kiro
+    /// keeps for an "always" answer.
+    fn answer_permission_with_meta(
+        &mut self,
+        request_id: &Value,
+        option_id: Option<schema::PermissionOptionId>,
+        meta: Option<serde_json::Map<String, Value>>,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self
@@ -1028,7 +1163,7 @@ impl AgentThread {
         let permission = self.permissions.remove(index);
         let outcome = match option_id {
             Some(option_id) => schema::RequestPermissionOutcome::Selected(
-                schema::SelectedPermissionOutcome::new(option_id),
+                schema::SelectedPermissionOutcome::new(option_id).meta(meta.clone()),
             ),
             None => schema::RequestPermissionOutcome::Cancelled,
         };
@@ -1036,16 +1171,11 @@ impl AgentThread {
             connection
                 .respond(
                     permission.request_id,
-                    schema::RequestPermissionResponse::new(outcome),
+                    schema::RequestPermissionResponse::new(outcome).meta(meta),
                 )
                 .log_err();
         }
-        if self.permissions.is_empty() && self.status == ThreadStatus::NeedsApproval {
-            self.status = ThreadStatus::Working {
-                since: Instant::now(),
-            };
-            cx.emit(ThreadEvent::StatusChanged);
-        }
+        self.resume_after_answer(cx);
         cx.notify();
     }
 
@@ -1089,7 +1219,7 @@ impl AgentThread {
         source: OptionSource,
         option_id: SharedString,
         value: SharedString,
-    ) -> Option<LocalBoxFuture<'static, Result<Option<Vec<SessionConfigOption>>>>> {
+    ) -> Option<OptionRequest> {
         let connection = self.connection.clone()?;
         let session_id = self.session_id.clone()?;
         Some(Box::pin(async move {
@@ -1187,42 +1317,102 @@ impl AgentThread {
     }
 
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        // A prompt that waits for a login is sent once the agent signs in.
+        if !sessions::is_auth_error(&message) {
+            self.queued_prompt = None;
+        }
         self.status = ThreadStatus::Failed(message.into());
-        self.queued_prompt = None;
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
     }
 
     fn handle_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         match event {
-            AgentEvent::Update(notification) => self.apply_update(notification.update, cx),
+            AgentEvent::Update(notification) => {
+                let session = notification.session_id.0.as_ref();
+                if self.children.contains(session) {
+                    if self.children.apply(session, notification.update) {
+                        self.refresh_changed_files();
+                    }
+                } else if self
+                    .session_id
+                    .as_ref()
+                    .is_none_or(|own| own.0.as_ref() == session)
+                {
+                    self.apply_update(notification.update, cx);
+                } else {
+                    log::debug!("skipping an update of session {session}, which is not shown");
+                }
+            }
             AgentEvent::Permission {
                 request_id,
                 request,
             } => {
+                let child_session = Some(request.session_id.0.to_string())
+                    .filter(|session| self.children.contains(session))
+                    .map(SharedString::from);
+                let tool_call_id: SharedString =
+                    request.tool_call.tool_call_id.0.to_string().into();
                 let title = request
                     .tool_call
                     .fields
                     .title
                     .clone()
-                    .or_else(|| {
-                        self.tool(&request.tool_call.tool_call_id.0)
-                            .map(|tool| tool.title.to_string())
-                    })
+                    .or_else(|| self.tool(&tool_call_id).map(|tool| tool.title.to_string()))
                     .unwrap_or_else(|| "The agent asks to continue".to_string());
-                self.apply_tool_update(&request.tool_call);
+                match &child_session {
+                    Some(child) => {
+                        self.children.apply_tool_update(child, &request.tool_call);
+                    }
+                    None => self.apply_tool_update(&request.tool_call),
+                }
+                let consent = self
+                    .kiro
+                    .as_ref()
+                    .and_then(|_| kiro::Consent::from_request_meta(request.meta.as_ref()));
                 self.permissions.push(PendingPermission {
                     request_id,
                     title: title.into(),
                     options: request.options,
+                    tool_call_id,
+                    child_session,
+                    consent,
                 });
                 self.status = ThreadStatus::NeedsApproval;
                 cx.emit(ThreadEvent::StatusChanged);
+                self.kiro_auto_approve(cx);
             }
-            AgentEvent::Extension { method, params } => self.apply_extension(&method, &params),
+            AgentEvent::Elicitation { request_id, params } => {
+                self.receive_elicitation(request_id, params, cx)
+            }
+            AgentEvent::Extension { method, params }
+                if method == schema::CLIENT_METHOD_NAMES.elicitation_complete =>
+            {
+                self.complete_elicitation(&params, cx)
+            }
+            AgentEvent::Extension { method, params } => {
+                if !self.apply_kiro_notification(&method, &params, cx) {
+                    self.apply_extension(&method, &params);
+                }
+            }
+            AgentEvent::ExtensionRequest {
+                request_id,
+                method,
+                params,
+            } => {
+                if !self.answer_kiro_request(request_id.clone(), &method, &params, cx)
+                    && let Some(connection) = &self.connection
+                {
+                    connection
+                        .respond_error(request_id, -32601, &format!("{method} is not supported"))
+                        .log_err();
+                }
+            }
             AgentEvent::Closed { reason } => {
                 self.end_thoughts();
+                self.children.stop_all();
                 self.permissions.clear();
+                self.elicitations.clear();
                 self.queued_prompt = None;
                 self.status = if self.session_id.is_some() {
                     ThreadStatus::Closed(reason.into())
@@ -1240,7 +1430,15 @@ impl AgentThread {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 self.end_thoughts();
                 if let Some(text) = text_of(&chunk.content) {
-                    self.append_assistant_text(&text, cx);
+                    // omp writes several messages in one turn, such as when
+                    // its background agents report back.
+                    let message_id = chunk.message_id.map(|id| id.0.to_string());
+                    if message_id.is_some() && message_id != self.assistant_message_id {
+                        self.assistant_message_id = message_id;
+                        self.push_assistant_text(&text, cx);
+                    } else {
+                        self.append_assistant_text(&text, cx);
+                    }
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
@@ -1268,30 +1466,12 @@ impl AgentThread {
                         _ => self.entries.push(ThreadEntry::User { text: text.into() }),
                     }
                 }
+                self.note_kiro_user_message(chunk.meta.as_ref());
             }
             SessionUpdate::ToolCall(tool_call) => {
                 self.end_thoughts();
-                let id: SharedString = tool_call.tool_call_id.0.to_string().into();
-                let diffs = diffs_of(
-                    &tool_call.content,
-                    self.tool(&id)
-                        .map(|tool| tool.diffs.as_slice())
-                        .unwrap_or_default(),
-                );
-                let entry = ToolEntry {
-                    id,
-                    title: tool_call.title.into(),
-                    kind: tool_call.kind,
-                    status: tool_call.status,
-                    paths: tool_call
-                        .locations
-                        .into_iter()
-                        .map(|location| location.path)
-                        .collect(),
-                    diffs,
-                    output: output_of(&tool_call.content),
-                    raw_output: tool_call.raw_output,
-                };
+                let id = tool_call.tool_call_id.0.to_string();
+                let entry = tool_from_call(tool_call, self.tool(&id));
                 match self.tool_mut(&entry.id) {
                     Some(existing) => *existing = entry,
                     None => self.entries.push(ThreadEntry::Tool(entry)),
@@ -1314,10 +1494,41 @@ impl AgentThread {
                     .collect();
             }
             SessionUpdate::PlanRemoved(_) => self.plan.clear(),
+            SessionUpdate::SubagentUpdate(update) => {
+                self.end_thoughts();
+                let own = self
+                    .session_id
+                    .as_ref()
+                    .map(|id| id.0.to_string())
+                    .unwrap_or_default();
+                let child: SharedString = update.session_id.0.to_string().into();
+                if self.children.announce(&own, update) {
+                    self.entries.push(ThreadEntry::Subagent(child));
+                }
+            }
+            SessionUpdate::SessionMessage(message) => {
+                let own = self
+                    .session_id
+                    .as_ref()
+                    .map(|id| id.0.to_string())
+                    .unwrap_or_default();
+                if !self.children.message(&own, &message)
+                    && let agent_client_protocol_schema::MaybeUndefined::Value(content) =
+                        message.content
+                {
+                    let text = content.iter().filter_map(text_of).collect::<Vec<_>>();
+                    if !text.is_empty() {
+                        self.end_thoughts();
+                        self.append_assistant_text(&text.join("\n"), cx);
+                    }
+                }
+            }
             SessionUpdate::AvailableCommandsUpdate(update) => {
+                let is_kiro = self.kiro.is_some();
                 self.agent_commands = update
                     .available_commands
                     .into_iter()
+                    .filter(|command| !is_kiro || kiro::offered_command(command.meta.as_ref()))
                     .filter_map(|command| {
                         let hint = command.input.and_then(|input| match input {
                             schema::AvailableCommandInput::Unstructured(input) => Some(input.hint),
@@ -1326,6 +1537,7 @@ impl AgentThread {
                         SlashCommand::from_agent(&command.name, command.description, hint)
                     })
                     .collect();
+                self.note_kiro_prompts();
                 self.merge_commands();
             }
             SessionUpdate::CurrentModeUpdate(update) => {
@@ -1341,6 +1553,7 @@ impl AgentThread {
                 self.replace_config_options(&update.config_options);
             }
             SessionUpdate::SessionInfoUpdate(update) => {
+                self.apply_kiro_session_info(update.meta.as_ref(), cx);
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
@@ -1385,12 +1598,20 @@ impl AgentThread {
                 commands.push(command.clone());
             }
         }
+        for command in self.flint_commands() {
+            if !commands
+                .iter()
+                .any(|existing| existing.name == command.name)
+            {
+                commands.push(command);
+            }
+        }
         self.commands = commands;
     }
 
-    /// What agents send beyond the protocol: Kiro's commands, context and
-    /// credits, and the progress of compaction and retries that the
-    /// terminal shows.
+    /// What agents send beyond the protocol: the progress of omp's compaction
+    /// and retries that its terminal shows. Kiro's go to
+    /// [`Self::apply_kiro_notification`].
     fn apply_extension(&mut self, method: &str, params: &Value) {
         if !params.is_object() {
             log::debug!("skipping the agent's {method} notification without parameters");
@@ -1411,112 +1632,6 @@ impl AgentThread {
                 .filter(|text| !text.is_empty())
         };
         match method {
-            "_kiro.dev/commands/available" => {
-                let Some(commands) = params.get("commands").and_then(Value::as_array) else {
-                    log::debug!("Kiro listed its commands without a list");
-                    return;
-                };
-                self.extension_commands = commands
-                    .iter()
-                    // Local commands only work in Kiro's own terminal.
-                    .filter(|command| {
-                        command.pointer("/meta/local").and_then(Value::as_bool) != Some(true)
-                    })
-                    .filter_map(|command| {
-                        let description = command
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let hint = command
-                            .pointer("/input/hint")
-                            .or_else(|| command.pointer("/meta/hint"))
-                            .and_then(Value::as_str);
-                        SlashCommand::from_agent(
-                            command.get("name")?.as_str()?,
-                            description.to_string(),
-                            hint.map(ToOwned::to_owned),
-                        )
-                    })
-                    .collect();
-                self.merge_commands();
-            }
-            "_kiro.dev/metadata" => {
-                if let Some(percent) = params
-                    .get("contextUsagePercentage")
-                    .and_then(Value::as_f64)
-                    .filter(|percent| percent.is_finite())
-                {
-                    self.context_percent = Some(percent.clamp(0., 100.));
-                }
-                let credits = params
-                    .get("meteringUsage")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|usage| usage.get("unit").and_then(Value::as_str) == Some("credit"))
-                    .filter_map(|usage| usage.get("value").and_then(Value::as_f64))
-                    .filter(|credits| credits.is_finite() && *credits > 0.)
-                    .sum::<f64>();
-                if credits > 0. {
-                    self.turn_credits = Some(self.turn_credits.unwrap_or(0.) + credits);
-                    self.credits = Some(self.credits.unwrap_or(0.) + credits);
-                }
-            }
-            "_kiro.dev/compaction/status" => {
-                let status = params.get("status").and_then(|status| {
-                    status
-                        .as_str()
-                        .or_else(|| status.get("type").and_then(Value::as_str))
-                });
-                match status {
-                    Some("started") => self.push_notice("Compacting the conversation…", false),
-                    Some("completed") => self.push_notice("Compacted the conversation.", false),
-                    Some("failed") => self.push_notice(
-                        match text("message").or_else(|| text("error")) {
-                            Some(reason) => format!("Compacting failed: {reason}"),
-                            None => "Compacting failed.".to_string(),
-                        },
-                        true,
-                    ),
-                    _ => {}
-                }
-            }
-            "_kiro.dev/clear/status" => {
-                if text("status") == Some("completed") {
-                    self.push_notice("Cleared the conversation.", false);
-                }
-            }
-            "_kiro.dev/agent/switched" => {
-                let Some(agent) = text("agentName") else {
-                    return;
-                };
-                if let Some(option) = self.options.iter_mut().find(|option| {
-                    option.source == OptionSource::LegacyMode
-                        && option.choices.iter().any(|choice| choice.value == agent)
-                }) {
-                    option.current = agent.to_string().into();
-                }
-                self.push_notice(format!("Switched to the {agent} agent."), false);
-            }
-            "_kiro.dev/mcp/server_init_failure" => {
-                let server = text("serverName").unwrap_or("An");
-                self.push_notice(
-                    match text("error") {
-                        Some(error) => format!("The {server} MCP server failed to start: {error}"),
-                        None => format!("The {server} MCP server failed to start."),
-                    },
-                    true,
-                );
-            }
-            "_kiro.dev/mcp/oauth_request" => {
-                let server = text("serverName").unwrap_or("An");
-                if let Some(url) = text("url") {
-                    self.push_notice(
-                        format!("The {server} MCP server asks you to sign in at {url}"),
-                        false,
-                    );
-                }
-            }
             "_omp/compaction/start" => self.push_notice("Compacting the conversation…", false),
             "_omp/compaction/end" => {
                 if let Some(error) = text("errorMessage") {
@@ -1574,6 +1689,7 @@ impl AgentThread {
                 self.options.push(option);
             }
         }
+        self.decorate_kiro_options(config_options);
     }
 
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -1586,6 +1702,10 @@ impl AgentThread {
             markdown.update(cx, |markdown, cx| markdown.append(text, cx));
             return;
         }
+        self.push_assistant_text(text, cx);
+    }
+
+    fn push_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let language_registry = self.language_registry.clone();
         let source = SharedString::from(text.to_string());
         let markdown = cx.new(|cx| Markdown::new(source, language_registry, None, cx));
@@ -1609,44 +1729,12 @@ impl AgentThread {
     }
 
     fn apply_tool_update(&mut self, update: &schema::ToolCallUpdate) {
-        let id: SharedString = update.tool_call_id.0.to_string().into();
-        let fields = &update.fields;
+        let id = update.tool_call_id.0.to_string();
         if self.tool(&id).is_none() {
-            self.entries.push(ThreadEntry::Tool(ToolEntry {
-                id: id.clone(),
-                title: fields.title.clone().unwrap_or_default().into(),
-                kind: fields.kind.unwrap_or(ToolKind::Other),
-                status: fields.status.unwrap_or(ToolCallStatus::Pending),
-                paths: Vec::new(),
-                diffs: Vec::new(),
-                output: None,
-                raw_output: None,
-            }));
+            self.entries.push(ThreadEntry::Tool(new_tool(update)));
         }
-        let Some(tool) = self.tool_mut(&id) else {
-            return;
-        };
-        if let Some(title) = &fields.title {
-            tool.title = title.clone().into();
-        }
-        if let Some(kind) = fields.kind {
-            tool.kind = kind;
-        }
-        if let Some(status) = fields.status {
-            tool.status = status;
-        }
-        if let Some(locations) = &fields.locations {
-            tool.paths = locations
-                .iter()
-                .map(|location| location.path.clone())
-                .collect();
-        }
-        if let Some(content) = &fields.content {
-            tool.diffs = diffs_of(content, &tool.diffs);
-            tool.output = output_of(content);
-        }
-        if let Some(raw_output) = &fields.raw_output {
-            tool.raw_output = Some(raw_output.clone());
+        if let Some(tool) = self.tool_mut(&id) {
+            update_tool(tool, update);
         }
     }
 
@@ -1688,10 +1776,12 @@ impl AgentThread {
     /// again only gets a new diff when one of its texts did.
     fn refresh_changed_files(&mut self) {
         let mut files: Vec<(&ComputedDiff, &ComputedDiff)> = Vec::new();
-        for entry in &self.entries {
-            let ThreadEntry::Tool(tool) = entry else {
-                continue;
-            };
+        let own_tools = self.entries.iter().filter_map(|entry| match entry {
+            ThreadEntry::Tool(tool) => Some(tool),
+            _ => None,
+        });
+        let child_tools = self.children.iter().flat_map(|child| child.tools());
+        for tool in own_tools.chain(child_tools) {
             if tool.status == ToolCallStatus::Failed {
                 continue;
             }
@@ -1743,6 +1833,99 @@ fn text_of(content: &ContentBlock) -> Option<String> {
         ContentBlock::Text(text) => Some(text.text.clone()),
         ContentBlock::ResourceLink(link) => Some(format!("[{}]({})", link.name, link.uri)),
         _ => None,
+    }
+}
+
+/// The agent's name for a tool: ACP's `name`, or Claude Code's
+/// `_meta.claudeCode.toolName`.
+fn tool_name_of(name: Option<&str>, meta: Option<&schema::Meta>) -> Option<SharedString> {
+    name.map(str::to_string)
+        .or_else(|| {
+            meta?
+                .get("claudeCode")?
+                .get("toolName")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .filter(|name| !name.trim().is_empty())
+        .map(SharedString::from)
+}
+
+/// A whole `tool_call`, which replaces what `previous` knew of the tool but
+/// keeps its worked-out diffs.
+fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> ToolEntry {
+    let diffs = diffs_of(
+        &tool_call.content,
+        previous
+            .map(|tool| tool.diffs.as_slice())
+            .unwrap_or_default(),
+    );
+    let tool_name = tool_name_of(tool_call.name.as_deref(), tool_call.meta.as_ref())
+        .or_else(|| previous.and_then(|tool| tool.tool_name.clone()));
+    ToolEntry {
+        id: tool_call.tool_call_id.0.to_string().into(),
+        title: tool_call.title.into(),
+        kind: tool_call.kind,
+        status: tool_call.status,
+        paths: tool_call
+            .locations
+            .into_iter()
+            .map(|location| location.path)
+            .collect(),
+        diffs,
+        output: output_of(&tool_call.content),
+        raw_output: tool_call.raw_output,
+        raw_input: tool_call.raw_input,
+        tool_name,
+    }
+}
+
+/// A tool first heard of in a `tool_call_update`.
+fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
+    let fields = &update.fields;
+    ToolEntry {
+        id: update.tool_call_id.0.to_string().into(),
+        title: fields.title.clone().unwrap_or_default().into(),
+        kind: fields.kind.unwrap_or(ToolKind::Other),
+        status: fields.status.unwrap_or(ToolCallStatus::Pending),
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_output: None,
+        raw_input: None,
+        tool_name: None,
+    }
+}
+
+fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
+    let fields = &update.fields;
+    if let Some(title) = &fields.title {
+        tool.title = title.clone().into();
+    }
+    if let Some(kind) = fields.kind {
+        tool.kind = kind;
+    }
+    if let Some(status) = fields.status {
+        tool.status = status;
+    }
+    if let Some(locations) = &fields.locations {
+        tool.paths = locations
+            .iter()
+            .map(|location| location.path.clone())
+            .collect();
+    }
+    if let Some(content) = &fields.content {
+        tool.diffs = diffs_of(content, &tool.diffs);
+        tool.output = output_of(content);
+    }
+    if let Some(raw_output) = &fields.raw_output {
+        tool.raw_output = Some(raw_output.clone());
+    }
+    if let Some(raw_input) = &fields.raw_input {
+        tool.raw_input = Some(raw_input.clone());
+    }
+    if let Some(name) = tool_name_of(fields.name.as_deref(), update.meta.as_ref()) {
+        tool.tool_name = Some(name);
     }
 }
 
@@ -1930,5 +2113,7 @@ fn legacy_models(session: &Value) -> Option<ThreadOption> {
     })
 }
 
+#[cfg(test)]
+mod claude_codex_tests;
 #[cfg(test)]
 mod tests;

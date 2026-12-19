@@ -40,14 +40,23 @@ use crate::{
         AgentThread, ComputedDiff, DiffLine, OptionCategory, SlashCommand, Subagent,
         SubagentStatus, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus, ToolEntry, TurnStats,
         keywords::{self, KeywordLetter},
+        kiro::{self, ConsentScope, KiroTab},
         mentions::{self, FileIndex},
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
 
+mod child_session_view;
+mod elicitation_card;
+mod image_paste;
+mod kiro_panel;
 mod model_picker;
+mod omp_panel;
+mod omp_tools;
+mod session_controls;
 
 use model_picker::ModelPickerDelegate;
+use session_controls::SessionPickerDelegate;
 
 const TIMELINE_WIDTH: f32 = 760.;
 /// Long tool output and diffs are cut here; the rest is in the file itself.
@@ -115,6 +124,13 @@ pub struct ThreadView {
     pub(crate) timeline: ListState,
     pub(crate) expanded_entries: HashSet<usize>,
     expanded_subagents: HashSet<(usize, SharedString)>,
+    history_menu: ui::PopoverMenuHandle<Picker<SessionPickerDelegate>>,
+    pasted_images: Vec<image_paste::PastedImage>,
+    /// The tab of Kiro's panel that is open, if any.
+    kiro_tab: Option<KiroTab>,
+    omp_tab: Option<omp_panel::OmpTab>,
+    /// How far an "always" answer to a Kiro permission reaches.
+    kiro_consent_scope: ConsentScope,
     inspector: Option<Entity<Inspector>>,
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
@@ -130,6 +146,7 @@ pub struct ThreadView {
     highlighted_stops: Vec<usize>,
     _mention_index_task: Task<()>,
     _mention_search: Task<()>,
+    elicitation_cards: Vec<Entity<elicitation_card::ElicitationCard>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,6 +180,7 @@ impl ThreadView {
         let subscriptions = vec![
             cx.observe(&thread, |this, _, cx| {
                 this.sync_timeline(cx);
+                this.take_requested_kiro_tab(cx);
                 // New commands from the agent show in an open list right away.
                 if this
                     .suggestions
@@ -194,6 +212,11 @@ impl ThreadView {
             timeline,
             expanded_entries: HashSet::default(),
             expanded_subagents: HashSet::default(),
+            history_menu: ui::PopoverMenuHandle::default(),
+            pasted_images: Vec::new(),
+            kiro_tab: None,
+            omp_tab: None,
+            kiro_consent_scope: ConsentScope::Session,
             inspector: None,
             _inspector_events: None,
             review_open: false,
@@ -207,6 +230,7 @@ impl ThreadView {
             highlighted_stops: Vec::new(),
             _mention_index_task: Task::ready(()),
             _mention_search: Task::ready(()),
+            elicitation_cards: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -222,6 +246,9 @@ impl ThreadView {
         let row_count = self.thread.read(cx).entries.len() + 1;
         let previous_row_count = self.timeline.item_count();
         if row_count < previous_row_count {
+            // A cleared or resumed session: rows are other entries now.
+            self.expanded_entries.clear();
+            self.expanded_subagents.clear();
             self.timeline.reset(row_count);
         } else if row_count > previous_row_count {
             let end_row = previous_row_count.saturating_sub(1);
@@ -239,7 +266,15 @@ impl ThreadView {
         if text.trim().is_empty() {
             return;
         }
-        self.thread.update(cx, |thread, cx| thread.send(text, cx));
+        let images = self.take_pasted_images(&text);
+        if !self.run_kiro_view_command(&text, window, cx)
+            && !self.run_flint_command(&text, window, cx)
+        {
+            self.thread.update(cx, |thread, cx| {
+                thread.attach_images(images);
+                thread.send(text, cx)
+            });
+        }
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         self.sync_timeline(cx);
@@ -615,6 +650,19 @@ impl ThreadView {
                     })
                     .into_any_element()
             }
+            ThreadEntry::Assistant { text, .. }
+                if self.thread.read(cx).harness == Harness::Omp
+                    && crate::thread::omp::is_command_report(
+                        &self.thread.read(cx).entries,
+                        index,
+                    ) =>
+            {
+                div()
+                    .w_full()
+                    .py_1()
+                    .child(render_output(text, cx))
+                    .into_any_element()
+            }
             ThreadEntry::Assistant { markdown, .. } => div()
                 .w_full()
                 .py_1()
@@ -654,6 +702,7 @@ impl ThreadView {
                     .into_any_element()
             }
             ThreadEntry::Tool(tool) => self.render_tool(index, tool, expanded, cx),
+            ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => h_flex()
                 .py_1()
                 .gap_1()
@@ -710,8 +759,24 @@ impl ThreadView {
         );
         let failed = tool.status == ToolCallStatus::Failed;
         let (added, removed) = total_counts(&tool.diffs);
-        let counts = (!tool.diffs.is_empty()).then(|| line_counts(added, removed));
-        let expandable = !tool.diffs.is_empty() || tool.output.is_some();
+        let omp_view = (self.thread.read(cx).harness == Harness::Omp)
+            .then(|| crate::thread::omp::tool_view(tool))
+            .flatten();
+        let omp_body = omp_view
+            .as_ref()
+            .and_then(|view| omp_tools::render_body(&view.body, cx));
+        let counts = (!tool.diffs.is_empty())
+            .then(|| line_counts(added, removed))
+            .or_else(|| {
+                let summary = omp_view.as_ref()?.summary.clone()?;
+                Some(
+                    Label::new(summary)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .into_any_element(),
+                )
+            });
+        let expandable = !tool.diffs.is_empty() || tool.output.is_some() || omp_body.is_some();
         let mut line = activity_line(
             ("tool", index),
             if failed {
@@ -719,7 +784,10 @@ impl ThreadView {
             } else {
                 tool_icon(tool.kind)
             },
-            tool_label(tool),
+            omp_view
+                .as_ref()
+                .map(|view| view.label.clone())
+                .unwrap_or_else(|| tool_label(tool)),
             counts,
             running,
             expandable.then_some(expanded),
@@ -729,13 +797,14 @@ impl ThreadView {
             line = line.text_color(cx.theme().status().error);
         }
         let subagents = tool.subagents();
-        let details = (expanded && expandable && subagents.is_empty()).then(|| {
-            v_flex()
+        let details = (expanded && expandable && subagents.is_empty()).then(|| match omp_body {
+            Some(body) => v_flex().pl_6().pb_2().child(body),
+            None => v_flex()
                 .pl_6()
                 .pb_2()
                 .gap_2()
                 .children(tool.diffs.iter().map(|diff| render_diff(&diff.lines, cx)))
-                .children(tool.output.clone().map(|output| render_output(&output, cx)))
+                .children(tool.output.clone().map(|output| render_output(&output, cx))),
         });
         let subagent_cards = (!subagents.is_empty()).then(|| {
             v_flex().pl_6().pb_2().gap_1().children(
@@ -920,6 +989,7 @@ impl ThreadView {
                         .map(|(option_index, option)| {
                             let request_id = permission.request_id.clone();
                             let option_id = option.option_id.clone();
+                            let scope = self.kiro_consent_scope;
                             let allows = matches!(
                                 option.kind,
                                 PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
@@ -938,7 +1008,12 @@ impl ThreadView {
                                     let request_id = request_id.clone();
                                     let option_id = option_id.clone();
                                     this.thread.update(cx, |thread, cx| {
-                                        thread.answer_permission(&request_id, Some(option_id), cx)
+                                        thread.answer_permission_in_scope(
+                                            &request_id,
+                                            option_id,
+                                            scope,
+                                            cx,
+                                        )
                                     });
                                 },
                             ))
@@ -960,9 +1035,35 @@ impl ThreadView {
                             )
                             .child(Label::new(permission.title.clone())),
                     )
+                    .children(self.render_permission_details(permission, cx))
+                    .children(self.render_kiro_consent(index, permission, cx))
                     .child(h_flex().gap_1().flex_wrap().children(buttons))
             });
         Some(v_flex().gap_2().children(cards).into_any_element())
+    }
+
+    /// Keeps one card per form the agent waits on, so what the user has
+    /// typed into one survives the others coming and going.
+    fn sync_elicitation_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let elicitations = self.thread.read(cx).elicitations.clone();
+        self.elicitation_cards.retain(|card| {
+            let request_id = card.read(cx).request_id();
+            elicitations
+                .iter()
+                .any(|elicitation| &elicitation.request_id == request_id)
+        });
+        for elicitation in elicitations {
+            let shown = self
+                .elicitation_cards
+                .iter()
+                .any(|card| card.read(cx).request_id() == &elicitation.request_id);
+            if !shown {
+                let thread = self.thread.downgrade();
+                self.elicitation_cards.push(cx.new(|cx| {
+                    elicitation_card::ElicitationCard::new(thread, elicitation, window, cx)
+                }));
+            }
+        }
     }
 
     fn render_plan(&self, cx: &App) -> Option<AnyElement> {
@@ -1107,6 +1208,7 @@ impl ThreadView {
 
     fn render_options(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
+        let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread.options.clone();
         options.sort_by_key(|option| match option.category {
             OptionCategory::Model => 0,
@@ -1117,6 +1219,7 @@ impl ThreadView {
         options
             .into_iter()
             .filter(|option| option.choices.len() > 1)
+            .filter(|option| !is_kiro || !kiro::is_session_setting(&option.id))
             .map(|option| {
                 if option.category == OptionCategory::Model {
                     return self.render_model_picker(option);
@@ -1210,6 +1313,8 @@ impl ThreadView {
 
     fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let options = self.render_options(window, cx);
+        let kiro_button = self.render_kiro_button(cx);
+        let omp_button = self.render_omp_button(cx);
         let colors = cx.theme().colors();
         let thread = self.thread.read(cx);
         let running = thread.status.is_running();
@@ -1235,6 +1340,7 @@ impl ThreadView {
         v_flex()
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
+            .on_action(cx.listener(Self::cycle_mode))
             // Before the editor moves its cursor: the keys walk an open list.
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 if this.move_suggestion(-1, cx) {
@@ -1243,6 +1349,11 @@ impl ThreadView {
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.move_suggestion(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                if this.paste_images(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1264,6 +1375,9 @@ impl ThreadView {
             .child(
                 h_flex()
                     .gap_1()
+                    .children(self.render_history_button(cx))
+                    .children(kiro_button)
+                    .children(omp_button)
                     .child(h_flex().flex_1().min_w_0().gap_0p5().children(options))
                     .child(action_button),
             )
@@ -1533,8 +1647,15 @@ impl Focusable for ThreadView {
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let permissions = self.render_permissions(cx);
+        let sign_in = self.render_sign_in(cx);
+        self.sync_elicitation_cards(window, cx);
+        let elicitations = self.elicitation_cards.clone();
         let plan = self.render_plan(cx);
         let suggestions = self.render_suggestions(cx);
+        let kiro_panel = self.render_kiro_panel(cx);
+        let kiro_status = self.render_kiro_status(cx);
+        let omp_panel = self.render_omp_panel(cx);
+        let omp_status = self.render_omp_status(cx);
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(cx);
         let review = self.inspector.clone().filter(|_| self.review_open);
@@ -1569,8 +1690,14 @@ impl Render for ThreadView {
                             .px_6()
                             .pb_3()
                             .gap_2()
+                            .children(sign_in)
                             .children(permissions)
+                            .children(elicitations)
                             .children(plan)
+                            .children(kiro_status)
+                            .children(kiro_panel)
+                            .children(omp_status)
+                            .children(omp_panel)
                             .children(suggestions)
                             .child(composer)
                             .child(footer),
@@ -2143,6 +2270,7 @@ fn format_duration(duration: Duration) -> String {
 /// Whether a running animation or clock in this thread needs a new frame.
 pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
     matches!(thread.status, ThreadStatus::Working { .. })
+        || thread.children.any_running()
         || thread
             .entries
             .iter()

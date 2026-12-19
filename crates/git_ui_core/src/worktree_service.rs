@@ -569,9 +569,34 @@ pub async fn await_and_rollback_on_failure(
         return Ok(created_paths);
     };
 
-    // Rollback all attempted worktrees
+    // Rollback all attempted worktrees. A forced removal deletes the folder before git runs, so
+    // a failed `git worktree add` is undone only when git registered the worktree anyway (as when
+    // a hook fails after the checkout): a folder git refused, for already having files, belongs
+    // to the user.
     let mut rollback_futures = Vec::new();
     for (rollback_repo, rollback_path) in &repos_and_paths {
+        if !created_paths.contains(rollback_path) {
+            let worktrees = cx
+                .update(|_, cx| rollback_repo.update(cx, |repo, _| repo.worktrees()))
+                .ok();
+            let registered = match worktrees {
+                Some(worktrees) => {
+                    worktrees
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .is_some_and(|worktrees| {
+                            worktrees
+                                .iter()
+                                .any(|worktree| worktree.path == *rollback_path)
+                        })
+                }
+                None => false,
+            };
+            if !registered {
+                continue;
+            }
+        }
         let receiver = cx
             .update(|_, cx| {
                 rollback_repo.update(cx, |repo, _cx| {
@@ -1134,6 +1159,23 @@ async fn do_create_requested_worktree(
         }
     }
 
+    let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
+    // The dialog checked the folder when it was edited, which can be long ago. A failed `git
+    // worktree add` is rolled back by deleting the folder, so a folder that has files by now
+    // must never reach git.
+    match crate::worktree_dialog::check_worktree_path(fs.as_ref(), &request.path).await {
+        crate::worktree_dialog::PathStatus::Available => {}
+        crate::worktree_dialog::PathStatus::Checking
+        | crate::worktree_dialog::PathStatus::NotEmpty => {
+            anyhow::bail!("{} already exists and is not empty", request.path.display())
+        }
+        crate::worktree_dialog::PathStatus::NotADirectory => {
+            anyhow::bail!("{} is a file", request.path.display())
+        }
+        crate::worktree_dialog::PathStatus::Unreadable(error) => {
+            anyhow::bail!("Cannot read {}: {error}", request.path.display())
+        }
+    }
     let (work_directory, receiver) = cx.update(|_, cx| {
         repository.update(cx, |repository, _| {
             (
@@ -1142,7 +1184,6 @@ async fn do_create_requested_worktree(
             )
         })
     })?;
-    let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
     let created_paths = await_and_rollback_on_failure(
         vec![(repository.clone(), request.path.clone(), receiver)],
         fs,

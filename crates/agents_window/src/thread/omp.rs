@@ -1,0 +1,1636 @@
+//! What omp's terminal shows that its ACP server leaves to the client: how
+//! its own tools read (a command's output, a file's numbered lines, search
+//! hits, the todo list, the answers to `ask`), its builtin commands, its
+//! model roles and agents, and the session moves only its terminal offers.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use agent_client_protocol_schema::v1::{self as schema};
+use anyhow::{Context as _, Result, anyhow};
+use futures::future::BoxFuture;
+use gpui::{Context, SharedString, Task};
+use serde_json::{Map, Value, json};
+use util::ResultExt as _;
+
+use super::{AgentThread, ThreadEvent, ThreadStatus, ToolCallStatus, ToolEntry};
+use crate::acp::AgentCommand;
+
+/// How one of omp's tools reads, as its terminal shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OmpTool {
+    pub label: SharedString,
+    /// A short note after the label, such as `2 matches in 1 file`.
+    pub summary: Option<SharedString>,
+    pub body: OmpToolBody,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OmpToolBody {
+    /// The diffs and output every tool shows.
+    Default,
+    Command {
+        command: SharedString,
+        output: Option<SharedString>,
+    },
+    /// Lines of a file, with their numbers when omp gives them.
+    Lines(Vec<NumberedLine>),
+    Files(Vec<SharedString>),
+    Todo(Vec<TodoPhase>),
+    Answers(Vec<Answer>),
+    Sources(Vec<Source>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NumberedLine {
+    pub number: Option<u64>,
+    pub text: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TodoPhase {
+    pub name: SharedString,
+    pub tasks: Vec<TodoTask>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TodoTask {
+    pub content: SharedString,
+    pub status: TodoStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Abandoned,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub question: SharedString,
+    pub answer: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub title: SharedString,
+    pub url: SharedString,
+}
+
+fn string_at<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
+    value?.get(key)?.as_str()
+}
+
+fn file_name(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
+
+fn plural(count: u64, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
+/// The text omp returned to the model, without its `[took …]` notes.
+fn result_text(tool: &ToolEntry) -> Option<String> {
+    let text = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("content"))
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .or_else(|| tool.output.as_ref().map(ToString::to_string))?;
+    let lines = text
+        .lines()
+        .filter(|line| !(line.starts_with("[took ") && line.ends_with(']')))
+        .collect::<Vec<_>>();
+    let text = lines.join("\n").trim_end().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A path as omp's `read` takes it: `src/main.rs:10-20` reads lines 10 to 20.
+fn split_range(path: &str) -> (&str, Option<&str>) {
+    match path.rsplit_once(':') {
+        Some((file, range))
+            if !file.is_empty()
+                && !range.is_empty()
+                && range
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '-' || c == '+') =>
+        {
+            (file, Some(range))
+        }
+        _ => (path, None),
+    }
+}
+
+/// Reads one of omp's tool calls the way its terminal shows it. Tools Flint
+/// knows nothing special about, and `edit` and `task`, whose diffs and
+/// subagents already show, read as every other agent's.
+pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
+    let name = tool.tool_name.as_deref()?;
+    let input = tool.raw_input.as_ref();
+    let details = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("details"));
+    // A failed call reads in the past tense too, marked by its icon.
+    let done = !matches!(
+        tool.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    );
+    let failed = tool.status == ToolCallStatus::Failed;
+    let view = |label: String, summary: Option<String>, body: OmpToolBody| OmpTool {
+        label: label.into(),
+        summary: summary.map(Into::into),
+        // A failed call shows the error omp gave, as any agent's does.
+        body: if failed { OmpToolBody::Default } else { body },
+    };
+    match name {
+        "bash" => {
+            let command = string_at(input, "command")?.trim().to_string();
+            let took = details
+                .and_then(|details| details.get("wallTimeMs"))
+                .and_then(Value::as_f64)
+                .filter(|_| done)
+                .map(|milliseconds| {
+                    if milliseconds < 1000. {
+                        format!("took {milliseconds:.0}ms")
+                    } else {
+                        format!("took {:.2}s", milliseconds / 1000.)
+                    }
+                });
+            let exit = details
+                .and_then(|details| details.get("exitCode"))
+                .and_then(Value::as_i64)
+                .filter(|code| *code != 0)
+                .map(|code| format!("exit {code}"));
+            let summary = [took, exit].into_iter().flatten().collect::<Vec<_>>();
+            let first_line = command.lines().next().unwrap_or_default();
+            Some(view(
+                format!("$ {first_line}"),
+                (!summary.is_empty()).then(|| summary.join(" · ")),
+                OmpToolBody::Command {
+                    command: command.clone().into(),
+                    output: result_text(tool).map(Into::into),
+                },
+            ))
+        }
+        "read" => {
+            let path = string_at(input, "path")?;
+            let (file, range) = split_range(path);
+            let verb = if done { "Read" } else { "Reading" };
+            let range = range.map(|range| format!("lines {range}")).or_else(|| {
+                let offset = input?.get("offset")?.as_u64()?;
+                let limit = input.and_then(|input| input.get("limit")?.as_u64());
+                Some(match limit {
+                    Some(limit) => format!(
+                        "lines {offset}-{}",
+                        offset.saturating_add(limit).saturating_sub(1)
+                    ),
+                    None => format!("from line {offset}"),
+                })
+            });
+            let total = details
+                .and_then(|details| details.get("totalLines"))
+                .and_then(Value::as_u64)
+                .map(|total| plural(total, "line", "lines"));
+            let display = details.and_then(|details| details.get("displayContent"));
+            let lines = display
+                .and_then(|display| display.get("text"))
+                .and_then(Value::as_str)
+                .map(|text| {
+                    let numbers = display
+                        .and_then(|display| display.get("lineNumbers"))
+                        .and_then(Value::as_array);
+                    let start = display
+                        .and_then(|display| display.get("startLine"))
+                        .and_then(Value::as_u64);
+                    text.lines()
+                        .enumerate()
+                        .map(|(index, line)| NumberedLine {
+                            number: numbers
+                                .and_then(|numbers| numbers.get(index))
+                                .and_then(Value::as_u64)
+                                .or_else(|| start.map(|start| start + index as u64)),
+                            text: line.to_string().into(),
+                        })
+                        .collect::<Vec<_>>()
+                });
+            Some(view(
+                format!("{verb} {}", file_name(file)),
+                range.or(total),
+                lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
+            ))
+        }
+        "write" => {
+            let path = string_at(input, "path")?;
+            let content = string_at(input, "content");
+            let verb = if done { "Wrote" } else { "Writing" };
+            let summary =
+                content.map(|content| plural(content.lines().count() as u64, "line", "lines"));
+            let lines = content.map(|content| {
+                content
+                    .lines()
+                    .enumerate()
+                    .map(|(index, line)| NumberedLine {
+                        number: Some(index as u64 + 1),
+                        text: line.to_string().into(),
+                    })
+                    .collect()
+            });
+            Some(view(
+                format!("{verb} {}", file_name(path)),
+                summary,
+                lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
+            ))
+        }
+        "grep" | "ast_grep" => {
+            let pattern = string_at(input, "pattern")?;
+            let scope = string_at(input, "path").filter(|path| *path != ".");
+            let verb = if done {
+                "Searched for"
+            } else {
+                "Searching for"
+            };
+            let label = match scope {
+                Some(scope) => format!("{verb} “{pattern}” in {scope}"),
+                None => format!("{verb} “{pattern}”"),
+            };
+            let matches = details
+                .and_then(|details| details.get("matchCount"))
+                .and_then(Value::as_u64);
+            let files = details
+                .and_then(|details| details.get("fileCount"))
+                .and_then(Value::as_u64);
+            let summary = match (matches, files) {
+                (Some(0), _) => Some("no matches".to_string()),
+                (Some(matches), Some(files)) => Some(format!(
+                    "{} in {}",
+                    plural(matches, "match", "matches"),
+                    plural(files, "file", "files")
+                )),
+                (Some(matches), None) => Some(plural(matches, "match", "matches")),
+                _ => None,
+            };
+            let display = details
+                .and_then(|details| details.get("displayContent"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| result_text(tool));
+            let lines = display.map(|display| {
+                display
+                    .lines()
+                    .map(|line| NumberedLine {
+                        number: None,
+                        text: line.to_string().into(),
+                    })
+                    .collect()
+            });
+            Some(view(
+                label,
+                summary,
+                lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
+            ))
+        }
+        "glob" | "find" => {
+            let pattern = string_at(input, "path").or_else(|| string_at(input, "pattern"))?;
+            let verb = if done { "Found" } else { "Finding" };
+            let files = details
+                .and_then(|details| details.get("files"))
+                .and_then(Value::as_array)
+                .map(|files| {
+                    files
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|file| SharedString::from(file.to_string()))
+                        .collect::<Vec<_>>()
+                });
+            let count = details
+                .and_then(|details| details.get("fileCount"))
+                .and_then(Value::as_u64)
+                .or_else(|| files.as_ref().map(|files| files.len() as u64));
+            Some(view(
+                format!("{verb} files matching {pattern}"),
+                count.map(|count| plural(count, "file", "files")),
+                files.map_or(OmpToolBody::Default, OmpToolBody::Files),
+            ))
+        }
+        "todo" => {
+            let phases = details
+                .and_then(|details| details.get("phases"))
+                .and_then(Value::as_array)
+                .map(|phases| phases.iter().filter_map(todo_phase).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let tasks = phases.iter().flat_map(|phase| &phase.tasks);
+            let total = tasks.clone().count();
+            let finished = tasks
+                .filter(|task| task.status == TodoStatus::Completed)
+                .count();
+            let task = string_at(input, "task");
+            let label = match (string_at(input, "op"), task) {
+                (Some("init"), _) if total > 0 => {
+                    format!("Planned {}", plural(total as u64, "task", "tasks"))
+                }
+                (Some("start"), Some(task)) => format!("Started {task}"),
+                (Some("done"), Some(task)) => format!("Finished {task}"),
+                (Some("drop" | "rm"), Some(task)) => format!("Dropped {task}"),
+                (Some("append"), _) => "Added to the todo list".to_string(),
+                _ => "Updated the todo list".to_string(),
+            };
+            Some(view(
+                label,
+                (total > 0).then(|| format!("{finished}/{total} done")),
+                if phases.is_empty() {
+                    OmpToolBody::Default
+                } else {
+                    OmpToolBody::Todo(phases)
+                },
+            ))
+        }
+        "ask" => {
+            let answers = details
+                .and_then(|details| details.get("answers"))
+                .and_then(Value::as_array)
+                .map(|answers| {
+                    answers
+                        .iter()
+                        .filter_map(|answer| {
+                            Some(Answer {
+                                question: answer
+                                    .get("question")
+                                    .or_else(|| answer.get("name"))?
+                                    .as_str()?
+                                    .to_string()
+                                    .into(),
+                                answer: match answer.get("answer")? {
+                                    Value::String(text) => text.clone(),
+                                    other => other.to_string(),
+                                }
+                                .into(),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .filter(|answers| !answers.is_empty());
+            Some(view(
+                if done { "Asked you" } else { "Asking you" }.to_string(),
+                None,
+                answers.map_or(OmpToolBody::Default, OmpToolBody::Answers),
+            ))
+        }
+        "web_search" => {
+            let query = string_at(input, "query")?;
+            let response = details.and_then(|details| details.get("response"));
+            let sources = response
+                .and_then(|response| response.get("sources"))
+                .and_then(Value::as_array)
+                .map(|sources| {
+                    sources
+                        .iter()
+                        .filter_map(|source| {
+                            Some(Source {
+                                title: source
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string()
+                                    .into(),
+                                url: source.get("url")?.as_str()?.to_string().into(),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let error = details.and_then(|details| details.get("error")).is_some();
+            let verb = if done {
+                "Searched the web for"
+            } else {
+                "Searching the web for"
+            };
+            Some(OmpTool {
+                label: format!("{verb} “{query}”").into(),
+                summary: if error {
+                    Some("failed".into())
+                } else {
+                    string_at(response, "provider").map(|provider| {
+                        format!(
+                            "{} · {provider}",
+                            plural(sources.len() as u64, "source", "sources")
+                        )
+                        .into()
+                    })
+                },
+                body: if sources.is_empty() || failed {
+                    OmpToolBody::Default
+                } else {
+                    OmpToolBody::Sources(sources)
+                },
+            })
+        }
+        "fetch" | "web_fetch" => {
+            let url = string_at(input, "url")?;
+            let verb = if done { "Fetched" } else { "Fetching" };
+            Some(view(format!("{verb} {url}"), None, OmpToolBody::Default))
+        }
+        _ => None,
+    }
+}
+
+fn todo_phase(phase: &Value) -> Option<TodoPhase> {
+    Some(TodoPhase {
+        name: phase.get("name")?.as_str()?.to_string().into(),
+        tasks: phase
+            .get("tasks")?
+            .as_array()?
+            .iter()
+            .filter_map(|task| {
+                Some(TodoTask {
+                    content: task.get("content")?.as_str()?.to_string().into(),
+                    status: match task.get("status").and_then(Value::as_str) {
+                        Some("in_progress") => TodoStatus::InProgress,
+                        Some("completed" | "done") => TodoStatus::Completed,
+                        Some("abandoned" | "dropped") => TodoStatus::Abandoned,
+                        _ => TodoStatus::Pending,
+                    },
+                })
+            })
+            .collect(),
+    })
+}
+
+/// A model role of omp's: the model a kind of work runs on, as `/model`'s
+/// role tabs and `omp config` name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Whether the role takes a chat model, which Flint's model list offers.
+    /// The others take image, speech, search or judge models.
+    pub chat: bool,
+}
+
+/// omp's built-in roles, in the order its model browser lists them
+/// (`config/model-roles.ts`).
+pub const ROLES: &[RoleInfo] = &[
+    RoleInfo {
+        id: "default",
+        name: "Default",
+        chat: true,
+    },
+    RoleInfo {
+        id: "smol",
+        name: "Fast",
+        chat: true,
+    },
+    RoleInfo {
+        id: "slow",
+        name: "Thinking",
+        chat: true,
+    },
+    RoleInfo {
+        id: "vision",
+        name: "Vision",
+        chat: true,
+    },
+    RoleInfo {
+        id: "plan",
+        name: "Architect",
+        chat: true,
+    },
+    RoleInfo {
+        id: "commit",
+        name: "Commit",
+        chat: true,
+    },
+    RoleInfo {
+        id: "tiny",
+        name: "Tiny",
+        chat: true,
+    },
+    RoleInfo {
+        id: "memory",
+        name: "Memory",
+        chat: true,
+    },
+    RoleInfo {
+        id: "task",
+        name: "Subtask",
+        chat: true,
+    },
+    RoleInfo {
+        id: "advisor",
+        name: "Advisor",
+        chat: true,
+    },
+    RoleInfo {
+        id: "widget",
+        name: "Job widgets",
+        chat: true,
+    },
+    RoleInfo {
+        id: "image",
+        name: "Image generation",
+        chat: false,
+    },
+    RoleInfo {
+        id: "web",
+        name: "Web search",
+        chat: false,
+    },
+    RoleInfo {
+        id: "speech",
+        name: "Speech",
+        chat: false,
+    },
+    RoleInfo {
+        id: "dictation",
+        name: "Dictation",
+        chat: false,
+    },
+    RoleInfo {
+        id: "judge",
+        name: "Judge",
+        chat: false,
+    },
+];
+
+/// The thinking levels a role's model can carry, as in `smol: provider/id:low`.
+pub const ROLE_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
+
+const MODEL_ROLES_KEY: &str = "modelRoles";
+const EXTENSIONS_METHOD: &str = "_omp/extensions";
+const EXTENSIONS_TOGGLE_METHOD: &str = "_omp/extensions/toggle";
+const AGENT_MODELS_KEY: &str = "task.agentModelOverrides";
+const DISABLED_AGENTS_KEY: &str = "task.disabledAgents";
+
+/// A model as omp's settings write it: `provider/id`, with an optional
+/// `:level` for the thinking it runs at.
+pub fn split_thinking(model: &str) -> (&str, Option<&str>) {
+    match model.rsplit_once(':') {
+        Some((model, level)) if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" => {
+            (model, Some(level))
+        }
+        _ => (model, None),
+    }
+}
+
+/// One of the agents omp's `task` tool runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskAgent {
+    pub name: SharedString,
+    pub description: Option<SharedString>,
+    /// The models the agent's file asks for, in order, such as `@smol`.
+    pub models: Vec<SharedString>,
+    pub thinking: Option<SharedString>,
+    pub source: AgentSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentSource {
+    Bundled,
+    User,
+    Project,
+}
+
+/// What `omp config` and the agent files say, as the roles panel shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OmpConfig {
+    pub roles: Map<String, Value>,
+    pub agent_models: Map<String, Value>,
+    pub disabled_agents: Vec<String>,
+    pub agents: Vec<TaskAgent>,
+}
+
+impl OmpConfig {
+    pub fn role(&self, role: &str) -> Option<&str> {
+        self.roles.get(role).and_then(Value::as_str)
+    }
+
+    pub fn agent_override(&self, agent: &str) -> Option<&str> {
+        self.agent_models.get(agent).and_then(Value::as_str)
+    }
+
+    /// The model an agent runs on: its override, else the first model its
+    /// file names, with `@role` read through the roles. `None` means the
+    /// session's own model.
+    pub fn agent_model(&self, agent: &TaskAgent) -> Option<String> {
+        let model = self
+            .agent_override(&agent.name)
+            .map(ToOwned::to_owned)
+            .or_else(|| agent.models.first().map(ToString::to_string))?;
+        match model.strip_prefix('@') {
+            Some(role) => self
+                .role(role)
+                .or_else(|| self.role("default"))
+                .map(ToOwned::to_owned),
+            None => Some(model),
+        }
+    }
+}
+
+/// Runs the omp command line beside the ACP server: the settings and agent
+/// files are not part of the protocol.
+pub trait OmpCli: Send + Sync {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<String>>;
+    /// The agent files in `directories`, as `(directory, file name, text)`.
+    fn read_agent_files(
+        &self,
+        directories: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>>;
+}
+
+pub struct ProcessOmpCli {
+    program: PathBuf,
+    directory: PathBuf,
+}
+
+impl ProcessOmpCli {
+    pub fn new(command: &AgentCommand, directory: &Path) -> Self {
+        Self {
+            program: command.program.clone(),
+            directory: directory.to_path_buf(),
+        }
+    }
+}
+
+impl OmpCli for ProcessOmpCli {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<String>> {
+        let program = self.program.clone();
+        let directory = self.directory.clone();
+        Box::pin(async move {
+            let output = util::command::new_command(&program)
+                .args(&arguments)
+                .current_dir(&directory)
+                .output()
+                .await
+                .with_context(|| format!("running {}", program.display()))?;
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let message = stderr
+                    .lines()
+                    .chain(stdout.lines())
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("omp failed")
+                    .trim()
+                    .to_string();
+                return Err(anyhow!(message));
+            }
+            Ok(stdout)
+        })
+    }
+
+    fn read_agent_files(
+        &self,
+        directories: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
+        Box::pin(async move {
+            let mut files = Vec::new();
+            for directory in directories {
+                let Ok(entries) = std::fs::read_dir(&directory) else {
+                    continue;
+                };
+                let mut names = entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.ends_with(".md"))
+                    .collect::<Vec<_>>();
+                names.sort();
+                for name in names {
+                    if let Some(text) = std::fs::read_to_string(directory.join(&name)).log_err() {
+                        files.push((directory.clone(), name, text));
+                    }
+                }
+            }
+            files
+        })
+    }
+}
+
+/// One of the rules, skills, commands, hooks, MCP servers and other context
+/// sources omp's `/extensions` dashboard lists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OmpExtension {
+    pub id: SharedString,
+    pub kind: SharedString,
+    pub name: SharedString,
+    pub description: Option<SharedString>,
+    pub provider: SharedString,
+    pub provider_name: SharedString,
+    /// `active`, `disabled` or `shadowed`.
+    pub state: SharedString,
+}
+
+/// Reads `_omp/extensions`.
+pub fn parse_extensions(response: &Value) -> Vec<OmpExtension> {
+    response
+        .get("extensions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|extension| {
+            let text = |key: &str| {
+                extension
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| SharedString::from(text.trim().to_string()))
+            };
+            let source = extension.get("source");
+            let provider = string_at(source, "provider")?.to_string();
+            Some(OmpExtension {
+                id: text("id")?,
+                kind: text("kind").unwrap_or_default(),
+                name: text("displayName").or_else(|| text("name"))?,
+                description: text("description"),
+                provider_name: string_at(source, "providerName")
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| provider.clone())
+                    .into(),
+                provider: provider.into(),
+                state: text("state").unwrap_or_else(|| "active".into()),
+            })
+        })
+        .collect()
+}
+
+/// The roles panel's view of omp's settings, and the work that keeps it.
+#[derive(Default)]
+pub struct OmpState {
+    pub cli: Option<Arc<dyn OmpCli>>,
+    pub config: Option<OmpConfig>,
+    pub loading: bool,
+    pub error: Option<SharedString>,
+    /// Whether the session went on in omp's own terminal.
+    pub in_terminal: bool,
+    /// A terminal-only command the user typed, which the view offers to
+    /// open the terminal for.
+    pub wants_terminal: Option<SharedString>,
+    pub extensions: Option<Vec<OmpExtension>>,
+    _load: Option<Task<()>>,
+}
+
+impl OmpState {
+    pub fn new(cli: Option<Arc<dyn OmpCli>>) -> Self {
+        Self {
+            cli,
+            ..Self::default()
+        }
+    }
+}
+
+/// Reads the `name`, `description`, `model` and `thinkingLevel` of an agent
+/// file's front matter: the keys the roles panel shows.
+pub fn parse_agent_file(text: &str, source: AgentSource) -> Option<TaskAgent> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let unquote = |value: &str| {
+        let value = value.trim();
+        value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .or_else(|| {
+                value
+                    .strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''))
+            })
+            .unwrap_or(value)
+            .to_string()
+    };
+    let mut fields: Vec<(String, String, Vec<String>)> = Vec::new();
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some(item) = line.trim_start().strip_prefix("- ")
+            && line.starts_with(char::is_whitespace)
+        {
+            if let Some((_, _, items)) = fields.last_mut() {
+                items.push(unquote(item));
+            }
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            fields.push((key.trim().to_string(), unquote(value), Vec::new()));
+        }
+    }
+    let field = |key: &str| fields.iter().find(|(name, _, _)| name == key);
+    let text_of = |key: &str| {
+        field(key)
+            .map(|(_, value, _)| value.clone())
+            .filter(|value| !value.is_empty())
+    };
+    let models = match field("model") {
+        Some((_, value, items)) if value.is_empty() => items.clone(),
+        Some((_, value, _)) => value
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(unquote)
+            .filter(|model| !model.is_empty())
+            .collect(),
+        None => Vec::new(),
+    };
+    Some(TaskAgent {
+        name: text_of("name")?.into(),
+        description: text_of("description").map(Into::into),
+        models: models.into_iter().map(Into::into).collect(),
+        thinking: text_of("thinkingLevel").map(Into::into),
+        source,
+    })
+}
+
+/// Where `omp agents unpack` puts the bundled agents for Flint to read.
+fn bundled_agents_directory() -> PathBuf {
+    std::env::temp_dir().join("flint-omp-agents")
+}
+
+fn config_value(output: &str) -> Result<Value> {
+    let response: Value = serde_json::from_str(output.trim()).context("reading omp config")?;
+    Ok(response.get("value").cloned().unwrap_or(Value::Null))
+}
+
+async fn load_config(cli: Arc<dyn OmpCli>, project: PathBuf) -> Result<OmpConfig> {
+    let get = |key: &str| {
+        cli.run(vec![
+            "config".into(),
+            "get".into(),
+            key.into(),
+            "--json".into(),
+        ])
+    };
+    let roles = config_value(&get(MODEL_ROLES_KEY).await?)?;
+    let agent_models = config_value(&get(AGENT_MODELS_KEY).await?)?;
+    let disabled_agents = config_value(&get(DISABLED_AGENTS_KEY).await?)?;
+    let bundled = bundled_agents_directory();
+    // The bundled agents live inside omp's binary; unpacking them is the
+    // only way to read them from outside.
+    cli.run(vec![
+        "agents".into(),
+        "unpack".into(),
+        "--dir".into(),
+        bundled.to_string_lossy().into_owned(),
+        "--force".into(),
+        "--json".into(),
+    ])
+    .await
+    .log_err();
+    let user = util::paths::home_dir().join(".omp/agent/agents");
+    let project_agents = project.join(".omp/agents");
+    let files = cli
+        .read_agent_files(vec![bundled.clone(), user.clone(), project_agents.clone()])
+        .await;
+    let mut agents: Vec<TaskAgent> = Vec::new();
+    for (directory, _, text) in files {
+        let source = if directory == project_agents {
+            AgentSource::Project
+        } else if directory == user {
+            AgentSource::User
+        } else {
+            AgentSource::Bundled
+        };
+        let Some(agent) = parse_agent_file(&text, source) else {
+            continue;
+        };
+        // A user's or project's file of the same name stands in for the
+        // bundled one, as omp's discovery does.
+        match agents
+            .iter_mut()
+            .find(|existing| existing.name == agent.name)
+        {
+            Some(existing) => *existing = agent,
+            None => agents.push(agent),
+        }
+    }
+    Ok(OmpConfig {
+        roles: roles.as_object().cloned().unwrap_or_default(),
+        agent_models: agent_models.as_object().cloned().unwrap_or_default(),
+        disabled_agents: disabled_agents
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect(),
+        agents,
+    })
+}
+
+/// One of omp's builtin commands that runs inside its ACP server, offered
+/// as a menu item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OmpAction {
+    pub label: &'static str,
+    pub command: &'static str,
+}
+
+/// omp's builtin commands, grouped as the session menu lists them. Each runs
+/// in omp itself, the same as typing it.
+pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
+    (
+        "Conversation",
+        &[
+            OmpAction {
+                label: "Compact",
+                command: "/compact",
+            },
+            OmpAction {
+                label: "Context usage",
+                command: "/context",
+            },
+            OmpAction {
+                label: "Retry last turn",
+                command: "/retry",
+            },
+            OmpAction {
+                label: "Shake out heavy content",
+                command: "/shake",
+            },
+            OmpAction {
+                label: "Reload context",
+                command: "/reload",
+            },
+            OmpAction {
+                label: "Start fresh, keeping memory",
+                command: "/fresh",
+            },
+            OmpAction {
+                label: "Hand off to a new session",
+                command: "/handoff",
+            },
+        ],
+    ),
+    (
+        "Session",
+        &[
+            OmpAction {
+                label: "Session info",
+                command: "/session info",
+            },
+            OmpAction {
+                label: "Usage and limits",
+                command: "/usage",
+            },
+            OmpAction {
+                label: "Stats",
+                command: "/stats",
+            },
+            OmpAction {
+                label: "Todo list",
+                command: "/todo",
+            },
+            OmpAction {
+                label: "Background jobs",
+                command: "/jobs",
+            },
+            OmpAction {
+                label: "Tools",
+                command: "/tools",
+            },
+            OmpAction {
+                label: "Rename with a generated title",
+                command: "/rename",
+            },
+            OmpAction {
+                label: "Export to HTML",
+                command: "/export",
+            },
+            OmpAction {
+                label: "Share",
+                command: "/share",
+            },
+            OmpAction {
+                label: "Copy transcript dump",
+                command: "/dump",
+            },
+        ],
+    ),
+    (
+        "Model",
+        &[
+            OmpAction {
+                label: "Current model",
+                command: "/model",
+            },
+            OmpAction {
+                label: "Model presets",
+                command: "/modelpreset list",
+            },
+            OmpAction {
+                label: "Reasoning effort",
+                command: "/effort",
+            },
+            OmpAction {
+                label: "Toggle fast service",
+                command: "/fast",
+            },
+            OmpAction {
+                label: "Advisor status",
+                command: "/advisor status",
+            },
+            OmpAction {
+                label: "Sampling",
+                command: "/sampling",
+            },
+        ],
+    ),
+    (
+        "Workspace",
+        &[
+            OmpAction {
+                label: "MCP servers",
+                command: "/mcp list",
+            },
+            OmpAction {
+                label: "Memory",
+                command: "/memory stats",
+            },
+            OmpAction {
+                label: "Directories",
+                command: "/dirs",
+            },
+            OmpAction {
+                label: "Plugins",
+                command: "/plugins",
+            },
+            OmpAction {
+                label: "Commit with omp",
+                command: "/commit",
+            },
+            OmpAction {
+                label: "What's new",
+                command: "/changelog",
+            },
+        ],
+    ),
+];
+
+/// The builtin commands omp 19.8.4 runs only in its own terminal (they have
+/// a `handleTui` and no ACP `handle`), with what each does there.
+pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
+    (
+        "tree",
+        "Browse the session tree and go back to an earlier message",
+    ),
+    ("branch", "Branch the conversation from an earlier message"),
+    ("settings", "Open omp's settings"),
+    ("setup", "Run omp's setup"),
+    ("agents", "Open the agents hub"),
+    ("extensions", "Manage extensions"),
+    ("skills", "Browse skills"),
+    ("hotkeys", "Show the terminal's key bindings"),
+    ("login", "Sign in to a provider"),
+    ("logout", "Sign out of a provider"),
+    ("secrets", "Manage secrets"),
+    ("git", "Open the git view"),
+    ("hub", "Open the hub"),
+    ("goal", "Work toward a goal"),
+    ("guided-goal", "Work toward a goal, step by step"),
+    ("loop", "Run a prompt in a loop"),
+    ("schedule", "Schedule a prompt"),
+    ("queue", "Show queued messages"),
+    ("plan-review", "Review the plan"),
+    ("vibe", "Vibe mode"),
+    ("precise", "Precise mode"),
+    ("collab", "Collaborate on the session"),
+    ("join", "Join a collaborative session"),
+    ("leave", "Leave a collaborative session"),
+    ("copy", "Copy the last answer"),
+    ("open", "Open a file or link"),
+    ("btw", "Ask a side question"),
+    ("debug", "Debug tools"),
+    ("live", "Live mode"),
+    ("record", "Record the session"),
+    ("pause", "Pause the session"),
+];
+
+/// The terminal's session commands Flint runs itself over ACP.
+const FLINT_RUN_COMMANDS: &[(&str, &str)] = &[
+    ("new", "Start a new session"),
+    ("clear", "Clear the conversation and start a new session"),
+    ("fork", "Fork the session into a copy and go on in it"),
+];
+
+/// The commands of omp's terminal that its ACP server does not list:
+/// Flint runs the session ones itself, and opens the terminal for the rest.
+pub fn local_commands() -> Vec<super::SlashCommand> {
+    FLINT_RUN_COMMANDS
+        .iter()
+        .map(|(name, description)| (*name, (*description).to_string()))
+        .chain(
+            TERMINAL_ONLY_COMMANDS
+                .iter()
+                .map(|(name, description)| (*name, format!("{description} (in omp's terminal)"))),
+        )
+        .map(|(name, description)| super::SlashCommand {
+            name: name.into(),
+            description: description.into(),
+            hint: None,
+        })
+        .collect()
+}
+
+/// omp's builtin commands whose answer is a plain-text report with lines
+/// and columns of its own, such as `/context`'s bars, rather than Markdown.
+const REPORT_COMMANDS: &[&str] = &[
+    "context",
+    "usage",
+    "session",
+    "jobs",
+    "tools",
+    "model",
+    "models",
+    "switch",
+    "todo",
+    "mcp",
+    "memory",
+    "advisor",
+    "dirs",
+    "modelpreset",
+    "effort",
+    "sampling",
+    "changelog",
+    "stats",
+    "perf",
+    "plugins",
+    "marketplace",
+    "fast",
+    "ultrafast",
+    "slow",
+    "skillful",
+    "extended-context",
+    "computer",
+    "browser",
+    "ssh",
+    "reload",
+    "shake",
+    "fresh",
+    "pin",
+    "unpin",
+    "forget-approvals",
+    "add-dir",
+    "remove-dir",
+    "security",
+    "prewalk",
+    "trace",
+    "export",
+    "share",
+    "dump",
+];
+
+/// Whether the assistant entry at `index` is omp's report for a builtin
+/// command typed just before it, which reads as its terminal prints it.
+pub fn is_command_report(entries: &[super::ThreadEntry], index: usize) -> bool {
+    let Some(previous) = index
+        .checked_sub(1)
+        .and_then(|previous| entries.get(previous))
+    else {
+        return false;
+    };
+    let super::ThreadEntry::User { text } = previous else {
+        return false;
+    };
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| REPORT_COMMANDS.contains(&name))
+}
+
+/// The program and arguments that open a terminal running `command_line` in
+/// `directory`: Ghostty when it is installed, otherwise the system's
+/// terminal.
+pub fn terminal_command(
+    ghostty_app: Option<PathBuf>,
+    ghostty_on_path: Option<PathBuf>,
+    directory: &Path,
+    command_line: &[String],
+    is_macos: bool,
+) -> (String, Vec<String>) {
+    let working_directory = format!("--working-directory={}", directory.to_string_lossy());
+    let run = |mut arguments: Vec<String>| {
+        arguments.push("-e".to_string());
+        arguments.extend(command_line.iter().cloned());
+        arguments
+    };
+    if is_macos {
+        match ghostty_app {
+            Some(app) => (
+                "open".to_string(),
+                run(vec![
+                    "-na".to_string(),
+                    app.to_string_lossy().into_owned(),
+                    "--args".to_string(),
+                    working_directory,
+                ]),
+            ),
+            None => {
+                let script = format!(
+                    "cd {} && {}",
+                    shell_quote(&directory.to_string_lossy()),
+                    command_line
+                        .iter()
+                        .map(|word| shell_quote(word))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
+                (
+                    "osascript".to_string(),
+                    vec![
+                        "-e".to_string(),
+                        format!("tell application \"Terminal\" to do script \"{escaped}\""),
+                        "-e".to_string(),
+                        "tell application \"Terminal\" to activate".to_string(),
+                    ],
+                )
+            }
+        }
+    } else {
+        match ghostty_on_path {
+            Some(ghostty) => (
+                ghostty.to_string_lossy().into_owned(),
+                run(vec![working_directory]),
+            ),
+            None => ("x-terminal-emulator".to_string(), run(Vec::new())),
+        }
+    }
+}
+
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
+    {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+impl AgentThread {
+    /// Runs a command of omp's terminal that its ACP server leaves out.
+    /// Returns whether `text` was one.
+    pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if self.harness != super::Harness::Omp {
+            return false;
+        }
+        let Some(name) = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_whitespace().next())
+        else {
+            return false;
+        };
+        match name {
+            "new" | "clear" => self.new_conversation(cx),
+            "fork" => self.fork_session(cx),
+            _ if TERMINAL_ONLY_COMMANDS
+                .iter()
+                .any(|(command, _)| *command == name) =>
+            {
+                self.entries.push(super::ThreadEntry::User {
+                    text: text.to_string().into(),
+                });
+                self.push_notice(
+                    format!(
+                        "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal” in the ⋯ menu to go on there, then pick the session back up here."
+                    ),
+                    false,
+                );
+                self.omp.wants_terminal = Some(name.to_string().into());
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
+    pub fn set_omp_cli(&mut self, cli: Arc<dyn OmpCli>) {
+        self.omp.cli = Some(cli);
+    }
+
+    /// Reads omp's roles, agent overrides and agent files again.
+    pub fn refresh_omp_config(&mut self, cx: &mut Context<Self>) {
+        let Some(cli) = self.omp.cli.clone() else {
+            return;
+        };
+        self.omp.loading = true;
+        self.omp.error = None;
+        let project = self.directory.clone();
+        self.omp._load = Some(cx.spawn(async move |this, cx| {
+            let config = load_config(cli, project).await;
+            this.update(cx, |this, cx| {
+                this.omp.loading = false;
+                match config {
+                    Ok(config) => this.omp.config = Some(config),
+                    Err(error) => {
+                        this.omp.error =
+                            Some(format!("Could not read omp's settings: {error:#}").into())
+                    }
+                }
+                cx.notify();
+            })
+            .log_err();
+        }));
+        cx.notify();
+    }
+
+    fn write_omp_setting(&mut self, key: &'static str, value: Value, cx: &mut Context<Self>) {
+        let Some(cli) = self.omp.cli.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cli
+                .run(vec![
+                    "config".into(),
+                    "set".into(),
+                    key.into(),
+                    value.to_string(),
+                    "--json".into(),
+                ])
+                .await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => this.omp.error = None,
+                    Err(error) => {
+                        // What omp keeps is shown again, not what was asked.
+                        this.refresh_omp_config(cx);
+                        this.omp.error = Some(format!("Could not save {key}: {error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Sets the model a role runs on, as picking it in omp's model browser
+    /// does: it is saved to omp's settings, and the default role also
+    /// switches this session's model.
+    pub fn set_model_role(&mut self, role: &str, model: Option<String>, cx: &mut Context<Self>) {
+        let Some(config) = self.omp.config.as_mut() else {
+            return;
+        };
+        match &model {
+            Some(model) => {
+                config
+                    .roles
+                    .insert(role.to_string(), Value::String(model.clone()));
+            }
+            None => {
+                config.roles.remove(role);
+            }
+        }
+        let roles = Value::Object(config.roles.clone());
+        self.write_omp_setting(MODEL_ROLES_KEY, roles, cx);
+        if role == "default"
+            && let Some(model) = model
+        {
+            let (model, _) = split_thinking(&model);
+            if let Some(option) = self.option(super::OptionCategory::Model) {
+                let option_id = option.id.to_string();
+                self.set_option(&option_id, model.to_string().into(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sets the model one of the task tool's agents runs on, as omp's agents
+    /// hub does.
+    pub fn set_agent_model(&mut self, agent: &str, model: Option<String>, cx: &mut Context<Self>) {
+        let Some(config) = self.omp.config.as_mut() else {
+            return;
+        };
+        match model {
+            Some(model) => {
+                config
+                    .agent_models
+                    .insert(agent.to_string(), Value::String(model));
+            }
+            None => {
+                config.agent_models.remove(agent);
+            }
+        }
+        let overrides = Value::Object(config.agent_models.clone());
+        self.write_omp_setting(AGENT_MODELS_KEY, overrides, cx);
+        cx.notify();
+    }
+
+    pub fn set_agent_enabled(&mut self, agent: &str, enabled: bool, cx: &mut Context<Self>) {
+        let Some(config) = self.omp.config.as_mut() else {
+            return;
+        };
+        config.disabled_agents.retain(|disabled| disabled != agent);
+        if !enabled {
+            config.disabled_agents.push(agent.to_string());
+        }
+        let disabled = json!(config.disabled_agents);
+        self.write_omp_setting(DISABLED_AGENTS_KEY, disabled, cx);
+        cx.notify();
+    }
+
+    /// Lists omp's extensions, as its `/extensions` dashboard does.
+    pub fn refresh_omp_extensions(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let directory = self.directory.clone();
+        cx.spawn(async move |this, cx| {
+            let response = connection
+                .request::<_, Value>(EXTENSIONS_METHOD, json!({"cwd": directory}))
+                .await;
+            this.update(cx, |this, cx| {
+                match response {
+                    Ok(response) => this.omp.extensions = Some(parse_extensions(&response)),
+                    Err(error) => {
+                        this.omp.error =
+                            Some(format!("Could not list omp's extensions: {error:#}").into())
+                    }
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Turns every extension of one provider on or off, as the dashboard's
+    /// provider switch does.
+    pub fn toggle_omp_provider(&mut self, provider: &str, enabled: bool, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let provider = provider.to_string();
+        cx.spawn(async move |this, cx| {
+            let response = connection
+                .request::<_, Value>(
+                    EXTENSIONS_TOGGLE_METHOD,
+                    json!({"providerId": provider, "enabled": enabled}),
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                if let Err(error) = response {
+                    this.omp.error = Some(format!("Could not switch {provider}: {error:#}").into());
+                }
+                this.refresh_omp_extensions(cx);
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Runs one of omp's builtin commands, the same as typing it.
+    pub fn run_omp_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        self.send(command.to_string(), cx);
+    }
+
+    /// Goes on in a copy of the session, as omp's `/fork` does: the copy has
+    /// the whole conversation, and the original stays as it was, to resume
+    /// later.
+    pub fn fork_session(&mut self, cx: &mut Context<Self>) {
+        if self.status.is_running() {
+            return;
+        }
+        let (Some(connection), Some(session_id)) =
+            (self.connection.clone(), self.session_id.clone())
+        else {
+            return;
+        };
+        let directory = self.directory.clone();
+        cx.spawn(async move |this, cx| {
+            let response = connection
+                .request::<_, Value>(
+                    "session/fork",
+                    json!({
+                        "sessionId": session_id.0.as_ref(),
+                        "cwd": directory,
+                        "mcpServers": [],
+                    }),
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                match response.and_then(|response| {
+                    let id = response
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .context("the fork has no session id")?
+                        .to_string();
+                    let options = response
+                        .get("configOptions")
+                        .cloned()
+                        .map(serde_json::from_value::<Vec<schema::SessionConfigOption>>)
+                        .transpose()
+                        .context("reading the fork's options")?;
+                    anyhow::Ok((id, options))
+                }) {
+                    Ok((id, options)) => {
+                        this.session_id = Some(schema::SessionId::new(id));
+                        if let Some(options) = options {
+                            this.replace_config_options(&options);
+                        }
+                        this.push_notice(
+                            "Forked: this is a copy of the session. The original stays as it was.",
+                            false,
+                        );
+                    }
+                    Err(error) => {
+                        this.push_notice(format!("Could not fork the session: {error:#}"), true)
+                    }
+                }
+                cx.emit(ThreadEvent::StatusChanged);
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// The command line that continues this session in omp's terminal.
+    pub fn omp_terminal_command_line(&self, command: &AgentCommand) -> Option<Vec<String>> {
+        let session_id = self.session_id.as_ref()?;
+        Some(vec![
+            command.program.to_string_lossy().into_owned(),
+            "--resume".to_string(),
+            session_id.0.to_string(),
+        ])
+    }
+
+    /// Leaves the session to omp's terminal, for what only the terminal
+    /// does: the ACP server lets go of it first, so the two do not write to
+    /// it at once. Resuming it here picks it back up.
+    pub fn continue_in_terminal(&mut self, cx: &mut Context<Self>) -> Option<Vec<String>> {
+        if self.status.is_running() {
+            return None;
+        }
+        let command_line = self.omp_terminal_command_line(&self.agent_command)?;
+        if let (Some(connection), Some(session_id)) =
+            (self.connection.clone(), self.session_id.clone())
+        {
+            cx.spawn(async move |_, _| {
+                connection
+                    .request::<_, Value>(
+                        "session/close",
+                        json!({"sessionId": session_id.0.as_ref()}),
+                    )
+                    .await
+                    .log_err();
+            })
+            .detach();
+        }
+        self.omp.in_terminal = true;
+        self.omp.wants_terminal = None;
+        self.push_notice(
+            "Continued in omp's terminal. Pick it back up here to go on in Flint.",
+            false,
+        );
+        cx.notify();
+        Some(command_line)
+    }
+
+    /// Picks the session back up after it went on in the terminal: omp
+    /// replays it, with what was done there.
+    pub fn pick_up_from_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(session_id) = self.session_id.clone() else {
+            return;
+        };
+        self.omp.in_terminal = false;
+        self.status = ThreadStatus::Idle;
+        self.resume_session(
+            super::sessions::PastSession {
+                id: session_id.0.to_string().into(),
+                cwd: self.directory.clone(),
+                title: Some(self.title.clone()),
+                updated_at: None,
+            },
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod tests;

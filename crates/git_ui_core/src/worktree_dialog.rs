@@ -665,6 +665,14 @@ pub enum NewWorktreeFormEvent {
     Dismissed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormField {
+    Name,
+    BranchList,
+    Folder,
+    Location,
+}
+
 #[derive(Debug)]
 enum RefsState {
     NoRepository,
@@ -923,6 +931,16 @@ impl NewWorktreeForm {
         }
     }
 
+    /// Clears the branch the form just made and reads the repository again, so a form that stays
+    /// open after creating a worktree knows the new branch and worktree.
+    pub fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_name_is_custom = false;
+        set_editor_text(&self.branch_name_editor, String::new(), window, cx);
+        if let Some(repository) = self.repository.clone() {
+            self.select_repository(repository, window, cx);
+        }
+    }
+
     /// Chooses the repository and loads its branches. A load still running for the repository
     /// chosen before is dropped, so its result never lands in this one.
     pub fn select_repository(
@@ -985,8 +1003,15 @@ impl NewWorktreeForm {
         };
         let remembered = remembered_choices(&refs.anchor_path, cx);
         let prefill = self.prefill.take().unwrap_or_default();
-        if let Some(mode) = prefill.mode.or(remembered.mode) {
+        if let Some(mode) = prefill.mode.or(remembered.mode)
+            && mode != self.mode
+        {
+            // The dialog focused the field of the mode it opened in, which this one hides.
+            let had_focus = self.focus_handle(cx).contains_focused(window, cx);
             self.mode = mode;
+            if had_focus {
+                window.focus(&self.focus_handle(cx), cx);
+            }
         }
         let prefilled_ref = prefill.git_ref.as_deref();
         self.chosen_base = match (self.mode, prefilled_ref) {
@@ -1370,6 +1395,68 @@ impl NewWorktreeForm {
         }
     }
 
+    /// The fields Tab steps through. The branch list keeps Tab and the arrows for its own
+    /// selection, like every picker, so only the text fields move on.
+    fn fields(&self) -> &'static [FormField] {
+        match self.mode {
+            BranchMode::New => &[
+                FormField::Name,
+                FormField::BranchList,
+                FormField::Folder,
+                FormField::Location,
+            ],
+            BranchMode::Existing => &[
+                FormField::BranchList,
+                FormField::Folder,
+                FormField::Location,
+            ],
+        }
+    }
+
+    fn field_focus_handle(&self, field: FormField, cx: &App) -> FocusHandle {
+        match field {
+            FormField::Name => self.branch_name_editor.focus_handle(cx),
+            FormField::BranchList => self.branch_list.focus_handle(cx),
+            FormField::Folder => self.folder_name_editor.focus_handle(cx),
+            FormField::Location => self.location_editor.focus_handle(cx),
+        }
+    }
+
+    fn focus_neighbor(
+        &mut self,
+        field: FormField,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fields = self.fields();
+        let Some(index) = fields.iter().position(|candidate| *candidate == field) else {
+            return;
+        };
+        let neighbor = if forward {
+            fields.get(index + 1)
+        } else {
+            index.checked_sub(1).and_then(|index| fields.get(index))
+        };
+        if let Some(neighbor) = neighbor {
+            window.focus(&self.field_focus_handle(*neighbor, cx), cx);
+        }
+    }
+
+    /// Tab, Shift-Tab and the vertical arrows of a single-line field move to the next or the
+    /// previous field instead of typing a tab into it.
+    fn tab_stop(&self, field: FormField, element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(move |this, _: &menu::SelectNext, window, cx| {
+                this.focus_neighbor(field, true, window, cx)
+            }))
+            .on_action(
+                cx.listener(move |this, _: &menu::SelectPrevious, window, cx| {
+                    this.focus_neighbor(field, false, window, cx)
+                }),
+            )
+    }
+
     fn render_repository_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = self
             .repository
@@ -1470,7 +1557,15 @@ impl NewWorktreeForm {
         let problem = self.shown_branch_problem(cx);
         if self.mode == BranchMode::New {
             rows.push(
-                form_row("Name", text_field(&self.branch_name_editor, cx)).into_any_element(),
+                form_row(
+                    "Name",
+                    self.tab_stop(
+                        FormField::Name,
+                        text_field(&self.branch_name_editor, cx),
+                        cx,
+                    ),
+                )
+                .into_any_element(),
             );
         }
         let list_label = match self.mode {
@@ -1592,7 +1687,11 @@ impl NewWorktreeForm {
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(text_field(&self.location_editor, cx))
+            .child(self.tab_stop(
+                FormField::Location,
+                text_field(&self.location_editor, cx),
+                cx,
+            ))
             .child(
                 Button::new("new-worktree-browse", "Browse…")
                     .style(ButtonStyle::Outlined)
@@ -1624,7 +1723,15 @@ impl NewWorktreeForm {
             (None, None) => div().into_any_element(),
         };
         vec![
-            form_row("Folder", text_field(&self.folder_name_editor, cx)).into_any_element(),
+            form_row(
+                "Folder",
+                self.tab_stop(
+                    FormField::Folder,
+                    text_field(&self.folder_name_editor, cx),
+                    cx,
+                ),
+            )
+            .into_any_element(),
             form_row("Location", location_row).into_any_element(),
             under_field(status).into_any_element(),
         ]
@@ -3358,6 +3465,186 @@ mod tests {
                 PathBuf::from(path!("/root/project")),
                 PathBuf::from(path!("/root/other"))
             ]
+        );
+    }
+
+    #[gpui::test]
+    async fn a_folder_filled_after_the_check_is_never_removed(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        // The folder gets the user's files while the dialog sits open, and git then fails.
+        fs.insert_tree(
+            path!("/root/worktrees/project/notes"),
+            json!({ "draft.md": "keep me" }),
+        )
+        .await;
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.simulated_create_worktree_error =
+                Some("fatal: '/root/worktrees/project/notes' already exists".to_string());
+        })
+        .expect("the repository exists");
+
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from(path!("/root/project")),
+            path: PathBuf::from(path!("/root/worktrees/project/notes")),
+            branch: WorktreeBranch::New {
+                name: "notes".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: None,
+            },
+        };
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            crate::worktree_service::create_worktree_from_request(
+                workspace,
+                repository.clone(),
+                request,
+                false,
+                window,
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let error = task.await.expect_err("the folder is taken");
+        assert!(
+            format!("{error:#}").contains("already exists and is not empty"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs.load(Path::new(path!("/root/worktrees/project/notes/draft.md")))
+                .await
+                .ok()
+                .as_deref(),
+            Some("keep me"),
+            "the user's folder survives the failed creation"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_refused_worktree_folder_is_not_rolled_back(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let taken = PathBuf::from(path!("/root/worktrees/project/taken"));
+        fs.insert_tree(&taken, json!({ "draft.md": "keep me" }))
+            .await;
+
+        // `git worktree add` refuses a folder that has files, and leaves it as it was.
+        let (sender, receiver) = oneshot::channel();
+        sender
+            .send(Err(anyhow::anyhow!(
+                "fatal: '{}' already exists",
+                taken.display()
+            )))
+            .expect("the receiver waits");
+        let fs_for_rollback: Arc<dyn Fs> = fs.clone();
+        let task = workspace.update_in(cx, |_, window, cx| {
+            let creation = vec![(repository.clone(), taken.clone(), receiver)];
+            cx.spawn_in(window, async move |_, cx| {
+                crate::worktree_service::await_and_rollback_on_failure(
+                    creation,
+                    fs_for_rollback,
+                    cx,
+                )
+                .await
+            })
+        });
+        cx.run_until_parked();
+        let error = task.await.expect_err("git refused");
+        assert!(format!("{error:#}").contains("already exists"), "{error:#}");
+        assert_eq!(
+            fs.load(&taken.join("draft.md")).await.ok().as_deref(),
+            Some("keep me"),
+            "a folder git refused to use is the user's, not a half-made worktree"
+        );
+    }
+
+    #[gpui::test]
+    async fn tab_moves_between_the_fields(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", menu::SelectNext, None),
+                gpui::KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+            ])
+        });
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let focused = |cx: &mut VisualTestContext| {
+            form.update_in(cx, |form, window, cx| {
+                [
+                    ("name", form.branch_name_editor().focus_handle(cx)),
+                    ("list", form.branch_list().focus_handle(cx)),
+                    ("folder", form.folder_name_editor().focus_handle(cx)),
+                    ("location", form.location_editor().focus_handle(cx)),
+                ]
+                .into_iter()
+                .find(|(_, handle)| handle.contains_focused(window, cx))
+                .map(|(name, _)| name)
+            })
+        };
+        assert_eq!(focused(cx), Some("name"));
+        cx.simulate_input("spike");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx), Some("list"));
+        assert_eq!(
+            text(
+                &form.read_with(cx, |form, _| form.branch_name_editor().clone()),
+                cx
+            ),
+            "spike",
+            "Tab leaves the name as it was typed"
+        );
+        form.update_in(cx, |form, window, cx| {
+            window.focus(&form.folder_name_editor().focus_handle(cx), cx)
+        });
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx), Some("location"));
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        assert_eq!(focused(cx), Some("list"));
+        form.update_in(cx, |form, window, cx| {
+            window.focus(&form.branch_name_editor().focus_handle(cx), cx)
+        });
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), Some("name"), "the first field stays put");
+    }
+
+    #[gpui::test]
+    async fn a_remembered_existing_branch_mode_focuses_the_branch_list(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        form.update_in(cx, |form, window, cx| {
+            form.set_mode(BranchMode::Existing, window, cx)
+        });
+        choose(&form, "topic", cx);
+        form.update(cx, |form, cx| form.confirm(cx))
+            .expect("the form is valid");
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        cx.run_until_parked();
+
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        form.update_in(cx, |form, window, cx| {
+            assert_eq!(form.mode(), BranchMode::Existing);
+            assert!(
+                form.branch_list()
+                    .focus_handle(cx)
+                    .contains_focused(window, cx),
+                "the list of branches to check out has the keyboard, not the hidden name field"
+            );
+        });
+        assert!(
+            dialog_form(&workspace, cx).is_some(),
+            "the dialog stays open"
         );
     }
 

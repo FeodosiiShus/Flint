@@ -36,9 +36,22 @@ pub enum AgentEvent {
         request_id: Value,
         request: Box<RequestPermissionRequest>,
     },
+    /// `elicitation/create`: the agent asks the user to fill in a form, as
+    /// omp's `ask` tool and plan approval do.
+    Elicitation {
+        request_id: Value,
+        params: Value,
+    },
     /// A notification outside the protocol, such as Kiro's `_kiro.dev/…` and
     /// omp's `_omp/…` ones.
     Extension {
+        method: String,
+        params: Value,
+    },
+    /// A request outside the protocol, such as Kiro's `_kiro/openExternalUrl`.
+    /// Whoever handles the event answers it, with an error when it cannot.
+    ExtensionRequest {
+        request_id: Value,
         method: String,
         params: Value,
     },
@@ -169,16 +182,31 @@ impl AcpConnection {
         self.send(json!({"jsonrpc": "2.0", "id": request_id, "result": result}))
     }
 
+    /// Answers a request from the agent with a JSON-RPC error.
+    pub fn respond_error(&self, request_id: Value, code: i64, message: &str) -> Result<()> {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": code, "message": message},
+        }))
+    }
+
     fn send(&self, message: Value) -> Result<()> {
         self.outgoing
             .unbounded_send(message.to_string())
             .map_err(|_| anyhow!("{}", closed_reason(&self.stderr.lock())))
     }
 
-    pub async fn initialize(&self, client_version: String) -> Result<schema::InitializeResponse> {
+    /// `client_meta` is what the agent reads from the client's capabilities
+    /// beyond the protocol, such as the features Kiro's own terminal enables.
+    pub async fn initialize(
+        &self,
+        client_version: String,
+        client_meta: Option<serde_json::Map<String, Value>>,
+    ) -> Result<schema::InitializeResponse> {
         let request =
             schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
-                .client_capabilities(client_capabilities())
+                .client_capabilities(client_capabilities().meta(client_meta))
                 .client_info(schema::Implementation::new("flint", client_version).title("Flint"));
         self.request(AGENT_METHOD_NAMES.initialize, request).await
     }
@@ -186,7 +214,11 @@ impl AcpConnection {
 
 /// The agents run their own tools: Flint only shows what they report, so it
 /// offers no file system or terminal of its own. It does show notices, which
-/// Claude Code and Codex otherwise write into the transcript as bold text.
+/// Claude Code and Codex otherwise write into the transcript as bold text,
+/// and answers forms: omp offers its `ask` tool and plan approval only to
+/// clients that do, and Claude Code its AskUserQuestion tool. It takes
+/// subagents as child sessions, without which Claude Code mixes a subagent's
+/// words into its own and Codex shows none of them.
 pub(crate) fn client_capabilities() -> schema::ClientCapabilities {
     schema::ClientCapabilities::new()
         .fs(schema::FileSystemCapabilities::new()
@@ -195,6 +227,12 @@ pub(crate) fn client_capabilities() -> schema::ClientCapabilities {
         .session(
             schema::ClientSessionCapabilities::new().notices(schema::NoticeCapabilities::new()),
         )
+        .elicitation(
+            schema::ElicitationCapabilities::new()
+                .form(schema::ElicitationFormCapabilities::new())
+                .url(schema::ElicitationUrlCapabilities::new()),
+        )
+        .subagents(schema::SubagentCapabilities::new())
 }
 
 fn handle_message(
@@ -220,6 +258,22 @@ fn handle_message(
                     }
                     Err(error) => send_error(outgoing, id, -32602, &error.to_string()),
                 }
+            } else if method == CLIENT_METHOD_NAMES.elicitation_create {
+                // Read as JSON: the form's schema is drawn from what it holds.
+                events
+                    .unbounded_send(AgentEvent::Elicitation {
+                        request_id: id,
+                        params,
+                    })
+                    .ok();
+            } else if method.starts_with('_') {
+                events
+                    .unbounded_send(AgentEvent::ExtensionRequest {
+                        request_id: id,
+                        method: method.to_string(),
+                        params,
+                    })
+                    .ok();
             } else {
                 send_error(outgoing, id, -32601, &format!("{method} is not supported"));
             }
@@ -237,7 +291,8 @@ fn handle_message(
                     // know yet; the rest of the session still works.
                     Err(error) => log::debug!("skipping an unknown session update: {error}"),
                 }
-            } else if method.starts_with('_') {
+            } else if method.starts_with('_') || method == CLIENT_METHOD_NAMES.elicitation_complete
+            {
                 events
                     .unbounded_send(AgentEvent::Extension {
                         method: method.to_string(),
@@ -256,17 +311,34 @@ fn handle_message(
             let result = match message.get("error") {
                 Some(error) => Err(RpcError {
                     code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-                    message: error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("the agent reported an error")
-                        .to_string(),
+                    message: error_message(error),
                 }),
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
             };
             sender.send(result).ok();
         }
         (None, None) => {}
+    }
+}
+
+/// An error's message, with the details agents such as Kiro put in `data`
+/// when the message alone is only "Internal error".
+fn error_message(error: &Value) -> String {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .unwrap_or("the agent reported an error");
+    let details = error
+        .pointer("/data/details")
+        .or_else(|| error.pointer("/data/message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|details| !details.is_empty() && *details != message);
+    match details {
+        Some(details) => format!("{message}: {details}"),
+        None => message.to_string(),
     }
 }
 
