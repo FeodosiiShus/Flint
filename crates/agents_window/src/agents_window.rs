@@ -1549,6 +1549,25 @@ struct ResolvedCheckout {
     is_linked_worktree: bool,
 }
 
+/// The branch checked out in `folder`. A folder outside git, or a repository
+/// git cannot read, still starts a session; it just shows no branch.
+async fn local_branch(
+    fs: &dyn Fs,
+    folder: &Path,
+    git_binary: Option<&Path>,
+) -> Option<SharedString> {
+    let repository = worktree::repository_for_folder(fs, folder, git_binary)
+        .await
+        .log_err()??;
+    worktree::list_worktrees(repository.repository.as_ref())
+        .await
+        .log_err()?
+        .into_iter()
+        .find(|worktree| worktree.path == repository.work_directory)?
+        .branch
+        .map(Into::into)
+}
+
 async fn resolve_checkout(
     fs: &dyn Fs,
     folder: &Path,
@@ -1564,7 +1583,7 @@ async fn resolve_checkout(
     match checkout {
         CheckoutChoice::Local => Ok(ResolvedCheckout {
             directory: folder.to_path_buf(),
-            branch: None,
+            branch: local_branch(fs, folder, git_binary).await,
             is_linked_worktree: false,
         }),
         CheckoutChoice::NewWorktree { branch } => {

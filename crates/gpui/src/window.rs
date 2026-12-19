@@ -2780,7 +2780,8 @@ impl Window {
     /// Captures the window as the system compositor shows it, including what is drawn outside
     /// the renderer, such as native glass, for screenshots of the running app.
     pub fn capture_composited_image(&self) -> anyhow::Result<image::RgbaImage> {
-        self.platform_window.capture_composited_image()
+        self.platform_window
+            .capture_presented_image(&self.rendered_frame.scene)
     }
 
     /// Draws and presents a frame right away. A covered window stops drawing until it is shown

@@ -564,6 +564,7 @@ fn changed_pixels(previous: &image::RgbaImage, image: &image::RgbaImage) -> usiz
         .count()
 }
 
+#[cfg(target_os = "macos")]
 fn physical_footprint() -> Result<u64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
     // SAFETY: `proc_pid_rusage` fills a `rusage_info_v2` for the `RUSAGE_INFO_V2` flavor.
@@ -577,6 +578,25 @@ fn physical_footprint() -> Result<u64> {
     anyhow::ensure!(status == 0, "proc_pid_rusage failed with {status}");
     // SAFETY: the call succeeded, so the struct is initialized.
     Ok(unsafe { usage.assume_init() }.ri_phys_footprint)
+}
+
+/// The resident set, the closest Linux has to the macOS footprint.
+#[cfg(not(target_os = "macos"))]
+fn physical_footprint() -> Result<u64> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let kilobytes = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .and_then(|value| {
+            value
+                .trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .context("/proc/self/status has no VmRSS line")?;
+    Ok(kilobytes * 1024)
 }
 
 #[cfg(test)]

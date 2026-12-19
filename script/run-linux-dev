@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs the Linux development build of Flint on a virtual display, so agents in
+# Linux containers can drive and screenshot the real app. Flint ships for macOS only.
+#
+# Needs: xvfb openbox x11-utils mesa-vulkan-drivers libxkbcommon-dev libxkbcommon-x11-dev
+#
+#   FLINT_UI_SCRIPT=steps.json FLINT_UI_SCRIPT_OUTPUT=shots script/run-linux-dev ~/project
+
+set -euo pipefail
+
+display="${FLINT_DISPLAY:-:99}"
+if ! xdpyinfo -display "$display" >/dev/null 2>&1; then
+    Xvfb "$display" -screen 0 1600x1000x24 >/dev/null 2>&1 &
+    for _ in $(seq 50); do
+        xdpyinfo -display "$display" >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    # X11 activates windows through the window manager, so without one keyboard
+    # input never moves to a newly opened window.
+    DISPLAY="$display" openbox >/dev/null 2>&1 &
+fi
+
+export DISPLAY="$display"
+# Containers usually run as root and render on llvmpipe; both stop Flint by default.
+export ZED_ALLOW_ROOT=true
+export ZED_ALLOW_EMULATED_GPU=1
+
+exec cargo run --package zed --bin flint -- "$@"

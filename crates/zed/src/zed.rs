@@ -289,8 +289,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     static APP_ICON: std::sync::LazyLock<Option<std::sync::Arc<image::RgbaImage>>> =
         std::sync::LazyLock::new(|| {
-            // this shouldn't fail since decode is checked in build.rs
-            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_icon.png"));
+            const BYTES: &[u8] = include_bytes!("../resources/app-icon-dev.png");
             util::maybe!({
                 let image = image::ImageReader::new(std::io::Cursor::new(BYTES))
                     .with_guessed_format()?
