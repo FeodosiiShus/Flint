@@ -951,7 +951,7 @@ impl NewWorktreeForm {
         self._load_refs = cx.spawn_in(window, async move |this, cx| {
             let loaded = match load.await {
                 Ok(refs) => Ok(Arc::new(
-                    cx.background_spawn(async move { LoadedRefs::new(refs) })
+                    cx.background_spawn(futures::future::lazy(move |_| LoadedRefs::new(refs)))
                         .await,
                 )),
                 Err(error) => Err(SharedString::from(format!("{error:#}"))),
@@ -1124,7 +1124,7 @@ impl NewWorktreeForm {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(SharedString::new_static("Choose")),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(location) = paths
@@ -1375,7 +1375,7 @@ impl NewWorktreeForm {
             .repository
             .as_ref()
             .map(|repository| repository.name.clone())
-            .unwrap_or_else(|| "Choose a repository".into());
+            .unwrap_or_else(|| SharedString::new_static("Choose a repository"));
         let tooltip: SharedString = self
             .repository
             .as_ref()
@@ -1552,12 +1552,17 @@ impl NewWorktreeForm {
     fn render_branch_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let status: Option<(SharedString, Color)> = match &self.refs {
-            RefsState::Loading => Some(("Loading branches…".into(), Color::Muted)),
+            RefsState::Loading => {
+                Some((SharedString::new_static("Loading branches…"), Color::Muted))
+            }
             RefsState::Failed(error) => Some((
                 format!("Cannot read the branches: {error}").into(),
                 Color::Error,
             )),
-            RefsState::NoRepository => Some(("Choose a repository".into(), Color::Muted)),
+            RefsState::NoRepository => Some((
+                SharedString::new_static("Choose a repository"),
+                Color::Muted,
+            )),
             RefsState::Loaded(_) => None,
         };
         v_flex()
@@ -1809,7 +1814,7 @@ impl PickerDelegate for BranchListDelegate {
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        (!self.entries.is_empty()).then(|| "No branch matches".into())
+        (!self.entries.is_empty()).then(|| SharedString::new_static("No branch matches"))
     }
 
     fn editor_position(&self) -> PickerEditorPosition {
@@ -1912,9 +1917,9 @@ impl PickerDelegate for BranchListDelegate {
                 .into(),
             )
         } else if entry.is_head {
-            Some("current".into())
+            Some(SharedString::new_static("current"))
         } else if entry.is_default {
-            Some("default".into())
+            Some(SharedString::new_static("default"))
         } else {
             None
         };
