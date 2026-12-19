@@ -232,7 +232,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Minimize", super::Minimize),
                 MenuItem::action("Zoom", super::Zoom),
                 MenuItem::separator(),
-                MenuItem::action("Agents", zed_actions::agents_window::OpenAgentsWindow),
+                MenuItem::action("Agents", zed_actions::agents_window::ToggleAgentsWindow),
             ],
         },
         Menu {

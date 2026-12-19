@@ -97,6 +97,7 @@ dependencies = [
  "parking_lot",
  "project",
  "release_channel",
+ "semver",
  "serde",
  "serde_json",
  "settings",

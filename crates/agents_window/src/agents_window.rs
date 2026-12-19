@@ -29,9 +29,9 @@ use ui::{
     KeyBinding, ProgressBar, ThreadItem, ThreadItemWorktreeInfo, Tooltip, WorktreeKind, prelude::*,
 };
 use util::ResultExt as _;
-use workspace::{AppState, OpenOptions, Workspace};
+use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
 
-pub use zed_actions::agents_window::OpenAgentsWindow;
+pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
 
 use acp::{AgentCommand, AgentLauncher, ProcessLauncher};
 use harness::{Harness, HarnessModel};
@@ -80,16 +80,24 @@ pub fn init(cx: &mut App) {
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| cx.defer(|cx| open_agents_window(Vec::new(), cx)));
+    cx.on_action(|_: &ToggleAgentsWindow, cx| cx.defer(|cx| open_agents_window(Vec::new(), cx)));
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &OpenAgentsWindow, _, cx| {
-            let folders = workspace
-                .visible_worktrees(cx)
-                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
-                .collect();
-            cx.defer(|cx| open_agents_window(folders, cx));
+            open_agents_window_for(workspace, cx)
+        });
+        workspace.register_action(|workspace, _: &ToggleAgentsWindow, _, cx| {
+            open_agents_window_for(workspace, cx)
         });
     })
     .detach();
+}
+
+fn open_agents_window_for(workspace: &Workspace, cx: &mut Context<Workspace>) {
+    let folders = workspace
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .collect();
+    cx.defer(|cx| open_agents_window(folders, cx));
 }
 
 struct GlobalAgentsWindow(WindowHandle<AgentsWindow>);
@@ -138,12 +146,17 @@ pub fn open_agents_window(folders: Vec<PathBuf>, cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
-            let services = AgentsServices::system(cx.background_executor().clone());
+            let services = services_for_new_window(cx);
             cx.new(|cx| AgentsWindow::new(app_state, services, folders, window, cx))
         },
     );
     match handle {
-        Ok(handle) => cx.set_global(GlobalAgentsWindow(handle)),
+        Ok(handle) => {
+            cx.set_global(GlobalAgentsWindow(handle));
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .log_err();
+        }
         Err(error) => log::error!("failed to open the agents window: {error:#}"),
     }
 }
@@ -203,6 +216,14 @@ impl AgentsServices {
             search_path: std::env::var_os("PATH"),
         }
     }
+}
+
+fn services_for_new_window(cx: &App) -> AgentsServices {
+    #[cfg(test)]
+    if let Some(tests::TestServices(services)) = cx.try_global::<tests::TestServices>() {
+        return services();
+    }
+    AgentsServices::system(cx.background_executor().clone())
 }
 
 pub struct AgentsWindow {
@@ -649,6 +670,49 @@ impl AgentsWindow {
             .map(|session| session.directory.clone())
         {
             self.open_in_workspace(directory, cx);
+        }
+    }
+
+    /// Brings back the code window used last, so one shortcut flips between
+    /// the agents and the code they work on.
+    fn show_code_window(
+        &mut self,
+        _: &ToggleAgentsWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agents_window = window.window_handle();
+        // The platform's stack is front to back, so its first code window is
+        // the one used last.
+        let code_window = cx
+            .window_stack()
+            .unwrap_or_else(|| cx.windows())
+            .into_iter()
+            .find(|handle| {
+                *handle != agents_window && handle.downcast::<MultiWorkspace>().is_some()
+            });
+        if let Some(code_window) = code_window {
+            // Deferred because this window is taken out while its action runs.
+            cx.defer(move |cx| {
+                code_window
+                    .update(cx, |_, window, _| window.activate_window())
+                    .log_err();
+            });
+            return;
+        }
+        let folder = self
+            .active_session()
+            .map(|session| session.directory.clone())
+            .or_else(|| self.selected_folder.clone());
+        match folder {
+            Some(folder) => self.open_in_workspace(folder, cx),
+            None => workspace::open_new(
+                OpenOptions::default(),
+                self.app_state.clone(),
+                cx,
+                |_, _, _| {},
+            )
+            .detach_and_log_err(cx),
         }
     }
 
@@ -1551,6 +1615,7 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::close_session))
             .on_action(cx.listener(Self::open_session_folder))
+            .on_action(cx.listener(Self::show_code_window))
             .on_action(
                 cx.listener(|this, _: &NextSession, window, cx| this.step_session(1, window, cx)),
             )

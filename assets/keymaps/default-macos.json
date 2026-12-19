@@ -53,7 +53,7 @@
         }
       ],
       "cmd-alt-,": "zed::OpenSettingsFile",
-      "cmd-alt-a": "agents_window::OpenAgentsWindow",
+      "cmd-i": "agents_window::ToggleAgentsWindow",
       "cmd-q": "zed::Quit",
       "cmd-h": "zed::Hide",
       "alt-cmd-h": "zed::HideOthers",
@@ -254,7 +254,7 @@
       "cmd-\"": "editor::ExpandAllDiffHunks",
       "cmd-alt-g b": "git::Blame",
       "cmd-alt-g m": "git::OpenModifiedFiles",
-      "cmd-i": "editor::ShowSignatureHelp",
+      "cmd-alt-i": "editor::ShowSignatureHelp",
       "f9": "editor::ToggleBreakpoint",
       "shift-f9": "editor::EditLogBreakpoint",
       "ctrl-f12": "editor::GoToDeclaration",
