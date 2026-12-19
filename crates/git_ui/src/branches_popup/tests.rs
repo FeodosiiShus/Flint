@@ -1562,7 +1562,10 @@ fn the_ref_menu_binds_intellij_delete_and_shows_the_delete_key(cx: &mut TestAppC
                     .map(|keystroke| keystroke.unparse())
             })
             .collect();
-        assert_eq!(delete, platform_keystrokes(&["backspace", "cmd-backspace", "delete"]));
+        assert_eq!(
+            delete,
+            platform_keystrokes(&["backspace", "cmd-backspace", "delete"])
+        );
     });
 }
 
