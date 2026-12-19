@@ -5,16 +5,19 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use fs::Fs;
-use git::repository::{CreateWorktreeTarget, GitRepository};
-use project::git_store::worktrees_directory_for_repo;
-use util::paths::PathStyle;
+use git::repository::GitRepository;
+use git_ui_core::worktree_dialog::{
+    NewWorktreeRequest, RepositoryRefs, WorktreeFormBackend, WorktreeFormRepository,
+};
+use gpui::{App, AppContext as _, Task};
+use util::ResultExt as _;
 
-/// Where an agent session runs: the folder itself, a fresh worktree on a new
-/// branch, or a worktree that already exists.
+/// Where an agent session runs: the folder itself, a fresh worktree from the
+/// New Worktree form, or a worktree that already exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CheckoutChoice {
     Local,
-    NewWorktree { branch: String },
+    NewWorktree(NewWorktreeRequest),
     ExistingWorktree { path: PathBuf },
 }
 
@@ -58,6 +61,46 @@ pub async fn repository_for_folder(
     Ok(None)
 }
 
+/// The New Worktree form's view of the folders the Agents Window knows: each
+/// is read through the repository that contains it.
+pub struct FolderWorktreeFormBackend {
+    pub fs: Arc<dyn Fs>,
+    pub git_binary: Option<PathBuf>,
+}
+
+impl WorktreeFormBackend for FolderWorktreeFormBackend {
+    fn load_refs(
+        &self,
+        repository: &WorktreeFormRepository,
+        cx: &mut App,
+    ) -> Task<Result<RepositoryRefs>> {
+        let fs = self.fs.clone();
+        let git_binary = self.git_binary.clone();
+        let folder = repository.work_directory.clone();
+        cx.background_spawn(async move {
+            let folder_repository =
+                repository_for_folder(fs.as_ref(), &folder, git_binary.as_deref())
+                    .await?
+                    .with_context(|| format!("{} is not in a git repository", folder.display()))?;
+            let repository = folder_repository.repository.as_ref();
+            let branches = repository.branches().await?;
+            let worktrees = repository.worktrees().await?;
+            let default_branch = repository.default_branch(true).await.log_err().flatten();
+            let anchor_path = worktrees
+                .iter()
+                .find(|worktree| worktree.is_main)
+                .map(|worktree| worktree.path.clone())
+                .unwrap_or(folder_repository.work_directory);
+            Ok(RepositoryRefs {
+                branches: branches.branches,
+                worktrees,
+                default_branch,
+                anchor_path,
+            })
+        })
+    }
+}
+
 pub async fn list_worktrees(repository: &dyn GitRepository) -> Result<Vec<WorktreeEntry>> {
     let worktrees = repository.worktrees().await?;
     Ok(worktrees
@@ -71,84 +114,33 @@ pub async fn list_worktrees(repository: &dyn GitRepository) -> Result<Vec<Worktr
         .collect())
 }
 
-/// Turns free text into a name git accepts as a branch, or `None` when
-/// nothing usable is left.
-pub fn branch_name_from_input(input: &str) -> Option<String> {
-    let mut name = String::with_capacity(input.len());
-    let mut previous_was_separator = true;
-    for character in input.trim().chars() {
-        if character == '.' && name.ends_with('.') {
-            continue;
-        }
-        let keep = character.is_alphanumeric() || matches!(character, '_' | '-' | '.' | '/');
-        if keep {
-            if character == '/' && previous_was_separator {
-                continue;
-            }
-            name.push(character);
-            previous_was_separator = character == '/';
-        } else if !previous_was_separator && !name.ends_with('-') {
-            name.push('-');
-        }
-    }
-    let name = name
-        .split('/')
-        .map(|component| component.trim_matches(|c| c == '-' || c == '.'))
-        .filter(|component| !component.is_empty())
-        .map(|component| component.strip_suffix(".lock").unwrap_or(component))
-        .collect::<Vec<_>>()
-        .join("/");
-    (!name.is_empty()).then_some(name)
-}
-
-pub fn new_worktree_path(
-    main_worktree: &Path,
-    worktree_directory_setting: &str,
-    branch: &str,
-) -> Result<PathBuf> {
-    let project_name = main_worktree
-        .file_name()
-        .context("the repository has no directory name")?;
-    let directory = worktrees_directory_for_repo(
-        main_worktree,
-        worktree_directory_setting,
-        PathStyle::local(),
-    )?;
-    // Matches the layout Flint's own "create worktree" uses, so both list the
-    // same worktrees.
-    Ok(directory.join(branch).join(project_name))
-}
-
-/// Creates a worktree on a new branch and returns its root.
+/// Creates the worktree the New Worktree form asked for and returns its root.
 pub async fn create_worktree(
     folder_repository: &FolderRepository,
-    branch: &str,
-    worktree_directory_setting: &str,
+    request: &NewWorktreeRequest,
 ) -> Result<PathBuf> {
-    let worktrees = list_worktrees(folder_repository.repository.as_ref()).await?;
-    let main_worktree = worktrees
-        .iter()
-        .find(|worktree| worktree.is_main)
-        .map(|worktree| worktree.path.clone())
-        .unwrap_or_else(|| folder_repository.work_directory.clone());
-    let path = new_worktree_path(&main_worktree, worktree_directory_setting, branch)?;
+    let repository = folder_repository.repository.as_ref();
+    let worktrees = list_worktrees(repository).await?;
     anyhow::ensure!(
-        !worktrees.iter().any(|worktree| worktree.path == path),
+        !worktrees
+            .iter()
+            .any(|worktree| worktree.path == request.path),
         "a worktree already exists at {}",
-        path.display()
+        request.path.display()
     );
-    folder_repository
-        .repository
-        .create_worktree(
-            CreateWorktreeTarget::NewBranch {
-                branch_name: branch.to_string(),
-                base_sha: None,
-            },
-            path.clone(),
-        )
+    repository
+        .create_worktree(request.target(), request.path.clone())
         .await
-        .with_context(|| format!("creating worktree for branch {branch}"))?;
-    Ok(path)
+        .with_context(|| format!("creating the worktree of branch {}", request.branch_name()))?;
+    if let Some((branch, upstream)) = request.upstream() {
+        // `git worktree add -b` only tracks the remote branch when
+        // `branch.autoSetupMerge` allows it; the worktree is usable either way.
+        repository
+            .set_upstream(branch, Some(upstream))
+            .await
+            .log_err();
+    }
+    Ok(request.path.clone())
 }
 
 pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) -> PathBuf {
@@ -163,33 +155,21 @@ pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) 
 mod tests {
     use super::*;
     use fs::FakeFs;
+    use git_ui_core::worktree_dialog::WorktreeBranch;
+    use git_ui_core::worktree_service::RemoteBranchName;
     use gpui::TestAppContext;
     use serde_json::json;
 
-    #[test]
-    fn branch_names_are_made_valid_for_git() {
-        assert_eq!(
-            branch_name_from_input("Fix login bug"),
-            Some("Fix-login-bug".into())
-        );
-        assert_eq!(
-            branch_name_from_input("  feature//new  ui.. "),
-            Some("feature/new-ui".into())
-        );
-        assert_eq!(branch_name_from_input("a..b"), Some("a.b".into()));
-        assert_eq!(branch_name_from_input("topic.lock"), Some("topic".into()));
-        assert_eq!(branch_name_from_input("/-/"), None);
-        assert_eq!(branch_name_from_input("   "), None);
-        assert_eq!(branch_name_from_input("~^:?*[\\"), None);
-    }
-
-    #[test]
-    fn new_worktrees_follow_the_worktree_directory_setting() {
-        assert_eq!(
-            new_worktree_path(Path::new("/code/app"), "../worktrees", "fix/login").unwrap(),
-            PathBuf::from("/code/worktrees/app/fix/login/app")
-        );
-        assert!(new_worktree_path(Path::new("/code/app"), "/abs", "topic").is_err());
+    fn new_branch_request(path: &str, name: &str, base: &str) -> NewWorktreeRequest {
+        NewWorktreeRequest {
+            repository: PathBuf::from("/code/app"),
+            path: PathBuf::from(path),
+            branch: WorktreeBranch::New {
+                name: name.to_string(),
+                base_ref: base.to_string(),
+                base_remote: None,
+            },
+        }
     }
 
     #[gpui::test]
@@ -212,12 +192,11 @@ mod tests {
             PathBuf::from("packages/web")
         );
 
-        let worktree = create_worktree(&folder_repository, "agent-one", "../worktrees")
-            .await
-            .unwrap();
+        let request = new_branch_request("/code/trees/agent-one", "agent-one", "refs/heads/main");
+        let worktree = create_worktree(&folder_repository, &request).await.unwrap();
         assert_eq!(
             session_directory(&folder_repository, &worktree),
-            PathBuf::from("/code/worktrees/app/agent-one/app/packages/web")
+            PathBuf::from("/code/trees/agent-one/packages/web")
         );
 
         let worktrees = list_worktrees(folder_repository.repository.as_ref())
@@ -232,17 +211,79 @@ mod tests {
                     is_main: true,
                 },
                 WorktreeEntry {
-                    path: PathBuf::from("/code/worktrees/app/agent-one/app"),
+                    path: PathBuf::from("/code/trees/agent-one"),
                     branch: Some("agent-one".into()),
                     is_main: false,
                 },
             ]
         );
 
-        let error = create_worktree(&folder_repository, "agent-one", "../worktrees")
+        let error = create_worktree(&folder_repository, &request)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("already exists"), "{error:#}");
+    }
+
+    #[gpui::test]
+    async fn a_remote_branch_gets_a_local_branch_that_tracks_it(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "origin/review"]);
+        let folder_repository = repository_for_folder(fs.as_ref(), Path::new("/code/app"), None)
+            .await
+            .unwrap()
+            .expect("folder is a repository");
+
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from("/code/app"),
+            path: PathBuf::from("/code/trees/review"),
+            branch: WorktreeBranch::Tracking {
+                remote: RemoteBranchName::parse("origin/review").unwrap(),
+            },
+        };
+        create_worktree(&folder_repository, &request).await.unwrap();
+
+        let branches = folder_repository.repository.branches().await.unwrap();
+        let review = branches
+            .branches
+            .iter()
+            .find(|branch| branch.name() == "review")
+            .expect("a local review branch was created");
+        assert_eq!(
+            review
+                .upstream
+                .as_ref()
+                .map(|upstream| upstream.ref_name.to_string()),
+            Some("refs/remotes/origin/review".to_string())
+        );
+    }
+
+    #[gpui::test]
+    async fn git_errors_are_reported_with_the_branch(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let folder_repository = repository_for_folder(fs.as_ref(), Path::new("/code/app"), None)
+            .await
+            .unwrap()
+            .expect("folder is a repository");
+
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from("/code/app"),
+            path: PathBuf::from("/code/trees/gone"),
+            branch: WorktreeBranch::Existing {
+                name: "gone".to_string(),
+            },
+        };
+        let error = create_worktree(&folder_repository, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("creating the worktree of branch gone"),
+            "{error:#}"
+        );
     }
 
     #[gpui::test]

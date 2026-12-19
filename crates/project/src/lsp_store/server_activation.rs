@@ -234,6 +234,12 @@ impl ServerActivationGate {
             if *entry_worktree_id != worktree_id {
                 continue;
             }
+            // A stale probe in flight runs again once it reports. A checkout or the first scan
+            // of a monorepo delivers its changes in many batches, which would otherwise all be
+            // matched against the rule on the main thread for nothing.
+            if entry.probing && entry.stale {
+                continue;
+            }
             let probe = ServerProbe::for_server(&self.languages, server_name);
             if !probe.affected_by(changes, snapshot) {
                 continue;
@@ -497,6 +503,86 @@ mod tests {
 
         assert!(!gate.is_active(worktree_id, &tailwind_server(), || None));
         assert!(gate.is_active(other_worktree_id, &tailwind_server(), || None));
+    }
+
+    struct CountingFit {
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ServerProjectFit for CountingFit {
+        fn reads(&self, _: &util::rel_path::RelPath) -> bool {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+
+        async fn probe(&self, _: &Path, _: &[std::path::PathBuf], _: &dyn Fs) -> ProjectFit {
+            ProjectFit {
+                serves: true,
+                installation: None,
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn changes_are_not_matched_again_while_a_probe_is_already_stale(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root"), json!({ "src": { "main.ts": "" } }))
+            .await;
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let (worktree_id, snapshot) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("worktree").read(cx);
+            (worktree.id(), worktree.snapshot())
+        });
+
+        let languages = Arc::new(LanguageRegistry::test(cx.executor()));
+        let linter = LanguageServerName::new_static("linter");
+        let fit = Arc::new(CountingFit {
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        languages.register_server_project_fit(linter.clone(), fit.clone());
+        let (gate, mut probe_requests) = ServerActivationGate::new(languages);
+        let reads = || fit.reads.load(std::sync::atomic::Ordering::Relaxed);
+
+        assert!(!gate.is_active(worktree_id, &linter, || Some(snapshot.clone())));
+        assert!(probe_requests.try_recv().is_ok());
+
+        // A lockfile change makes the probe in flight stale.
+        let lockfile_change: UpdatedEntriesSet = Arc::from([(
+            Arc::from(util::rel_path::rel_path("pnpm-lock.yaml")),
+            worktree::ProjectEntryId::from_usize(1),
+            PathChange::Updated,
+        )]);
+        gate.reprobe_affected(worktree_id, &lockfile_change, &snapshot);
+        let reads_before_burst = reads();
+
+        let burst: UpdatedEntriesSet = (0..1000)
+            .map(|index| {
+                (
+                    util::rel_path::rel_path(&format!("src/generated/file-{index}.ts")).into_arc(),
+                    worktree::ProjectEntryId::from_usize(index + 2),
+                    PathChange::Added,
+                )
+            })
+            .collect();
+        gate.reprobe_affected(worktree_id, &burst, &snapshot);
+        assert_eq!(reads(), reads_before_burst);
+        assert!(
+            probe_requests.try_recv().is_err(),
+            "the stale probe is not sent again before it reports"
+        );
+
+        assert!(gate.record(worktree_id, &linter, Some(true)));
+        assert!(gate.is_active(worktree_id, &linter, || Some(snapshot.clone())));
+        assert!(
+            probe_requests.try_recv().is_ok(),
+            "once it has reported, the stale probe runs again"
+        );
     }
 
     #[test]

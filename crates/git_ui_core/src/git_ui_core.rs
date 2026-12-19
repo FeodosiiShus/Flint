@@ -10,6 +10,7 @@ use workspace::Workspace;
 pub mod askpass_modal;
 pub mod file_diff_view;
 pub mod notifications;
+pub mod worktree_dialog;
 pub mod worktree_names;
 pub mod worktree_picker;
 pub mod worktree_service;

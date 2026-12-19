@@ -36,6 +36,12 @@ pub enum AgentEvent {
         request_id: Value,
         request: Box<RequestPermissionRequest>,
     },
+    /// A notification outside the protocol, such as Kiro's `_kiro.dev/…` and
+    /// omp's `_omp/…` ones.
+    Extension {
+        method: String,
+        params: Value,
+    },
     Closed {
         reason: String,
     },
@@ -179,11 +185,16 @@ impl AcpConnection {
 }
 
 /// The agents run their own tools: Flint only shows what they report, so it
-/// offers no file system or terminal of its own.
-fn client_capabilities() -> schema::ClientCapabilities {
-    schema::ClientCapabilities::new().fs(schema::FileSystemCapabilities::new()
-        .read_text_file(false)
-        .write_text_file(false))
+/// offers no file system or terminal of its own. It does show notices, which
+/// Claude Code and Codex otherwise write into the transcript as bold text.
+pub(crate) fn client_capabilities() -> schema::ClientCapabilities {
+    schema::ClientCapabilities::new()
+        .fs(schema::FileSystemCapabilities::new()
+            .read_text_file(false)
+            .write_text_file(false))
+        .session(
+            schema::ClientSessionCapabilities::new().notices(schema::NoticeCapabilities::new()),
+        )
 }
 
 fn handle_message(
@@ -214,8 +225,8 @@ fn handle_message(
             }
         }
         (Some(method), None) => {
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
             if method == CLIENT_METHOD_NAMES.session_update {
-                let params = message.get("params").cloned().unwrap_or(Value::Null);
                 match serde_json::from_value::<SessionNotification>(params) {
                     Ok(notification) => {
                         events
@@ -226,6 +237,13 @@ fn handle_message(
                     // know yet; the rest of the session still works.
                     Err(error) => log::debug!("skipping an unknown session update: {error}"),
                 }
+            } else if method.starts_with('_') {
+                events
+                    .unbounded_send(AgentEvent::Extension {
+                        method: method.to_string(),
+                        params,
+                    })
+                    .ok();
             }
         }
         (None, Some(id)) => {

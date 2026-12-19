@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
-use git::repository::{CommitSummary, PushOptions, Remote, Upstream};
+use git::repository::{CommitSummary, PushOptions, Remote, RemoteCommandOutput, Upstream};
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, Render, SharedString, Subscription, Window,
+    AnyElement, App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, PromptLevel, Render, SharedString, Subscription, Window,
 };
 use menu::{Cancel, Confirm};
 use ui::{
@@ -16,9 +16,12 @@ use util::ResultExt as _;
 use workspace::ModalView;
 
 use super::delete_dialogs::render_commit_list;
-use super::integrate::{is_protected_branch_name, protected_branch_patterns};
+use super::integrate::{self, UpdateMethod, is_protected_branch_name, protected_branch_patterns};
 use super::manage::{notify_failure, settle};
-use super::push_result::{PushTarget, push_failed_notice, push_succeeded_notice};
+use super::push_result::{
+    PushTarget, push_failed_notice, push_succeeded_notice, rejection_needs_update,
+    upstream_ahead_count,
+};
 use super::{BranchContext, OperationProgress, PUSH_PROGRESS_TITLE};
 use crate::branch_refs::RefTarget;
 
@@ -27,6 +30,10 @@ const PUSH_COMMIT_LIMIT: usize = 100;
 const FORCE_PUSH_TITLE: &str = "Force Push";
 const DONT_WARN_LABEL: &str = "Don't warn about this target";
 const SILENT_FORCE_PUSH_KEY_PREFIX: &str = "git_silent_force_push";
+const PUSH_REJECTED_TITLE: &str = "Push Rejected";
+const PUSH_REJECTED_MERGE: &str = "Merge";
+const PUSH_REJECTED_REBASE: &str = "Rebase";
+const PUSH_REJECTED_CANCEL: &str = "Cancel";
 
 pub fn force_push_prohibited_message(target: &str) -> String {
     format!("Force push to {target} is prohibited")
@@ -116,6 +123,207 @@ pub fn commits_to_push_label(count: usize, truncated: bool) -> String {
         1 => "1 commit to push".to_string(),
         _ => format!("{count}{plus} commits to push"),
     }
+}
+
+pub(crate) struct PushRequest {
+    pub(crate) target: PushTarget,
+    pub(crate) options: Option<PushOptions>,
+    pub(crate) pushed_commits: Option<usize>,
+    pub(crate) upstream_to_set: Option<String>,
+}
+
+/// What became of a push the remote rejected because the target has commits the pushed branch
+/// lacks.
+enum RejectedPushOutcome {
+    /// The update finished, so the push can be repeated.
+    PushAgain,
+    /// The update ran and reported its own result, or stopped at something left to resolve.
+    Updated,
+    /// Nothing was updated: the dialog was cancelled, or it does not apply to this push.
+    NotUpdated,
+}
+
+/// Runs `git push --progress` with the push indicator and reports the result in IntelliJ's push
+/// balloon.
+pub(crate) async fn push_and_report(
+    context: BranchContext,
+    mut request: PushRequest,
+    cx: &mut AsyncWindowContext,
+) {
+    let mut offer_update = true;
+    loop {
+        let Some(result) = run_push(&context, &request, cx).await else {
+            return;
+        };
+        let error = match result {
+            Ok(output) => {
+                let upstream_error = match request.upstream_to_set.take() {
+                    Some(upstream) => {
+                        let set_upstream = context.repository.update(cx, |repository, _| {
+                            repository
+                                .set_upstream(request.target.branch.to_string(), Some(upstream))
+                        });
+                        settle(set_upstream).await.err()
+                    }
+                    None => None,
+                };
+                let notice =
+                    push_succeeded_notice(&request.target, request.pushed_commits, &output);
+                cx.update(|_, cx| {
+                    context.notify(notice, cx);
+                    if let Some(error) = upstream_error {
+                        notify_failure(&context, "Could not set upstream", error, cx);
+                    }
+                })
+                .log_err();
+                return;
+            }
+            Err(error) => error,
+        };
+        if !after_failed_push(&context, &mut request, error, offer_update, cx).await {
+            return;
+        }
+        offer_update = false;
+    }
+}
+
+/// Reports a failed push and returns whether to push again. A push of the current branch to its
+/// tracked branch that the remote rejects for commits it lacks gets IntelliJ's "Push Rejected"
+/// dialog first, which merges or rebases them in so the push can be repeated.
+pub(crate) async fn after_failed_push(
+    context: &BranchContext,
+    request: &mut PushRequest,
+    error: anyhow::Error,
+    offer_update: bool,
+    cx: &mut AsyncWindowContext,
+) -> bool {
+    if offer_update && rejection_needs_update(&error) {
+        match update_after_rejection(context, &request.target, cx).await {
+            RejectedPushOutcome::PushAgain => {
+                request.pushed_commits = cx
+                    .update(|_, cx| {
+                        context
+                            .current_branch(cx)
+                            .and_then(|branch| upstream_ahead_count(&branch, &request.target))
+                    })
+                    .log_err()
+                    .flatten();
+                return true;
+            }
+            RejectedPushOutcome::Updated => return false,
+            RejectedPushOutcome::NotUpdated => {}
+        }
+    }
+    cx.update(|_, cx| {
+        if let Some(notice) = push_failed_notice(&request.target, &error, context.workspace.clone())
+        {
+            context.notify(notice, cx);
+        }
+    })
+    .log_err();
+    false
+}
+
+async fn run_push(
+    context: &BranchContext,
+    request: &PushRequest,
+    cx: &mut AsyncWindowContext,
+) -> Option<anyhow::Result<RemoteCommandOutput>> {
+    let target = &request.target;
+    let (askpass, progress, progress_sender) = cx
+        .update(|window, cx| {
+            let askpass =
+                context.askpass_delegate(format!("git push {}", target.remote), window, cx);
+            let (progress, progress_sender) =
+                OperationProgress::start_reporting(&context.workspace, PUSH_PROGRESS_TITLE, cx);
+            (askpass, progress, progress_sender)
+        })
+        .log_err()?;
+    let receiver = context.repository.update(cx, |repository, cx| {
+        repository.push(
+            target.branch.clone(),
+            target.remote_branch.clone(),
+            target.remote.clone(),
+            request.options,
+            askpass,
+            Some(progress_sender),
+            cx,
+        )
+    });
+    let result = settle(receiver).await;
+    drop(progress);
+    Some(result)
+}
+
+/// IntelliJ's `GitRejectedPushUpdateDialog`, offered only when the pushed branch is the current
+/// branch and the target is its tracked branch, as the update merges that branch in.
+async fn update_after_rejection(
+    context: &BranchContext,
+    target: &PushTarget,
+    cx: &mut AsyncWindowContext,
+) -> RejectedPushOutcome {
+    let pushes_tracked_branch = cx
+        .update(|_, cx| {
+            context.current_branch(cx).is_some_and(|branch| {
+                *branch.name() == *target.branch
+                    && branch.upstream.as_ref().is_some_and(|upstream| {
+                        upstream.remote_name() == Some(&*target.remote)
+                            && upstream.branch_name() == Some(&*target.remote_branch)
+                    })
+            })
+        })
+        .unwrap_or(false);
+    if !pushes_tracked_branch {
+        return RejectedPushOutcome::NotUpdated;
+    }
+    let saved_method = cx
+        .update(|_, cx| integrate::saved_update_method(cx))
+        .unwrap_or_default();
+    let answers = push_rejected_answers(saved_method);
+    let message = push_rejected_message(&target.branch);
+    let answer = cx.prompt(
+        PromptLevel::Warning,
+        PUSH_REJECTED_TITLE,
+        Some(&message),
+        &answers,
+    );
+    let rebase = match answer.await.ok().and_then(|index| answers.get(index)) {
+        Some(&PUSH_REJECTED_REBASE) => true,
+        Some(&PUSH_REJECTED_MERGE) => false,
+        _ => return RejectedPushOutcome::NotUpdated,
+    };
+    match integrate::update_after_rejected_push(context, rebase, cx).await {
+        Ok(true) => RejectedPushOutcome::PushAgain,
+        Ok(false) => RejectedPushOutcome::Updated,
+        Err(error) => {
+            cx.update(|_, cx| notify_failure(context, "Update failed", error, cx))
+                .log_err();
+            RejectedPushOutcome::Updated
+        }
+    }
+}
+
+/// IntelliJ makes the update method saved in the Update dialog the default button.
+fn push_rejected_answers(saved_method: UpdateMethod) -> [&'static str; 3] {
+    match saved_method {
+        UpdateMethod::Rebase => [
+            PUSH_REJECTED_REBASE,
+            PUSH_REJECTED_MERGE,
+            PUSH_REJECTED_CANCEL,
+        ],
+        UpdateMethod::Merge | UpdateMethod::BranchDefault => [
+            PUSH_REJECTED_MERGE,
+            PUSH_REJECTED_REBASE,
+            PUSH_REJECTED_CANCEL,
+        ],
+    }
+}
+
+/// IntelliJ's `push.rejected.only.one.git.repo` followed by `push.rejected.merge.needed`.
+fn push_rejected_message(branch: &str) -> String {
+    format!(
+        "Push of the current branch \"{branch}\" was rejected. Remote changes need to be merged before pushing."
+    )
 }
 
 enum OutgoingCommits {
@@ -461,69 +669,19 @@ impl PushDialog {
             remote,
             remote_branch: SharedString::from(self.remote_branch(cx)),
         };
-        let pushed_commits = self.outgoing.pushed_commit_count();
-        let options = push_options(self.upstream.as_ref(), force);
         let upstream_to_set = (force && needs_upstream(self.upstream.as_ref()))
             .then(|| format!("{}/{}", target.remote, target.remote_branch));
+        let request = PushRequest {
+            options: push_options(self.upstream.as_ref(), force),
+            pushed_commits: self.outgoing.pushed_commit_count(),
+            upstream_to_set,
+            target,
+        };
         let context = self.context.clone();
 
         window
             .spawn(cx, async move |cx| {
-                let started = cx
-                    .update(|window, cx| {
-                        let askpass = context.askpass_delegate(
-                            format!("git push {}", target.remote),
-                            window,
-                            cx,
-                        );
-                        let (progress, progress_sender) = OperationProgress::start_reporting(
-                            &context.workspace,
-                            PUSH_PROGRESS_TITLE,
-                            cx,
-                        );
-                        (askpass, progress, progress_sender)
-                    })
-                    .log_err();
-                let Some((askpass, progress, progress_sender)) = started else {
-                    return;
-                };
-                let receiver = context.repository.update(cx, |repository, cx| {
-                    repository.push(
-                        target.branch.clone(),
-                        target.remote_branch.clone(),
-                        target.remote.clone(),
-                        options,
-                        askpass,
-                        Some(progress_sender),
-                        cx,
-                    )
-                });
-                let result = settle(receiver).await;
-                drop(progress);
-                let upstream_error = match (&result, upstream_to_set) {
-                    (Ok(_), Some(upstream)) => {
-                        let set_upstream = context.repository.update(cx, |repository, _| {
-                            repository.set_upstream(target.branch.to_string(), Some(upstream))
-                        });
-                        settle(set_upstream).await.err()
-                    }
-                    _ => None,
-                };
-                cx.update(|_window, cx| {
-                    let notice = match result {
-                        Ok(output) => Some(push_succeeded_notice(&target, pushed_commits, &output)),
-                        Err(error) => {
-                            push_failed_notice(&target, &error, context.workspace.clone())
-                        }
-                    };
-                    if let Some(notice) = notice {
-                        context.notify(notice, cx);
-                    }
-                    if let Some(error) = upstream_error {
-                        notify_failure(&context, "Could not set upstream", error, cx);
-                    }
-                })
-                .log_err();
+                push_and_report(context, request, cx).await
             })
             .detach();
         cx.emit(DismissEvent);
@@ -792,6 +950,22 @@ mod tests {
             ref_name: SharedString::from("refs/remotes/origin/main"),
             tracking,
         }
+    }
+
+    #[test]
+    fn the_push_rejected_dialog_offers_the_saved_update_method_first() {
+        assert_eq!(
+            push_rejected_answers(UpdateMethod::Merge),
+            ["Merge", "Rebase", "Cancel"]
+        );
+        assert_eq!(
+            push_rejected_answers(UpdateMethod::Rebase),
+            ["Rebase", "Merge", "Cancel"]
+        );
+        assert_eq!(
+            push_rejected_answers(UpdateMethod::BranchDefault),
+            ["Merge", "Rebase", "Cancel"]
+        );
     }
 
     fn strings(values: &[&str]) -> Vec<String> {

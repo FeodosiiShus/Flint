@@ -10,6 +10,7 @@ use crate::remote_output::extract_pull_request_link;
 const EVERYTHING_UP_TO_DATE: &str = "Everything is up to date";
 const PUSH_REJECTED_TITLE: &str = "Push rejected";
 const PUSH_FAILED_TITLE: &str = "Push failed";
+const COMMIT_FAILED_TITLE: &str = "Commit failed with error";
 const SHOW_DETAILS_IN_CONSOLE: &str = "Show details in console";
 const CREATE_PULL_REQUEST: &str = "Create Pull Request";
 const GIT_EVERYTHING_UP_TO_DATE: &str = "Everything up-to-date";
@@ -93,6 +94,28 @@ pub fn push_failed_notice(
     Some(notice.action(SHOW_DETAILS_IN_CONSOLE, move |window, cx| {
         show_git_console(&workspace, window, cx)
     }))
+}
+
+/// IntelliJ's commit failure balloon (`message.text.commit.failed.with.error`): git's output, such
+/// as what a failing hook printed, is the message, so it is readable without opening the console.
+pub fn commit_failed_notice(
+    error: &anyhow::Error,
+    workspace: WeakEntity<Workspace>,
+) -> Option<BranchNotice> {
+    let text = failure_text(error)?;
+    Some(
+        BranchNotice::error(error_details(&text))
+            .title(COMMIT_FAILED_TITLE)
+            .action(SHOW_DETAILS_IN_CONSOLE, move |window, cx| {
+                show_git_console(&workspace, window, cx)
+            }),
+    )
+}
+
+/// Whether the remote rejected the push because the target has commits the pushed branch lacks,
+/// which merging or rebasing them in fixes (IntelliJ's `REJECTED_NO_FF`).
+pub fn rejection_needs_update(error: &anyhow::Error) -> bool {
+    failure_text(error).is_some_and(|text| rejection(&text) == Some(Rejection::NotFastForward))
 }
 
 pub fn push_not_started_notice(error: &anyhow::Error) -> Option<BranchNotice> {

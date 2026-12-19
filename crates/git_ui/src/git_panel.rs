@@ -1,12 +1,11 @@
 use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
 
+use crate::branch_operations::BranchContext;
+use crate::branch_operations::push_dialog::{PushRequest, push_and_report};
 use crate::branch_operations::push_result::{
-    PushTarget, push_failed_notice, push_not_started_notice, push_succeeded_notice,
-    upstream_ahead_count,
+    PushTarget, commit_failed_notice, push_not_started_notice, upstream_ahead_count,
 };
-use crate::branch_operations::smart_operation::stash_pop_left_conflicts;
-use crate::branch_operations::{BranchContext, OperationProgress, PUSH_PROGRESS_TITLE};
 use crate::commit_modal::CommitModal;
 use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
@@ -625,16 +624,6 @@ impl GitPanel {
         }
     }
 
-    fn resolve_unstash_conflicts(
-        &self,
-        repository: Entity<Repository>,
-        stash: Option<git::stash::StashEntry>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        merge_tool::resolve_unstash_conflicts(self.conflict_context(repository, window), stash, cx);
-    }
-
     fn resolve_conflicts_after_pull(
         &self,
         repository: Entity<Repository>,
@@ -777,66 +766,25 @@ impl GitPanel {
     }
 
     pub fn stash_pop(&mut self, _: &StashPop, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
-            return;
-        };
-
-        cx.spawn_in(window, {
-            async move |this, cx| {
-                let stash = active_repository.update(cx, |repo, _| {
-                    repo.cached_stash()
-                        .entries
-                        .iter()
-                        .min_by_key(|entry| entry.index)
-                        .cloned()
-                });
-                let stash_task = active_repository
-                    .update(cx, |repo, cx| repo.stash_pop(None, cx))
-                    .await;
-                this.update_in(cx, |this, window, cx| {
-                    match stash_task {
-                        Ok(()) => {}
-                        Err(error) if stash_pop_left_conflicts(&error) => {
-                            this.resolve_unstash_conflicts(active_repository, stash, window, cx);
-                        }
-                        Err(error) => this.show_error_toast("stash pop", error, cx),
-                    }
-                    cx.notify();
-                })
-            }
-        })
-        .detach();
+        self.unstash(true, window, cx);
     }
 
     pub fn stash_apply(&mut self, _: &StashApply, window: &mut Window, cx: &mut Context<Self>) {
+        self.unstash(false, window, cx);
+    }
+
+    fn unstash(&mut self, pop: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
-
-        cx.spawn_in(window, {
-            async move |this, cx| {
-                let stash = active_repository.update(cx, |repo, _| {
-                    repo.cached_stash()
-                        .entries
-                        .iter()
-                        .min_by_key(|entry| entry.index)
-                        .cloned()
-                });
-                let stash_task = active_repository
-                    .update(cx, |repo, cx| repo.stash_apply(None, cx))
-                    .await;
-                this.update_in(cx, |this, window, cx| {
-                    match stash_task {
-                        Ok(()) => {}
-                        Err(error) if stash_pop_left_conflicts(&error) => {
-                            this.resolve_unstash_conflicts(active_repository, stash, window, cx);
-                        }
-                        Err(error) => this.show_error_toast("stash apply", error, cx),
-                    }
-                    cx.notify();
-                })
-            }
-        })
+        crate::stash_picker::unstash(
+            active_repository,
+            self.workspace.clone(),
+            None,
+            pop,
+            window,
+            cx,
+        )
         .detach();
     }
 
@@ -1161,6 +1109,7 @@ impl GitPanel {
                 cx,
             )
         });
+        let notice_repository = active_repository.clone();
         let task = if self.has_staged_changes() || staged_only {
             cx.spawn(async move |_, cx| {
                 save_task.await?;
@@ -1223,7 +1172,12 @@ impl GitPanel {
                     }
                     // The batch caller reports failures with its accumulated commit results.
                     Err(_) if staged_only => {}
-                    Err(error) => this.show_error_toast("commit", anyhow::anyhow!("{error:#}"), cx),
+                    Err(error) => {
+                        if let Some(notice) = commit_failed_notice(error, this.workspace.clone()) {
+                            BranchContext::new(this.workspace.clone(), notice_repository.clone())
+                                .notify(notice, cx);
+                        }
+                    }
                 }
             })
             .log_err();
@@ -1237,6 +1191,11 @@ impl GitPanel {
     }
 
     pub(crate) fn uncommit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Replacing a running commit or uncommit would drop its completion, and a second
+        // `reset HEAD^` queued behind the first one would undo two commits.
+        if self.pending_commit.is_some() {
+            return;
+        }
         let Some(repo) = self.active_repository.clone() else {
             return;
         };
@@ -1649,7 +1608,7 @@ impl GitPanel {
             }
         };
         let remote = self.get_remote(select_remote, true, window, cx);
-        let context = BranchContext::new(self.workspace.clone(), repo.clone());
+        let context = BranchContext::new(self.workspace.clone(), repo);
 
         cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
@@ -1674,10 +1633,6 @@ impl GitPanel {
                 }
             };
 
-            let askpass_delegate = this.update_in(cx, |this, window, cx| {
-                this.askpass_delegate(format!("git push {}", remote.name), window, cx)
-            })?;
-
             let target = PushTarget {
                 branch: branch.name().to_owned().into(),
                 remote: remote.name,
@@ -1690,38 +1645,13 @@ impl GitPanel {
                     .to_owned()
                     .into(),
             };
-            let pushed_commits = upstream_ahead_count(&branch, &target);
-            let (progress, progress_sender) = cx.update(|_, cx| {
-                OperationProgress::start_reporting(&context.workspace, PUSH_PROGRESS_TITLE, cx)
-            })?;
-
-            let push = repo.update(cx, |repo, cx| {
-                repo.push(
-                    target.branch.clone(),
-                    target.remote_branch.clone(),
-                    target.remote.clone(),
-                    options,
-                    askpass_delegate,
-                    Some(progress_sender),
-                    cx,
-                )
-            });
-
-            let remote_output = push.await?;
-            drop(progress);
-
-            cx.update(|_, cx| {
-                let notice = match remote_output {
-                    Ok(output) => Some(push_succeeded_notice(&target, pushed_commits, &output)),
-                    Err(error) => {
-                        log::error!("Error while pushing {:?}", error);
-                        push_failed_notice(&target, &error, context.workspace.clone())
-                    }
-                };
-                if let Some(notice) = notice {
-                    context.notify(notice, cx);
-                }
-            })?;
+            let request = PushRequest {
+                pushed_commits: upstream_ahead_count(&branch, &target),
+                target,
+                options,
+                upstream_to_set: None,
+            };
+            push_and_report(context, request, cx).await;
 
             anyhow::Ok(())
         })
@@ -1891,7 +1821,7 @@ impl GitPanel {
             let selection = cx
                 .update(|window, cx| {
                     picker_prompt::prompt(
-                        "Pick which remote to push to",
+                        remote_picker_prompt(is_push),
                         current_remotes.clone(),
                         workspace,
                         window,
@@ -1900,9 +1830,9 @@ impl GitPanel {
                 })?
                 .await;
 
-            Ok(selection.map(|selection| Remote {
-                name: current_remotes[selection].clone(),
-            }))
+            Ok(selection
+                .and_then(|selection| current_remotes.get(selection).cloned())
+                .map(|name| Remote { name }))
         }
     }
 
@@ -2775,6 +2705,14 @@ pub(crate) fn git_commit_editor_style(font_size: gpui::Pixels, cx: &App) -> Edit
     }
 }
 
+fn remote_picker_prompt(is_push: bool) -> &'static str {
+    if is_push {
+        "Pick which remote to push to"
+    } else {
+        "Pick which remote to pull from"
+    }
+}
+
 pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool {
     max_length > 0 && title.chars().count() > max_length
 }
@@ -3288,6 +3226,270 @@ mod tests {
             })
             .expect("fake repository should exist");
         assert_eq!(commit_count, 1);
+    }
+
+    fn branch_notices(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(Option<String>, String)> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .notification_views()
+                .into_iter()
+                .filter_map(|view| {
+                    view.downcast::<crate::branch_operations::branch_notification::BranchNotification>()
+                        .ok()
+                })
+                .map(|notification| {
+                    let notice = notification.read(cx).notice();
+                    (
+                        notice.title.as_ref().map(|title| title.to_string()),
+                        notice.message.to_string(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_uncommit_is_ignored_while_a_commit_is_running(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (fs, _, _, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "file": "modified\n",
+            }),
+            &[("file", StatusCode::Modified)],
+        )
+        .await;
+        let dot_git = Path::new(path!("/project/.git"));
+        let gate = fs::FakeBlobReadGate::default();
+        fs.with_git_state(dot_git, false, |state| {
+            state.commit_gate = Some(gate.clone());
+        })
+        .expect("fake repository should exist");
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel
+                .commit_message_buffer(cx)
+                .update(cx, |buffer, cx| buffer.set_text("Second commit", cx));
+            let focus_handle = panel.commit_editor.focus_handle(cx);
+            focus_handle.focus(window, cx);
+            assert!(panel.commit(&focus_handle, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(gate.waiting(), 1, "the commit waits at the gate");
+
+        panel.update_in(&mut cx, |panel, window, cx| panel.uncommit(window, cx));
+        cx.run_until_parked();
+        gate.open();
+        cx.run_until_parked();
+
+        let commit_count = fs
+            .with_git_state(dot_git, false, |state| state.commit_history.len())
+            .expect("fake repository should exist");
+        assert_eq!(commit_count, 1, "the running commit must not be undone");
+        panel.read_with(&cx, |panel, cx| {
+            assert!(panel.pending_commit.is_none());
+            assert_eq!(
+                panel.commit_message_buffer(cx).read(cx).text(),
+                "",
+                "the commit finished normally and cleared its message"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_commit_and_push_pushes_the_new_commit_and_sets_the_upstream(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (fs, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "file": "modified\n",
+            }),
+            &[("file", StatusCode::Modified)],
+        )
+        .await;
+        let dot_git = Path::new(path!("/project/.git"));
+        fs.set_branch_name(dot_git, Some("main"));
+        fs.set_remote_for_repo(dot_git, "origin", "https://example.com/origin.git");
+        cx.run_until_parked();
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel
+                .commit_message_buffer(cx)
+                .update(cx, |buffer, cx| buffer.set_text("Publish", cx));
+            panel.commit_and_push(window, cx);
+        });
+        cx.run_until_parked();
+
+        let (commit_count, pushes) = fs
+            .with_git_state(dot_git, false, |state| {
+                (state.commit_history.len(), state.pushes.clone())
+            })
+            .expect("fake repository should exist");
+        assert_eq!(commit_count, 1);
+        assert_eq!(
+            pushes,
+            vec![fs::FakePush {
+                branch: "main".to_string(),
+                remote_branch: "main".to_string(),
+                remote: "origin".to_string(),
+                options: Some(PushOptions::SetUpstream),
+            }],
+            "a branch without an upstream is published with --set-upstream"
+        );
+        assert_eq!(
+            branch_notices(&workspace, &mut cx),
+            vec![(
+                Some("Pushed main to origin/main".to_string()),
+                String::new()
+            )]
+        );
+        panel.read_with(&cx, |panel, _| {
+            assert!(
+                panel.pending_remote_operation.is_none(),
+                "the push released the remote operation slot"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_failed_commit_shows_the_hook_output(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (fs, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "file": "modified\n",
+            }),
+            &[("file", StatusCode::Modified)],
+        )
+        .await;
+        fs.set_simulated_git_failure_for_repo(
+            Path::new(path!("/project/.git")),
+            fs::FakeGitOperation::Commit,
+            Some((
+                git::repository::GitFailureKind::Other,
+                "lint-staged failed:\nsrc/main.rs: unused variable `x`\n",
+            )),
+        );
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel
+                .commit_message_buffer(cx)
+                .update(cx, |buffer, cx| buffer.set_text("Fix the build", cx));
+            let focus_handle = panel.commit_editor.focus_handle(cx);
+            focus_handle.focus(window, cx);
+            assert!(panel.commit(&focus_handle, window, cx));
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            branch_notices(&workspace, &mut cx),
+            vec![(
+                Some("Commit failed with error".to_string()),
+                "lint-staged failed:\nsrc/main.rs: unused variable `x`".to_string()
+            )]
+        );
+        panel.read_with(&cx, |panel, cx| {
+            assert_eq!(
+                panel.commit_message_buffer(cx).read(cx).text(),
+                "Fix the build",
+                "a failed commit keeps its message"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_pull_asks_which_remote_to_pull_from(cx: &mut TestAppContext) {
+        use picker::PickerDelegate as _;
+
+        init_test(cx);
+        let (fs, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "file": "modified\n",
+            }),
+            &[("file", StatusCode::Modified)],
+        )
+        .await;
+        let dot_git = Path::new(path!("/project/.git"));
+        fs.set_branch_name(dot_git, Some("main"));
+        fs.set_remote_for_repo(dot_git, "origin", "https://example.com/origin.git");
+        fs.set_remote_for_repo(dot_git, "fork", "https://example.com/fork.git");
+        cx.run_until_parked();
+
+        panel.update_in(&mut cx, |panel, window, cx| panel.pull(false, window, cx));
+        cx.run_until_parked();
+
+        let prompt = workspace.update_in(&mut cx, |workspace, window, cx| {
+            let prompt = workspace
+                .active_modal::<picker_prompt::PickerPrompt>(cx)
+                .expect("pulling with two remotes asks which one to use");
+            prompt.update(cx, |prompt, cx| {
+                prompt.picker.update(cx, |picker, cx| {
+                    picker.delegate.placeholder_text(window, cx)
+                })
+            })
+        });
+        assert_eq!(&*prompt, "Pick which remote to pull from");
+    }
+
+    #[gpui::test]
+    async fn test_stash_pop_reports_git_failure_as_unstash_failed(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (fs, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "file": "modified\n",
+            }),
+            &[("file", StatusCode::Modified)],
+        )
+        .await;
+        let dot_git = Path::new(path!("/project/.git"));
+        fs.with_git_state(dot_git, true, |state| {
+            state.stash_entries = git::stash::GitStash {
+                entries: vec![git::stash::StashEntry {
+                    index: 0,
+                    oid: git::Oid::from_bytes(&[7; 20]).expect("a valid oid"),
+                    message: "WIP on main: first".to_string(),
+                    branch: Some("main".to_string()),
+                    timestamp: 0,
+                }]
+                .into(),
+            };
+        })
+        .expect("fake repository should exist");
+        cx.run_until_parked();
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.stash_pop(&StashPop, window, cx)
+        });
+        cx.run_until_parked();
+        let remaining = fs
+            .with_git_state(dot_git, false, |state| state.stash_entries.entries.len())
+            .expect("fake repository should exist");
+        assert_eq!(remaining, 0, "git: stash pop pops stash@{{0}}");
+        assert!(branch_notices(&workspace, &mut cx).is_empty());
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.stash_pop(&StashPop, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            branch_notices(&workspace, &mut cx),
+            vec![(
+                Some("Unstash failed".to_string()),
+                "error: stash@{0} is not a valid reference".to_string()
+            )]
+        );
     }
 
     #[gpui::test]

@@ -241,7 +241,7 @@ async fn a_turn_streams_into_the_thread(cx: &mut TestAppContext) {
             .expect("a model option");
         assert_eq!(model.current_name(), "Auto");
         let mode = thread.option(OptionCategory::Mode).expect("a mode option");
-        assert!(mode.is_legacy_mode);
+        assert_eq!(mode.source, OptionSource::LegacyMode);
         assert_eq!(mode.choices.len(), 2);
     });
     assert_eq!(
@@ -737,4 +737,973 @@ async fn an_empty_todo_list_clears_the_plan(cx: &mut TestAppContext) {
     let thread = start(&launcher, Some("go"), None, cx);
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| assert!(thread.plan.is_empty()));
+}
+
+/// An agent whose `initialize` and `session/new` answers are given, and that
+/// hands every other request to `on_request`.
+fn scripted_agent(
+    initialize: Value,
+    session: Value,
+    on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, initialize.clone()),
+            Some("session/new") => agent.respond(id, session.clone()),
+            _ => on_request(message, agent),
+        }
+    }))
+}
+
+fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some(name))
+        .cloned()
+        .collect()
+}
+
+fn command_names(thread: &AgentThread) -> Vec<String> {
+    thread
+        .commands
+        .iter()
+        .map(|command| command.name.to_string())
+        .collect()
+}
+
+#[gpui::test]
+async fn flint_offers_to_show_notices(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let initialize = requests(&launcher, "initialize");
+    let capabilities = &initialize[0]["params"]["clientCapabilities"];
+    assert_eq!(capabilities["session"]["notices"], json!({}));
+    assert_eq!(capabilities["fs"]["readTextFile"], json!(false));
+    assert!(
+        capabilities
+            .get("terminal")
+            .is_none_or(|terminal| terminal == false)
+    );
+}
+
+#[gpui::test]
+async fn omp_models_are_grouped_by_provider(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_harness(Harness::Omp, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let model = thread
+            .option(OptionCategory::Model)
+            .expect("a model option");
+        assert_eq!(model.source, OptionSource::ConfigOption);
+        assert_eq!(
+            model
+                .choices
+                .iter()
+                .map(|choice| choice.group.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("openai-codex"), Some("anthropic")]
+        );
+    });
+}
+
+#[test]
+fn only_routed_models_take_their_provider_as_group() {
+    let choice = |value: &str, group: Option<&str>| OptionChoice {
+        value: value.to_string().into(),
+        name: value.to_string().into(),
+        description: None,
+        group: group.map(|group| group.to_string().into()),
+    };
+    let mixed = with_provider_groups(vec![
+        choice("default", None),
+        choice("vendor/advanced", None),
+    ]);
+    assert!(mixed.iter().all(|choice| choice.group.is_none()));
+    let grouped_by_agent =
+        with_provider_groups(vec![choice("a/b", Some("Fast")), choice("c/d", None)]);
+    assert_eq!(grouped_by_agent[0].group.as_deref(), Some("Fast"));
+    assert_eq!(grouped_by_agent[1].group, None);
+    let broken = with_provider_groups(vec![choice("/id", None), choice("provider/", None)]);
+    assert!(broken.iter().all(|choice| choice.group.is_none()));
+}
+
+#[gpui::test]
+async fn grouped_choices_keep_the_agents_groups(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({
+            "sessionId": "session-1",
+            "configOptions": [{
+                "id": "mode",
+                "name": "Approval",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "auto",
+                "options": [
+                    {"group": "sandbox", "name": "Sandbox Modes", "options": [
+                        {"value": "read-only", "name": "Read Only"},
+                        {"value": "auto", "name": "Auto"},
+                    ]},
+                    {"group": "profiles", "name": "Permission Profiles", "options": [
+                        {"value": "full", "name": "Full Access"},
+                    ]},
+                ],
+            }],
+        }),
+        |_, _| {},
+    );
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let mode = thread.option(OptionCategory::Mode).expect("a mode option");
+        assert_eq!(mode.current_name(), "Auto");
+        assert_eq!(
+            mode.choices
+                .iter()
+                .map(|choice| (
+                    choice.name.to_string(),
+                    choice.group.as_deref().map(String::from)
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("Read Only".to_string(), Some("Sandbox Modes".to_string())),
+                ("Auto".to_string(), Some("Sandbox Modes".to_string())),
+                (
+                    "Full Access".to_string(),
+                    Some("Permission Profiles".to_string())
+                ),
+            ]
+        );
+    });
+}
+
+/// Answers the way Kiro does: models in the legacy `models` list, agents as
+/// modes, and commands through its `_kiro.dev` extension.
+fn kiro_agent(
+    on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    scripted_agent(
+        json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true,
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false}}}),
+        json!({
+            "sessionId": "session-1",
+            "modes": {"currentModeId": "kiro_default", "availableModes": [
+                {"id": "kiro_default", "name": "kiro_default"},
+                {"id": "reviewer", "name": "reviewer", "description": "Reviews diffs"},
+            ]},
+            "models": {"currentModelId": "auto", "availableModels": [
+                {"modelId": "auto", "name": "Auto", "description": "Picks for you"},
+                {"modelId": "claude-sonnet-5", "name": "Claude Sonnet 5"},
+                {"modelId": "claude-opus-5", "name": ""},
+                {"name": "No id"},
+            ]},
+        }),
+        on_request,
+    )
+}
+
+#[gpui::test]
+async fn kiro_models_come_from_its_legacy_list(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/set_model") => {
+                if message["params"]["modelId"] == "claude-opus-5" {
+                    agent.fail(id, "This model is not available on your plan");
+                } else {
+                    agent.respond(id, json!({}));
+                }
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    });
+    let thread = start(&launcher, Some("hi"), Some("Claude Sonnet 5"), cx);
+    cx.run_until_parked();
+
+    assert_eq!(
+        launcher.agent().received_methods(),
+        [
+            "initialize",
+            "session/new",
+            "session/set_model",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(
+        requests(&launcher, "session/set_model")[0]["params"],
+        json!({"sessionId": "session-1", "modelId": "claude-sonnet-5"})
+    );
+    thread.read_with(cx, |thread, _| {
+        let model = thread.option(OptionCategory::Model).expect("Kiro's models");
+        assert_eq!(model.source, OptionSource::LegacyModel);
+        assert_eq!(model.current_name(), "Claude Sonnet 5");
+        assert_eq!(
+            model
+                .choices
+                .iter()
+                .map(|choice| choice.name.to_string())
+                .collect::<Vec<_>>(),
+            ["Auto", "Claude Sonnet 5", "claude-opus-5"],
+            "a model without a name shows its id, and one without an id is left out"
+        );
+        assert_eq!(
+            model.choices[0].description.as_deref(),
+            Some("Picks for you")
+        );
+        let mode = thread.option(OptionCategory::Mode).expect("Kiro's agents");
+        assert_eq!(mode.source, OptionSource::LegacyMode);
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "claude-opus-5".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let model = thread.option(OptionCategory::Model).expect("Kiro's models");
+        assert_eq!(
+            model.current, "claude-sonnet-5",
+            "the failed change is undone"
+        );
+        assert!(matches!(
+            thread.entries.last(),
+            Some(ThreadEntry::Notice { text, is_error: true }) if text.contains("not available")
+        ));
+    });
+}
+
+#[test]
+fn a_session_without_usable_legacy_models_has_none() {
+    assert!(legacy_models(&json!({"sessionId": "s"})).is_none());
+    assert!(
+        legacy_models(&json!({"models": {"currentModelId": "a", "availableModels": []}})).is_none()
+    );
+    assert!(legacy_models(&json!({"models": {"availableModels": [{"modelId": "a"}]}})).is_none());
+    assert!(
+        legacy_models(&json!({"models": {"currentModelId": "a", "availableModels": "a"}}))
+            .is_none()
+    );
+}
+
+/// Config options where each model brings its own thinking levels, as
+/// Claude Code's and Codex's do.
+fn options_with_thinking(model: &str) -> Value {
+    let levels = if model == "opus" {
+        json!([{"value": "low", "name": "Low"}, {"value": "max", "name": "Max"}])
+    } else {
+        json!([{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}])
+    };
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": model, "options": [
+                {"value": "sonnet", "name": "Sonnet"}, {"value": "opus", "name": "Opus"}]},
+        {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": "low", "options": levels},
+    ])
+}
+
+#[gpui::test]
+async fn the_start_model_brings_its_own_thinking_levels(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1", "configOptions": options_with_thinking("sonnet")}),
+        |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("session/set_config_option") => agent.respond(
+                    id,
+                    json!({"configOptions": options_with_thinking(
+                        message["params"]["value"].as_str().unwrap_or_default()
+                    )}),
+                ),
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("hi"), Some("opus"), cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let thinking = thread.option(OptionCategory::Thinking).expect("effort");
+        assert_eq!(
+            thinking
+                .choices
+                .iter()
+                .map(|choice| choice.value.to_string())
+                .collect::<Vec<_>>(),
+            ["low", "max"]
+        );
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.clone()),
+            Some("opus".into())
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_start_model_the_agent_turns_down_is_undone(cx: &mut TestAppContext) {
+    let launcher =
+        agent(|message, agent| agent.respond(&message["id"], json!({"stopReason": "end_turn"})));
+    let thread = start(&launcher, Some("hi"), Some("broken"), cx);
+    cx.run_until_parked();
+    assert!(
+        requests(&launcher, "session/set_config_option").is_empty(),
+        "a model the agent does not list is not asked for"
+    );
+
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1", "configOptions": options_with_thinking("sonnet")}),
+        |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("session/set_config_option") => agent.fail(id, "opus is overloaded"),
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    );
+    let rejected = start(&launcher, Some("hi"), Some("opus"), cx);
+    cx.run_until_parked();
+    rejected.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.clone()),
+            Some("sonnet".into())
+        );
+        assert!(
+            summary(thread)
+                .iter()
+                .any(|line| line.contains("choosing the model")
+                    && line.contains("opus is overloaded")
+                    && line.ends_with("(error: true)"))
+        );
+    });
+    assert_eq!(
+        requests(&launcher, "session/prompt").len(),
+        1,
+        "the prompt still runs"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.clone()),
+            Some("auto".into())
+        );
+    });
+}
+
+/// An agent that advertises steering and keeps its first turn open until
+/// the test ends it.
+fn steering_agent(
+    outcome: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+    pending_turn: Arc<Mutex<Option<Value>>>,
+) -> Arc<FakeLauncher> {
+    scripted_agent(
+        json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+        json!({"sessionId": "session-1"}),
+        move |message, agent| match method(message) {
+            Some("session/prompt") => {
+                let mut pending_turn = pending_turn.lock();
+                if pending_turn.is_none() {
+                    *pending_turn = Some(message["id"].clone());
+                } else {
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                }
+            }
+            Some("_session/steering") => outcome(message, agent),
+            _ => {}
+        },
+    )
+}
+
+#[gpui::test]
+async fn messages_during_a_turn_join_it_when_the_agent_steers(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.respond(&message["id"], json!({"outcome": "injected"})),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.send("also check the tests".into(), cx)
+    });
+    cx.run_until_parked();
+
+    let steers = requests(&launcher, "_session/steering");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(
+        steers[0]["params"],
+        json!({
+            "sessionId": "session-1",
+            "prompt": [{"type": "text", "text": "also check the tests"}],
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        })
+    );
+    let first_turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&first_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "session/prompt").len(),
+        1,
+        "the steered message needs no turn of its own"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.supports_steering);
+        assert_eq!(
+            summary(thread),
+            ["user: first", "user: also check the tests"]
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_steer_the_agent_turns_down_gets_its_own_turn(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| {
+            agent.respond(
+                &message["id"],
+                json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
+            )
+        },
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::Codex, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+
+    let first_turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&first_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second");
+    thread.read_with(cx, |thread, _| assert!(thread.supports_steering));
+}
+
+#[gpui::test]
+async fn a_failing_steer_falls_back_to_waiting(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.fail(&message["id"], "Method not found"),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::Omp, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.supports_steering, "it is not tried again");
+    });
+    thread.update(cx, |thread, cx| thread.send("third".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "_session/steering").len(), 1);
+
+    let first_turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&first_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second\n\nthird");
+}
+
+#[gpui::test]
+async fn steering_needs_a_clear_yes_from_the_agent(cx: &mut TestAppContext) {
+    for meta in [
+        json!({"steering": {"supported": "true"}}),
+        json!({"steering": true}),
+        json!({"steering": null}),
+        json!({"other": {"supported": true}}),
+    ] {
+        let launcher = scripted_agent(
+            json!({"protocolVersion": 1, "_meta": meta}),
+            json!({"sessionId": "session-1"}),
+            |_, _| {},
+        );
+        let thread = start(&launcher, Some("first"), None, cx);
+        cx.run_until_parked();
+        thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| assert!(!thread.supports_steering, "{meta}"));
+        assert!(
+            requests(&launcher, "_session/steering").is_empty(),
+            "{meta}: the message waits for the turn"
+        );
+        assert_eq!(requests(&launcher, "session/prompt").len(), 1, "{meta}");
+    }
+}
+
+fn diff_update(
+    tool: &str,
+    status: &str,
+    path: &str,
+    old_text: Option<&str>,
+    new_text: &str,
+) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": status,
+        "content": [{"type": "diff", "path": path, "oldText": old_text, "newText": new_text}]})
+}
+
+fn tool_diff(thread: &AgentThread, tool: &str) -> ComputedDiff {
+    thread
+        .tool(tool)
+        .and_then(|tool| tool.diffs.first().cloned())
+        .expect("the tool's diff")
+}
+
+#[gpui::test]
+async fn diffs_are_worked_out_once_when_the_agent_sends_them(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        diff_update(
+            "edit-1",
+            "in_progress",
+            "/code/app/a.ts",
+            Some("a\nb\n"),
+            "a\nc\n",
+        ),
+    );
+    cx.run_until_parked();
+    let first = thread.read_with(cx, |thread, _| {
+        let diff = tool_diff(thread, "edit-1");
+        assert_eq!((diff.added, diff.removed), (1, 1));
+        assert_eq!(diff.lines.len(), 4, "a hunk header and three lines");
+        assert_eq!(thread.changed_file_count(), 1);
+        assert!(
+            Arc::ptr_eq(&thread.changed_diffs()[0].lines, &diff.lines),
+            "a file one tool changed shares that tool's lines"
+        );
+        diff
+    });
+
+    // Agents send the whole content again with each update, and stream text
+    // in between; none of it diffs the file again.
+    agent.update(
+        "session-1",
+        diff_update(
+            "edit-1",
+            "completed",
+            "/code/app/a.ts",
+            Some("a\nb\n"),
+            "a\nc\n",
+        ),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let diff = tool_diff(thread, "edit-1");
+        assert_eq!(
+            thread.tool("edit-1").map(|tool| tool.status),
+            Some(ToolCallStatus::Completed)
+        );
+        assert!(Arc::ptr_eq(&diff.lines, &first.lines));
+        assert!(Arc::ptr_eq(&thread.changed_diffs()[0].lines, &first.lines));
+    });
+
+    // A second edit of the file is diffed from the first text to the latest.
+    agent.update(
+        "session-1",
+        diff_update(
+            "edit-2",
+            "completed",
+            "/code/app/a.ts",
+            Some("a\nc\n"),
+            "a\nc\nd\ne\n",
+        ),
+    );
+    cx.run_until_parked();
+    let merged = thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.changed_file_count(), 1);
+        let merged = thread.changed_diffs()[0].clone();
+        assert_eq!(merged.file.old_text.as_deref(), Some("a\nb\n"));
+        assert_eq!(merged.file.new_text, "a\nc\nd\ne\n");
+        assert_eq!((merged.added, merged.removed), (3, 1));
+        assert_eq!(thread.changed_files()[0], *merged.file);
+        merged
+    });
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit-2", "title": "Edited a.ts"}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            Arc::ptr_eq(&thread.changed_diffs()[0].lines, &merged.lines),
+            "an update that leaves the texts alone keeps the merged diff"
+        );
+    });
+
+    // New text means a new diff, and a failed edit no longer counts.
+    agent.update(
+        "session-1",
+        diff_update(
+            "edit-2",
+            "failed",
+            "/code/app/a.ts",
+            Some("a\nc\n"),
+            "a\nx\n",
+        ),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            (
+                tool_diff(thread, "edit-2").added,
+                tool_diff(thread, "edit-2").removed
+            ),
+            (1, 1)
+        );
+        assert!(Arc::ptr_eq(&thread.changed_diffs()[0].lines, &first.lines));
+    });
+}
+
+#[gpui::test]
+async fn kiro_lists_commands_and_reports_context_and_credits(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        agent.send(
+            json!({"jsonrpc": "2.0", "method": "_kiro.dev/metadata", "params": {
+                "sessionId": "session-1", "contextUsagePercentage": 21.99,
+            }}),
+        );
+        agent.send(
+            json!({"jsonrpc": "2.0", "method": "_kiro.dev/metadata", "params": {
+                "sessionId": "session-1", "contextUsagePercentage": 30.4,
+                "meteringUsage": [
+                    {"value": 0.69, "unit": "credit", "unitPlural": "credits"},
+                    {"value": 4096, "unit": "token", "unitPlural": "tokens"},
+                ],
+                "turnDurationMs": 2943,
+            }}),
+        );
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "compact", "description": "Summarize the conversation"},
+        ]}),
+    );
+    agent.send(
+        json!({"jsonrpc": "2.0", "method": "_kiro.dev/commands/available", "params": {
+            "sessionId": "session-1",
+            "commands": [
+                {"name": "/compact", "description": "Duplicate of the protocol's"},
+                {"name": "/effort", "description": "Set the reasoning effort",
+                    "meta": {"inputType": "selection", "hint": "low|medium|high|max"}},
+                {"name": "/editor", "description": "Open $EDITOR", "meta": {"local": true}},
+                {"name": "/", "description": "No name"},
+                {"description": "Nothing at all"},
+            ],
+        }}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(command_names(thread), ["compact", "effort"]);
+        assert_eq!(thread.commands[0].description, "Summarize the conversation");
+        assert_eq!(
+            thread.commands[1].hint.as_deref(),
+            Some("low|medium|high|max")
+        );
+    });
+
+    thread.update(cx, |thread, cx| thread.send("hi".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("again".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.context_percent, Some(30.4));
+        assert!(thread.context.is_none());
+        let credits = thread.credits.expect("Kiro's credits");
+        assert!((credits - 1.38).abs() < 1e-9, "{credits}");
+        let turn = thread.last_turn.clone().expect("the turn's credits");
+        assert_eq!(turn.credits, Some(0.69));
+        assert_eq!(turn.cost, None);
+    });
+
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            command_names(thread),
+            ["compact", "effort"],
+            "Kiro's own list stays when the protocol's empties"
+        );
+    });
+}
+
+#[gpui::test]
+async fn kiro_and_omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    let notify = |method: &str, params: Value| {
+        agent.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    };
+    notify(
+        "_kiro.dev/compaction/status",
+        json!({"sessionId": "session-1", "status": {"type": "started"}, "summary": null}),
+    );
+    notify(
+        "_kiro.dev/compaction/status",
+        json!({"sessionId": "session-1", "status": "completed"}),
+    );
+    notify(
+        "_kiro.dev/compaction/status",
+        json!({"sessionId": "session-1", "status": {"type": "failed"}, "message": "too long"}),
+    );
+    notify(
+        "_kiro.dev/agent/switched",
+        json!({"sessionId": "session-1", "agentName": "reviewer", "previousAgentName": "kiro_default"}),
+    );
+    notify(
+        "_kiro.dev/mcp/server_init_failure",
+        json!({"sessionId": "session-1", "serverName": "cron", "error": "spawn failed"}),
+    );
+    notify(
+        "_kiro.dev/mcp/oauth_request",
+        json!({"sessionId": "session-1", "serverName": "github", "url": "https://example.invalid/sign-in"}),
+    );
+    notify(
+        "_kiro.dev/clear/status",
+        json!({"sessionId": "session-1", "status": "completed"}),
+    );
+    notify(
+        "_omp/compaction/start",
+        json!({"sessionId": "session-1", "reason": "threshold"}),
+    );
+    notify(
+        "_omp/compaction/end",
+        json!({"sessionId": "session-1", "aborted": false, "skipped": false}),
+    );
+    notify(
+        "_omp/compaction/end",
+        json!({"sessionId": "session-1", "skipped": true}),
+    );
+    notify(
+        "_omp/compaction/end",
+        json!({"sessionId": "session-1", "errorMessage": "model refused"}),
+    );
+    notify(
+        "_omp/retry/start",
+        json!({"sessionId": "session-1", "attempt": 2, "maxAttempts": 5, "delayMs": 1500,
+            "errorMessage": "overloaded"}),
+    );
+    notify(
+        "_omp/retry/end",
+        json!({"sessionId": "session-1", "success": true}),
+    );
+    notify(
+        "_omp/retry/end",
+        json!({"sessionId": "session-1", "success": false, "finalError": "still overloaded"}),
+    );
+    // Malformed, unknown, or about another session: nothing happens.
+    notify(
+        "_kiro.dev/commands/available",
+        json!({"sessionId": "session-1"}),
+    );
+    notify(
+        "_kiro.dev/metadata",
+        json!({"sessionId": "session-1", "contextUsagePercentage": "full"}),
+    );
+    notify(
+        "_kiro.dev/agent/switched",
+        json!({"sessionId": "session-1"}),
+    );
+    notify(
+        "_kiro.dev/compaction/status",
+        json!({"sessionId": "session-1", "status": 3}),
+    );
+    notify(
+        "_omp/compaction/start",
+        json!({"sessionId": "another-session"}),
+    );
+    notify("_vendor/unknown", json!({"sessionId": "session-1"}));
+    notify("_omp/retry/start", Value::Null);
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            summary(thread),
+            [
+                "notice: Compacting the conversation… (error: false)",
+                "notice: Compacted the conversation. (error: false)",
+                "notice: Compacting failed: too long (error: true)",
+                "notice: Switched to the reviewer agent. (error: false)",
+                "notice: The cron MCP server failed to start: spawn failed (error: true)",
+                "notice: The github MCP server asks you to sign in at https://example.invalid/sign-in (error: false)",
+                "notice: Cleared the conversation. (error: false)",
+                "notice: Compacting the conversation… (error: false)",
+                "notice: Compacted the conversation. (error: false)",
+                "notice: Compacting failed: model refused (error: true)",
+                "notice: Retrying (2/5) in 2s after: overloaded (error: false)",
+                "notice: Retrying failed: still overloaded (error: true)",
+            ]
+        );
+        assert_eq!(
+            thread.option(OptionCategory::Mode).map(|mode| mode.current.clone()),
+            Some("reviewer".into())
+        );
+        assert_eq!(thread.context_percent, None);
+    });
+}
+
+#[gpui::test]
+async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "review", "description": "Review changes", "input": {"hint": "  "}},
+            {"name": "$frontend-design", "description": "Skill", "input": null},
+            {"name": " / ", "description": "Nothing"},
+        ]}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(command_names(thread), ["review", "$frontend-design"]);
+        assert_eq!(thread.commands[0].hint, None, "a blank hint is no hint");
+        assert_eq!(thread.commands[0].invocation(), "/review");
+        assert_eq!(thread.commands[1].invocation(), "$frontend-design");
+    });
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(thread.commands.is_empty()));
+}
+
+#[gpui::test]
+async fn mentioned_files_reach_each_agent_its_own_way(cx: &mut TestAppContext) {
+    let app_state = cx.update(|cx| {
+        let app_state = workspace::AppState::test(cx);
+        workspace::AppState::set_global(app_state.clone(), cx);
+        app_state
+    });
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"src": {"main.rs": "fn main() {}"}}))
+        .await;
+    let prompt_of = |harness: Harness, embedded_context: bool, cx: &mut TestAppContext| {
+        let launcher = scripted_agent(
+            json!({"protocolVersion": 1, "agentCapabilities": {
+                "promptCapabilities": {"embeddedContext": embedded_context}}}),
+            json!({"sessionId": "session-1"}),
+            |message, agent| {
+                if method(message) == Some("session/prompt") {
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                }
+            },
+        );
+        let thread = start_harness(
+            harness,
+            &launcher,
+            Some("explain @src/main.rs and @nope.rs"),
+            None,
+            cx,
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.status, ThreadStatus::Idle)
+        });
+        requests(&launcher, "session/prompt")[0]["params"]["prompt"].clone()
+    };
+
+    let text = json!({"type": "text", "text": "explain @src/main.rs and @nope.rs"});
+    assert_eq!(prompt_of(Harness::Omp, true, cx), json!([text]));
+    assert_eq!(
+        prompt_of(Harness::ClaudeCode, true, cx),
+        json!([text, {"type": "resource", "resource": {
+            "uri": "file:///code/app/src/main.rs", "text": "fn main() {}"}}])
+    );
+    assert_eq!(
+        prompt_of(Harness::KiroCli, false, cx),
+        json!([text, {"type": "resource_link", "name": "main.rs",
+            "uri": "file:///code/app/src/main.rs", "title": "src/main.rs", "size": 12}])
+    );
+}
+
+#[test]
+fn subagents_say_which_model_they_ran_on() {
+    let tool = ToolEntry {
+        id: "task-1".into(),
+        title: "Explore".into(),
+        kind: ToolKind::Other,
+        status: ToolCallStatus::InProgress,
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_output: Some(json!({"details": {
+            "progress": [
+                {"index": 0, "id": "0-Scout", "agent": "scout", "status": "running",
+                    "resolvedModel": "anthropic/claude-haiku-4-5:low",
+                    "resolvedModelIdentity": "anthropic/claude-haiku-4-5",
+                    "resolvedThinkingLevel": "low", "modelRole": "smol"},
+                {"index": 1, "id": "1-Fix", "agent": "fixer", "status": "running",
+                    "resolvedModel": "openai/gpt-6", "resolvedModelIsFallback": true},
+                {"index": 2, "id": "2-Plain", "agent": "plain", "status": "pending"},
+            ],
+            "results": [
+                {"index": 1, "id": "1-Fix", "agent": "fixer", "exitCode": 0, "output": "done",
+                    "resolvedModelIdentity": "openai/gpt-6.1", "resolvedThinkingLevel": "high",
+                    "resolvedModelIsFallback": false},
+            ],
+        }})),
+    };
+    let subagents = tool.subagents();
+    assert_eq!(
+        subagents[0].model.as_deref(),
+        Some("anthropic/claude-haiku-4-5")
+    );
+    assert_eq!(subagents[0].thinking.as_deref(), Some("low"));
+    assert_eq!(subagents[0].role.as_deref(), Some("smol"));
+    assert!(!subagents[0].model_is_fallback);
+    assert_eq!(subagents[1].model.as_deref(), Some("openai/gpt-6.1"));
+    assert_eq!(subagents[1].thinking.as_deref(), Some("high"));
+    assert!(
+        !subagents[1].model_is_fallback,
+        "the result has the last word"
+    );
+    assert_eq!(subagents[2].model, None);
+    assert_eq!(subagents[2].role, None);
 }

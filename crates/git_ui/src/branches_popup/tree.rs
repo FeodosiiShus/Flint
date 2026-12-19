@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::iter::Peekable;
 use std::str::Chars;
+use std::sync::atomic::{self, AtomicBool};
 
 use collections::{HashMap, HashSet};
 use git::repository::{Branch, Tag, Upstream};
@@ -209,43 +210,110 @@ pub fn section_child_count(input: &TreeInput<'_>, kind: SectionKind) -> usize {
 }
 
 pub fn build_rows(input: &TreeInput<'_>) -> Vec<TreeRow> {
-    let matcher = active_query(input.query).map(QueryMatcher::new);
-    let query = matcher.as_ref();
-    let recent_names = if input.options.show_recent {
-        recent_branch_names(input)
-    } else {
-        Vec::new()
-    };
-    let group_by_directory = input.options.group_by_directory;
-    let mut rows = Vec::new();
-    for kind in SectionKind::ALL {
-        let mut entries = section_entries(kind, input, query, &recent_names);
-        if entries.is_empty() {
-            continue;
-        }
-        let expanded = input.expand_all || input.expanded.contains(&node_id_for_section(kind));
-        rows.push(TreeRow::Section(SectionRow { kind, expanded }));
-        if !expanded {
-            continue;
-        }
-        // Like IntelliJ's `LazyRefsSubtreeHolder`, the refs are sorted before the tree is built and
-        // every folder takes the place of its first ref, so a folder holding the current branch or
-        // a favorite moves up with it. Recent keeps the reflog order (`emptyBranchComparator`).
-        if kind != SectionKind::Recent {
-            sort_entries(&mut entries, group_by_directory);
-        }
-        let mut root = FolderNode::default();
-        for entry in entries {
-            root.insert(entry, group_by_directory);
-        }
-        let context = EmitContext {
-            section: kind,
-            expanded: input.expanded,
-            force_expanded: input.expand_all,
-        };
-        emit_node(&root, "", 1, &context, &mut rows);
+    MatchedRefs::new(input).rows(input.expanded, input.expand_all)
+}
+
+/// The refs of every section that match the query of a [`TreeInput`], whose rows can be laid
+/// out for several expansion states: a search in a repository with thousands of branches needs
+/// the fully expanded rows and the visible rows on every keystroke, and matching dominates the
+/// cost of both.
+pub struct MatchedRefs {
+    sections: Vec<MatchedSection>,
+    group_by_directory: bool,
+}
+
+struct MatchedSection {
+    kind: SectionKind,
+    entries: Vec<Entry>,
+    // Sorted and grouped only once the section is expanded, so a collapsed section of thousands
+    // of branches costs only the match.
+    tree: Option<FolderNode>,
+}
+
+impl MatchedRefs {
+    /// Matches the refs of `input`; its `expanded` and `expand_all` are left to [`Self::rows`].
+    pub fn new(input: &TreeInput<'_>) -> Self {
+        let not_cancelled = AtomicBool::new(false);
+        Self::new_cancellable(input, &not_cancelled).unwrap_or_else(|| Self {
+            sections: Vec::new(),
+            group_by_directory: input.options.group_by_directory,
+        })
     }
-    rows
+
+    /// [`Self::new`] for a background task, which gives up and returns `None` once `cancelled`
+    /// is set because a newer query superseded this one.
+    pub fn new_cancellable(input: &TreeInput<'_>, cancelled: &AtomicBool) -> Option<Self> {
+        let matcher = active_query(input.query).map(QueryMatcher::new);
+        let query = matcher.as_ref();
+        let recent_names = if input.options.show_recent {
+            recent_branch_names(input)
+        } else {
+            Vec::new()
+        };
+        let mut sections = Vec::new();
+        for kind in SectionKind::ALL {
+            let entries = section_entries(kind, input, query, &recent_names, cancelled);
+            if cancelled.load(atomic::Ordering::Relaxed) {
+                return None;
+            }
+            if !entries.is_empty() {
+                sections.push(MatchedSection {
+                    kind,
+                    entries,
+                    tree: None,
+                });
+            }
+        }
+        Some(Self {
+            sections,
+            group_by_directory: input.options.group_by_directory,
+        })
+    }
+
+    pub fn rows(&mut self, expanded: &HashSet<SharedString>, expand_all: bool) -> Vec<TreeRow> {
+        let group_by_directory = self.group_by_directory;
+        let mut rows = Vec::new();
+        for section in &mut self.sections {
+            let kind = section.kind;
+            let section_expanded = expand_all || expanded.contains(&node_id_for_section(kind));
+            rows.push(TreeRow::Section(SectionRow {
+                kind,
+                expanded: section_expanded,
+            }));
+            if !section_expanded {
+                continue;
+            }
+            let entries = &mut section.entries;
+            let root = section.tree.get_or_insert_with(|| {
+                section_tree(kind, std::mem::take(entries), group_by_directory)
+            });
+            let context = EmitContext {
+                section: kind,
+                expanded,
+                force_expanded: expand_all,
+            };
+            emit_node(root, "", 1, &context, &mut rows);
+        }
+        rows
+    }
+}
+
+fn section_tree(
+    kind: SectionKind,
+    mut entries: Vec<Entry>,
+    group_by_directory: bool,
+) -> FolderNode {
+    // Like IntelliJ's `LazyRefsSubtreeHolder`, the refs are sorted before the tree is built and
+    // every folder takes the place of its first ref, so a folder holding the current branch or
+    // a favorite moves up with it. Recent keeps the reflog order (`emptyBranchComparator`).
+    if kind != SectionKind::Recent {
+        sort_entries(&mut entries, group_by_directory);
+    }
+    let mut root = FolderNode::default();
+    for entry in entries {
+        root.insert(entry, group_by_directory);
+    }
+    root
 }
 
 /// Matches `text` against the popup query like IntelliJ's branches popup, returning the match
@@ -419,7 +487,16 @@ fn active_query(query: &str) -> Option<&str> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static MATCHED_NAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn match_entry(query: Option<&QueryMatcher>, name: &str) -> Option<(i64, Vec<usize>)> {
+    #[cfg(test)]
+    if query.is_some() {
+        MATCHED_NAMES.with(|count| count.set(count.get() + 1));
+    }
     match query {
         None => Some((0, Vec::new())),
         Some(matcher) => match_name(matcher, name),
@@ -533,7 +610,9 @@ fn section_entries(
     input: &TreeInput<'_>,
     query: Option<&QueryMatcher>,
     recent_names: &[&str],
+    cancelled: &AtomicBool,
 ) -> Vec<Entry> {
+    let running = || !cancelled.load(atomic::Ordering::Relaxed);
     match kind {
         SectionKind::Recent => recent_names
             .iter()
@@ -550,12 +629,14 @@ fn section_entries(
         SectionKind::Local => input
             .local
             .iter()
+            .take_while(|_| running())
             .filter(|branch| query.is_none() || !recent_names.contains(&branch.name()))
             .filter_map(|branch| local_entry(branch, input, query))
             .collect(),
         SectionKind::Remote => input
             .remote
             .iter()
+            .take_while(|_| running())
             .filter_map(|branch| remote_entry(branch, input, query))
             .collect(),
         SectionKind::Tags => {
@@ -563,6 +644,7 @@ fn section_entries(
                 input
                     .tags
                     .iter()
+                    .take_while(|_| running())
                     .filter_map(|tag| tag_entry(tag, input, query))
                     .collect()
             } else {

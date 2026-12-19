@@ -991,6 +991,152 @@ mod window {
             );
         });
     }
+
+    #[gpui::test]
+    async fn the_folder_follows_the_repository_chosen_in_the_form(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "src": {"main.rs": ""}}))
+            .await;
+        fs.insert_tree("/code/lib", json!({".git": {}, "lib.rs": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        fs.insert_branches(Path::new("/code/lib/.git"), &["trunk", "api"]);
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app/src"), PathBuf::from("/code/lib")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx)
+        });
+        cx.run_until_parked();
+        let form = view.read_with(&cx, |this, _| {
+            this.worktree_form.clone().expect("the form is shown")
+        });
+        form.read_with(&cx, |form, _| {
+            assert_eq!(
+                form.repositories()
+                    .iter()
+                    .map(|repository| repository.work_directory.clone())
+                    .collect::<Vec<_>>(),
+                [PathBuf::from("/code/app"), PathBuf::from("/code/lib")],
+                "the folder's repository comes first, and a folder inside it is not listed again"
+            );
+            assert_eq!(
+                form.repository()
+                    .map(|repository| repository.work_directory.clone()),
+                Some(PathBuf::from("/code/app"))
+            );
+        });
+
+        form.update_in(&mut cx, |form, window, cx| {
+            let lib = form.repositories()[1].clone();
+            form.select_repository(lib, window, cx)
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.selected_folder, Some(PathBuf::from("/code/lib")));
+            assert_eq!(
+                this.checkouts.work_directory,
+                Some(PathBuf::from("/code/lib"))
+            );
+            assert_eq!(this.checkout_mode, CheckoutMode::NewWorktree);
+        });
+        form.read_with(&cx, |form, _| {
+            let refs = form.loaded_refs().expect("lib's branches loaded");
+            assert_eq!(
+                refs.bases
+                    .iter()
+                    .map(|entry| entry.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["trunk", "api"]
+            );
+        });
+
+        // Choosing the folder again from the folder chip moves the form back too.
+        view.update_in(&mut cx, |this, _, cx| {
+            this.select_folder(PathBuf::from("/code/app/src"), cx)
+        });
+        cx.run_until_parked();
+        form.read_with(&cx, |form, _| {
+            assert_eq!(
+                form.repository()
+                    .map(|repository| repository.work_directory.clone()),
+                Some(PathBuf::from("/code/app"))
+            );
+        });
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.selected_folder, Some(PathBuf::from("/code/app/src")));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_branch_checked_out_elsewhere_switches_to_its_worktree(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        fs.insert_tree("/code/trees/topic", json!({"a.rs": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
+        fs.add_linked_worktree_for_repo(
+            Path::new("/code/app/.git"),
+            true,
+            git::repository::Worktree {
+                path: PathBuf::from("/code/trees/topic"),
+                ref_name: Some("refs/heads/topic".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+            },
+        )
+        .await;
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx)
+        });
+        cx.run_until_parked();
+        let form = view.read_with(&cx, |this, _| {
+            this.worktree_form.clone().expect("the form is shown")
+        });
+        form.update_in(&mut cx, |form, window, cx| {
+            form.set_mode(
+                git_ui_core::worktree_dialog::BranchMode::Existing,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let list = form.read_with(&cx, |form, _| form.branch_list().clone());
+        list.update_in(&mut cx, |picker, window, cx| {
+            let index = picker
+                .delegate
+                .visible_entries()
+                .iter()
+                .position(|entry| entry.name.as_ref() == "topic")
+                .expect("topic is listed");
+            picker.set_selected_index(index, None, true, window, cx);
+        });
+        cx.run_until_parked();
+        form.update(&mut cx, |form, cx| form.open_checked_out_worktree(cx));
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.checkout_mode, CheckoutMode::ExistingWorktree);
+            assert_eq!(
+                this.selected_worktree,
+                Some(PathBuf::from("/code/trees/topic"))
+            );
+        });
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
@@ -1519,7 +1665,11 @@ mod keyboard {
         cx.run_until_parked();
         assert!(read(agents, cx, |this, _| this.checkouts.is_repository));
         assert!(is_focused(agents, cx, |this, cx| this
-            .branch_editor
+            .worktree_form
+            .as_ref()
+            .expect("New worktree shows the form")
+            .read(cx)
+            .branch_name_editor()
             .focus_handle(cx)));
         assert_cmd_i_round_trip(agents, code_window, "the branch name focused", cx);
         agents
@@ -1733,7 +1883,11 @@ mod keyboard {
             assert!(!this.checkout_menu.is_deployed());
         });
         assert!(is_focused(agents, cx, |this, cx| this
-            .branch_editor
+            .worktree_form
+            .as_ref()
+            .expect("New worktree shows the form")
+            .read(cx)
+            .branch_name_editor()
             .focus_handle(cx)));
 
         type_text(window, "agent-one", cx);
@@ -1747,10 +1901,124 @@ mod keyboard {
             assert_eq!(session_subtitle(session), "app · agent-one");
         });
         let (_, directory) = launcher.launched.lock()[0].clone();
-        assert!(
-            directory.ends_with("agent-one/app"),
-            "{}",
-            directory.display()
+        assert_eq!(directory, PathBuf::from("/code/worktrees/app/agent-one"));
+    }
+
+    fn worktree_form(
+        agents: WindowHandle<AgentsWindow>,
+        cx: &mut TestAppContext,
+    ) -> Entity<NewWorktreeForm> {
+        read(agents, cx, |this, _| {
+            this.worktree_form
+                .clone()
+                .expect("New worktree shows the form")
+        })
+    }
+
+    fn show_worktree_form(
+        agents: WindowHandle<AgentsWindow>,
+        cx: &mut TestAppContext,
+    ) -> Entity<NewWorktreeForm> {
+        agents
+            .update(cx, |this, window, cx| {
+                this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx)
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        worktree_form(agents, cx)
+    }
+
+    #[gpui::test]
+    async fn the_checkout_chip_starts_a_session_on_an_existing_branch(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            launcher,
+        } = setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        let fs = app_state.fs.as_fake();
+        fs.insert_branches(
+            Path::new("/code/app/.git"),
+            &["main", "review", "origin/main"],
         );
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        let window: AnyWindowHandle = agents.into();
+        install_kiro(agents, cx);
+
+        let form = show_worktree_form(agents, cx);
+        agents
+            .update(cx, |_, window, cx| {
+                form.update(cx, |form, cx| {
+                    form.set_mode(
+                        git_ui_core::worktree_dialog::BranchMode::Existing,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.to_string()),
+                Some("review".to_string()),
+                "main is checked out in the folder, so review is offered"
+            );
+        });
+
+        // Enter in the branch list starts the session, like the Start button.
+        press(window, "enter", cx);
+        read(agents, cx, |this, _| {
+            assert_eq!(this.error, None);
+            let session = this.active_session().expect("a session started");
+            assert_eq!(session.branch.as_deref(), Some("review"));
+            assert_eq!(
+                session.directory,
+                PathBuf::from("/code/worktrees/app/review")
+            );
+            assert_eq!(session_subtitle(session), "app · review");
+        });
+        let (_, directory) = launcher.launched.lock()[0].clone();
+        assert_eq!(directory, PathBuf::from("/code/worktrees/app/review"));
+        let repository = fs
+            .open_repo(Path::new("/code/app/.git"), None)
+            .expect("the repository opens");
+        let worktrees = repository.worktrees().await.expect("git lists worktrees");
+        assert!(
+            worktrees.iter().any(|worktree| {
+                worktree.path == Path::new("/code/worktrees/app/review")
+                    && worktree.ref_name.as_deref() == Some("refs/heads/review")
+            }),
+            "{worktrees:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_form_explains_what_is_missing_instead_of_starting(cx: &mut TestAppContext) {
+        let Setup {
+            code_window,
+            launcher,
+            ..
+        } = setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        let window: AnyWindowHandle = agents.into();
+        install_kiro(agents, cx);
+        show_worktree_form(agents, cx);
+
+        press(window, "cmd-enter", cx);
+        read(agents, cx, |this, _| {
+            assert_eq!(
+                this.error.as_deref(),
+                Some("Specify name for the new branch")
+            );
+            assert!(this.sessions.is_empty());
+        });
+        type_text(window, "HEAD", cx);
+        press(window, "cmd-enter", cx);
+        read(agents, cx, |this, _| {
+            assert_eq!(this.error.as_deref(), Some("HEAD is a reserved keyword"));
+        });
+        assert!(launcher.launched.lock().is_empty());
     }
 }

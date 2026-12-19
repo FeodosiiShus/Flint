@@ -5639,7 +5639,10 @@ impl BackgroundScanner {
                 }
             }
 
-            if self.settings.is_path_excluded(&child_path) {
+            if self
+                .settings
+                .is_child_of_included_directory_excluded(&child_path)
+            {
                 log::debug!("skipping excluded child entry {child_path:?}");
 
                 self.state

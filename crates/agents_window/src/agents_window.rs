@@ -9,6 +9,7 @@ mod worktree;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -16,6 +17,10 @@ use std::{
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorElement, EditorStyle};
 use fs::Fs;
+use git_ui_core::worktree_dialog::{
+    NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, WorktreeFormRepository,
+    recent_repositories,
+};
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, Entity,
     EventEmitter, FocusHandle, Focusable, Global, KeyContext, PathPromptOptions, PromptLevel,
@@ -23,7 +28,6 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
     actions, ease_out_quint, point, px, size,
 };
-use project::project_settings::ProjectSettings;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
@@ -40,7 +44,7 @@ use harness::Harness;
 use thread::{AgentThread, StartOptions, ThreadEvent, ThreadStatus};
 use thread_view::ThreadView;
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
-use worktree::{CheckoutChoice, WorktreeEntry};
+use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
 actions!(
     agents_window,
@@ -230,6 +234,8 @@ struct AgentSession {
 #[derive(Default)]
 struct FolderCheckouts {
     is_repository: bool,
+    /// The work directory of the repository the folder is in.
+    work_directory: Option<PathBuf>,
     worktrees: Vec<WorktreeEntry>,
 }
 
@@ -315,7 +321,10 @@ pub struct AgentsWindow {
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
     prompt_editor: Entity<Editor>,
-    branch_editor: Entity<Editor>,
+    /// Made the first time New worktree is chosen, then kept so its fields survive
+    /// switching back and forth.
+    worktree_form: Option<Entity<NewWorktreeForm>>,
+    window_handle: AnyWindowHandle,
     folder_menu: PopoverMenuHandle<ContextMenu>,
     checkout_menu: PopoverMenuHandle<ContextMenu>,
     /// The code window the user came from, which the toggle shortcut returns to.
@@ -327,6 +336,7 @@ pub struct AgentsWindow {
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
     _clock: Task<()>,
+    _worktree_form_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -376,11 +386,6 @@ impl AgentsWindow {
             );
             editor
         });
-        let branch_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Branch name", window, cx);
-            editor
-        });
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
         let subscriptions = vec![
@@ -419,7 +424,8 @@ impl AgentsWindow {
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
             prompt_editor,
-            branch_editor,
+            worktree_form: None,
+            window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
             checkout_menu: PopoverMenuHandle::default(),
             code_window: None,
@@ -430,6 +436,7 @@ impl AgentsWindow {
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
             _clock: Task::ready(()),
+            _worktree_form_subscription: None,
             _subscriptions: subscriptions,
         };
         this.add_folders(folders, cx);
@@ -486,24 +493,127 @@ impl AgentsWindow {
                                     .await
                                     .log_err()
                                     .unwrap_or_default(),
+                                work_directory: Some(repository.work_directory),
                             },
                             None => FolderCheckouts::default(),
                         }
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                if this.selected_folder.as_ref() == Some(&folder) {
+            let window_handle = this
+                .update(cx, |this, cx| {
+                    if this.selected_folder.as_ref() != Some(&folder) {
+                        return None;
+                    }
                     if !checkouts.is_repository {
                         this.checkout_mode = CheckoutMode::Local;
                     }
                     this.checkouts = checkouts;
                     cx.notify();
-                }
-            })
-            .ok();
+                    Some(this.window_handle)
+                })
+                .ok()
+                .flatten();
+            if let Some(window_handle) = window_handle {
+                cx.update_window(window_handle, |_, window, cx| {
+                    this.update(cx, |this, cx| this.sync_worktree_form(window, cx))
+                })
+                .ok();
+            }
         });
         cx.notify();
+    }
+
+    /// The repositories the New Worktree form offers: the folder's own first,
+    /// then the ones worktrees were last made in, then the other folders.
+    fn worktree_form_repositories(&self, cx: &App) -> Vec<WorktreeFormRepository> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        paths.extend(self.checkouts.work_directory.clone());
+        paths.extend(recent_repositories(cx));
+        for folder in &self.folders {
+            // A folder inside a listed repository is that repository again.
+            if !paths.iter().any(|path| folder.starts_with(path)) {
+                paths.push(folder.clone());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        paths
+            .into_iter()
+            .filter(|path| seen.insert(path.clone()))
+            .map(WorktreeFormRepository::new)
+            .collect()
+    }
+
+    fn sync_worktree_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.worktree_form.clone() else {
+            return;
+        };
+        let Some(work_directory) = self.checkouts.work_directory.clone() else {
+            return;
+        };
+        let repositories = self.worktree_form_repositories(cx);
+        form.update(cx, |form, cx| {
+            form.set_repositories(repositories, Some(&work_directory), window, cx)
+        });
+    }
+
+    fn ensure_worktree_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<NewWorktreeForm> {
+        if let Some(form) = &self.worktree_form {
+            let form = form.clone();
+            self.sync_worktree_form(window, cx);
+            return form;
+        }
+        let backend = Rc::new(FolderWorktreeFormBackend {
+            fs: self.app_state.fs.clone(),
+            git_binary: self.services.git_binary.clone(),
+        });
+        let fs = self.app_state.fs.clone();
+        let repositories = self.worktree_form_repositories(cx);
+        let prefill = NewWorktreePrefill {
+            repository: self.checkouts.work_directory.clone(),
+            ..NewWorktreePrefill::default()
+        };
+        let form =
+            cx.new(|cx| NewWorktreeForm::new(backend, fs, repositories, prefill, window, cx));
+        self._worktree_form_subscription =
+            Some(cx.subscribe_in(&form, window, Self::handle_worktree_form_event));
+        self.worktree_form = Some(form.clone());
+        form
+    }
+
+    fn handle_worktree_form_event(
+        &mut self,
+        _: &Entity<NewWorktreeForm>,
+        event: &NewWorktreeFormEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            NewWorktreeFormEvent::Submit { .. } => self.start_session(&StartSession, window, cx),
+            NewWorktreeFormEvent::OpenWorktree(path) => {
+                self.set_checkout_mode(
+                    CheckoutMode::ExistingWorktree,
+                    Some(path.clone()),
+                    window,
+                    cx,
+                );
+            }
+            NewWorktreeFormEvent::RepositoryChanged(repository) => {
+                // The folder follows the repository chosen in the form, unless it is
+                // already inside it.
+                let path = &repository.work_directory;
+                let is_current = self.checkouts.work_directory.as_ref() == Some(path)
+                    || self.selected_folder.as_ref() == Some(path);
+                if !is_current {
+                    self.select_folder(path.clone(), cx);
+                }
+            }
+            NewWorktreeFormEvent::Dismissed => {}
+        }
     }
 
     /// Finds which harnesses are installed. Their subscription usage is not
@@ -866,7 +976,8 @@ impl AgentsWindow {
         self.selected_worktree = worktree;
         self.error = None;
         if mode == CheckoutMode::NewWorktree {
-            window.focus(&self.branch_editor.focus_handle(cx), cx);
+            let form = self.ensure_worktree_form(window, cx);
+            window.focus(&form.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -889,11 +1000,14 @@ impl AgentsWindow {
         let checkout = match self.checkout_mode {
             CheckoutMode::Local => CheckoutChoice::Local,
             CheckoutMode::NewWorktree => {
-                let input = self.branch_editor.read(cx).text(cx);
-                match worktree::branch_name_from_input(&input) {
-                    Some(branch) => CheckoutChoice::NewWorktree { branch },
-                    None => {
-                        self.error = Some("Name the branch for the new worktree.".into());
+                let request = match &self.worktree_form {
+                    Some(form) => form.update(cx, |form, cx| form.confirm(cx)),
+                    None => Err("Name the branch for the new worktree.".to_string()),
+                };
+                match request {
+                    Ok(request) => CheckoutChoice::NewWorktree(request),
+                    Err(problem) => {
+                        self.error = Some(problem.into());
                         cx.notify();
                         return;
                     }
@@ -918,24 +1032,14 @@ impl AgentsWindow {
         let prompt = Some(prompt).filter(|prompt| !prompt.trim().is_empty());
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
-        let worktree_directory = ProjectSettings::get_global(cx)
-            .git
-            .worktree_directory
-            .clone();
 
         self.starting = true;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
-                let checkout = resolve_checkout(
-                    fs.as_ref(),
-                    &folder,
-                    checkout,
-                    &worktree_directory,
-                    git_binary.as_deref(),
-                )
-                .await?;
+                let checkout =
+                    resolve_checkout(fs.as_ref(), &folder, checkout, git_binary.as_deref()).await?;
                 this.update_in(cx, |this, window, cx| {
                     let thread = this.start_thread(
                         StartOptions {
@@ -1387,22 +1491,12 @@ impl AgentsWindow {
         let is_repository = self.checkouts.is_repository;
         let folder_chip = self.render_folder_chip(cx).into_any_element();
         let checkout_chip = is_repository.then(|| self.render_checkout_chip(cx).into_any_element());
-        let colors = cx.theme().colors();
-        let new_worktree = is_repository && self.checkout_mode == CheckoutMode::NewWorktree;
-        let is_glass = tool_window_is_glass(true, cx);
+        let worktree_form = self
+            .worktree_form
+            .clone()
+            .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
 
-        let card = v_flex()
-            .w_full()
-            .rounded(px(COMPOSER_CORNER_RADIUS))
-            .map(|this| {
-                if is_glass {
-                    this.tool_window_surface(px(COMPOSER_CORNER_RADIUS), cx)
-                } else {
-                    this.bg(colors.elevated_surface_background)
-                        .border_1()
-                        .border_color(colors.border_variant)
-                }
-            })
+        let card = composer_card(cx)
             .child(div().px_4().pt_3p5().pb_2().child(editor_element(
                 &self.prompt_editor,
                 rems(0.9375),
@@ -1442,20 +1536,25 @@ impl AgentsWindow {
             .px_1()
             .gap_1()
             .child(folder_chip)
-            .children(checkout_chip)
-            .when(new_worktree, |this| {
-                this.child(
-                    div()
-                        .w(px(220.))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(colors.border_variant.opacity(0.6))
-                        .bg(colors.editor_background.opacity(0.4))
-                        .child(editor_element(&self.branch_editor, rems(0.8125), cx)),
+            .children(checkout_chip);
+        let worktree_card = worktree_form.map(|form| {
+            composer_card(cx)
+                .id("agent-new-worktree")
+                .px_4()
+                .py_3()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            Icon::new(IconName::GitWorktree)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(Label::new("New Worktree").size(LabelSize::Small)),
                 )
-            });
+                .child(form)
+        });
 
         v_flex()
             .id("agent-composer")
@@ -1478,6 +1577,7 @@ impl AgentsWindow {
                     )
                     .child(card)
                     .child(location)
+                    .children(worktree_card)
                     .when_some(missing_harness, |this, warning| {
                         this.child(
                             h_flex()
@@ -1517,7 +1617,7 @@ impl AgentsWindow {
         let colors = cx.theme().colors();
         let thread = session.thread.read(cx);
         let subtitle = session_subtitle(session);
-        let changed_files = thread.changed_files().len();
+        let changed_files = thread.changed_file_count();
         let review_open = session.view.read(cx).review_open;
 
         v_flex()
@@ -1663,7 +1763,6 @@ async fn resolve_checkout(
     fs: &dyn Fs,
     folder: &Path,
     checkout: CheckoutChoice,
-    worktree_directory: &str,
     git_binary: Option<&Path>,
 ) -> anyhow::Result<ResolvedCheckout> {
     let repository = async || {
@@ -1677,13 +1776,29 @@ async fn resolve_checkout(
             branch: local_branch(fs, folder, git_binary).await,
             is_linked_worktree: false,
         }),
-        CheckoutChoice::NewWorktree { branch } => {
-            let repository = repository().await?;
-            let worktree =
-                worktree::create_worktree(&repository, &branch, worktree_directory).await?;
+        CheckoutChoice::NewWorktree(request) => {
+            // The session keeps the folder's place inside the repository when the
+            // form's repository is the folder's; a repository chosen apart from the
+            // folder starts the session at the worktree's root.
+            let repository = if folder.starts_with(&request.repository) {
+                repository().await?
+            } else {
+                let mut repository =
+                    worktree::repository_for_folder(fs, &request.repository, git_binary)
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "{} is not in a git repository",
+                                request.repository.display()
+                            )
+                        })?;
+                repository.relative_folder = PathBuf::new();
+                repository
+            };
+            let worktree = worktree::create_worktree(&repository, &request).await?;
             Ok(ResolvedCheckout {
                 directory: worktree::session_directory(&repository, &worktree),
-                branch: Some(branch.into()),
+                branch: Some(request.branch_name().to_string().into()),
                 is_linked_worktree: true,
             })
         }
@@ -1822,6 +1937,20 @@ fn render_status(id: SessionId, status: &ThreadStatus) -> impl IntoElement {
         .flex_none()
         .justify_center()
         .child(indicator)
+}
+
+/// The surface of the composer's cards: glass like the other islands of the
+/// window, or opaque when the user asks macOS to reduce transparency.
+fn composer_card(cx: &App) -> Div {
+    let card = v_flex().w_full().rounded(px(COMPOSER_CORNER_RADIUS));
+    if tool_window_is_glass(true, cx) {
+        card.tool_window_surface(px(COMPOSER_CORNER_RADIUS), cx)
+    } else {
+        let colors = cx.theme().colors();
+        card.bg(colors.elevated_surface_background)
+            .border_1()
+            .border_color(colors.border_variant)
+    }
 }
 
 fn editor_element(editor: &Entity<Editor>, font_size: Rems, cx: &App) -> impl IntoElement {

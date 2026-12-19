@@ -1,5 +1,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{self, AtomicBool};
 
 use collections::{HashMap, HashSet};
 use futures::channel::oneshot;
@@ -28,7 +29,9 @@ use super::rows::{
 };
 use super::state::{self, PopupSize, PopupState};
 use super::top_actions::{self, TopAction, TopActionKind, TopActionsInput};
-use super::tree::{self, FolderRow, RefRow, SectionKind, SectionRow, TreeInput};
+use super::tree::{
+    self, FolderRow, MatchedRefs, RefRow, SectionKind, SectionRow, TreeInput, TreeRow,
+};
 use crate::branch_operations::{BranchContext, BranchNotice, integrate};
 use crate::branch_refs::{RefKind, RefTarget};
 
@@ -167,10 +170,11 @@ enum LoadScope {
 
 #[derive(Default)]
 pub struct RepoData {
-    pub local: Vec<Branch>,
-    pub remote: Vec<Branch>,
-    pub tags: Vec<Tag>,
-    pub recent: Vec<SharedString>,
+    // Shared so that a search can match them on a background thread without copying them.
+    pub local: Arc<[Branch]>,
+    pub remote: Arc<[Branch]>,
+    pub tags: Arc<[Tag]>,
+    pub recent: Arc<[SharedString]>,
     pub remote_names: Vec<SharedString>,
     pub operation: Option<RepositoryOperation>,
     pub current_branch: Option<SharedString>,
@@ -391,6 +395,44 @@ pub struct BranchesDelegate {
     _state_load_task: Task<()>,
     _previous_branch_load_task: Task<()>,
     pending_save: Task<()>,
+    /// Set when a newer query supersedes the search running in the background.
+    search_cancelled: Arc<AtomicBool>,
+    search_generation: usize,
+}
+
+/// What a search matches against, owned so the matching can run on a background thread.
+struct SearchInput {
+    local: Arc<[Branch]>,
+    remote: Arc<[Branch]>,
+    tags: Arc<[Tag]>,
+    recent: Arc<[SharedString]>,
+    current_branch: Option<SharedString>,
+    head_tag: Option<SharedString>,
+    favorites: HashSet<RefTarget>,
+    options: tree::TreeOptions,
+    query: String,
+}
+
+impl SearchInput {
+    fn matched_refs(&self, cancelled: &AtomicBool) -> Option<MatchedRefs> {
+        let expanded = HashSet::default();
+        MatchedRefs::new_cancellable(
+            &TreeInput {
+                local: &self.local,
+                remote: &self.remote,
+                tags: &self.tags,
+                recent: &self.recent,
+                current_branch: self.current_branch.as_deref(),
+                head_tag: self.head_tag.as_deref(),
+                favorites: &self.favorites,
+                options: self.options,
+                expanded: &expanded,
+                expand_all: false,
+                query: &self.query,
+            },
+            cancelled,
+        )
+    }
 }
 
 impl BranchesDelegate {
@@ -437,6 +479,8 @@ impl BranchesDelegate {
             _state_load_task: Task::ready(()),
             _previous_branch_load_task: Task::ready(()),
             pending_save: Task::ready(()),
+            search_cancelled: Arc::new(AtomicBool::new(false)),
+            search_generation: 0,
         }
     }
 
@@ -657,10 +701,10 @@ impl BranchesDelegate {
         }
         if let Some((tags, recent, remotes)) = full {
             if let Some(tags) = tags {
-                self.data.tags = tags;
+                self.data.tags = tags.into();
             }
             if let Some(recent) = recent {
-                self.data.recent = recent;
+                self.data.recent = recent.into();
             }
             if let Some(remotes) = remotes {
                 self.data.remote_names = remotes.into_iter().map(|remote| remote.name).collect();
@@ -786,28 +830,29 @@ impl BranchesDelegate {
             .map(|tag| &*tag.name)
     }
 
-    fn build_rows_with(
+    fn search_input(&self, query: String) -> SearchInput {
+        let defaults = tree::default_favorites(&self.data.local, &self.data.remote);
+        SearchInput {
+            local: self.data.local.clone(),
+            remote: self.data.remote.clone(),
+            tags: self.data.tags.clone(),
+            recent: self.data.recent.clone(),
+            current_branch: self.data.current_branch.clone(),
+            head_tag: self
+                .head_tag()
+                .map(|tag| SharedString::from(tag.to_string())),
+            favorites: self.state.resolve_favorites(&defaults),
+            options: self.state.toggles.tree_options(),
+            query,
+        }
+    }
+
+    fn popup_rows(
         &self,
-        expanded: &HashSet<SharedString>,
-        expand_all: bool,
+        tree_rows: Vec<TreeRow>,
         repositories: &[RepositoryChoice],
         menu_handles: &mut HashMap<(SectionKind, RefTarget), PopoverMenuHandle<ContextMenu>>,
     ) -> Vec<PopupRow> {
-        let defaults = tree::default_favorites(&self.data.local, &self.data.remote);
-        let favorites = self.state.resolve_favorites(&defaults);
-        let tree_rows = tree::build_rows(&TreeInput {
-            local: &self.data.local,
-            remote: &self.data.remote,
-            tags: &self.data.tags,
-            recent: &self.data.recent,
-            current_branch: self.data.current_branch.as_deref(),
-            head_tag: self.head_tag(),
-            favorites: &favorites,
-            options: self.state.toggles.tree_options(),
-            expanded,
-            expand_all,
-            query: &self.query,
-        });
         let top_actions = top_actions::top_actions_plan(&TopActionsInput {
             has_commits: self.data.has_commits,
             operation: self.data.operation,
@@ -824,12 +869,27 @@ impl BranchesDelegate {
         })
     }
 
-    fn rebuild_rows(&mut self, reveal_matches: bool, cx: &App) {
-        if self.repository.is_none() {
+    fn apply_search(
+        &mut self,
+        query: String,
+        matched: Option<MatchedRefs>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let query_changed = self.query != query;
+        let previous_key = self.rows.get(self.selected_index).and_then(PopupRow::key);
+        self.query = query;
+        self.rebuild_rows(matched, query_changed, cx);
+        self.selected_index = self.choose_selection(previous_key, query_changed);
+        self.pack_if_requested(window, cx);
+    }
+
+    fn rebuild_rows(&mut self, matched: Option<MatchedRefs>, reveal_matches: bool, cx: &App) {
+        let Some(mut matched) = matched.filter(|_| self.repository.is_some()) else {
             self.rows.clear();
             self.filtered_leaves.clear();
             return;
-        }
+        };
         self.reveal_current_branch_if_ready();
         let repositories = self.repository_choices(cx);
         self.section_repository_name = (repositories.len() > 1)
@@ -838,9 +898,8 @@ impl BranchesDelegate {
             .map(|choice| choice.name.clone());
         self.filtered_leaves.clear();
         if is_filtering(&self.query) {
-            let all_rows = self.build_rows_with(
-                &HashSet::default(),
-                true,
+            let all_rows = self.popup_rows(
+                matched.rows(&HashSet::default(), true),
                 &repositories,
                 &mut HashMap::default(),
             );
@@ -856,7 +915,11 @@ impl BranchesDelegate {
         let mut expanded = self.state.expanded().clone();
         expanded.extend(self.revealed.iter().cloned());
         let mut menu_handles = std::mem::take(&mut self.menu_handles);
-        self.rows = self.build_rows_with(&expanded, false, &repositories, &mut menu_handles);
+        self.rows = self.popup_rows(
+            matched.rows(&expanded, false),
+            &repositories,
+            &mut menu_handles,
+        );
         self.menu_handles = menu_handles;
     }
 
@@ -1990,13 +2053,36 @@ impl PickerDelegate for BranchesDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
-        let query_changed = self.query != query;
-        let previous_key = self.rows.get(self.selected_index).and_then(PopupRow::key);
-        self.query = query;
-        self.rebuild_rows(query_changed, cx);
-        self.selected_index = self.choose_selection(previous_key, query_changed);
-        self.pack_if_requested(window, cx);
-        Task::ready(())
+        self.search_cancelled.store(true, atomic::Ordering::Relaxed);
+        self.search_cancelled = Arc::new(AtomicBool::new(false));
+        self.search_generation += 1;
+        let input = self.search_input(query);
+        // Without a query nothing is matched and the popup opens with its rows in place; a search
+        // through thousands of refs runs in the background so typing stays responsive.
+        if self.repository.is_none() || !is_filtering(&input.query) {
+            let matched = input.matched_refs(&self.search_cancelled);
+            self.apply_search(input.query, matched, window, cx);
+            return Task::ready(());
+        }
+        let cancelled = self.search_cancelled.clone();
+        let generation = self.search_generation;
+        let search = cx.background_spawn(async move {
+            let matched = input.matched_refs(&cancelled)?;
+            Some((input.query, matched))
+        });
+        cx.spawn_in(window, async move |picker, cx| {
+            let Some((query, matched)) = search.await else {
+                return;
+            };
+            picker
+                .update_in(cx, |picker, window, cx| {
+                    let delegate = &mut picker.delegate;
+                    if delegate.search_generation == generation {
+                        delegate.apply_search(query, Some(matched), window, cx);
+                    }
+                })
+                .log_err();
+        })
     }
 
     fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {

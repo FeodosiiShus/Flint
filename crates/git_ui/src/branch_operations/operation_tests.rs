@@ -23,7 +23,8 @@ use super::branch_notification::BranchNotification;
 use super::delete_dialogs::DeleteRemoteBranchDialog;
 use super::integrate::UpdateMethod;
 use super::ongoing::{OngoingOperationAction, run_ongoing_action};
-use super::push_dialog::PushDialog;
+use super::push_dialog::{PushDialog, PushRequest, after_failed_push};
+use super::push_result::PushTarget;
 use super::smart_operation::{SmartChoice, SmartOperationDialog};
 use super::update_dialog::FixTrackedBranchDialog;
 use super::*;
@@ -1283,4 +1284,172 @@ async fn compare_with_current_shows_the_changes_of_the_selected_commit(cx: &mut 
                 .is_empty()
         );
     });
+}
+
+fn rejected_push_error(branch: &str, reason: &str) -> anyhow::Error {
+    anyhow::Error::new(GitFailure {
+        kind: GitFailureKind::Other,
+        message: format!(
+            "To https://example.com/repo.git\n ! [rejected]        {branch} -> {branch} ({reason})\nerror: failed to push some refs to 'https://example.com/repo.git'\n"
+        ),
+    })
+}
+
+fn main_push_request(remote_branch: &str) -> PushRequest {
+    PushRequest {
+        target: PushTarget {
+            branch: SharedString::from("main"),
+            remote: SharedString::from("origin"),
+            remote_branch: SharedString::from(remote_branch.to_string()),
+        },
+        options: None,
+        pushed_commits: Some(1),
+        upstream_to_set: None,
+    }
+}
+
+impl Fixture {
+    fn start_after_failed_push(
+        &mut self,
+        request: PushRequest,
+        error: anyhow::Error,
+    ) -> Rc<Cell<Option<bool>>> {
+        let push_again = Rc::new(Cell::new(None));
+        self.start({
+            let push_again = push_again.clone();
+            move |context, window, cx| {
+                window
+                    .spawn(cx, async move |cx| {
+                        let mut request = request;
+                        let again =
+                            after_failed_push(&context, &mut request, error, true, cx).await;
+                        push_again.set(Some(again));
+                    })
+                    .detach();
+            }
+        });
+        self.cx.run_until_parked();
+        push_again
+    }
+
+    fn head(&mut self) -> Option<String> {
+        self.fs
+            .with_git_state(&self.dot_git, false, |state| {
+                state.refs.get("HEAD").cloned()
+            })
+            .expect("the repository exists")
+    }
+}
+
+#[gpui::test]
+async fn a_rejected_push_of_the_current_branch_merges_the_remote_changes_and_pushes_again(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        configure_update(fs, dot_git);
+        fs.set_upstream_for_repo(dot_git, "main", "origin/main", tracked());
+    })
+    .await;
+
+    let push_again = fixture.start_after_failed_push(
+        main_push_request("main"),
+        rejected_push_error("main", "fetch first"),
+    );
+    assert_eq!(
+        fixture.cx.pending_prompt(),
+        Some((
+            "Push Rejected".to_string(),
+            "Push of the current branch \"main\" was rejected. Remote changes need to be merged before pushing."
+                .to_string()
+        ))
+    );
+    assert_eq!(push_again.get(), None, "nothing runs before the answer");
+
+    fixture.cx.simulate_prompt_answer("Merge");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(fixture.head().as_deref(), Some("c2"));
+    assert_eq!(push_again.get(), Some(true));
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .all(|(title, _)| title.as_deref() != Some("Push rejected")),
+        "{:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn cancelling_the_push_rejected_dialog_reports_the_rejection(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        configure_update(fs, dot_git);
+        fs.set_upstream_for_repo(dot_git, "main", "origin/main", tracked());
+    })
+    .await;
+
+    let push_again = fixture.start_after_failed_push(
+        main_push_request("main"),
+        rejected_push_error("main", "non-fast-forward"),
+    );
+    assert!(fixture.cx.has_pending_prompt());
+    fixture.cx.simulate_prompt_answer("Cancel");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(push_again.get(), Some(false));
+    assert_eq!(fixture.head().as_deref(), Some("c1"), "nothing was updated");
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(title, _)| title.as_deref() == Some("Push rejected")),
+        "{:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn the_push_rejected_dialog_is_offered_only_for_the_tracked_branch(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        configure_update(fs, dot_git);
+        fs.set_upstream_for_repo(dot_git, "main", "origin/main", tracked());
+    })
+    .await;
+
+    let push_again = fixture.start_after_failed_push(
+        main_push_request("release"),
+        rejected_push_error("release", "fetch first"),
+    );
+    assert!(
+        !fixture.cx.has_pending_prompt(),
+        "updating from the tracked branch would not fix a push to another branch"
+    );
+    assert_eq!(push_again.get(), Some(false));
+    assert_eq!(fixture.head().as_deref(), Some("c1"));
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(title, _)| title.as_deref() == Some("Push rejected")),
+        "{:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_push_rejected_by_a_remote_hook_offers_no_update(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        configure_update(fs, dot_git);
+        fs.set_upstream_for_repo(dot_git, "main", "origin/main", tracked());
+    })
+    .await;
+
+    let error = anyhow::Error::new(GitFailure {
+        kind: GitFailureKind::Other,
+        message: "To https://example.com/repo.git\n ! [remote rejected] main -> main (protected branch hook declined)\n".to_string(),
+    });
+    let push_again = fixture.start_after_failed_push(main_push_request("main"), error);
+    assert!(!fixture.cx.has_pending_prompt());
+    assert_eq!(push_again.get(), Some(false));
+    assert_eq!(fixture.head().as_deref(), Some("c1"));
 }

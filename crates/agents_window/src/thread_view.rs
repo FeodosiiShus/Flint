@@ -1,18 +1,34 @@
 use chrono::Utc;
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::Range,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use agent_client_protocol_schema::v1::{
     PermissionOptionKind, PlanEntryStatus, ToolCallStatus, ToolKind,
 };
-use editor::{Editor, EditorElement, EditorStyle};
+use editor::{Editor, EditorElement, EditorEvent, EditorStyle, HighlightKey, MultiBufferOffset};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Entity, FocusHandle, Focusable,
-    ScrollHandle, SharedString, Subscription, TextStyle, Window, pulsating_between, px,
+    FollowMode, HighlightStyle, ListAlignment, ListState, ScrollStrategy, SharedString, StyledText,
+    Subscription, Task, TextStyle, UniformListScrollHandle, Window, list, pulsating_between, px,
+    uniform_list,
 };
 use markdown::{MarkdownElement, MarkdownFont, MarkdownStyle};
+use picker::Picker;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
-use ui::{ContextMenu, DropdownMenu, DropdownStyle, Tooltip, prelude::*};
+use ui::{
+    ContextMenu, DropdownMenu, DropdownStyle, HighlightedLabel, ListItem, ListItemSpacing,
+    PopoverMenu, Tooltip, prelude::*,
+};
+use zed_actions::editor::{MoveDown, MoveUp};
 
 use workspace::AppState;
 
@@ -21,17 +37,69 @@ use crate::{
     harness::Harness,
     inspector::{Inspector, InspectorEvent},
     thread::{
-        AgentThread, DiffLine, FileDiff, OptionCategory, SlashCommand, Subagent, SubagentStatus,
-        ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, TurnStats,
+        AgentThread, ComputedDiff, DiffLine, OptionCategory, SlashCommand, Subagent,
+        SubagentStatus, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus, ToolEntry, TurnStats,
+        keywords::{self, KeywordLetter},
+        mentions::{self, FileIndex},
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
 
+mod model_picker;
+
+use model_picker::ModelPickerDelegate;
+
 const TIMELINE_WIDTH: f32 = 760.;
 /// Long tool output and diffs are cut here; the rest is in the file itself.
 const MAX_SHOWN_LINES: usize = 400;
-/// How close to the end the timeline has to be to keep following new output.
-const FOLLOW_DISTANCE: f32 = 32.;
+/// How far past the screen the timeline lays out rows, so scrolling a little
+/// shows rows that are ready.
+const TIMELINE_OVERDRAW: f32 = 1000.;
+/// Typing faster than this searches once, for the last query.
+pub(crate) const MENTION_SEARCH_DELAY: Duration = Duration::from_millis(40);
+/// Files the agent adds show up once the index is this old.
+const MENTION_INDEX_LIFETIME: Duration = Duration::from_secs(20);
+const MAX_FILE_SUGGESTIONS: usize = 50;
+const MAX_MODEL_SUGGESTIONS: usize = 50;
+const SUGGESTION_ROW_HEIGHT: f32 = 28.;
+const MAX_VISIBLE_SUGGESTIONS: usize = 8;
+
+/// What the composer can complete at the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuggestionKind {
+    /// `/name` at the start, or Codex's `$skill`.
+    Commands,
+    /// `@path` anywhere.
+    Files,
+    /// omp's `^provider/id` model tags, which pick the model of subagents.
+    Models,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Suggestion {
+    Command(SlashCommand),
+    File {
+        path: SharedString,
+        positions: Vec<usize>,
+    },
+    Model {
+        value: SharedString,
+        name: SharedString,
+    },
+}
+
+pub(crate) struct Suggestions {
+    pub(crate) kind: SuggestionKind,
+    /// The composer's text these were found for; once it changes they are
+    /// stale.
+    text: String,
+    /// What a chosen suggestion replaces.
+    range: Range<usize>,
+    query: String,
+    pub(crate) items: Vec<Suggestion>,
+    pub(crate) selected: usize,
+    pub(crate) searching: bool,
+}
 
 /// The chat for one agent: what it did, what it asks, and the box to answer.
 pub struct ThreadView {
@@ -42,13 +110,26 @@ pub struct ThreadView {
     /// Subscription numbers of harnesses that report them outside the
     /// session; omp's come from the session itself.
     usage: Entity<UsageMonitor>,
-    scroll_handle: ScrollHandle,
+    /// One row per thread entry, then a row for how the session started or
+    /// ended and what it changed. Only the rows on screen are drawn.
+    pub(crate) timeline: ListState,
     pub(crate) expanded_entries: HashSet<usize>,
     expanded_subagents: HashSet<(usize, SharedString)>,
     inspector: Option<Entity<Inspector>>,
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     focus_handle: FocusHandle,
+    pub(crate) suggestions: Option<Suggestions>,
+    suggestion_scroll: UniformListScrollHandle,
+    /// The session folder's files for `@`, built when first needed.
+    pub(crate) mention_index: Option<Arc<FileIndex>>,
+    mention_index_built: Option<Instant>,
+    mention_index_building: bool,
+    mention_cancel: Arc<AtomicBool>,
+    /// The keyword colours painted in the composer now.
+    highlighted_stops: Vec<usize>,
+    _mention_index_task: Task<()>,
+    _mention_search: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,21 +142,47 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = match thread.read(cx).harness {
+            Harness::Omp => "Send follow-up…  / for commands, @ for files, ^ for models",
+            Harness::Codex => "Send follow-up…  / for commands, $ for skills, @ for files",
+            Harness::ClaudeCode | Harness::KiroCli => {
+                "Send follow-up…  / for commands, @ for files"
+            }
+        };
         let composer = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 10, window, cx);
-            editor.set_placeholder_text("Send follow-up…  / for commands", window, cx);
+            editor.set_placeholder_text(placeholder, window, cx);
             editor
         });
-        let scroll_handle = ScrollHandle::new();
+        let timeline = ListState::new(
+            thread.read(cx).entries.len() + 1,
+            ListAlignment::Top,
+            px(TIMELINE_OVERDRAW),
+        );
+        timeline.set_follow_mode(FollowMode::Tail);
         let subscriptions = vec![
             cx.observe(&thread, |this, _, cx| {
-                if this.is_following() {
-                    this.scroll_handle.scroll_to_bottom();
+                this.sync_timeline(cx);
+                // New commands from the agent show in an open list right away.
+                if this
+                    .suggestions
+                    .as_ref()
+                    .is_some_and(|suggestions| suggestions.kind == SuggestionKind::Commands)
+                {
+                    this.update_suggestions(cx);
                 }
                 cx.notify();
             }),
             cx.subscribe(&thread, |_, _, _: &ThreadEvent, cx| cx.notify()),
             cx.observe(&composer, |_, _, cx| cx.notify()),
+            cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| match event {
+                EditorEvent::BufferEdited => {
+                    this.paint_keywords(cx);
+                    this.update_suggestions(cx);
+                }
+                EditorEvent::SelectionsChanged { .. } => this.update_suggestions(cx),
+                _ => {}
+            }),
             cx.observe(&usage, |_, _, cx| cx.notify()),
         ];
         Self {
@@ -84,13 +191,22 @@ impl ThreadView {
             branch,
             is_linked_worktree,
             usage,
-            scroll_handle,
+            timeline,
             expanded_entries: HashSet::default(),
             expanded_subagents: HashSet::default(),
             inspector: None,
             _inspector_events: None,
             review_open: false,
             focus_handle: cx.focus_handle(),
+            suggestions: None,
+            suggestion_scroll: UniformListScrollHandle::new(),
+            mention_index: None,
+            mention_index_built: None,
+            mention_index_building: false,
+            mention_cancel: Arc::new(AtomicBool::new(false)),
+            highlighted_stops: Vec::new(),
+            _mention_index_task: Task::ready(()),
+            _mention_search: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }
@@ -100,13 +216,25 @@ impl ThreadView {
         &self.composer
     }
 
-    fn is_following(&self) -> bool {
-        let offset = self.scroll_handle.offset().y;
-        let max_offset = self.scroll_handle.max_offset().y;
-        -offset >= max_offset - px(FOLLOW_DISTANCE)
+    /// Adds rows for new entries. Rows on screen are measured again on every
+    /// frame, so an entry that grew needs nothing here.
+    fn sync_timeline(&mut self, cx: &App) {
+        let row_count = self.thread.read(cx).entries.len() + 1;
+        let previous_row_count = self.timeline.item_count();
+        if row_count < previous_row_count {
+            self.timeline.reset(row_count);
+        } else if row_count > previous_row_count {
+            let end_row = previous_row_count.saturating_sub(1);
+            self.timeline
+                .splice(end_row..end_row, row_count - previous_row_count);
+        }
     }
 
     pub fn send_message(&mut self, _: &SendMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_open_suggestions(cx) {
+            self.accept_selected_suggestion(window, cx);
+            return;
+        }
         let text = self.composer.read(cx).text(cx);
         if text.trim().is_empty() {
             return;
@@ -114,11 +242,16 @@ impl ThreadView {
         self.thread.update(cx, |thread, cx| thread.send(text, cx));
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
-        self.scroll_handle.scroll_to_bottom();
+        self.sync_timeline(cx);
+        self.timeline.set_follow_mode(FollowMode::Tail);
         cx.notify();
     }
 
     pub fn stop(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestions.take().is_some() {
+            cx.notify();
+            return;
+        }
         if !self.thread.read(cx).status.is_running() {
             cx.propagate();
             return;
@@ -138,28 +271,308 @@ impl ThreadView {
     /// The commands matching what is typed, while the composer holds only a
     /// command name.
     pub fn matching_commands(&self, cx: &App) -> Vec<SlashCommand> {
-        let text = self.composer.read(cx).text(cx);
-        let Some(query) = text.strip_prefix('/') else {
-            return Vec::new();
-        };
-        if query.contains(char::is_whitespace) {
-            return Vec::new();
-        }
-        self.thread
-            .read(cx)
-            .commands
-            .iter()
-            .filter(|command| command.name.starts_with(query))
-            .cloned()
-            .collect()
+        commands_matching(
+            &self.composer.read(cx).text(cx),
+            &self.thread.read(cx).commands,
+        )
     }
 
-    fn insert_command(&mut self, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    fn composer_text_and_cursor(&self, cx: &mut App) -> (String, usize) {
         self.composer.update(cx, |editor, cx| {
-            editor.set_text(format!("/{name} "), window, cx);
-            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+            let snapshot = editor.display_snapshot(cx);
+            let cursor = editor
+                .selections
+                .newest::<MultiBufferOffset>(&snapshot)
+                .head()
+                .0;
+            (editor.text(cx), cursor)
+        })
+    }
+
+    /// Finds what the composer can complete at the cursor: commands while it
+    /// holds only a command name, files after `@`, and for omp models after
+    /// `^`.
+    pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = self.composer_text_and_cursor(cx);
+        let previous = self.suggestions.take();
+        let thread = self.thread.read(cx);
+        let found = |kind, range: Range<usize>, query: String, items: Vec<Suggestion>| {
+            let selected = previous
+                .as_ref()
+                .filter(|previous| previous.kind == kind && previous.query == query)
+                .map(|previous| previous.selected.min(items.len().saturating_sub(1)))
+                .unwrap_or(0);
+            Suggestions {
+                kind,
+                text: text.clone(),
+                range,
+                query,
+                items,
+                selected,
+                searching: false,
+            }
+        };
+        // `None` stops a running search, as nothing to search is typed.
+        let mut file_search: Option<Option<String>> = None;
+        self.suggestions = if text.starts_with(['/', '$']) && !text.contains(char::is_whitespace) {
+            let commands = commands_matching(&text, &thread.commands);
+            (!commands.is_empty()).then(|| {
+                found(
+                    SuggestionKind::Commands,
+                    0..text.len(),
+                    text.clone(),
+                    commands.into_iter().map(Suggestion::Command).collect(),
+                )
+            })
+        } else if let Some((range, query)) = mentions::query_at(&text, cursor, '@') {
+            match previous
+                .as_ref()
+                .filter(|previous| previous.kind == SuggestionKind::Files)
+            {
+                // The cursor moved within the same query: the results, or the
+                // search still running for them, stay.
+                Some(previous) if previous.query == query => {
+                    file_search = Some(None);
+                    Some(Suggestions {
+                        kind: SuggestionKind::Files,
+                        text: text.clone(),
+                        range,
+                        query,
+                        items: previous.items.clone(),
+                        selected: previous.selected,
+                        searching: previous.searching,
+                    })
+                }
+                // The last results stay until the new ones come, so the list
+                // does not flicker while typing.
+                previous => {
+                    let items = previous
+                        .map(|previous| previous.items.clone())
+                        .unwrap_or_default();
+                    file_search = Some(Some(query.clone()));
+                    let mut suggestions = found(SuggestionKind::Files, range, query, items);
+                    suggestions.searching = true;
+                    Some(suggestions)
+                }
+            }
+        } else if thread.harness == Harness::Omp
+            && let Some((range, query)) = mentions::query_at(&text, cursor, '^')
+        {
+            let models = model_tags(thread.option(OptionCategory::Model), &query);
+            (!models.is_empty()).then(|| found(SuggestionKind::Models, range, query, models))
+        } else {
+            None
+        };
+        match file_search {
+            Some(Some(query)) => self.search_files(query, cx),
+            Some(None) => {}
+            None => {
+                self.mention_cancel.store(true, Ordering::Relaxed);
+                self._mention_search = Task::ready(());
+            }
+        }
+        if let Some(suggestions) = &self.suggestions {
+            self.suggestion_scroll
+                .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    /// Searches the folder's files off the main thread. A newer query
+    /// cancels the one still running, and the search waits a moment so fast
+    /// typing searches once.
+    fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
+        self.mention_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.mention_cancel = cancel.clone();
+        self.ensure_mention_index(cx);
+        let Some(index) = self.mention_index.clone() else {
+            // The search runs once the index is built.
+            self._mention_search = Task::ready(());
+            return;
+        };
+        self._mention_search = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MENTION_SEARCH_DELAY).await;
+            let executor = cx.background_executor().clone();
+            let matches = cx
+                .background_spawn({
+                    let query = query.clone();
+                    async move {
+                        index
+                            .search(&query, MAX_FILE_SUGGESTIONS, &cancel, executor)
+                            .await
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(suggestions) = this.suggestions.as_mut().filter(|suggestions| {
+                    suggestions.kind == SuggestionKind::Files && suggestions.query == query
+                }) else {
+                    return;
+                };
+                suggestions.items = matches
+                    .into_iter()
+                    .map(|found| Suggestion::File {
+                        path: found.string.into(),
+                        positions: found.positions,
+                    })
+                    .collect();
+                suggestions.selected = 0;
+                suggestions.searching = false;
+                this.suggestion_scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            })
+            .ok();
         });
+    }
+
+    /// Lists the session folder's files in the background, again once the
+    /// list is old enough to miss files the agent made.
+    fn ensure_mention_index(&mut self, cx: &mut Context<Self>) {
+        let fresh = self
+            .mention_index_built
+            .is_some_and(|built| built.elapsed() < MENTION_INDEX_LIFETIME);
+        if fresh || self.mention_index_building {
+            return;
+        }
+        let Some(fs) = AppState::try_global(cx).map(|app_state| app_state.fs.clone()) else {
+            return;
+        };
+        self.mention_index_building = true;
+        let root = self.thread.read(cx).directory.clone();
+        self._mention_index_task = cx.spawn(async move |this, cx| {
+            let index = cx
+                .background_spawn(FileIndex::build(fs, root, mentions::MAX_INDEXED_FILES))
+                .await;
+            this.update(cx, |this, cx| {
+                this.mention_index = Some(Arc::new(index));
+                this.mention_index_built = Some(Instant::now());
+                this.mention_index_building = false;
+                if let Some(query) = this
+                    .suggestions
+                    .as_ref()
+                    .filter(|suggestions| suggestions.kind == SuggestionKind::Files)
+                    .map(|suggestions| suggestions.query.clone())
+                {
+                    this.search_files(query, cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    pub(crate) fn has_open_suggestions(&self, cx: &App) -> bool {
+        self.suggestions.as_ref().is_some_and(|suggestions| {
+            !suggestions.items.is_empty() && suggestions.text == self.composer.read(cx).text(cx)
+        })
+    }
+
+    /// Moves the highlighted suggestion; false when no list is open, so the
+    /// key moves the cursor instead.
+    fn move_suggestion(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+        if !self.has_open_suggestions(cx) {
+            return false;
+        }
+        let Some(suggestions) = self.suggestions.as_mut() else {
+            return false;
+        };
+        let count = suggestions.items.len() as isize;
+        suggestions.selected = (suggestions.selected as isize + step).rem_euclid(count) as usize;
+        self.suggestion_scroll
+            .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
+        cx.notify();
+        true
+    }
+
+    fn accept_selected_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selected) = self
+            .suggestions
+            .as_ref()
+            .map(|suggestions| suggestions.selected)
+        {
+            self.accept_suggestion(selected, window, cx);
+        }
+    }
+
+    pub(crate) fn accept_suggestion(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(suggestions) = self.suggestions.take() else {
+            return;
+        };
+        let Some(item) = suggestions.items.get(index) else {
+            self.suggestions = Some(suggestions);
+            return;
+        };
+        let replacement = match item {
+            Suggestion::Command(command) => format!("{} ", command.invocation()),
+            Suggestion::File { path, .. } => mentions::mention_text(path),
+            Suggestion::Model { value, .. } => format!("^{value} "),
+        };
+        let range = suggestions.range;
+        let cursor = MultiBufferOffset(range.start + replacement.len());
+        self.composer.update(cx, |editor, cx| {
+            editor.edit(
+                [(
+                    MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                    replacement,
+                )],
+                cx,
+            );
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([cursor..cursor])
+            });
+        });
+        // The edit opened no new list, and the one just used stays closed.
+        self.suggestions = None;
         window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Paints the words the harness acts on, the way its terminal does.
+    fn paint_keywords(&mut self, cx: &mut Context<Self>) {
+        let harness = self.thread.read(cx).harness;
+        if !keywords::has_keywords(harness) {
+            return;
+        }
+        let previous_stops = std::mem::take(&mut self.highlighted_stops);
+        let mut painted_stops = Vec::new();
+        self.composer.update(cx, |editor, cx| {
+            let text = editor.text(cx);
+            let letters = keywords::keyword_letters(harness, &text);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let mut by_stop: Vec<(usize, gpui::Hsla, Vec<Range<editor::Anchor>>)> = Vec::new();
+            for letter in letters {
+                let range = snapshot.anchor_after(MultiBufferOffset(letter.range.start))
+                    ..snapshot.anchor_before(MultiBufferOffset(letter.range.end));
+                match by_stop.iter_mut().find(|(stop, _, _)| *stop == letter.stop) {
+                    Some((_, _, ranges)) => ranges.push(range),
+                    None => by_stop.push((letter.stop, letter.color, vec![range])),
+                }
+            }
+            for (stop, color, ranges) in by_stop {
+                editor.highlight_text(
+                    keyword_highlight_key(stop),
+                    ranges,
+                    HighlightStyle {
+                        color: Some(color),
+                        ..HighlightStyle::default()
+                    },
+                    cx,
+                );
+                painted_stops.push(stop);
+            }
+            for stop in previous_stops {
+                if !painted_stops.contains(&stop) {
+                    editor.clear_highlights(keyword_highlight_key(stop), cx);
+                }
+            }
+        });
+        self.highlighted_stops = painted_stops;
     }
 
     fn toggle_entry(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -169,27 +582,70 @@ impl ThreadView {
         cx.notify();
     }
 
+    fn render_timeline_row(
+        &self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let thread = self.thread.clone();
+        let thread = thread.read(cx);
+        let row = match thread.entries.get(index) {
+            Some(entry) => self.render_entry(index, entry, window, cx),
+            None => v_flex()
+                .pb_6()
+                .children(self.render_start_state(cx))
+                .children(self.render_changes_summary(cx))
+                .into_any_element(),
+        };
+        div()
+            .w_full()
+            .debug_selector(|| format!("timeline-row-{index}"))
+            .child(
+                v_flex()
+                    .mx_auto()
+                    .w_full()
+                    .max_w(px(TIMELINE_WIDTH))
+                    .px_6()
+                    .map(|this| if index == 0 { this.pt_2() } else { this.pt_1() })
+                    .child(row),
+            )
+            .into_any_element()
+    }
+
     fn render_entry(
         &self,
         index: usize,
         entry: &ThreadEntry,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        window: &Window,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let expanded = self.expanded_entries.contains(&index);
         match entry {
-            ThreadEntry::User { text } => div()
-                .w_full()
-                .mt_3()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(colors.border_variant.opacity(0.7))
-                .bg(colors.element_background.opacity(0.6))
-                .child(Label::new(text.clone()))
-                .into_any_element(),
+            ThreadEntry::User { text } => {
+                let letters = keywords::keyword_letters(self.thread.read(cx).harness, text);
+                div()
+                    .w_full()
+                    .mt_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border_variant.opacity(0.7))
+                    .bg(colors.element_background.opacity(0.6))
+                    .map(|this| {
+                        if letters.is_empty() {
+                            this.child(Label::new(text.clone()))
+                        } else {
+                            this.text_color(colors.text).child(
+                                StyledText::new(text.clone())
+                                    .with_highlights(keyword_highlights(letters)),
+                            )
+                        }
+                    })
+                    .into_any_element()
+            }
             ThreadEntry::Assistant { markdown, .. } => div()
                 .w_full()
                 .py_1()
@@ -277,17 +733,14 @@ impl ThreadView {
         index: usize,
         tool: &ToolEntry,
         expanded: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let running = matches!(
             tool.status,
             ToolCallStatus::Pending | ToolCallStatus::InProgress
         );
         let failed = tool.status == ToolCallStatus::Failed;
-        let (added, removed) = tool.diffs.iter().fold((0, 0), |(added, removed), diff| {
-            let (diff_added, diff_removed) = diff.line_counts();
-            (added + diff_added, removed + diff_removed)
-        });
+        let (added, removed) = total_counts(&tool.diffs);
         let counts = (!tool.diffs.is_empty()).then(|| line_counts(added, removed));
         let expandable = !tool.diffs.is_empty() || tool.output.is_some();
         let mut line = activity_line(
@@ -312,7 +765,7 @@ impl ThreadView {
                 .pl_6()
                 .pb_2()
                 .gap_2()
-                .children(tool.diffs.iter().map(|diff| render_diff(diff, cx)))
+                .children(tool.diffs.iter().map(|diff| render_diff(&diff.lines, cx)))
                 .children(tool.output.clone().map(|output| render_output(&output, cx)))
         });
         let subagent_cards = (!subagents.is_empty()).then(|| {
@@ -330,12 +783,7 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn render_subagent(
-        &self,
-        index: usize,
-        subagent: Subagent,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_subagent(&self, index: usize, subagent: Subagent, cx: &Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         let key = (index, subagent.id.clone());
         let expanded = self.expanded_subagents.contains(&key);
@@ -368,6 +816,16 @@ impl ThreadView {
             icon.into_any_element()
         };
         let stats = subagent_stats(&subagent);
+        // The model id without its provider, as omp's badge shows it.
+        let model_badge = subagent.model.as_ref().map(|model| {
+            SharedString::from(
+                model
+                    .rsplit_once('/')
+                    .map(|(_, id)| id)
+                    .unwrap_or(model)
+                    .to_string(),
+            )
+        });
         let headline = subagent
             .activity
             .clone()
@@ -385,12 +843,14 @@ impl ThreadView {
                             .color(Color::Muted),
                     )
                 })
-                .when_some(subagent.model.clone(), |this, model| {
-                    this.child(
-                        Label::new(model)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Placeholder),
-                    )
+                .when_some(subagent_model_line(&subagent), |this, model| {
+                    this.child(Label::new(model).size(LabelSize::XSmall).color(
+                        if subagent.model_is_fallback {
+                            Color::Warning
+                        } else {
+                            Color::Placeholder
+                        },
+                    ))
                 })
                 .children(subagent.recent_tools.iter().map(|tool| {
                     h_flex()
@@ -429,7 +889,16 @@ impl ThreadView {
                     .gap_2()
                     .cursor_pointer()
                     .child(icon)
-                    .child(Label::new(subagent.agent).size(LabelSize::Small))
+                    .child(Label::new(subagent.agent.clone()).size(LabelSize::Small))
+                    .when_some(model_badge, |this, badge| {
+                        this.child(Label::new(badge).size(LabelSize::XSmall).color(
+                            if subagent.model_is_fallback {
+                                Color::Warning
+                            } else {
+                                Color::Accent
+                            },
+                        ))
+                    })
                     .child(
                         div().flex_1().min_w_0().child(
                             Label::new(headline)
@@ -581,17 +1050,17 @@ impl ThreadView {
         )
     }
 
-    fn render_changes_summary(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_changes_summary(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
         if thread.status.is_running() {
             return None;
         }
-        let changed = thread.changed_files();
+        let changed = thread.changed_diffs();
         if changed.is_empty() {
             return None;
         }
         let colors = cx.theme().colors();
-        let (added, removed) = total_counts(&changed);
+        let (added, removed) = total_counts(changed);
         Some(
             h_flex()
                 .id("changes-summary")
@@ -619,50 +1088,50 @@ impl ThreadView {
         )
     }
 
-    fn render_commands(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let commands = self.matching_commands(cx);
-        if commands.is_empty() {
-            return None;
+    /// The list of what the composer can complete, above it: commands with
+    /// their arguments, files, or models.
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let suggestions = self.suggestions.as_ref()?;
+        if suggestions.items.is_empty() {
+            return suggestions.searching.then(|| {
+                div()
+                    .id("composer-suggestions")
+                    .popup_surface(cx)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        Label::new("Searching files…")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            });
         }
-        let colors = cx.theme().colors();
+        let items = suggestions.items.clone();
+        let selected = suggestions.selected;
+        let count = items.len();
+        let list = uniform_list(
+            "composer-suggestion-list",
+            count,
+            cx.processor(move |_, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|index| {
+                        let item = items.get(index)?;
+                        Some(render_suggestion(index, item, index == selected, cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.suggestion_scroll)
+        .h(px(
+            SUGGESTION_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
+        ));
         Some(
-            v_flex()
-                .id("slash-commands")
-                .max_h(px(240.))
-                .overflow_y_scroll()
+            div()
+                .id("composer-suggestions")
+                .popup_surface(cx)
                 .p_1()
-                .rounded_lg()
-                .border_1()
-                .border_color(colors.border_variant)
-                .bg(colors.elevated_surface_background)
-                .children(commands.into_iter().enumerate().map(|(index, command)| {
-                    let name = command.name.clone();
-                    h_flex()
-                        .id(("slash-command", index))
-                        .px_2()
-                        .py_1()
-                        .gap_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(colors.element_hover))
-                        .child(Label::new(format!("/{}", command.name)))
-                        .child(
-                            Label::new(command.description.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        )
-                        .when_some(command.hint, |this, hint| {
-                            this.child(
-                                Label::new(hint)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Placeholder),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.insert_command(name.clone(), window, cx)
-                        }))
-                }))
+                .child(list)
                 .into_any_element(),
         )
     }
@@ -680,12 +1149,25 @@ impl ThreadView {
             .into_iter()
             .filter(|option| option.choices.len() > 1)
             .map(|option| {
+                if option.category == OptionCategory::Model {
+                    return self.render_model_picker(option);
+                }
                 let weak_thread = self.thread.downgrade();
                 let option_id = option.id.clone();
                 let current = option.current.clone();
                 let choices = option.choices.clone();
                 let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    let mut group = None;
                     for choice in choices {
+                        if choice.group.is_some() && choice.group != group {
+                            if group.is_some() {
+                                menu = menu.separator();
+                            }
+                            group = choice.group.clone();
+                            if let Some(group) = &group {
+                                menu = menu.header(group.clone());
+                            }
+                        }
                         let weak_thread = weak_thread.clone();
                         let option_id = option_id.clone();
                         let value = choice.value.clone();
@@ -718,6 +1200,45 @@ impl ThreadView {
             .collect()
     }
 
+    /// Models go in a searchable list grouped by provider: omp offers
+    /// hundreds.
+    fn render_model_picker(&self, option: ThreadOption) -> AnyElement {
+        let weak_thread = self.thread.downgrade();
+        let label = option.current_name();
+        let tooltip: SharedString = match option
+            .choices
+            .iter()
+            .find(|choice| choice.value == option.current)
+            .and_then(|choice| choice.group.clone())
+        {
+            Some(provider) => format!("{} · {provider}", option.name).into(),
+            None => option.name.clone(),
+        };
+        PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))
+            .menu(move |window, cx| {
+                let delegate = ModelPickerDelegate::new(weak_thread.clone(), &option);
+                Some(cx.new(|cx| {
+                    Picker::list(delegate, window, cx)
+                        .popover()
+                        .initial_width(rems(26.))
+                        .max_height(rems(28.))
+                }))
+            })
+            .trigger_with_tooltip(
+                Button::new("model-picker-trigger", label)
+                    .style(ButtonStyle::Transparent)
+                    .size(ButtonSize::Compact)
+                    .end_icon(
+                        Icon::new(IconName::ChevronDown)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+                Tooltip::text(tooltip),
+            )
+            .anchor(gpui::Anchor::BottomLeft)
+            .into_any_element()
+    }
+
     fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let options = self.render_options(window, cx);
         let colors = cx.theme().colors();
@@ -745,6 +1266,23 @@ impl ThreadView {
         v_flex()
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
+            // Before the editor moves its cursor: the keys walk an open list.
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.move_suggestion(-1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.move_suggestion(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
+                if this.has_open_suggestions(cx) {
+                    this.accept_selected_suggestion(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .w_full()
             .gap_1()
             .p_2()
@@ -882,6 +1420,25 @@ impl ThreadView {
                     .into_any_element(),
             );
         }
+        if thread.context.is_none()
+            && let Some(percent) = thread.context_percent
+        {
+            right.push(
+                div()
+                    .id("context-usage")
+                    .child(
+                        Label::new(format!("{percent:.0}% ctx"))
+                            .size(LabelSize::XSmall)
+                            .color(if percent >= 85. {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            }),
+                    )
+                    .tooltip(Tooltip::text(format!("Context: {percent:.1}% used")))
+                    .into_any_element(),
+            );
+        }
         if let Some(rate) = thread
             .last_turn
             .as_ref()
@@ -901,6 +1458,9 @@ impl ThreadView {
                 },
                 Color::Muted,
             ));
+        }
+        if let Some(credits) = thread.credits {
+            right.push(footer_label(format_credits(credits).into(), Color::Muted));
         }
         right.push(footer_label(status, Color::Muted));
 
@@ -1003,17 +1563,9 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = self.thread.read(cx).entries.clone();
-        let rendered_entries = entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| self.render_entry(index, entry, window, cx))
-            .collect::<Vec<_>>();
-        let start_state = self.render_start_state(cx);
-        let changes = self.render_changes_summary(cx);
         let permissions = self.render_permissions(cx);
         let plan = self.render_plan(cx);
-        let commands = self.render_commands(cx);
+        let suggestions = self.render_suggestions(cx);
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(cx);
         let review = self.inspector.clone().filter(|_| self.review_open);
@@ -1029,25 +1581,15 @@ impl Render for ThreadView {
                     .min_w_0()
                     .h_full()
                     .child(
-                        div()
-                            .id("thread-timeline")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            .child(
-                                v_flex()
-                                    .mx_auto()
-                                    .w_full()
-                                    .max_w(px(TIMELINE_WIDTH))
-                                    .px_6()
-                                    .pt_2()
-                                    .pb_6()
-                                    .gap_1()
-                                    .children(rendered_entries)
-                                    .children(start_state)
-                                    .children(changes),
-                            ),
+                        div().id("thread-timeline").flex_1().min_h_0().child(
+                            list(
+                                self.timeline.clone(),
+                                cx.processor(|this, index, window, cx| {
+                                    this.render_timeline_row(index, window, cx)
+                                }),
+                            )
+                            .size_full(),
+                        ),
                     )
                     .child(
                         v_flex()
@@ -1060,7 +1602,7 @@ impl Render for ThreadView {
                             .gap_2()
                             .children(permissions)
                             .children(plan)
-                            .children(commands)
+                            .children(suggestions)
                             .child(composer)
                             .child(footer),
                     ),
@@ -1149,14 +1691,13 @@ fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
     )
 }
 
-pub(crate) fn render_diff(diff: &FileDiff, cx: &App) -> AnyElement {
+pub(crate) fn render_diff(lines: &[DiffLine], cx: &App) -> AnyElement {
     let colors = cx.theme().colors();
     let status = cx.theme().status();
     let font = theme_settings::ThemeSettings::get_global(cx)
         .buffer_font
         .family
         .clone();
-    let lines = diff.lines();
     let hidden = lines.len().saturating_sub(MAX_SHOWN_LINES);
     v_flex()
         .w_full()
@@ -1164,7 +1705,7 @@ pub(crate) fn render_diff(diff: &FileDiff, cx: &App) -> AnyElement {
         .rounded_b_md()
         .font_family(font)
         .text_xs()
-        .children(lines.into_iter().take(MAX_SHOWN_LINES).map(|line| {
+        .children(lines.iter().take(MAX_SHOWN_LINES).map(|line| {
             let (prefix, text, background, color) = match line {
                 DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
                 DiffLine::Context(text) => (" ", text, None, colors.text),
@@ -1283,10 +1824,9 @@ pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn total_counts(diffs: &[FileDiff]) -> (usize, usize) {
+pub(crate) fn total_counts(diffs: &[ComputedDiff]) -> (usize, usize) {
     diffs.iter().fold((0, 0), |(added, removed), diff| {
-        let (diff_added, diff_removed) = diff.line_counts();
-        (added + diff_added, removed + diff_removed)
+        (added + diff.added, removed + diff.removed)
     })
 }
 
@@ -1325,7 +1865,7 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
     let files = tool
         .paths
         .iter()
-        .chain(tool.diffs.iter().map(|diff| &diff.path))
+        .chain(tool.diffs.iter().map(|diff| &diff.file.path))
         .filter_map(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .fold(Vec::<String>::new(), |mut names, name| {
@@ -1417,7 +1957,166 @@ pub(crate) fn turn_summary(stats: &TurnStats) -> String {
     if let Some(cost) = stats.cost {
         parts.push(format!("{} this turn", format_cost(cost)));
     }
+    if let Some(credits) = stats.credits {
+        parts.push(format!("{} this turn", format_credits(credits)));
+    }
     parts.join(" · ")
+}
+
+pub(crate) fn format_credits(credits: f64) -> String {
+    if (credits - 1.).abs() < 0.005 {
+        "1 credit".to_string()
+    } else {
+        format!("{credits:.2} credits")
+    }
+}
+
+/// The model a subagent ran on, its thinking level and why it was chosen,
+/// the way omp's task rows show them.
+pub(crate) fn subagent_model_line(subagent: &Subagent) -> Option<String> {
+    let model = subagent.model.as_ref()?;
+    let mut parts = vec![model.to_string()];
+    if let Some(thinking) = &subagent.thinking {
+        parts.push(format!("thinking {thinking}"));
+    }
+    if let Some(role) = &subagent.role {
+        parts.push(format!("role {role}"));
+    }
+    if subagent.model_is_fallback {
+        parts.push("fallback".to_string());
+    }
+    Some(parts.join(" · "))
+}
+
+/// The commands for a composer holding only a command name: `/name`, or
+/// `$name` for Codex's skills. Names starting with what is typed come first,
+/// then names containing it.
+pub(crate) fn commands_matching(text: &str, commands: &[SlashCommand]) -> Vec<SlashCommand> {
+    if text.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let (skills, query) = match text.strip_prefix('/') {
+        Some(query) => (false, query),
+        None if text.starts_with('$') => (true, text),
+        None => return Vec::new(),
+    };
+    let query = query.to_lowercase();
+    let (mut starting, containing): (Vec<_>, Vec<_>) = commands
+        .iter()
+        .filter(|command| command.name.starts_with('$') == skills)
+        .filter(|command| command.name.to_lowercase().contains(&query))
+        .cloned()
+        .partition(|command| command.name.to_lowercase().starts_with(&query));
+    starting.extend(containing);
+    starting
+}
+
+/// omp's `^provider/id` tags for the models the session offers.
+fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
+    let Some(option) = option else {
+        return Vec::new();
+    };
+    let query = query.to_lowercase();
+    option
+        .choices
+        .iter()
+        .filter(|choice| choice.value.contains('/'))
+        .filter(|choice| {
+            choice.value.to_lowercase().contains(&query)
+                || choice.name.to_lowercase().contains(&query)
+        })
+        .take(MAX_MODEL_SUGGESTIONS)
+        .map(|choice| Suggestion::Model {
+            value: choice.value.clone(),
+            name: choice.name.clone(),
+        })
+        .collect()
+}
+
+/// The composer never shows a console, so the console's numbered highlight
+/// layers give each keyword colour a layer of its own.
+fn keyword_highlight_key(stop: usize) -> HighlightKey {
+    HighlightKey::ConsoleAnsiHighlight(stop)
+}
+
+fn keyword_highlights(letters: Vec<KeywordLetter>) -> Vec<(Range<usize>, HighlightStyle)> {
+    letters
+        .into_iter()
+        .map(|letter| {
+            (
+                letter.range,
+                HighlightStyle {
+                    color: Some(letter.color),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect()
+}
+
+fn render_suggestion(
+    index: usize,
+    item: &Suggestion,
+    selected: bool,
+    cx: &mut Context<ThreadView>,
+) -> AnyElement {
+    let (icon, label, detail, hint): (
+        IconName,
+        AnyElement,
+        Option<SharedString>,
+        Option<SharedString>,
+    ) = match item {
+        Suggestion::Command(command) => (
+            IconName::Terminal,
+            Label::new(command.invocation()).into_any_element(),
+            Some(command.description.clone()).filter(|description| !description.is_empty()),
+            command.hint.clone(),
+        ),
+        Suggestion::File { path, positions } => (
+            IconName::File,
+            HighlightedLabel::new(path.clone(), positions.clone()).into_any_element(),
+            None,
+            None,
+        ),
+        Suggestion::Model { value, name } => (
+            IconName::Sparkle,
+            Label::new(format!("^{value}")).into_any_element(),
+            Some(name.clone()),
+            None,
+        ),
+    };
+    ListItem::new(("composer-suggestion", index))
+        .inset(true)
+        .spacing(ListItemSpacing::Sparse)
+        .toggle_state(selected)
+        .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+        .child(
+            h_flex()
+                .h(px(SUGGESTION_ROW_HEIGHT - 4.))
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(label)
+                .when_some(hint, |this, hint| {
+                    this.child(
+                        Label::new(hint)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+                })
+                .when_some(detail, |this, detail| {
+                    this.child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                }),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)))
+        .into_any_element()
 }
 
 fn format_duration(duration: Duration) -> String {
@@ -1437,6 +2136,9 @@ pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
 }
+
+#[cfg(test)]
+mod composer_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1464,6 +2166,7 @@ mod tests {
             cached_write_tokens: None,
             total_tokens: Some(18_376),
             cost: Some(0.21),
+            credits: None,
         };
         assert_eq!(
             turn_summary(&stats),
@@ -1497,11 +2200,148 @@ mod tests {
             cost: Some(0.03),
             duration: Some(Duration::from_secs(45)),
             model: None,
+            thinking: None,
+            role: None,
+            model_is_fallback: false,
             output: None,
         };
         assert_eq!(
             subagent_stats(&subagent),
             "12 tools · 18K tok · 41% ctx · $0.03 · 45s"
         );
+        assert_eq!(subagent_model_line(&subagent), None, "no model, no line");
+
+        let subagent = Subagent {
+            model: Some("anthropic/claude-sonnet-4-5".into()),
+            thinking: Some("high".into()),
+            role: Some("smol".into()),
+            model_is_fallback: true,
+            ..subagent
+        };
+        assert_eq!(
+            subagent_model_line(&subagent).as_deref(),
+            Some("anthropic/claude-sonnet-4-5 · thinking high · role smol · fallback")
+        );
+        let subagent = Subagent {
+            thinking: None,
+            role: None,
+            model_is_fallback: false,
+            ..subagent
+        };
+        assert_eq!(
+            subagent_model_line(&subagent).as_deref(),
+            Some("anthropic/claude-sonnet-4-5")
+        );
+    }
+
+    #[test]
+    fn kiro_credits_read_as_credits() {
+        assert_eq!(format_credits(1.), "1 credit");
+        assert_eq!(format_credits(0.034), "0.03 credits");
+        assert_eq!(format_credits(12.5), "12.50 credits");
+        assert_eq!(
+            turn_summary(&TurnStats {
+                duration: Duration::from_secs(3),
+                credits: Some(0.25),
+                ..TurnStats::default()
+            }),
+            "3.0s · 0.25 credits this turn"
+        );
+    }
+
+    fn command(name: &str) -> SlashCommand {
+        SlashCommand {
+            name: name.into(),
+            description: SharedString::default(),
+            hint: None,
+        }
+    }
+
+    fn names(commands: Vec<SlashCommand>) -> Vec<String> {
+        commands
+            .into_iter()
+            .map(|command| command.name.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn commands_match_by_prefix_before_substring() {
+        let commands = [
+            command("model"),
+            command("review"),
+            command("compact"),
+            command("$deploy"),
+            command("$review-pr"),
+        ];
+        assert_eq!(
+            names(commands_matching("/", &commands)),
+            ["model", "review", "compact"],
+            "a bare slash lists every command but no skills"
+        );
+        assert_eq!(
+            names(commands_matching("/RE", &commands)),
+            ["review"],
+            "matching ignores case"
+        );
+        assert_eq!(
+            names(commands_matching("/o", &commands)),
+            ["model", "compact"],
+            "names containing the query follow names starting with it"
+        );
+        assert_eq!(
+            names(commands_matching("$", &commands)),
+            ["$deploy", "$review-pr"],
+            "a dollar lists only skills"
+        );
+        assert_eq!(names(commands_matching("$rev", &commands)), ["$review-pr"]);
+        assert!(commands_matching("/review now", &commands).is_empty());
+        assert!(commands_matching("review", &commands).is_empty());
+        assert!(commands_matching("/zzz", &commands).is_empty());
+        assert!(commands_matching("/", &[]).is_empty());
+    }
+
+    #[test]
+    fn caret_tags_offer_only_routed_models() {
+        assert!(model_tags(None, "").is_empty());
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "anthropic/claude-opus-4-5".into(),
+            choices: vec![
+                crate::thread::OptionChoice {
+                    value: "anthropic/claude-opus-4-5".into(),
+                    name: "Claude Opus 4.5".into(),
+                    description: None,
+                    group: None,
+                },
+                crate::thread::OptionChoice {
+                    value: "default".into(),
+                    name: "Default".into(),
+                    description: None,
+                    group: None,
+                },
+                crate::thread::OptionChoice {
+                    value: "openai/gpt-5".into(),
+                    name: "GPT-5".into(),
+                    description: None,
+                    group: None,
+                },
+            ],
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        let values = |query: &str| {
+            model_tags(Some(&option), query)
+                .into_iter()
+                .filter_map(|suggestion| match suggestion {
+                    Suggestion::Model { value, .. } => Some(value.to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(""), ["anthropic/claude-opus-4-5", "openai/gpt-5"]);
+        assert_eq!(values("GPT"), ["openai/gpt-5"], "names match too");
+        assert_eq!(values("openai/"), ["openai/gpt-5"]);
+        assert!(values("gemini").is_empty());
     }
 }
