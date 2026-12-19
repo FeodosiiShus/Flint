@@ -15,7 +15,7 @@ use std::{
 };
 
 use db::kvp::KeyValueStore;
-use editor::{Editor, EditorElement, EditorStyle};
+use editor::{Editor, EditorElement, EditorEvent, EditorStyle};
 use fs::Fs;
 use git_ui_core::worktree_dialog::{
     NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, WorktreeFormRepository,
@@ -315,6 +315,8 @@ pub struct AgentsWindow {
     /// How to start each harness, or `None` when it is not installed.
     installed: Vec<(Harness, Option<AgentCommand>)>,
     selected_harness: Harness,
+    /// The keyword colour layers painted in the task box for the selected harness.
+    prompt_keyword_stops: Vec<usize>,
     /// The model last picked inside a session of each harness, applied when
     /// the next session of that harness starts.
     remembered_models: HashMap<Harness, SharedString>,
@@ -389,6 +391,11 @@ impl AgentsWindow {
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
         let subscriptions = vec![
+            cx.subscribe(&prompt_editor, |this, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    this.paint_prompt_keywords(cx);
+                }
+            }),
             cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -420,6 +427,7 @@ impl AgentsWindow {
                 .map(|harness| (*harness, None))
                 .collect(),
             selected_harness: remembered.harness.unwrap_or(Harness::ALL[0]),
+            prompt_keyword_stops: Vec::new(),
             remembered_models: remembered.models,
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
@@ -645,11 +653,23 @@ impl AgentsWindow {
                         .map(|(harness, _)| *harness)
                 {
                     this.selected_harness = harness;
+                    this.paint_prompt_keywords(cx);
                 }
                 cx.notify();
             })
             .ok();
         });
+    }
+
+    /// Paints the words the selected harness acts on in the task box, as its session will.
+    fn paint_prompt_keywords(&mut self, cx: &mut Context<Self>) {
+        let previous_stops = std::mem::take(&mut self.prompt_keyword_stops);
+        self.prompt_keyword_stops = thread_view::paint_keywords(
+            &self.prompt_editor,
+            self.selected_harness,
+            previous_stops,
+            cx,
+        );
     }
 
     fn agent_command(&self, harness: Harness) -> Option<&AgentCommand> {
@@ -666,6 +686,7 @@ impl AgentsWindow {
     fn select_harness(&mut self, harness: Harness, cx: &mut Context<Self>) {
         self.selected_harness = harness;
         self.error = None;
+        self.paint_prompt_keywords(cx);
         remember(
             LAST_HARNESS_KEY.to_string(),
             harness.program().to_string(),

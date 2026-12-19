@@ -767,6 +767,52 @@ mod window {
     }
 
     #[gpui::test]
+    async fn the_task_box_paints_the_keywords_of_the_selected_harness(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.select_harness(Harness::Omp, cx);
+            this.prompt_editor.update(cx, |editor, cx| {
+                editor.set_text("ultrathink about the invoices", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.prompt_keyword_stops.len(),
+                10,
+                "omp paints each letter of ultrathink its own colour"
+            );
+        });
+
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::KiroCli, cx)
+        });
+        view.read_with(&cx, |this, _| {
+            assert!(
+                this.prompt_keyword_stops.is_empty(),
+                "Kiro has no keywords, so switching to it clears the colours"
+            );
+        });
+
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::ClaudeCode, cx)
+        });
+        view.read_with(&cx, |this, _| {
+            assert!(
+                !this.prompt_keyword_stops.is_empty(),
+                "Claude Code paints ultrathink in its rainbow"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn usage_is_fetched_only_for_harnesses_with_a_live_session(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let programs = FakePrograms::new("usage");
