@@ -8,14 +8,16 @@ description = "Dylint lints for catching bad Zed specific patterns."
 [lib]
 crate-type = ["cdylib"]
 
+# dylint 6.4 needs Rust 1.98, newer than the nightly `clippy_utils` is pinned to; CI installs the
+# cargo-dylint and dylint-link of the same release.
 [dependencies]
 clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "86390a3c03438b660c5efc64d4e18ae65982f5c0" }
-dylint_linting = "6.0"
+dylint_linting = "~6.3"
 
 [dev-dependencies]
 # `deny_warnings` restores `-D warnings` for the UI fixtures (off by default
 # since dylint 3.0), so toolchain drift surfaces as a failing test.
-dylint_testing = { version = "6.0", features = ["deny_warnings"] }
+dylint_testing = { version = "~6.3", features = ["deny_warnings"] }
 
 [package.metadata.rust-analyzer]
 rustc_private = true
