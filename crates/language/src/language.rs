@@ -105,7 +105,10 @@ pub use language_registry::{
 };
 pub use lsp::{LanguageServerId, LanguageServerName};
 pub use outline::*;
-pub use server_activation::ServerActivationRule;
+pub use server_activation::{
+    InstalledPackage, ProjectFit, ServerActivationRule, ServerProjectFit, find_installed_package,
+    installed_package_in,
+};
 pub use syntax_map::{
     OwnedSyntaxLayer, SyntaxLayer, SyntaxMapMatches, ToTreeSitterPoint, TreeSitterOptions,
 };

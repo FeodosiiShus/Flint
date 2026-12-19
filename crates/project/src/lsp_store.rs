@@ -420,15 +420,8 @@ impl LocalLspStore {
         let server_id = if let Some(state) = self.language_server_ids.get(&key) {
             state.id
         } else if let Some(shared_server_id) =
-            self.shareable_language_server(&key, worktree_handle, cx)
+            self.join_shareable_language_server(&key, worktree_handle, cx)
         {
-            self.language_server_ids.insert(
-                key.clone(),
-                UnifiedLanguageServer {
-                    id: shared_server_id,
-                    workspace_folders: BTreeSet::new(),
-                },
-            );
             shared_server_id
         } else {
             let adapter = self
@@ -464,6 +457,25 @@ impl LocalLspStore {
             }
         }
         server_id
+    }
+
+    /// Serves the seed's folder with a server another folder started, when one can serve it.
+    /// Choosing the server reads the other folders' seeds, so the seed is added only afterwards.
+    fn join_shareable_language_server(
+        &mut self,
+        key: &LanguageServerSeed,
+        worktree_handle: &Entity<Worktree>,
+        cx: &mut App,
+    ) -> Option<LanguageServerId> {
+        let shared_server_id = self.shareable_language_server(key, worktree_handle, cx)?;
+        self.language_server_ids.insert(
+            key.clone(),
+            UnifiedLanguageServer {
+                id: shared_server_id,
+                workspace_folders: BTreeSet::new(),
+            },
+        );
+        Some(shared_server_id)
     }
 
     /// A server that another folder of the project window started and that can serve this
@@ -10114,9 +10126,10 @@ impl LspStore {
                         server_name,
                         rule,
                         project_packages,
+                        fit,
                         snapshot,
                     } = request;
-                    let pins_installation = !project_packages.is_empty();
+                    let pins_installation = !project_packages.is_empty() || fit.is_some();
                     let (active, installation) = cx
                         .background_executor()
                         .spawn(async move {
@@ -10126,6 +10139,16 @@ impl LspStore {
                                 }
                                 None => Some(true),
                             };
+                            if let Some(fit) = fit {
+                                let fit = server_activation::probe_fit(
+                                    fit.as_ref(),
+                                    &snapshot,
+                                    fs.as_ref(),
+                                )
+                                .await;
+                                let active = if fit.serves { active } else { Some(false) };
+                                return (active, fit.installation);
+                            }
                             let installation = if project_packages.is_empty() {
                                 None
                             } else {

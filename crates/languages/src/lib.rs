@@ -24,6 +24,7 @@ mod rust;
 mod server_activation;
 mod tsgo;
 mod typescript;
+mod vtsls;
 mod yaml;
 
 /// A shared grammar for plain text, exposed for reuse by downstream crates.
@@ -60,6 +61,7 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
     let rust_lsp_adapter = Arc::new(rust::RustLspAdapter);
     let tsgo_adapter = Arc::new(tsgo::TsgoLspAdapter::new(node.clone(), fs.clone()));
     let tsrs_adapter = Arc::new(tsgo::TsgoLspAdapter::tsrs(node.clone(), fs.clone()));
+    let vtsls_adapter = Arc::new(vtsls::VtslsLspAdapter::new(node.clone(), fs.clone()));
     let yaml_lsp_adapter = Arc::new(yaml::YamlLspAdapter::new(node));
 
     let built_in_languages = [
@@ -129,17 +131,17 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
         },
         LanguageInfo {
             name: "tsx",
-            adapters: vec![tsgo_adapter.clone()],
+            adapters: vec![tsgo_adapter.clone(), vtsls_adapter.clone()],
             ..Default::default()
         },
         LanguageInfo {
             name: "typescript",
-            adapters: vec![tsgo_adapter.clone()],
+            adapters: vec![tsgo_adapter.clone(), vtsls_adapter.clone()],
             ..Default::default()
         },
         LanguageInfo {
             name: "javascript",
-            adapters: vec![tsgo_adapter.clone()],
+            adapters: vec![tsgo_adapter.clone(), vtsls_adapter.clone()],
             ..Default::default()
         },
         LanguageInfo {
@@ -192,6 +194,8 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
         oxlint_adapter.clone(),
     );
     languages.register_available_lsp_adapter(LanguageServerName("tsgo".into()), tsgo_adapter);
+    languages
+        .register_available_lsp_adapter(LanguageServerName::new_static("vtsls"), vtsls_adapter);
     // Available but in no language's adapters, so `"..."` in `language_servers` doesn't start it
     // next to tsgo; `["tsrs", "!tsgo", "..."]` switches to it.
     languages.register_available_lsp_adapter(LanguageServerName("tsrs".into()), tsrs_adapter);
@@ -208,17 +212,31 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
     }
 
     server_activation::register(&languages);
-    languages.register_server_project_packages(
+    languages.register_server_project_fit(
         LanguageServerName::new_static("tsgo"),
-        &[tsgo::TsgoLspAdapter::PROJECT_PACKAGE],
+        Arc::new(tsgo::TypeScriptServerFit::tsgo()),
     );
+    languages.register_server_project_fit(
+        LanguageServerName::new_static("vtsls"),
+        Arc::new(tsgo::TypeScriptServerFit::vtsls()),
+    );
+    // The ESLint server loads each project's own ESLint library, so one serves every version.
+    languages.register_server_project_fit(
+        LanguageServerName::new_static("eslint"),
+        Arc::new(server_activation::InstalledToolFit::new("eslint", false)),
+    );
+    languages.register_server_project_fit(
+        LanguageServerName::new_static("oxlint"),
+        Arc::new(server_activation::InstalledToolFit::new(
+            oxlint::PROJECT_PACKAGE,
+            true,
+        )),
+    );
+    // Biome also runs from `PATH` in projects that do not install it, such as ones formatting
+    // only JSON and CSS, so it starts wherever it is configured.
     languages.register_server_project_packages(
         LanguageServerName::new_static("biome"),
         &[biome::PROJECT_PACKAGE],
-    );
-    languages.register_server_project_packages(
-        LanguageServerName::new_static("oxlint"),
-        &[oxlint::PROJECT_PACKAGE],
     );
 
     let mut subscription = languages.subscribe();

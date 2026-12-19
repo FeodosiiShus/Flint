@@ -1,9 +1,16 @@
-use language::{LanguageRegistry, LanguageServerName, ServerActivationRule};
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use language::{
+    LanguageRegistry, LanguageServerName, ProjectFit, ServerActivationRule, ServerProjectFit,
+};
+use project::Fs;
 
 struct ServerActivation {
     server: &'static str,
     workspace_files: &'static [&'static str],
     package_dependencies: &'static [&'static str],
+    manifest_fields: &'static [&'static str],
 }
 
 const JAVA_PROJECT_MARKERS: &[&str] = &[
@@ -26,6 +33,7 @@ const SERVER_ACTIVATIONS: &[ServerActivation] = &[
         server: "basedpyright",
         workspace_files: PYTHON_PROJECT_MARKERS,
         package_dependencies: &[],
+        manifest_fields: &[],
     },
     ServerActivation {
         server: "biome",
@@ -36,11 +44,14 @@ const SERVER_ACTIVATIONS: &[ServerActivation] = &[
             "**/.biome.jsonc",
         ],
         package_dependencies: &["@biomejs/biome"],
+        manifest_fields: &[],
     },
     ServerActivation {
         server: "eslint",
         workspace_files: &["**/eslint.config.{js,cjs,mjs,ts,cts,mts}", "**/.eslintrc*"],
-        package_dependencies: &["eslint"],
+        // ESLint lints nothing without a configuration, so depending on it is not enough.
+        package_dependencies: &[],
+        manifest_fields: &["eslintConfig"],
     },
     ServerActivation {
         server: "oxlint",
@@ -51,21 +62,25 @@ const SERVER_ACTIVATIONS: &[ServerActivation] = &[
             "**/oxlint.config.{ts,mts}",
         ],
         package_dependencies: &["oxlint"],
+        manifest_fields: &[],
     },
     ServerActivation {
         server: "roslyn",
         workspace_files: &["**/*.{sln,slnx,csproj}"],
         package_dependencies: &[],
+        manifest_fields: &[],
     },
     ServerActivation {
         server: "jdtls",
         workspace_files: JAVA_PROJECT_MARKERS,
         package_dependencies: &[],
+        manifest_fields: &[],
     },
     ServerActivation {
         server: "gradle-language-server",
         workspace_files: GRADLE_PROJECT_MARKERS,
         package_dependencies: &[],
+        manifest_fields: &[],
     },
     ServerActivation {
         server: "marksman",
@@ -77,6 +92,7 @@ const SERVER_ACTIVATIONS: &[ServerActivation] = &[
             "**/book.toml",
         ],
         package_dependencies: &[],
+        manifest_fields: &[],
     },
 ];
 
@@ -91,6 +107,42 @@ pub(crate) fn register(languages: &LanguageRegistry) {
 
 fn rule(activation: &ServerActivation) -> ServerActivationRule {
     ServerActivationRule::new(activation.workspace_files, activation.package_dependencies)
+        .with_manifest_fields(activation.manifest_fields)
+}
+
+/// Starts a linter only in folders whose project installs it, as Node resolves packages from
+/// the folder up: the server lints with the project's own copy, so without one it would only
+/// hold memory and report that it cannot lint.
+pub(crate) struct InstalledToolFit {
+    package: &'static str,
+    /// Whether folders share a server only when they install the same version, for a server
+    /// that is the project's own binary rather than one loading each project's library.
+    pins_version: bool,
+}
+
+impl InstalledToolFit {
+    pub(crate) fn new(package: &'static str, pins_version: bool) -> Self {
+        Self {
+            package,
+            pins_version,
+        }
+    }
+}
+
+#[async_trait]
+impl ServerProjectFit for InstalledToolFit {
+    async fn probe(&self, worktree_root: &Path, _: &[PathBuf], fs: &dyn Fs) -> ProjectFit {
+        match language::find_installed_package(fs, worktree_root, self.package).await {
+            Some(installed) => ProjectFit {
+                serves: true,
+                installation: self.pins_version.then(|| installed.installation()),
+            },
+            None => ProjectFit {
+                serves: false,
+                installation: None,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -119,6 +171,62 @@ mod server_activation_tests {
                 .chain([*file])
                 .any(|entry| rule.matches_workspace_file(entry))
         })
+    }
+
+    #[gpui::test]
+    async fn a_linter_serves_only_folders_whose_project_installs_it(cx: &mut gpui::TestAppContext) {
+        let fs = ::fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/projects"),
+            serde_json::json!({
+                "monorepo": {
+                    "node_modules": { "oxlint": { "package.json": r#"{ "version": "1.20.0" }"# } },
+                    "packages": { "web": { ".oxlintrc.json": "{}" } },
+                },
+                "uninstalled": { ".oxlintrc.json": "{}" },
+            }),
+        )
+        .await;
+        let probe = |fit: InstalledToolFit, root: &'static str| {
+            let fs = fs.clone();
+            async move { fit.probe(Path::new(root), &[], fs.as_ref()).await }
+        };
+        assert_eq!(
+            probe(
+                InstalledToolFit::new("oxlint", true),
+                util::path!("/projects/monorepo/packages/web")
+            )
+            .await,
+            ProjectFit {
+                serves: true,
+                installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
+            },
+            "a package of a monorepo lints with the repository's oxlint"
+        );
+        assert_eq!(
+            probe(
+                InstalledToolFit::new("oxlint", false),
+                util::path!("/projects/monorepo")
+            )
+            .await,
+            ProjectFit {
+                serves: true,
+                installation: None,
+            },
+            "a server loading each project's library is shared by every version"
+        );
+        assert_eq!(
+            probe(
+                InstalledToolFit::new("oxlint", true),
+                util::path!("/projects/uninstalled")
+            )
+            .await,
+            ProjectFit {
+                serves: false,
+                installation: None,
+            },
+            "a configuration without the tool installed starts nothing"
+        );
     }
 
     #[test]
@@ -196,7 +304,7 @@ mod server_activation_tests {
     }
 
     #[test]
-    fn server_activation_eslint_follows_config_files_and_dependency() {
+    fn server_activation_eslint_follows_config_files() {
         for path in [
             "eslint.config.js",
             "eslint.config.mjs",
@@ -220,15 +328,15 @@ mod server_activation_tests {
             );
         }
         let rule = rule_for("eslint");
-        assert!(rule.is_dependency("eslint"));
-        assert!(!rule.is_dependency("eslint-plugin-react"));
         assert_eq!(
-            rule.manifest_declares_dependency(r#"{"devDependencies": {"eslint": "^9"}}"#),
-            Some(true)
+            rule.manifest_activates(r#"{"devDependencies": {"eslint": "^9"}}"#),
+            Some(false),
+            "ESLint without a configuration lints nothing"
         );
         assert_eq!(
-            rule.manifest_declares_dependency(r#"{"dependencies": {"react": "^19"}}"#),
-            Some(false)
+            rule.manifest_activates(r#"{"eslintConfig": {"extends": "eslint:recommended"}}"#),
+            Some(true),
+            "ESLint 8 reads its configuration from package.json too"
         );
     }
 
