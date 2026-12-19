@@ -61,9 +61,9 @@ const CLAUDE_RAINBOW: [u32; 7] = [
     0xeb5f57, 0xf58b57, 0xfac35f, 0x91c882, 0x82aadc, 0x9b82c8, 0xc882b4,
 ];
 
-/// How many distinct colours `keyword_letters` can return for any harness,
-/// so callers can keep one highlight per colour.
-pub const MAX_STOPS: usize = OMP_KEYWORDS.len() * OMP_STOPS;
+/// How many distinct colours `keyword_letters` can return for any harness.
+#[cfg(test)]
+const MAX_STOPS: usize = OMP_KEYWORDS.len() * OMP_STOPS;
 
 pub fn has_keywords(harness: Harness) -> bool {
     matches!(harness, Harness::Omp | Harness::ClaudeCode)

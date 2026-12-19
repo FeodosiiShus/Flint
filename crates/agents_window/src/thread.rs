@@ -339,6 +339,7 @@ impl FileDiff {
         lines
     }
 
+    #[cfg(test)]
     pub fn line_counts(&self) -> (usize, usize) {
         count_lines(&self.lines())
     }
@@ -1664,6 +1665,7 @@ impl AgentThread {
     }
 
     /// Every file the agent changed in this thread, with its latest text.
+    #[cfg(test)]
     pub fn changed_files(&self) -> Vec<FileDiff> {
         self.changed_files
             .iter()
