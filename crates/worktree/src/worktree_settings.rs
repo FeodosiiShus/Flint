@@ -83,6 +83,14 @@ impl WorktreeSettings {
             || self.is_path_in_excluded_directory(path)
     }
 
+    /// [`Self::is_path_excluded`] for a child of a directory that is itself not excluded, as the
+    /// scanner finds children: the directories above the child were checked already, so only
+    /// the child's own path can exclude it. Checking each ancestor again matched every file of a
+    /// deep tree against the patterns once per directory above it.
+    pub fn is_child_of_included_directory_excluded(&self, child_path: &RelPath) -> bool {
+        self.file_scan_exclusions.is_match(child_path)
+    }
+
     /// Whether `path` lies inside one of the `excluded_directories`.
     pub fn is_path_in_excluded_directory(&self, path: &RelPath) -> bool {
         path.ancestors()

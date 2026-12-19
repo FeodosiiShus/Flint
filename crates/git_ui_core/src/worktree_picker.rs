@@ -19,6 +19,7 @@ use util::{ResultExt as _, paths::PathExt};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace, dock::DockPosition};
 
 use crate::notifications::show_error_toast;
+use crate::worktree_dialog::{BranchMode, NewWorktreePrefill};
 use crate::worktree_service::{RemoteBranchName, WorktreeCreateTarget, worktree_create_targets};
 use zed_actions::{
     CreateWorktree, NewWorktreeBranchTarget, OpenWorktreeInNewWindow, SwitchWorktree,
@@ -414,6 +415,42 @@ impl Render for DeleteWorktreeTooltip {
 }
 
 impl WorktreePickerDelegate {
+    /// What the New Worktree dialog starts with for a create entry, or `None` for an entry that
+    /// does not create a worktree or cannot right now.
+    fn dialog_prefill(&self, entry: &WorktreeEntry) -> Option<NewWorktreePrefill> {
+        let current_branch = || self.current_branch_name.clone();
+        let (branch_name, git_ref) = match entry {
+            WorktreeEntry::CreateFromCurrentBranch => (None, current_branch()),
+            WorktreeEntry::CreateFromDefaultBranch { default_branch } => {
+                (None, Some(default_branch.display_name()))
+            }
+            WorktreeEntry::CreateNamed {
+                name,
+                from_branch,
+                disabled_reason: None,
+            } => (
+                Some(name.clone()),
+                from_branch
+                    .as_ref()
+                    .map(RemoteBranchName::display_name)
+                    .or_else(current_branch),
+            ),
+            WorktreeEntry::CreateNamed {
+                disabled_reason: Some(_),
+                ..
+            }
+            | WorktreeEntry::Separator
+            | WorktreeEntry::SectionHeader(_)
+            | WorktreeEntry::Worktree { .. } => return None,
+        };
+        Some(NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::New),
+            branch_name,
+            git_ref,
+        })
+    }
+
     fn worktree_name_anchor(&self) -> Option<&Path> {
         worktree_name_anchor(
             &self.all_worktrees,
@@ -942,6 +979,25 @@ impl PickerDelegate for WorktreePickerDelegate {
             return;
         };
 
+        // Enter fills in the New Worktree dialog with the entry, where the branch, folder and
+        // location can still change; the secondary confirm creates the worktree right away.
+        if !secondary && let Some(prefill) = self.dialog_prefill(entry) {
+            if self.creation_blocked_reason(cx).is_some() {
+                return;
+            }
+            if let Some(workspace) = self.workspace.upgrade() {
+                window.defer(cx, move |window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        crate::worktree_dialog::open_new_worktree_dialog(
+                            workspace, prefill, window, cx,
+                        );
+                    });
+                });
+            }
+            cx.emit(DismissEvent);
+            return;
+        }
+
         match entry {
             WorktreeEntry::Separator | WorktreeEntry::SectionHeader(_) => return,
             WorktreeEntry::CreateFromCurrentBranch => {
@@ -1393,7 +1449,21 @@ impl PickerDelegate for WorktreePickerDelegate {
             Some(
                 footer
                     .child(
-                        Button::new("create-worktree", "Create")
+                        Button::new("create-worktree-now", "Create Now")
+                            .key_binding(
+                                KeyBinding::for_action_in(
+                                    &menu::SecondaryConfirm,
+                                    &focus_handle,
+                                    cx,
+                                )
+                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx)
+                            }),
+                    )
+                    .child(
+                        Button::new("create-worktree", "Create…")
                             .key_binding(
                                 KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
                                     .map(|kb| kb.size(rems_from_px(12_f32))),
@@ -1770,6 +1840,102 @@ mod tests {
                     }
                     _ => panic!("named worktree creation should prefer the remote default branch"),
                 })
+        });
+    }
+
+    fn open_dialog_form(
+        worktree_picker: &Entity<WorktreePicker>,
+        cx: &mut VisualTestContext,
+    ) -> Option<Entity<crate::worktree_dialog::NewWorktreeForm>> {
+        let workspace = worktree_picker
+            .read_with(cx, |worktree_picker, cx| {
+                worktree_picker.picker.read(cx).delegate.workspace.upgrade()
+            })
+            .expect("the workspace is open");
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<crate::worktree_dialog::NewWorktreeModal>(cx)
+                .map(|modal| modal.read(cx).form().clone())
+        })
+    }
+
+    #[gpui::test]
+    async fn test_the_default_branch_entry_fills_in_the_new_worktree_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, worktree_picker, _repository, _worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+        cx.update(|_, cx| cx.set_global(db::AppDatabase::test_new()));
+
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.confirm(false, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let form = open_dialog_form(&worktree_picker, &mut cx)
+            .expect("Enter on a create entry opens the New Worktree dialog");
+        form.read_with(&cx, |form, _| {
+            assert_eq!(form.mode(), BranchMode::New);
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some("origin/main"),
+                "the dialog starts from the entry's branch"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_named_create_entry_names_the_branch_in_the_dialog(cx: &mut TestAppContext) {
+        let (_fs, worktree_picker, _repository, _worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+        cx.update(|_, cx| cx.set_global(db::AppDatabase::test_new()));
+        let update_matches = worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker
+                    .delegate
+                    .update_matches("spike".to_string(), window, cx)
+            })
+        });
+        update_matches.await;
+        cx.run_until_parked();
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.selected_index = 0;
+                picker.delegate.confirm(false, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let form = open_dialog_form(&worktree_picker, &mut cx).expect("the dialog is open");
+        let branch_name =
+            form.read_with(&cx, |form, cx| form.branch_name_editor().read(cx).text(cx));
+        assert_eq!(
+            branch_name, "spike",
+            "the typed name becomes the branch name"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_secondary_confirm_creates_the_worktree_right_away(cx: &mut TestAppContext) {
+        let (fs, worktree_picker, _repository, _worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+        cx.update(|_, cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.confirm(true, window, cx);
+            })
+        });
+        assert!(open_dialog_form(&worktree_picker, &mut cx).is_none());
+        let workspace = worktree_picker
+            .read_with(&cx, |worktree_picker, cx| {
+                worktree_picker.picker.read(cx).delegate.workspace.upgrade()
+            })
+            .expect("the workspace is open");
+        workspace.read_with(&cx, |workspace, _| {
+            assert!(
+                workspace.active_worktree_creation().label.is_some(),
+                "the worktree is being created"
+            );
         });
     }
 

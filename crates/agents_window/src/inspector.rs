@@ -20,8 +20,8 @@ use ui::{CloseButton, CloseButtonSize, IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
-    thread::{AgentThread, FileDiff},
-    thread_view::{files_changed_label, line_counts, relative_path, render_diff, total_counts},
+    thread::{AgentThread, DiffLine, FileDiff},
+    thread_view::{files_changed_label, line_counts, relative_path, render_diff},
 };
 
 #[cfg(test)]
@@ -73,6 +73,7 @@ struct FileTab {
 
 struct ChangedFile {
     diff: FileDiff,
+    lines: Arc<[DiffLine]>,
     added: usize,
     removed: usize,
 }
@@ -230,20 +231,37 @@ impl Inspector {
         .detach_and_log_err(cx);
     }
 
+    /// The thread notifies for every streamed chunk, so a file whose texts did not change keeps
+    /// the line counts diffed before instead of being diffed again.
     fn read_changes(&self, cx: &App) -> Vec<ChangedFile> {
         self.thread
             .read(cx)
-            .changed_files()
-            .into_iter()
-            .map(|diff| {
-                let (added, removed) = diff.line_counts();
+            .changed_diffs()
+            .iter()
+            .map(|computed| {
+                let diff = FileDiff::clone(&computed.file);
+                let (added, removed) = self
+                    .changes
+                    .iter()
+                    .find(|previous| previous.diff == diff)
+                    .map(|previous| (previous.added, previous.removed))
+                    .unwrap_or((computed.added, computed.removed));
                 ChangedFile {
                     diff,
+                    lines: computed.lines.clone(),
                     added,
                     removed,
                 }
             })
             .collect()
+    }
+
+    fn total_line_counts(&self) -> (usize, usize) {
+        self.changes
+            .iter()
+            .fold((0, 0), |(added, removed), change| {
+                (added + change.added, removed + change.removed)
+            })
     }
 
     fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -506,12 +524,7 @@ impl Inspector {
 
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
-        let diffs = self
-            .changes
-            .iter()
-            .map(|change| change.diff.clone())
-            .collect::<Vec<_>>();
-        let (added, removed) = total_counts(&diffs);
+        let (added, removed) = self.total_line_counts();
         let header = h_flex()
             .px_3()
             .py_1p5()
@@ -580,7 +593,7 @@ impl Inspector {
                         div()
                             .border_t_1()
                             .border_color(colors.border_variant.opacity(0.4))
-                            .child(render_diff(&change.diff, cx)),
+                            .child(render_diff(&change.lines, cx)),
                     )
                 })
         });
@@ -1108,9 +1121,9 @@ async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
 }
 
 async fn list_directory(fs: &dyn Fs, directory: &Path) -> Result<Vec<TreeEntry>> {
-    let mut paths = fs.read_dir(directory).await?;
-    let mut entries = Vec::new();
-    while let Some(path) = paths.next().await {
+    let mut paths = Vec::new();
+    let mut listed = fs.read_dir(directory).await?;
+    while let Some(path) = listed.next().await {
         let Some(path) = path.log_err() else {
             continue;
         };
@@ -1120,16 +1133,30 @@ async fn list_directory(fs: &dyn Fs, directory: &Path) -> Result<Vec<TreeEntry>>
         {
             continue;
         }
-        let is_dir = fs
-            .metadata(&path)
-            .await
-            .log_err()
-            .flatten()
-            .is_some_and(|metadata| metadata.is_dir);
-        entries.push(TreeEntry { path, is_dir });
+        paths.push(path);
     }
+    let metadata = read_metadata(fs, &paths).await;
+    let mut entries = paths
+        .into_iter()
+        .zip(metadata)
+        .map(|(path, metadata)| TreeEntry {
+            path,
+            is_dir: metadata.is_some_and(|metadata| metadata.is_dir),
+        })
+        .collect::<Vec<_>>();
     sort_entries(&mut entries);
     Ok(entries)
+}
+
+/// Reads the metadata of a folder's entries at once: one after another, a folder of thousands
+/// of files took as many round trips to the file system before it could be shown.
+async fn read_metadata(fs: &dyn Fs, paths: &[PathBuf]) -> Vec<Option<fs::Metadata>> {
+    futures::future::join_all(
+        paths
+            .iter()
+            .map(|path| async move { fs.metadata(path).await.log_err().flatten() }),
+    )
+    .await
 }
 
 fn sort_entries(entries: &mut [TreeEntry]) {
@@ -1148,19 +1175,26 @@ async fn find_files(fs: Arc<dyn Fs>, root: PathBuf, query: String) -> Vec<PathBu
     let mut pending = VecDeque::from([root.clone()]);
     let mut visited = 0;
     let mut matches = Vec::new();
-    'walk: while let Some(directory) = pending.pop_front() {
-        let Some(mut paths) = fs.read_dir(&directory).await.log_err() else {
+    let mut walk_exhausted = false;
+    while !walk_exhausted && let Some(directory) = pending.pop_front() {
+        let Some(mut listed) = fs.read_dir(&directory).await.log_err() else {
             continue;
         };
-        while let Some(path) = paths.next().await {
+        let mut paths = Vec::new();
+        while let Some(path) = listed.next().await {
             let Some(path) = path.log_err() else {
                 continue;
             };
             visited += 1;
             if visited > MAX_WALK_ENTRIES {
-                break 'walk;
+                walk_exhausted = true;
+                break;
             }
-            let Some(metadata) = fs.metadata(&path).await.log_err().flatten() else {
+            paths.push(path);
+        }
+        let metadata = read_metadata(fs.as_ref(), &paths).await;
+        for (path, metadata) in paths.into_iter().zip(metadata) {
+            let Some(metadata) = metadata else {
                 continue;
             };
             if metadata.is_dir {

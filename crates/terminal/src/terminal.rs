@@ -1589,10 +1589,15 @@ impl Terminal {
                     return;
                 }
 
+                // An agent CLI's tab shows the session name it puts in the title. Agents animate
+                // a spinner before that name many times a second, which leaves the tab as it is.
+                let session_title_changed =
+                    agent_session_title(&self.breadcrumb_text) != agent_session_title(&title);
                 self.breadcrumb_text = title;
                 cx.emit(Event::BreadcrumbsChanged);
-                // An agent CLI's tab shows the session name it puts in the title.
-                cx.emit(Event::TitleChanged);
+                if session_title_changed {
+                    cx.emit(Event::TitleChanged);
+                }
             }
             TerminalBackendEvent::ResetTitle => {
                 self.breadcrumb_text = String::new();
@@ -3619,6 +3624,59 @@ mod tests {
                 "startup marker command for {shell_kind:?} should not contain the full marker, got {command:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    async fn test_spinner_frames_in_an_agent_title_leave_the_tab_title_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                SettingsCursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let title_changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let breadcrumb_changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            cx.subscribe(&terminal, {
+                let title_changes = title_changes.clone();
+                let breadcrumb_changes = breadcrumb_changes.clone();
+                move |_, event, _| match event {
+                    Event::TitleChanged => title_changes.set(title_changes.get() + 1),
+                    Event::BreadcrumbsChanged => {
+                        breadcrumb_changes.set(breadcrumb_changes.get() + 1)
+                    }
+                    _ => {}
+                }
+            })
+            .detach();
+        });
+
+        terminal.update(cx, |terminal, cx| {
+            for title in [
+                "π ⠋ Fix login",
+                "π ⠙ Fix login",
+                "π ⠹ Fix login",
+                "π ⠸ Fix login",
+                "π > Fix login",
+                "π ⠋ Review the diff",
+            ] {
+                terminal.process_event(TerminalBackendEvent::Title(title.to_string()), cx);
+            }
+        });
+
+        assert_eq!(breadcrumb_changes.get(), 6);
+        assert_eq!(
+            title_changes.get(),
+            2,
+            "only the first title and the new session name change what the tab shows"
+        );
     }
 
     #[gpui::test]

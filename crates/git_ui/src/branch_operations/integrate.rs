@@ -1169,6 +1169,40 @@ async fn update_current_flow(
     update_from(context, request, cx).await
 }
 
+/// The update of IntelliJ's "Push Rejected" dialog (`GitPushOperation.update`): the tracked
+/// branch is merged or rebased in like Update Project, which reports its own result. The push
+/// is worth repeating only when the update left nothing unfinished and the branch now contains
+/// the remote branch.
+pub(super) async fn update_after_rejected_push(
+    context: &BranchContext,
+    rebase: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool> {
+    let Some(branch) = cx.update(|_, app| context.current_branch(app))? else {
+        return Ok(false);
+    };
+    let Some(tracked) = tracked_upstream(&branch) else {
+        return Ok(false);
+    };
+    let saving = cx.update(|_, app| context.save_documents(app))?;
+    saving.await;
+    let progress = cx.update(|_, app| context.start_progress(UPDATE_PROGRESS_TITLE, app))?;
+    let upstream_ref = format!("refs/remotes/{}", tracked.reference);
+    let request = UpdateRequest {
+        branch: branch.name().to_string(),
+        upstream: tracked.reference,
+        remote: tracked.remote,
+        rebase,
+    };
+    let updated = update_from(context, request, cx).await;
+    drop(progress);
+    updated?;
+    if unfinished_operation(context, cx).await.is_some() {
+        return Ok(false);
+    }
+    Ok(count_commits(context, "HEAD", &upstream_ref, cx).await? == 0)
+}
+
 fn no_tracked_branch_message(branch: &str) -> String {
     format!("{branch} has no tracked branch")
 }

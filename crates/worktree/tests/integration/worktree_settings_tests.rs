@@ -128,6 +128,47 @@ fn test_node_modules_is_excluded_by_default() {
 }
 
 #[test]
+fn test_children_of_scanned_directories_are_excluded_by_their_own_path_alone() {
+    let content = SettingsContent::parse_json_with_comments(&settings::default_settings())
+        .expect("default settings");
+    let mut settings = WorktreeSettings::from_settings(&content);
+    settings = settings.with_excluded_directories(&["packages/*/dist".to_string()]);
+    let paths = [
+        "src/index.ts",
+        "src/.DS_Store",
+        "packages/web/src/app.tsx",
+        "packages/web/dist",
+        "packages/web/node_modules",
+        "packages/web/node_modules/react/index.js",
+        "packages/web/dist/bundle.js",
+        "packages/web/.git",
+        "packages/web/.git/HEAD",
+        "deep/a/b/c/d/e/f/g/file.rs",
+    ];
+    let mut checked = 0;
+    for path in paths {
+        let path = rel_path(path);
+        // The scanner only reads directories that are neither skipped nor excluded.
+        let parent_is_scanned = path.ancestors().skip(1).all(|ancestor| {
+            !settings.is_path_excluded(ancestor) && !settings.is_directory_excluded(ancestor)
+        });
+        if !parent_is_scanned {
+            continue;
+        }
+        checked += 1;
+        assert_eq!(
+            settings.is_child_of_included_directory_excluded(path),
+            settings.is_path_excluded(path),
+            "{path:?}"
+        );
+    }
+    assert_eq!(checked, 7);
+    assert!(settings.is_child_of_included_directory_excluded(rel_path("src/.DS_Store")));
+    assert!(settings.is_child_of_included_directory_excluded(rel_path("packages/web/.git")));
+    assert!(!settings.is_child_of_included_directory_excluded(rel_path("packages/web/dist")));
+}
+
+#[test]
 fn test_invalid_exclusion_addition_preserves_git() {
     let settings = settings_with_patterns("file_scan_exclusions", &["...", "["]);
     assert!(settings.is_path_excluded(rel_path(".git/config")));

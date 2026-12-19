@@ -43,7 +43,8 @@ impl TopAction {
             TopActionKind::Push => Some(git::PushDialog.boxed_clone()),
             TopActionKind::NewBranch => Some(git::NewBranch.boxed_clone()),
             TopActionKind::CheckoutTagOrRevision => Some(git::CheckoutTagOrRevision.boxed_clone()),
-            TopActionKind::Ongoing(_) | TopActionKind::NewWorktree => None,
+            TopActionKind::NewWorktree => Some(git_ui_core::worktree_dialog::new_worktree_action()),
+            TopActionKind::Ongoing(_) => None,
         }
     }
 }
@@ -171,7 +172,12 @@ pub fn run_top_action(
             ongoing::run_ongoing_action(context, ongoing_action, window, cx)
         }
         TopActionKind::NewBranch => checkout::new_branch(context, window, cx),
-        TopActionKind::NewWorktree => ref_menu::open_worktree_picker(&context, window, cx),
+        TopActionKind::NewWorktree => ref_menu::open_new_worktree_dialog(
+            &context,
+            git_ui_core::worktree_dialog::NewWorktreePrefill::default(),
+            window,
+            cx,
+        ),
         TopActionKind::CheckoutTagOrRevision => {
             checkout::checkout_tag_or_revision(context, window, cx)
         }
@@ -354,7 +360,7 @@ mod tests {
         assert!(
             find(&items, TopActionKind::NewWorktree)
                 .shortcut_action()
-                .is_none()
+                .is_some()
         );
     }
 

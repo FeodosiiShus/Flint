@@ -1375,7 +1375,7 @@ fn search_matches_use_the_intellij_search_match_colors(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn new_worktree_opens_the_worktree_picker(cx: &mut TestAppContext) {
+async fn new_worktree_opens_the_new_worktree_dialog(cx: &mut TestAppContext) {
     let mut fixture = Fixture::open(
         cx,
         path!("/branches-popup-new-worktree"),
@@ -1387,10 +1387,10 @@ async fn new_worktree_opens_the_worktree_picker(cx: &mut TestAppContext) {
     fixture.cx.run_until_parked();
     let opened = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
         workspace
-            .active_modal::<git_ui_core::worktree_picker::WorktreePicker>(cx)
+            .active_modal::<git_ui_core::worktree_dialog::NewWorktreeModal>(cx)
             .is_some()
     });
-    assert!(opened, "New Worktree… opens the worktree picker");
+    assert!(opened, "New Worktree… opens the New Worktree dialog");
 }
 
 #[gpui::test]
@@ -2103,4 +2103,82 @@ async fn branch_rows_are_intellijs_whole_24_pixel_rows(cx: &mut TestAppContext) 
         px(delegate::ROW_HEIGHT_PX),
         "rows are 24 px like IntelliJ's trees, not 24/16 of the rem"
     );
+}
+
+#[gpui::test]
+async fn a_search_in_thousands_of_branches_matches_every_ref_once_per_keystroke(
+    cx: &mut TestAppContext,
+) {
+    const BRANCHES_PER_KIND: usize = 2000;
+    let mut fixture = Fixture::open(cx, path!("/branches-popup-many"), |fs, dot_git| {
+        let mut names = vec!["main".to_string()];
+        for index in 0..BRANCHES_PER_KIND {
+            names.push(format!("refs/heads/team{}/feature-{index}", index % 40));
+            names.push(format!("origin/team{}/feature-{index}", index % 40));
+        }
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        fs.insert_branches(dot_git, &names);
+        fs.set_remote_for_repo(dot_git, "origin", "https://example.com/repo.git");
+    })
+    .await;
+
+    for query in ["f", "fe", "feature-1999"] {
+        tree::MATCHED_NAMES.with(|count| count.set(0));
+        fixture.set_query(query);
+        let matched = tree::MATCHED_NAMES.with(|count| count.get());
+        assert!(
+            matched <= 2 * BRANCHES_PER_KIND + 1,
+            "typing {query:?} matched {matched} names for {} refs",
+            2 * BRANCHES_PER_KIND + 1
+        );
+    }
+    let rows = fixture.rows();
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("ref:") && row.contains("feature-1999")),
+        "{rows:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_search_runs_off_the_ui_thread_and_a_newer_query_cancels_it(cx: &mut TestAppContext) {
+    const BRANCHES_PER_KIND: usize = 500;
+    let mut fixture = Fixture::open(cx, path!("/branches-popup-search"), |fs, dot_git| {
+        let mut names = vec!["main".to_string()];
+        for index in 0..BRANCHES_PER_KIND {
+            names.push(format!("refs/heads/feature-{index}"));
+            names.push(format!("origin/feature-{index}"));
+        }
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        fs.insert_branches(dot_git, &names);
+    })
+    .await;
+    let rows_before = fixture.rows();
+
+    tree::MATCHED_NAMES.with(|count| count.set(0));
+    let picker = fixture.picker();
+    picker.update_in(&mut fixture.cx, |picker, window, cx| {
+        picker.set_query("feature", window, cx);
+        assert_eq!(
+            summarize(picker.delegate.rows()),
+            rows_before,
+            "typing does not wait for the search"
+        );
+        picker.set_query("main", window, cx);
+    });
+    fixture.cx.run_until_parked();
+
+    let matched = tree::MATCHED_NAMES.with(|count| count.get());
+    assert!(
+        matched <= 2 * BRANCHES_PER_KIND + 1,
+        "the superseded search stopped: {matched} names matched"
+    );
+    let rows = fixture.rows();
+    assert!(rows.iter().any(|row| row.trim() == "ref:main"), "{rows:?}");
+    assert!(
+        rows.iter().all(|row| !row.contains("feature-")),
+        "the superseded search never replaces the newer results: {rows:?}"
+    );
+    let query = picker.read_with(&fixture.cx, |picker, _| picker.delegate.query.clone());
+    assert_eq!(query, "main");
 }

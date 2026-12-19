@@ -1,0 +1,3606 @@
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use collections::{HashMap, HashSet};
+use db::kvp::KeyValueStore;
+use editor::{Editor, EditorEvent};
+use fs::Fs;
+use futures::StreamExt as _;
+use fuzzy::StringMatchCandidate;
+use git::repository::{Branch, CreateWorktreeTarget, Worktree as GitWorktree};
+use gpui::{
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription, Task,
+    TaskExt as _, WeakEntity, Window, actions,
+};
+use picker::{Picker, PickerDelegate, PickerEditorPosition};
+use project::Project;
+use project::git_store::{Repository, worktrees_directory_for_repo};
+use project::project_settings::ProjectSettings;
+use serde::{Deserialize, Serialize};
+use settings::Settings as _;
+use ui::{
+    ContextMenu, DialogButton, DialogWidth, HighlightedLabel, ListItem, ListItemSpacing, Modal,
+    ModalFooter, ModalHeader, PopoverMenu, Section, ToggleButtonGroup, ToggleButtonGroupStyle,
+    ToggleButtonSimple, Tooltip, prelude::*,
+};
+use util::ResultExt as _;
+use util::paths::{PathExt as _, PathStyle};
+use workspace::{ModalView, Workspace, dock::DockPosition};
+use zed_actions::NewWorktreeBranchTarget;
+
+use crate::notifications::show_error_toast;
+use crate::worktree_service::RemoteBranchName;
+
+actions!(
+    git,
+    [
+        /// Opens the New Worktree dialog: choose the repository, a new or an existing branch, and
+        /// where the worktree's folder goes.
+        NewWorktree
+    ]
+);
+
+/// The last location, mode and base ref used for a repository, keyed by its main worktree.
+const REMEMBERED_CHOICES_KEY_PREFIX: &str = "git_worktree_form:";
+const RECENT_REPOSITORIES_KEY: &str = "git_worktree_recent_repositories";
+const MAX_RECENT_REPOSITORIES: usize = 10;
+/// Filtering a list this long waits for typing to pause, so every keystroke does not start a
+/// fuzzy match over all of it.
+const FILTER_DEBOUNCE_THRESHOLD: usize = 2_000;
+pub const FILTER_DEBOUNCE: Duration = Duration::from_millis(60);
+const MAX_FILTER_MATCHES: usize = 5_000;
+const LABEL_COLUMN_WIDTH: f32 = 6.5;
+const BRANCH_LIST_HEIGHT: f32 = 13.;
+const INVALID_FOLDER_CHARACTERS: [char; 3] = ['/', '\\', ':'];
+const INVALID_REF_CHARACTERS: [char; 9] = [' ', '~', '^', ':', '?', '*', '[', '\\', '\x7f'];
+
+/// A repository the form can create a worktree in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeFormRepository {
+    pub name: SharedString,
+    pub work_directory: PathBuf,
+}
+
+impl WorktreeFormRepository {
+    pub fn new(work_directory: PathBuf) -> Self {
+        let name = work_directory
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| work_directory.to_string_lossy().to_string());
+        Self {
+            name: name.into(),
+            work_directory,
+        }
+    }
+}
+
+/// What a repository holds that the form offers, read when the repository is chosen.
+#[derive(Clone, Debug, Default)]
+pub struct RepositoryRefs {
+    pub branches: Vec<Branch>,
+    pub worktrees: Vec<GitWorktree>,
+    /// The remote's default branch, e.g. `origin/main`.
+    pub default_branch: Option<SharedString>,
+    /// The main worktree: linked worktrees of one repository share its location and choices.
+    pub anchor_path: PathBuf,
+}
+
+/// Reads [`RepositoryRefs`]: Flint asks the project's repositories, the Agents Window opens
+/// repositories by path.
+pub trait WorktreeFormBackend {
+    fn load_refs(
+        &self,
+        repository: &WorktreeFormRepository,
+        cx: &mut App,
+    ) -> Task<Result<RepositoryRefs>>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchMode {
+    #[default]
+    New,
+    Existing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    Local,
+    Remote(RemoteBranchName),
+    /// A ref the lists do not hold, such as the tag of New Worktree from 'v1.0'.
+    Other {
+        git_ref: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchEntry {
+    /// `main` for a local branch, `origin/main` for a remote one.
+    pub name: SharedString,
+    pub kind: RefKind,
+    pub is_head: bool,
+    pub is_default: bool,
+    /// The worktree a local branch is checked out in; git keeps a branch in one worktree.
+    pub checked_out_at: Option<PathBuf>,
+}
+
+impl BranchEntry {
+    fn git_ref(&self) -> String {
+        match &self.kind {
+            RefKind::Local => format!("refs/heads/{}", self.name),
+            RefKind::Remote(_) => format!("refs/remotes/{}", self.name),
+            RefKind::Other { git_ref } => git_ref.clone(),
+        }
+    }
+
+    /// The local branch a worktree of this entry checks out.
+    fn local_branch_name(&self) -> &str {
+        match &self.kind {
+            RefKind::Remote(remote) => &remote.branch_name,
+            RefKind::Local | RefKind::Other { .. } => &self.name,
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.kind, RefKind::Remote(_))
+    }
+}
+
+/// A repository's refs, sorted and indexed for the form off the main thread.
+#[derive(Debug)]
+pub struct LoadedRefs {
+    pub anchor_path: PathBuf,
+    /// Bases for a new branch: local branches, then remote ones.
+    pub bases: Arc<[BranchEntry]>,
+    /// Branches to check out: local branches and the remote branches with no local twin.
+    pub checkouts: Arc<[BranchEntry]>,
+    base_candidates: Arc<[StringMatchCandidate]>,
+    checkout_candidates: Arc<[StringMatchCandidate]>,
+    local_names: HashSet<String>,
+    remote_names: HashSet<String>,
+    worktree_paths: HashSet<PathBuf>,
+    default_base: Option<usize>,
+}
+
+impl LoadedRefs {
+    pub fn new(refs: RepositoryRefs) -> Self {
+        let RepositoryRefs {
+            branches,
+            worktrees,
+            default_branch,
+            anchor_path,
+        } = refs;
+        let checked_out: HashMap<String, PathBuf> = worktrees
+            .iter()
+            .filter(|worktree| !worktree.is_bare)
+            .filter_map(|worktree| {
+                let ref_name = worktree.ref_name.as_ref()?;
+                let branch = ref_name.strip_prefix("refs/heads/")?;
+                Some((branch.to_string(), worktree.path.clone()))
+            })
+            .collect();
+        let worktree_paths = worktrees
+            .iter()
+            .map(|worktree| worktree.path.clone())
+            .collect();
+
+        let mut locals = Vec::new();
+        let mut remotes = Vec::new();
+        for branch in &branches {
+            let name = branch.name();
+            if branch.is_remote() {
+                // `origin/HEAD` points at the default branch, which is listed itself.
+                let Some(remote) = RemoteBranchName::parse(name) else {
+                    continue;
+                };
+                if remote.branch_name == "HEAD" {
+                    continue;
+                }
+                let is_default = default_branch.as_deref() == Some(name);
+                remotes.push((
+                    branch.priority_key().1,
+                    BranchEntry {
+                        name: name.to_string().into(),
+                        kind: RefKind::Remote(remote),
+                        is_head: false,
+                        is_default,
+                        checked_out_at: None,
+                    },
+                ));
+            } else {
+                let checked_out_at = checked_out.get(name).cloned();
+                locals.push((
+                    branch.priority_key().1,
+                    BranchEntry {
+                        name: name.to_string().into(),
+                        kind: RefKind::Local,
+                        is_head: branch.is_head,
+                        is_default: false,
+                        checked_out_at,
+                    },
+                ));
+            }
+        }
+        // The current branch first, then the most recently committed to, so the branches that
+        // matter come first even among thousands.
+        locals.sort_by(|(left_time, left), (right_time, right)| {
+            right
+                .is_head
+                .cmp(&left.is_head)
+                .then_with(|| right_time.cmp(left_time))
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        remotes.sort_by(|(left_time, left), (right_time, right)| {
+            right
+                .is_default
+                .cmp(&left.is_default)
+                .then_with(|| right_time.cmp(left_time))
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        let local_names: HashSet<String> = locals
+            .iter()
+            .map(|(_, entry)| entry.name.to_string())
+            .collect();
+        let remote_names: HashSet<String> = remotes
+            .iter()
+            .map(|(_, entry)| entry.name.to_string())
+            .collect();
+
+        let bases: Arc<[BranchEntry]> = locals
+            .iter()
+            .chain(remotes.iter())
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        let checkouts: Arc<[BranchEntry]> = locals
+            .iter()
+            .chain(
+                remotes
+                    .iter()
+                    .filter(|(_, entry)| !local_names.contains(entry.local_branch_name())),
+            )
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        let default_base = bases
+            .iter()
+            .position(|entry| entry.is_default)
+            .or_else(|| bases.iter().position(|entry| entry.is_head))
+            .or_else(|| (!bases.is_empty()).then_some(0));
+
+        Self {
+            anchor_path,
+            base_candidates: candidates(&bases),
+            checkout_candidates: candidates(&checkouts),
+            bases,
+            checkouts,
+            local_names,
+            remote_names,
+            worktree_paths,
+            default_base,
+        }
+    }
+
+    pub fn entries(&self, mode: BranchMode) -> &Arc<[BranchEntry]> {
+        match mode {
+            BranchMode::New => &self.bases,
+            BranchMode::Existing => &self.checkouts,
+        }
+    }
+
+    fn candidates(&self, mode: BranchMode) -> &Arc<[StringMatchCandidate]> {
+        match mode {
+            BranchMode::New => &self.base_candidates,
+            BranchMode::Existing => &self.checkout_candidates,
+        }
+    }
+
+    pub fn default_base(&self) -> Option<&BranchEntry> {
+        self.default_base.and_then(|index| self.bases.get(index))
+    }
+
+    /// What Existing Branch starts on: the first branch no worktree has checked out.
+    pub fn default_checkout(&self) -> Option<&BranchEntry> {
+        self.checkouts
+            .iter()
+            .find(|entry| entry.checked_out_at.is_none())
+            .or_else(|| self.checkouts.first())
+    }
+
+    fn find(&self, mode: BranchMode, name: &str) -> Option<&BranchEntry> {
+        self.entries(mode)
+            .iter()
+            .find(|entry| entry.name.as_ref() == name)
+    }
+
+    /// The entry Existing Branch offers for `name`: a remote branch whose local twin exists is
+    /// checked out as that local branch.
+    fn find_checkout(&self, name: &str) -> Option<&BranchEntry> {
+        self.find(BranchMode::Existing, name).or_else(|| {
+            let remote = RemoteBranchName::parse(name)?;
+            self.find(BranchMode::Existing, &remote.branch_name)
+        })
+    }
+}
+
+fn candidates(entries: &[BranchEntry]) -> Arc<[StringMatchCandidate]> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| StringMatchCandidate::new(index, &entry.name))
+        .collect()
+}
+
+/// `git check-ref-format --branch`: the names git refuses for a branch.
+pub fn is_valid_branch_name(name: &str) -> bool {
+    if name.is_empty()
+        || name == "@"
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name
+            .chars()
+            .any(|character| character.is_control() || INVALID_REF_CHARACTERS.contains(&character))
+    {
+        return false;
+    }
+    name.split('/')
+        .all(|component| !component.starts_with('.') && !component.ends_with(".lock"))
+}
+
+/// Why `name` cannot be the new branch, in IntelliJ's words for the conflicts it checks.
+pub fn new_branch_problem(name: &str, refs: &LoadedRefs) -> Option<String> {
+    if name.is_empty() {
+        return Some("Specify name for the new branch".to_string());
+    }
+    if name.eq_ignore_ascii_case("HEAD") {
+        return Some("HEAD is a reserved keyword".to_string());
+    }
+    if !is_valid_branch_name(name) {
+        return Some(format!("{name} is not a valid branch name"));
+    }
+    if refs.local_names.contains(name) {
+        return Some(format!(
+            "Branch {name} already exists; choose Existing Branch to check it out"
+        ));
+    }
+    if refs.remote_names.contains(name) {
+        return Some(format!(
+            "Branch name {name} conflicts with remote branch with the same name"
+        ));
+    }
+    let directory = format!("{name}/");
+    if refs
+        .local_names
+        .iter()
+        .any(|local| local.starts_with(&directory))
+    {
+        return Some(format!(
+            "Branch name {name} conflicts with local branch directory with the same name"
+        ));
+    }
+    if let Some(branch) = name
+        .match_indices('/')
+        .map(|(index, _)| &name[..index])
+        .find(|ancestor| refs.local_names.contains(*ancestor))
+    {
+        return Some(format!(
+            "Branch name {name} conflicts with local branch {branch}"
+        ));
+    }
+    None
+}
+
+pub fn folder_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("Specify the name of the worktree folder".to_string());
+    }
+    if name == "." || name == ".." {
+        return Some(format!("{name} cannot be a folder name"));
+    }
+    if name.contains(INVALID_FOLDER_CHARACTERS) {
+        return Some("The folder name cannot contain /, \\ or :".to_string());
+    }
+    None
+}
+
+/// IntelliJ names a worktree's folder after its branch, with the characters a file name can't
+/// hold (and whitespace) replaced by `_` (`sanitizeFileName`).
+pub fn worktree_folder_name(branch: &str) -> String {
+    let sanitized = branch
+        .chars()
+        .map(|character| {
+            if character.is_whitespace() || INVALID_FOLDER_CHARACTERS.contains(&character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    let trimmed = sanitized.trim_end_matches(['-', '_', '.']);
+    if trimmed.is_empty() {
+        "worktree".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Turns the typed location into an absolute path: `~` is the home directory, and `.` and `..`
+/// are resolved so the preview shows where git will put the folder.
+pub fn resolve_location(input: &str) -> Result<PathBuf, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Specify where to put the worktree".to_string());
+    }
+    let expanded = if input == "~" {
+        util::paths::home_dir().clone()
+    } else if let Some(rest) = input.strip_prefix("~/") {
+        util::paths::home_dir().join(rest)
+    } else {
+        PathBuf::from(input)
+    };
+    if !expanded.is_absolute() {
+        return Err("The location must be an absolute path".to_string());
+    }
+    let mut resolved = PathBuf::new();
+    for component in expanded.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    Ok(resolved)
+}
+
+/// Where `git.worktree_directory` puts the worktrees of the repository at `anchor_path`.
+pub fn default_location(anchor_path: &Path, cx: &App) -> Option<PathBuf> {
+    let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
+    worktrees_directory_for_repo(anchor_path, setting, PathStyle::local()).log_err()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathStatus {
+    Checking,
+    Available,
+    NotEmpty,
+    NotADirectory,
+    Unreadable(String),
+}
+
+/// Whether git can put a worktree at `path`: it must not exist, or be an empty directory.
+pub async fn check_worktree_path(fs: &dyn Fs, path: &Path) -> PathStatus {
+    match fs.metadata(path).await {
+        Ok(None) => PathStatus::Available,
+        Ok(Some(metadata)) if !metadata.is_dir => PathStatus::NotADirectory,
+        Ok(Some(_)) => match fs.read_dir(path).await {
+            Ok(mut entries) => {
+                if entries.next().await.is_some() {
+                    PathStatus::NotEmpty
+                } else {
+                    PathStatus::Available
+                }
+            }
+            Err(error) => PathStatus::Unreadable(format!("{error:#}")),
+        },
+        Err(error) => PathStatus::Unreadable(format!("{error:#}")),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedChoices {
+    /// Kept only when it differs from `git.worktree_directory`, so a later change of the setting
+    /// still applies to repositories that never had their own location.
+    pub location: Option<String>,
+    pub mode: Option<BranchMode>,
+    pub base: Option<String>,
+}
+
+fn remembered_choices_key(anchor_path: &Path) -> String {
+    format!("{REMEMBERED_CHOICES_KEY_PREFIX}{}", anchor_path.display())
+}
+
+pub fn remembered_choices(anchor_path: &Path, cx: &App) -> RememberedChoices {
+    KeyValueStore::global(cx)
+        .read_kvp(&remembered_choices_key(anchor_path))
+        .log_err()
+        .flatten()
+        .and_then(|value| serde_json::from_str(&value).log_err())
+        .unwrap_or_default()
+}
+
+fn remember_choices(anchor_path: &Path, choices: &RememberedChoices, cx: &App) {
+    let Some(value) = serde_json::to_string(choices).log_err() else {
+        return;
+    };
+    let key = remembered_choices_key(anchor_path);
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move { store.write_kvp(key, value).await });
+}
+
+/// The repositories worktrees were last created in, newest first.
+pub fn recent_repositories(cx: &App) -> Vec<PathBuf> {
+    KeyValueStore::global(cx)
+        .read_kvp(RECENT_REPOSITORIES_KEY)
+        .log_err()
+        .flatten()
+        .and_then(|value| serde_json::from_str::<Vec<PathBuf>>(&value).log_err())
+        .unwrap_or_default()
+}
+
+fn remember_recent_repository(repository: &Path, cx: &App) {
+    let mut recent = recent_repositories(cx);
+    recent.retain(|path| path != repository);
+    recent.insert(0, repository.to_path_buf());
+    recent.truncate(MAX_RECENT_REPOSITORIES);
+    let Some(value) = serde_json::to_string(&recent).log_err() else {
+        return;
+    };
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move {
+        store
+            .write_kvp(RECENT_REPOSITORIES_KEY.to_string(), value)
+            .await
+    });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeBranch {
+    /// A new branch starting at `base_ref`.
+    New {
+        name: String,
+        base_ref: String,
+        base_remote: Option<RemoteBranchName>,
+    },
+    /// A local branch, checked out as it is.
+    Existing { name: String },
+    /// A remote branch with no local twin: a local branch of the same name that tracks it.
+    Tracking { remote: RemoteBranchName },
+}
+
+/// What the form asks for once everything in it is valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewWorktreeRequest {
+    /// The work directory of the chosen repository.
+    pub repository: PathBuf,
+    pub path: PathBuf,
+    pub branch: WorktreeBranch,
+}
+
+impl NewWorktreeRequest {
+    pub fn branch_name(&self) -> &str {
+        match &self.branch {
+            WorktreeBranch::New { name, .. } | WorktreeBranch::Existing { name } => name,
+            WorktreeBranch::Tracking { remote } => &remote.branch_name,
+        }
+    }
+
+    pub fn target(&self) -> CreateWorktreeTarget {
+        match &self.branch {
+            WorktreeBranch::New { name, base_ref, .. } => CreateWorktreeTarget::NewBranch {
+                branch_name: name.clone(),
+                base_sha: Some(base_ref.clone()),
+            },
+            WorktreeBranch::Existing { name } => CreateWorktreeTarget::ExistingBranch {
+                branch_name: name.clone(),
+            },
+            WorktreeBranch::Tracking { remote } => CreateWorktreeTarget::NewBranch {
+                branch_name: remote.branch_name.clone(),
+                base_sha: Some(format!("refs/remotes/{}", remote.display_name())),
+            },
+        }
+    }
+
+    /// The branch and the upstream to set once the worktree exists. `git worktree add -b` only
+    /// sets one up when `branch.autoSetupMerge` allows it, so it is set explicitly.
+    pub fn upstream(&self) -> Option<(String, String)> {
+        match &self.branch {
+            WorktreeBranch::Tracking { remote } => {
+                Some((remote.branch_name.clone(), remote.display_name()))
+            }
+            WorktreeBranch::New { .. } | WorktreeBranch::Existing { .. } => None,
+        }
+    }
+
+    /// The remote to fetch first, so a worktree based on a remote branch starts from its tip.
+    pub fn remote_to_fetch(&self) -> Option<&RemoteBranchName> {
+        match &self.branch {
+            WorktreeBranch::New { base_remote, .. } => base_remote.as_ref(),
+            WorktreeBranch::Tracking { remote } => Some(remote),
+            WorktreeBranch::Existing { .. } => None,
+        }
+    }
+
+    /// The same request in the terms of the `git::CreateWorktree` action.
+    pub fn branch_target(&self) -> NewWorktreeBranchTarget {
+        match self.remote_to_fetch() {
+            Some(remote) => NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: remote.remote_name.clone(),
+                branch_name: remote.branch_name.clone(),
+            },
+            None => NewWorktreeBranchTarget::ExistingBranch {
+                name: self.branch_name().to_string(),
+            },
+        }
+    }
+
+    pub fn folder_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.branch_name().to_string())
+    }
+}
+
+/// How a caller opens the form already filled in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewWorktreePrefill {
+    /// The work directory of the repository to start on.
+    pub repository: Option<PathBuf>,
+    pub mode: Option<BranchMode>,
+    /// New Branch: the name of the new branch.
+    pub branch_name: Option<String>,
+    /// New Branch: the base; Existing Branch: the branch to check out. A name the lists hold
+    /// (`main`, `origin/main`), or a full ref such as `refs/tags/v1.0`.
+    pub git_ref: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewWorktreeFormEvent {
+    Submit {
+        request: NewWorktreeRequest,
+        in_new_window: bool,
+    },
+    /// The chosen branch is checked out in this worktree, which is opened instead.
+    OpenWorktree(PathBuf),
+    RepositoryChanged(WorktreeFormRepository),
+    Dismissed,
+}
+
+#[derive(Debug)]
+enum RefsState {
+    NoRepository,
+    Loading,
+    Loaded(Arc<LoadedRefs>),
+    Failed(SharedString),
+}
+
+/// The fields of a new worktree: repository, branch, folder and location. Hosts give it a surface
+/// and act on its [`NewWorktreeFormEvent`]s.
+pub struct NewWorktreeForm {
+    backend: Rc<dyn WorktreeFormBackend>,
+    fs: Arc<dyn Fs>,
+    repositories: Vec<WorktreeFormRepository>,
+    repository: Option<WorktreeFormRepository>,
+    refs: RefsState,
+    mode: BranchMode,
+    branch_name_editor: Entity<Editor>,
+    folder_name_editor: Entity<Editor>,
+    location_editor: Entity<Editor>,
+    branch_list: Entity<Picker<BranchListDelegate>>,
+    /// The list's choice in each mode, so switching back keeps it.
+    chosen_base: Option<BranchEntry>,
+    chosen_checkout: Option<BranchEntry>,
+    /// The folder follows the branch until the user names it.
+    folder_name_is_custom: bool,
+    location_is_custom: bool,
+    /// What the form last filled the folder and the location with itself.
+    auto_folder_name: String,
+    auto_location: String,
+    prefill: Option<NewWorktreePrefill>,
+    path_status: PathStatus,
+    load_generation: usize,
+    _load_refs: Task<()>,
+    _check_path: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<NewWorktreeFormEvent> for NewWorktreeForm {}
+
+impl Focusable for NewWorktreeForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.mode {
+            BranchMode::New => self.branch_name_editor.focus_handle(cx),
+            BranchMode::Existing => self.branch_list.focus_handle(cx),
+        }
+    }
+}
+
+impl NewWorktreeForm {
+    pub fn new(
+        backend: Rc<dyn WorktreeFormBackend>,
+        fs: Arc<dyn Fs>,
+        repositories: Vec<WorktreeFormRepository>,
+        prefill: NewWorktreePrefill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let branch_name_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("feature/my-change", window, cx);
+            if let Some(name) = &prefill.branch_name {
+                editor.set_text(name.clone(), window, cx);
+            }
+            editor
+        });
+        let folder_name_editor = cx.new(|cx| Editor::single_line(window, cx));
+        let location_editor = cx.new(|cx| Editor::single_line(window, cx));
+        let mode = prefill.mode.unwrap_or_default();
+        let form = cx.weak_entity();
+        let branch_list = cx.new(|cx| {
+            // The form fixes the list's height, so it scrolls instead of growing the dialog.
+            Picker::uniform_list(BranchListDelegate::new(form, mode), window, cx)
+                .fill_container()
+                .reopenable(false, cx)
+                .show_scrollbar(true)
+        });
+
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &branch_name_editor,
+                window,
+                |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.follow_branch_with_folder_name(window, cx);
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &folder_name_editor,
+                window,
+                |this, editor, event: &EditorEvent, _, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        // Editors report edits after the fact, so the form's own edits are told
+                        // apart from the user's by their text.
+                        let text = editor.read(cx).text(cx);
+                        this.folder_name_is_custom =
+                            !text.trim().is_empty() && text != this.auto_folder_name;
+                        this.check_path(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &location_editor,
+                window,
+                |this, editor, event: &EditorEvent, _, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.location_is_custom = editor.read(cx).text(cx) != this.auto_location;
+                        this.check_path(cx);
+                    }
+                },
+            ),
+            cx.observe_in(&branch_list, window, |this, _, window, cx| {
+                this.take_list_choice(window, cx);
+            }),
+            cx.subscribe(&branch_list, |_, _, _: &DismissEvent, cx| {
+                cx.emit(NewWorktreeFormEvent::Dismissed);
+            }),
+        ];
+
+        let repository = prefill
+            .repository
+            .as_ref()
+            .and_then(|path| {
+                repositories
+                    .iter()
+                    .find(|repository| &repository.work_directory == path)
+            })
+            .or_else(|| repositories.first())
+            .cloned();
+
+        let mut this = Self {
+            backend,
+            fs,
+            repositories,
+            repository: None,
+            refs: RefsState::NoRepository,
+            mode,
+            branch_name_editor,
+            folder_name_editor,
+            location_editor,
+            branch_list,
+            chosen_base: None,
+            chosen_checkout: None,
+            folder_name_is_custom: false,
+            location_is_custom: false,
+            auto_folder_name: String::new(),
+            auto_location: String::new(),
+            prefill: Some(prefill),
+            path_status: PathStatus::Checking,
+            load_generation: 0,
+            _load_refs: Task::ready(()),
+            _check_path: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+        if let Some(repository) = repository {
+            this.select_repository(repository, window, cx);
+        }
+        this
+    }
+
+    pub fn repositories(&self) -> &[WorktreeFormRepository] {
+        &self.repositories
+    }
+
+    pub fn repository(&self) -> Option<&WorktreeFormRepository> {
+        self.repository.as_ref()
+    }
+
+    pub fn mode(&self) -> BranchMode {
+        self.mode
+    }
+
+    pub fn loaded_refs(&self) -> Option<&Arc<LoadedRefs>> {
+        match &self.refs {
+            RefsState::Loaded(refs) => Some(refs),
+            RefsState::NoRepository | RefsState::Loading | RefsState::Failed(_) => None,
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.refs, RefsState::Loading)
+    }
+
+    pub fn load_error(&self) -> Option<&SharedString> {
+        match &self.refs {
+            RefsState::Failed(error) => Some(error),
+            RefsState::NoRepository | RefsState::Loading | RefsState::Loaded(_) => None,
+        }
+    }
+
+    pub fn branch_name_editor(&self) -> &Entity<Editor> {
+        &self.branch_name_editor
+    }
+
+    pub fn folder_name_editor(&self) -> &Entity<Editor> {
+        &self.folder_name_editor
+    }
+
+    pub fn location_editor(&self) -> &Entity<Editor> {
+        &self.location_editor
+    }
+
+    pub fn branch_list(&self) -> &Entity<Picker<BranchListDelegate>> {
+        &self.branch_list
+    }
+
+    pub fn path_status(&self) -> &PathStatus {
+        &self.path_status
+    }
+
+    /// The branch the list has chosen in the current mode.
+    pub fn chosen(&self) -> Option<&BranchEntry> {
+        match self.mode {
+            BranchMode::New => self.chosen_base.as_ref(),
+            BranchMode::Existing => self.chosen_checkout.as_ref(),
+        }
+    }
+
+    /// Replaces the offered repositories, keeping the chosen one when it is still offered.
+    pub fn set_repositories(
+        &mut self,
+        repositories: Vec<WorktreeFormRepository>,
+        select: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = select
+            .and_then(|path| {
+                repositories
+                    .iter()
+                    .find(|repository| repository.work_directory == path)
+            })
+            .or_else(|| {
+                self.repository.as_ref().and_then(|current| {
+                    repositories
+                        .iter()
+                        .find(|repository| repository.work_directory == current.work_directory)
+                })
+            })
+            .or_else(|| repositories.first())
+            .cloned();
+        self.repositories = repositories;
+        match selected {
+            Some(repository) if self.repository.as_ref() != Some(&repository) => {
+                self.select_repository(repository, window, cx)
+            }
+            Some(_) => cx.notify(),
+            None => {
+                self.repository = None;
+                self.refs = RefsState::NoRepository;
+                self._load_refs = Task::ready(());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Chooses the repository and loads its branches. A load still running for the repository
+    /// chosen before is dropped, so its result never lands in this one.
+    pub fn select_repository(
+        &mut self,
+        repository: WorktreeFormRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.repository.as_ref() != Some(&repository);
+        self.repository = Some(repository.clone());
+        self.refs = RefsState::Loading;
+        self.chosen_base = None;
+        self.chosen_checkout = None;
+        self.location_is_custom = false;
+        self.path_status = PathStatus::Checking;
+        self._check_path = Task::ready(());
+        self.branch_list.update(cx, |picker, cx| {
+            picker.delegate.set_entries(None, None, self.mode);
+            picker.set_query("", window, cx);
+            picker.refresh(window, cx);
+        });
+
+        self.load_generation += 1;
+        let generation = self.load_generation;
+        let load = self.backend.load_refs(&repository, cx);
+        self._load_refs = cx.spawn_in(window, async move |this, cx| {
+            let loaded = match load.await {
+                Ok(refs) => Ok(Arc::new(
+                    cx.background_spawn(async move { LoadedRefs::new(refs) })
+                        .await,
+                )),
+                Err(error) => Err(SharedString::from(format!("{error:#}"))),
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this.load_generation == generation {
+                    this.apply_loaded_refs(loaded, window, cx);
+                }
+            })
+            .log_err();
+        });
+        if changed {
+            cx.emit(NewWorktreeFormEvent::RepositoryChanged(repository));
+        }
+        cx.notify();
+    }
+
+    fn apply_loaded_refs(
+        &mut self,
+        loaded: Result<Arc<LoadedRefs>, SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = match loaded {
+            Ok(refs) => refs,
+            Err(error) => {
+                self.refs = RefsState::Failed(error);
+                cx.notify();
+                return;
+            }
+        };
+        let remembered = remembered_choices(&refs.anchor_path, cx);
+        let prefill = self.prefill.take().unwrap_or_default();
+        if let Some(mode) = prefill.mode.or(remembered.mode) {
+            self.mode = mode;
+        }
+        let prefilled_ref = prefill.git_ref.as_deref();
+        self.chosen_base = match (self.mode, prefilled_ref) {
+            (BranchMode::New, Some(git_ref)) => Some(
+                refs.find(BranchMode::New, git_ref)
+                    .cloned()
+                    .unwrap_or_else(|| other_ref(git_ref)),
+            ),
+            _ => None,
+        }
+        .or_else(|| {
+            remembered
+                .base
+                .as_deref()
+                .and_then(|base| refs.find(BranchMode::New, base))
+                .cloned()
+        })
+        .or_else(|| refs.default_base().cloned())
+        // A repository whose branches git cannot list still has a HEAD to start from.
+        .or_else(|| Some(other_ref("HEAD")));
+        self.chosen_checkout = match (self.mode, prefilled_ref) {
+            (BranchMode::Existing, Some(git_ref)) => refs.find_checkout(git_ref).cloned(),
+            _ => None,
+        }
+        .or_else(|| refs.default_checkout().cloned());
+
+        let location = remembered
+            .location
+            .map(PathBuf::from)
+            .or_else(|| default_location(&refs.anchor_path, cx));
+        if !self.location_is_custom {
+            let text = location
+                .map(|location| location.to_string_lossy().to_string())
+                .unwrap_or_default();
+            self.auto_location = text.clone();
+            set_editor_text(&self.location_editor, text, window, cx);
+        }
+        self.refs = RefsState::Loaded(refs);
+        self.show_mode_in_list(window, cx);
+        self.follow_branch_with_folder_name(window, cx);
+        self.check_path(cx);
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: BranchMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.show_mode_in_list(window, cx);
+        self.follow_branch_with_folder_name(window, cx);
+        match mode {
+            BranchMode::New => window.focus(&self.branch_name_editor.focus_handle(cx), cx),
+            BranchMode::Existing => window.focus(&self.branch_list.focus_handle(cx), cx),
+        }
+        cx.notify();
+    }
+
+    fn show_mode_in_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.mode;
+        let chosen = self.chosen().cloned();
+        let list = self.loaded_refs().map(|refs| {
+            match chosen
+                .as_ref()
+                .filter(|chosen| matches!(chosen.kind, RefKind::Other { .. }))
+            {
+                // A tag or a commit the form was opened with heads the list, so it shows as
+                // chosen.
+                Some(other) => {
+                    let entries: Arc<[BranchEntry]> = std::iter::once(other.clone())
+                        .chain(refs.entries(mode).iter().cloned())
+                        .collect();
+                    let candidates = candidates(&entries);
+                    (entries, candidates)
+                }
+                None => (refs.entries(mode).clone(), refs.candidates(mode).clone()),
+            }
+        });
+        self.branch_list.update(cx, |picker, cx| {
+            picker.delegate.set_entries(list, chosen, mode);
+            picker.refresh_placeholder(window, cx);
+            picker.refresh(window, cx);
+        });
+    }
+
+    /// Picks up the branch the list chose: moving through the list chooses as it goes, like a
+    /// list box.
+    fn take_list_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.branch_list.read(cx).delegate.chosen.clone();
+        let slot = match self.mode {
+            BranchMode::New => &mut self.chosen_base,
+            BranchMode::Existing => &mut self.chosen_checkout,
+        };
+        if *slot == chosen || chosen.is_none() {
+            return;
+        }
+        *slot = chosen;
+        self.follow_branch_with_folder_name(window, cx);
+        cx.notify();
+    }
+
+    fn follow_branch_with_folder_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.folder_name_is_custom {
+            let branch = match self.mode {
+                BranchMode::New => self.branch_name_editor.read(cx).text(cx).trim().to_string(),
+                BranchMode::Existing => self
+                    .chosen_checkout
+                    .as_ref()
+                    .map(|entry| entry.local_branch_name().to_string())
+                    .unwrap_or_default(),
+            };
+            let folder_name = if branch.is_empty() {
+                String::new()
+            } else {
+                worktree_folder_name(&branch)
+            };
+            self.auto_folder_name = folder_name.clone();
+            if self.folder_name_editor.read(cx).text(cx) != folder_name {
+                set_editor_text(&self.folder_name_editor, folder_name, window, cx);
+            }
+        }
+        self.check_path(cx);
+    }
+
+    pub fn set_location(&mut self, location: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let text = location.to_string_lossy().to_string();
+        set_editor_text(&self.location_editor, text, window, cx);
+        self.location_is_custom = true;
+        self.check_path(cx);
+        cx.notify();
+    }
+
+    fn browse_for_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(location) = paths
+                .await
+                .ok()
+                .and_then(|result| result.log_err().flatten())
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.set_location(&location, window, cx)
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    pub fn folder_name(&self, cx: &App) -> String {
+        self.folder_name_editor.read(cx).text(cx).trim().to_string()
+    }
+
+    pub fn location(&self, cx: &App) -> Result<PathBuf, String> {
+        resolve_location(&self.location_editor.read(cx).text(cx))
+    }
+
+    /// Where the worktree goes, when the location and the folder name make a path.
+    pub fn worktree_path(&self, cx: &App) -> Option<PathBuf> {
+        let folder_name = self.folder_name(cx);
+        if folder_name_problem(&folder_name).is_some() {
+            return None;
+        }
+        Some(self.location(cx).ok()?.join(folder_name))
+    }
+
+    /// Checks the folder on disk off the main thread; a newer check replaces this one.
+    fn check_path(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.worktree_path(cx) else {
+            self.path_status = PathStatus::Checking;
+            self._check_path = Task::ready(());
+            cx.notify();
+            return;
+        };
+        self.path_status = PathStatus::Checking;
+        let fs = self.fs.clone();
+        self._check_path = cx.spawn(async move |this, cx| {
+            let status = check_worktree_path(fs.as_ref(), &path).await;
+            this.update(cx, |this, cx| {
+                if this.worktree_path(cx).as_ref() == Some(&path) {
+                    this.path_status = status;
+                    cx.notify();
+                }
+            })
+            .log_err();
+        });
+        cx.notify();
+    }
+
+    /// What is wrong with the branch part of the form, shown next to it.
+    pub fn branch_problem(&self, cx: &App) -> Option<String> {
+        let refs = self.loaded_refs()?;
+        match self.mode {
+            BranchMode::New => {
+                let name = self.branch_name_editor.read(cx).text(cx);
+                if let Some(problem) = new_branch_problem(name.trim(), refs) {
+                    return Some(problem);
+                }
+                if self.chosen_base.is_none() {
+                    return Some("Choose the branch to base the new one on".to_string());
+                }
+                None
+            }
+            BranchMode::Existing => {
+                let Some(entry) = &self.chosen_checkout else {
+                    return Some("Choose the branch to check out".to_string());
+                };
+                entry.checked_out_at.as_ref().map(|path| {
+                    format!(
+                        "{} is checked out in {}",
+                        entry.name,
+                        path.compact().display()
+                    )
+                })
+            }
+        }
+    }
+
+    /// What is wrong with the folder or the location, shown under the path preview.
+    pub fn location_problem(&self, cx: &App) -> Option<String> {
+        let folder_name = self.folder_name(cx);
+        if let Some(problem) = folder_name_problem(&folder_name) {
+            return Some(problem);
+        }
+        let path = match self.location(cx) {
+            Ok(location) => location.join(&folder_name),
+            Err(problem) => return Some(problem),
+        };
+        if let Some(refs) = self.loaded_refs()
+            && refs.worktree_paths.contains(&path)
+        {
+            return Some(format!("A worktree already exists at {}", path.display()));
+        }
+        match &self.path_status {
+            PathStatus::Checking | PathStatus::Available => None,
+            PathStatus::NotEmpty => Some(format!(
+                "{} already exists and is not empty",
+                path.display()
+            )),
+            PathStatus::NotADirectory => Some(format!("{} is a file", path.display())),
+            PathStatus::Unreadable(error) => {
+                Some(format!("Cannot read {}: {error}", path.display()))
+            }
+        }
+    }
+
+    /// The request the form describes, or why it cannot be made yet.
+    pub fn request(&self, cx: &App) -> Result<NewWorktreeRequest, String> {
+        let Some(repository) = &self.repository else {
+            return Err("Choose a repository".to_string());
+        };
+        let refs = match &self.refs {
+            RefsState::Loaded(refs) => refs,
+            RefsState::Loading => return Err("Loading branches…".to_string()),
+            RefsState::Failed(error) => return Err(format!("Cannot read the branches: {error}")),
+            RefsState::NoRepository => return Err("Choose a repository".to_string()),
+        };
+        if let Some(problem) = self.branch_problem(cx) {
+            return Err(problem);
+        }
+        if let Some(problem) = self.location_problem(cx) {
+            return Err(problem);
+        }
+        if self.path_status == PathStatus::Checking {
+            return Err("Checking the location…".to_string());
+        }
+        let path = self
+            .worktree_path(cx)
+            .ok_or_else(|| "Specify where to put the worktree".to_string())?;
+        let branch = match self.mode {
+            BranchMode::New => {
+                let base = self
+                    .chosen_base
+                    .as_ref()
+                    .ok_or_else(|| "Choose the branch to base the new one on".to_string())?;
+                WorktreeBranch::New {
+                    name: self.branch_name_editor.read(cx).text(cx).trim().to_string(),
+                    base_ref: base.git_ref(),
+                    base_remote: match &base.kind {
+                        RefKind::Remote(remote) => Some(remote.clone()),
+                        RefKind::Local | RefKind::Other { .. } => None,
+                    },
+                }
+            }
+            BranchMode::Existing => {
+                let entry = self
+                    .chosen_checkout
+                    .as_ref()
+                    .ok_or_else(|| "Choose the branch to check out".to_string())?;
+                match &entry.kind {
+                    RefKind::Remote(remote) if !refs.local_names.contains(&remote.branch_name) => {
+                        WorktreeBranch::Tracking {
+                            remote: remote.clone(),
+                        }
+                    }
+                    RefKind::Remote(remote) => WorktreeBranch::Existing {
+                        name: remote.branch_name.clone(),
+                    },
+                    RefKind::Local | RefKind::Other { .. } => WorktreeBranch::Existing {
+                        name: entry.name.to_string(),
+                    },
+                }
+            }
+        };
+        Ok(NewWorktreeRequest {
+            repository: repository.work_directory.clone(),
+            path,
+            branch,
+        })
+    }
+
+    /// Validates the form and remembers its choices for the repository.
+    pub fn confirm(&mut self, cx: &mut Context<Self>) -> Result<NewWorktreeRequest, String> {
+        let request = self.request(cx)?;
+        if let Some(refs) = self.loaded_refs() {
+            let location = self.location(cx).ok();
+            let default = default_location(&refs.anchor_path, cx);
+            let choices = RememberedChoices {
+                location: location
+                    .filter(|location| Some(location) != default.as_ref())
+                    .map(|location| location.to_string_lossy().to_string()),
+                mode: Some(self.mode),
+                base: self
+                    .chosen_base
+                    .as_ref()
+                    .filter(|base| !matches!(base.kind, RefKind::Other { .. }))
+                    .map(|base| base.name.to_string()),
+            };
+            remember_choices(&refs.anchor_path, &choices, cx);
+        }
+        remember_recent_repository(&request.repository, cx);
+        Ok(request)
+    }
+
+    pub fn submit(&mut self, in_new_window: bool, cx: &mut Context<Self>) {
+        match self.confirm(cx) {
+            Ok(request) => cx.emit(NewWorktreeFormEvent::Submit {
+                request,
+                in_new_window,
+            }),
+            Err(_) => cx.notify(),
+        }
+    }
+
+    pub fn open_checked_out_worktree(&mut self, cx: &mut Context<Self>) {
+        if self.mode != BranchMode::Existing {
+            return;
+        }
+        if let Some(path) = self
+            .chosen_checkout
+            .as_ref()
+            .and_then(|entry| entry.checked_out_at.clone())
+        {
+            cx.emit(NewWorktreeFormEvent::OpenWorktree(path));
+        }
+    }
+
+    fn render_repository_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label: SharedString = self
+            .repository
+            .as_ref()
+            .map(|repository| repository.name.clone())
+            .unwrap_or_else(|| "Choose a repository".into());
+        let tooltip: SharedString = self
+            .repository
+            .as_ref()
+            .map(|repository| {
+                repository
+                    .work_directory
+                    .compact()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .unwrap_or_default()
+            .into();
+        let repositories = self.repositories.clone();
+        let selected = self.repository.clone();
+        let form = cx.weak_entity();
+        PopoverMenu::new("new-worktree-repository-menu")
+            .trigger(
+                Button::new("new-worktree-repository", label)
+                    .style(ButtonStyle::Outlined)
+                    .label_size(LabelSize::Small)
+                    .start_icon(
+                        Icon::new(IconName::Folder)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .end_icon(
+                        Icon::new(IconName::ChevronDown)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .tooltip(Tooltip::text(tooltip)),
+            )
+            .menu(move |window, cx| {
+                let repositories = repositories.clone();
+                let selected = selected.clone();
+                let form = form.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for repository in repositories {
+                        let form = form.clone();
+                        let is_selected = selected.as_ref() == Some(&repository);
+                        let label = format!(
+                            "{} — {}",
+                            repository.name,
+                            repository.work_directory.compact().display()
+                        );
+                        menu = menu.toggleable_entry(
+                            label,
+                            is_selected,
+                            IconPosition::Start,
+                            None,
+                            move |window, cx| {
+                                let repository = repository.clone();
+                                form.update(cx, |form, cx| {
+                                    form.select_repository(repository, window, cx)
+                                })
+                                .log_err();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+    }
+
+    fn render_branch_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        let mode_toggle = ToggleButtonGroup::single_row(
+            "new-worktree-branch-mode",
+            [
+                ToggleButtonSimple::new(
+                    "New Branch",
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.set_mode(BranchMode::New, window, cx)
+                    }),
+                ),
+                ToggleButtonSimple::new(
+                    "Existing Branch",
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.set_mode(BranchMode::Existing, window, cx)
+                    }),
+                ),
+            ],
+        )
+        .style(ToggleButtonGroupStyle::Outlined)
+        .auto_width()
+        .selected_index(match self.mode {
+            BranchMode::New => 0,
+            BranchMode::Existing => 1,
+        });
+        rows.push(form_row("Branch", mode_toggle).into_any_element());
+
+        let problem = self.branch_problem(cx);
+        if self.mode == BranchMode::New {
+            rows.push(
+                form_row("Name", text_field(&self.branch_name_editor, cx)).into_any_element(),
+            );
+        }
+        let list_label = match self.mode {
+            BranchMode::New => "Based on",
+            BranchMode::Existing => "Check out",
+        };
+        rows.push(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_2()
+                .child(field_label(list_label))
+                .child(self.render_branch_list(cx))
+                .into_any_element(),
+        );
+
+        let notice = match (&self.mode, &self.chosen_checkout) {
+            (BranchMode::Existing, Some(entry)) if entry.checked_out_at.is_none() => {
+                match &entry.kind {
+                    RefKind::Remote(remote)
+                        if self.loaded_refs().is_some_and(|refs| {
+                            !refs.local_names.contains(&remote.branch_name)
+                        }) =>
+                    {
+                        Some(format!(
+                            "Creates local branch {} tracking {}",
+                            remote.branch_name,
+                            remote.display_name()
+                        ))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let open_worktree = (self.mode == BranchMode::Existing)
+            .then(|| {
+                self.chosen_checkout
+                    .as_ref()
+                    .and_then(|entry| entry.checked_out_at.clone())
+            })
+            .flatten();
+        if let Some(problem) = problem.filter(|_| self.loaded_refs().is_some()) {
+            rows.push(
+                under_field(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Label::new(problem)
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        )
+                        .when(open_worktree.is_some(), |this| {
+                            this.child(
+                                Button::new("new-worktree-open-existing", "Open Worktree")
+                                    .style(ButtonStyle::Outlined)
+                                    .label_size(LabelSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_checked_out_worktree(cx)
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element(),
+            );
+        } else if let Some(notice) = notice {
+            rows.push(
+                under_field(
+                    Label::new(notice)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    fn render_branch_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let status: Option<(SharedString, Color)> = match &self.refs {
+            RefsState::Loading => Some(("Loading branches…".into(), Color::Muted)),
+            RefsState::Failed(error) => Some((
+                format!("Cannot read the branches: {error}").into(),
+                Color::Error,
+            )),
+            RefsState::NoRepository => Some(("Choose a repository".into(), Color::Muted)),
+            RefsState::Loaded(_) => None,
+        };
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h(rems(BRANCH_LIST_HEIGHT))
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.editor_background)
+            .overflow_hidden()
+            .child(self.branch_list.clone())
+            .when_some(status, |this, (status, color)| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .child(Label::new(status).size(LabelSize::Small).color(color)),
+                )
+            })
+    }
+
+    fn render_location_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let preview = self.worktree_path(cx);
+        let problem = self.location_problem(cx);
+        let location_row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(text_field(&self.location_editor, cx))
+            .child(
+                Button::new("new-worktree-browse", "Browse…")
+                    .style(ButtonStyle::Outlined)
+                    .label_size(LabelSize::Small)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.browse_for_location(window, cx)),
+                    ),
+            );
+        let status = match (problem, preview) {
+            (Some(problem), _) => Label::new(problem)
+                .size(LabelSize::Small)
+                .color(Color::Error)
+                .into_any_element(),
+            (None, Some(path)) => h_flex()
+                .gap_1()
+                .min_w_0()
+                .child(
+                    Icon::new(IconName::GitWorktree)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .child(
+                    Label::new(path.compact().to_string_lossy().to_string())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate_start(),
+                )
+                .into_any_element(),
+            (None, None) => div().into_any_element(),
+        };
+        vec![
+            form_row("Folder", text_field(&self.folder_name_editor, cx)).into_any_element(),
+            form_row("Location", location_row).into_any_element(),
+            under_field(status).into_any_element(),
+        ]
+    }
+}
+
+impl Render for NewWorktreeForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let branch_rows = self.render_branch_section(cx);
+        let location_rows = self.render_location_section(cx);
+        v_flex()
+            .key_context("NewWorktreeForm")
+            .w_full()
+            .gap_2()
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.submit(false, cx)))
+            .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, _, cx| this.submit(true, cx)))
+            .child(form_row("Repository", self.render_repository_menu(cx)))
+            .children(branch_rows)
+            .children(location_rows)
+    }
+}
+
+fn set_editor_text(editor: &Entity<Editor>, text: String, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+}
+
+fn other_ref(git_ref: &str) -> BranchEntry {
+    let name = git_ref
+        .strip_prefix("refs/tags/")
+        .or_else(|| git_ref.strip_prefix("refs/heads/"))
+        .unwrap_or(git_ref);
+    BranchEntry {
+        name: name.to_string().into(),
+        kind: RefKind::Other {
+            git_ref: git_ref.to_string(),
+        },
+        is_head: false,
+        is_default: false,
+        checked_out_at: None,
+    }
+}
+
+fn field_label(label: &'static str) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w(rems(LABEL_COLUMN_WIDTH))
+        .pt_0p5()
+        .child(Label::new(label).color(Color::Muted))
+}
+
+fn form_row(label: &'static str, content: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(field_label(label))
+        .child(h_flex().flex_1().min_w_0().child(content))
+}
+
+/// Puts `content` under the fields, past the label column.
+fn under_field(content: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().flex_none().w(rems(LABEL_COLUMN_WIDTH)))
+        .child(div().flex_1().min_w_0().child(content))
+}
+
+fn text_field(editor: &Entity<Editor>, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    div()
+        .flex_1()
+        .min_w_0()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.editor_background)
+        .child(editor.clone())
+}
+
+#[derive(Clone, Debug)]
+struct BranchMatch {
+    entry_index: usize,
+    positions: Vec<usize>,
+}
+
+/// The branch list of the form: a uniform list that filters off the main thread.
+pub struct BranchListDelegate {
+    form: WeakEntity<NewWorktreeForm>,
+    mode: BranchMode,
+    entries: Arc<[BranchEntry]>,
+    candidates: Arc<[StringMatchCandidate]>,
+    matches: Vec<BranchMatch>,
+    selected_index: usize,
+    chosen: Option<BranchEntry>,
+}
+
+impl BranchListDelegate {
+    fn new(form: WeakEntity<NewWorktreeForm>, mode: BranchMode) -> Self {
+        Self {
+            form,
+            mode,
+            entries: Arc::from([]),
+            candidates: Arc::from([]),
+            matches: Vec::new(),
+            selected_index: 0,
+            chosen: None,
+        }
+    }
+
+    fn set_entries(
+        &mut self,
+        list: Option<(Arc<[BranchEntry]>, Arc<[StringMatchCandidate]>)>,
+        chosen: Option<BranchEntry>,
+        mode: BranchMode,
+    ) {
+        let (entries, candidates) = list.unwrap_or_else(|| (Arc::from([]), Arc::from([])));
+        self.entries = entries;
+        self.candidates = candidates;
+        self.matches.clear();
+        self.selected_index = 0;
+        self.chosen = chosen;
+        self.mode = mode;
+    }
+
+    pub fn entries(&self) -> &[BranchEntry] {
+        &self.entries
+    }
+
+    /// The entries the filter shows, in order.
+    pub fn visible_entries(&self) -> Vec<&BranchEntry> {
+        self.matches
+            .iter()
+            .filter_map(|branch_match| self.entries.get(branch_match.entry_index))
+            .collect()
+    }
+
+    pub fn chosen(&self) -> Option<&BranchEntry> {
+        self.chosen.as_ref()
+    }
+
+    fn entry_at(&self, index: usize) -> Option<&BranchEntry> {
+        self.matches
+            .get(index)
+            .and_then(|branch_match| self.entries.get(branch_match.entry_index))
+    }
+
+    fn choose(&mut self, index: usize) {
+        self.selected_index = index;
+        if let Some(entry) = self.entry_at(index) {
+            self.chosen = Some(entry.clone());
+        }
+    }
+}
+
+impl PickerDelegate for BranchListDelegate {
+    type ListItem = ListItem;
+
+    fn name() -> &'static str {
+        "new worktree branch list"
+    }
+
+    fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    fn set_selected_index(
+        &mut self,
+        index: usize,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.choose(index);
+        cx.notify();
+    }
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        match self.mode {
+            BranchMode::New => "Filter the branches to start from…".into(),
+            BranchMode::Existing => "Filter the branches to check out…".into(),
+        }
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        (!self.entries.is_empty()).then(|| "No branch matches".into())
+    }
+
+    fn editor_position(&self) -> PickerEditorPosition {
+        PickerEditorPosition::Start
+    }
+
+    fn update_matches(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            self.matches = (0..self.entries.len())
+                .map(|entry_index| BranchMatch {
+                    entry_index,
+                    positions: Vec::new(),
+                })
+                .collect();
+            let chosen_index = self.chosen.as_ref().and_then(|chosen| {
+                self.entries
+                    .iter()
+                    .position(|entry| entry.name == chosen.name)
+            });
+            match chosen_index {
+                Some(index) => self.selected_index = index,
+                None => self.choose(0),
+            }
+            return Task::ready(());
+        }
+        let candidates = self.candidates.clone();
+        let debounce = candidates.len() > FILTER_DEBOUNCE_THRESHOLD;
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |picker, cx| {
+            if debounce {
+                cx.background_executor().timer(FILTER_DEBOUNCE).await;
+            }
+            let matches = fuzzy::match_strings(
+                &candidates,
+                &query,
+                true,
+                true,
+                MAX_FILTER_MATCHES,
+                &Default::default(),
+                executor,
+            )
+            .await;
+            picker
+                .update(cx, |picker, cx| {
+                    let delegate = &mut picker.delegate;
+                    delegate.matches = matches
+                        .into_iter()
+                        .map(|string_match| BranchMatch {
+                            entry_index: string_match.candidate_id,
+                            positions: string_match.positions,
+                        })
+                        .collect();
+                    delegate.choose(0);
+                    cx.notify();
+                })
+                .log_err();
+        })
+    }
+
+    fn confirm(&mut self, secondary: bool, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.choose(self.selected_index);
+        cx.notify();
+        let form = self.form.clone();
+        // The form takes the choice when the picker notifies, which happens after this update.
+        cx.defer(move |cx| {
+            form.update(cx, |form, cx| form.submit(secondary, cx))
+                .log_err();
+        });
+    }
+
+    fn dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {}
+
+    fn render_match(
+        &self,
+        index: usize,
+        selected: bool,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let branch_match = self.matches.get(index)?;
+        let entry = self.entries.get(branch_match.entry_index)?;
+        let icon = match entry.kind {
+            RefKind::Remote(_) => IconName::Server,
+            RefKind::Local | RefKind::Other { .. } => IconName::GitBranch,
+        };
+        let badge: Option<SharedString> = if let Some(path) = &entry.checked_out_at {
+            Some(
+                format!(
+                    "in {}",
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string())
+                )
+                .into(),
+            )
+        } else if entry.is_head {
+            Some("current".into())
+        } else if entry.is_default {
+            Some("default".into())
+        } else {
+            None
+        };
+        Some(
+            ListItem::new(index)
+                .inset(true)
+                .spacing(ListItemSpacing::Dense)
+                .toggle_state(selected)
+                .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                .child(
+                    HighlightedLabel::new(entry.name.clone(), branch_match.positions.clone())
+                        .size(LabelSize::Small)
+                        .truncate(),
+                )
+                .when_some(badge, |this, badge| {
+                    this.end_slot(
+                        Label::new(badge)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                })
+                // A click chooses the branch; Enter, not a click, creates the worktree.
+                .on_click(cx.listener(move |picker, _, window, cx| {
+                    cx.stop_propagation();
+                    picker.set_selected_index(index, None, false, window, cx);
+                })),
+        )
+    }
+}
+
+/// Flint's backend: the project's repositories, read through their jobs.
+pub struct ProjectWorktreeFormBackend {
+    repositories: Vec<(PathBuf, WeakEntity<Repository>)>,
+}
+
+impl ProjectWorktreeFormBackend {
+    pub fn new(repositories: &[Entity<Repository>], cx: &App) -> Self {
+        Self {
+            repositories: repositories
+                .iter()
+                .map(|repository| {
+                    (
+                        repository.read(cx).work_directory_abs_path.to_path_buf(),
+                        repository.downgrade(),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+impl WorktreeFormBackend for ProjectWorktreeFormBackend {
+    fn load_refs(
+        &self,
+        repository: &WorktreeFormRepository,
+        cx: &mut App,
+    ) -> Task<Result<RepositoryRefs>> {
+        let Some(entity) = self
+            .repositories
+            .iter()
+            .find(|(path, _)| *path == repository.work_directory)
+            .and_then(|(_, repository)| repository.upgrade())
+        else {
+            return Task::ready(Err(anyhow::anyhow!(
+                "{} is no longer open",
+                repository.work_directory.display()
+            )));
+        };
+        let work_directory = repository.work_directory.clone();
+        let (branches, worktrees, default_branch) = entity.update(cx, |repository, _| {
+            (
+                repository.branches(),
+                repository.worktrees(),
+                repository.default_branch(true),
+            )
+        });
+        cx.background_spawn(async move {
+            let branches = branches.await??;
+            let worktrees = worktrees.await??;
+            let default_branch = default_branch.await?.log_err().flatten();
+            let anchor_path = worktrees
+                .iter()
+                .find(|worktree| worktree.is_main)
+                .map(|worktree| worktree.path.clone())
+                .unwrap_or(work_directory);
+            Ok(RepositoryRefs {
+                branches: branches.branches,
+                worktrees,
+                default_branch,
+                anchor_path,
+            })
+        })
+    }
+}
+
+/// The New Worktree dialog of a code window.
+pub struct NewWorktreeModal {
+    form: Entity<NewWorktreeForm>,
+    workspace: WeakEntity<Workspace>,
+    repositories: Vec<Entity<Repository>>,
+    focused_dock: Option<DockPosition>,
+    _subscription: Subscription,
+}
+
+impl NewWorktreeModal {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        focused_dock: Option<DockPosition>,
+        prefill: NewWorktreePrefill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let repositories = project_repositories(&project, cx);
+        let active_repository = project
+            .read(cx)
+            .active_repository(cx)
+            .map(|repository| repository.read(cx).work_directory_abs_path.to_path_buf());
+        let prefill = NewWorktreePrefill {
+            repository: prefill.repository.or(active_repository),
+            ..prefill
+        };
+        let backend = Rc::new(ProjectWorktreeFormBackend::new(&repositories, cx));
+        let fs = project.read(cx).fs().clone();
+        let form_repositories = repositories
+            .iter()
+            .map(|repository| {
+                WorktreeFormRepository::new(
+                    repository.read(cx).work_directory_abs_path.to_path_buf(),
+                )
+            })
+            .collect();
+        let form =
+            cx.new(|cx| NewWorktreeForm::new(backend, fs, form_repositories, prefill, window, cx));
+        let subscription = cx.subscribe_in(&form, window, Self::handle_form_event);
+        Self {
+            form,
+            workspace,
+            repositories,
+            focused_dock,
+            _subscription: subscription,
+        }
+    }
+
+    pub fn form(&self) -> &Entity<NewWorktreeForm> {
+        &self.form
+    }
+
+    fn handle_form_event(
+        &mut self,
+        _: &Entity<NewWorktreeForm>,
+        event: &NewWorktreeFormEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            NewWorktreeFormEvent::Submit {
+                request,
+                in_new_window,
+            } => {
+                let Some(repository) = self
+                    .repositories
+                    .iter()
+                    .find(|repository| {
+                        repository.read(cx).work_directory_abs_path.as_ref() == request.repository
+                    })
+                    .cloned()
+                else {
+                    return;
+                };
+                let request = request.clone();
+                let in_new_window = *in_new_window;
+                let focused_dock = self.focused_dock;
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        crate::worktree_service::create_worktree_from_request(
+                            workspace,
+                            repository,
+                            request,
+                            in_new_window,
+                            window,
+                            focused_dock,
+                            cx,
+                        )
+                        .detach_and_log_err(cx);
+                    })
+                    .log_err();
+                cx.emit(DismissEvent);
+            }
+            NewWorktreeFormEvent::OpenWorktree(path) => {
+                let action = zed_actions::SwitchWorktree {
+                    path: path.clone(),
+                    display_name: path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string()),
+                };
+                let focused_dock = self.focused_dock;
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        crate::worktree_service::handle_switch_worktree(
+                            workspace,
+                            &action,
+                            window,
+                            focused_dock,
+                            cx,
+                        )
+                    })
+                    .log_err();
+                cx.emit(DismissEvent);
+            }
+            NewWorktreeFormEvent::Dismissed => cx.emit(DismissEvent),
+            NewWorktreeFormEvent::RepositoryChanged(_) => {}
+        }
+    }
+}
+
+fn project_repositories(project: &Entity<Project>, cx: &App) -> Vec<Entity<Repository>> {
+    let mut repositories: Vec<Entity<Repository>> = project
+        .read(cx)
+        .repositories(cx)
+        .values()
+        .cloned()
+        .collect();
+    repositories.sort_by_key(|repository| repository.read(cx).work_directory_abs_path.clone());
+    repositories
+}
+
+impl EventEmitter<DismissEvent> for NewWorktreeModal {}
+
+impl ModalView for NewWorktreeModal {}
+
+impl Focusable for NewWorktreeModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.form.focus_handle(cx)
+    }
+}
+
+impl Render for NewWorktreeModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let form = self.form.read(cx);
+        let can_create = form.request(cx).is_ok();
+        v_flex()
+            .key_context("NewWorktreeModal")
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .dialog_surface(DialogWidth::Large, window, cx)
+            .child(
+                Modal::new("new-worktree-dialog", None)
+                    .header(
+                        ModalHeader::new()
+                            .icon(
+                                Icon::new(IconName::GitWorktree)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .headline("New Worktree")
+                            .show_dismiss_button(true),
+                    )
+                    .section(Section::new().child(self.form.clone()))
+                    .footer(
+                        ModalFooter::new()
+                            .end_button(
+                                DialogButton::new("new-worktree-cancel", "Cancel")
+                                    .default_button(false)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                            )
+                            .end_button(
+                                DialogButton::new("new-worktree-create", "Create")
+                                    .default_button(true)
+                                    .disabled(!can_create)
+                                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                        let in_new_window = event.modifiers().secondary();
+                                        this.form
+                                            .update(cx, |form, cx| form.submit(in_new_window, cx));
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// Opens the New Worktree dialog in `workspace`, filled in with `prefill`.
+pub fn open_new_worktree_dialog(
+    workspace: &mut Workspace,
+    prefill: NewWorktreePrefill,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().read(cx);
+    let problem = if project.is_via_collab() {
+        Some("Worktrees cannot be created in collaborative projects")
+    } else if project.repositories(cx).is_empty() {
+        Some("New Worktree needs a git repository in the project")
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        show_error_toast(cx.entity(), "worktree add", anyhow::anyhow!(problem), cx);
+        return;
+    }
+    let weak_workspace = workspace.weak_handle();
+    let project = workspace.project().clone();
+    let focused_dock = workspace.focused_dock_position(window, cx);
+    workspace.toggle_modal(window, cx, move |window, cx| {
+        NewWorktreeModal::new(weak_workspace, project, focused_dock, prefill, window, cx)
+    });
+}
+
+pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(|workspace, _: &NewWorktree, window, cx| {
+        open_new_worktree_dialog(workspace, NewWorktreePrefill::default(), window, cx);
+    });
+}
+
+/// The `Action` the branches popup shows as New Worktree…'s shortcut.
+pub fn new_worktree_action() -> Box<dyn Action> {
+    NewWorktree.boxed_clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    use futures::channel::oneshot;
+    use git::repository::{CommitSummary, Upstream, UpstreamTracking};
+    use gpui::{TestAppContext, VisualTestContext};
+    use language::language_settings::AllLanguageSettings;
+    use project::{FakeFs, WorktreeSettings};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use theme::LoadThemes;
+    use util::path;
+    use workspace::{MultiWorkspace, WorkspaceSettings};
+
+    fn branch(ref_name: &str, is_head: bool, commit_timestamp: i64) -> Branch {
+        Branch {
+            is_head,
+            ref_name: ref_name.to_string().into(),
+            upstream: None,
+            most_recent_commit: Some(CommitSummary {
+                sha: "deadbeef".into(),
+                subject: "commit".into(),
+                commit_timestamp,
+                author_name: "author".into(),
+                has_parent: true,
+            }),
+        }
+    }
+
+    fn worktree(path: &str, branch: Option<&str>, is_main: bool) -> GitWorktree {
+        GitWorktree {
+            path: PathBuf::from(path),
+            ref_name: branch.map(|branch| format!("refs/heads/{branch}").into()),
+            sha: "deadbeef".into(),
+            is_main,
+            is_bare: false,
+        }
+    }
+
+    fn sample_refs() -> LoadedRefs {
+        LoadedRefs::new(RepositoryRefs {
+            branches: vec![
+                branch("refs/heads/feature/x", false, 30),
+                branch("refs/heads/main", true, 10),
+                branch("refs/heads/topic", false, 20),
+                branch("refs/heads/release", false, 20),
+                branch("refs/remotes/origin/HEAD", false, 50),
+                branch("refs/remotes/origin/main", false, 10),
+                branch("refs/remotes/origin/review", false, 40),
+                branch("refs/remotes/origin/topic", false, 20),
+            ],
+            worktrees: vec![
+                worktree("/work/app", Some("main"), true),
+                worktree("/work/trees/topic", Some("topic"), false),
+            ],
+            default_branch: Some("origin/main".into()),
+            anchor_path: PathBuf::from("/work/app"),
+        })
+    }
+
+    fn names(entries: &[BranchEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_ref()).collect()
+    }
+
+    #[test]
+    fn branch_names_follow_git_check_ref_format() {
+        for valid in [
+            "main",
+            "feature/login",
+            "fix-1.2",
+            "a/b/c",
+            "user@host",
+            "ünïcode",
+        ] {
+            assert!(is_valid_branch_name(valid), "{valid} is valid");
+        }
+        for invalid in [
+            "",
+            "@",
+            "-starts-with-dash",
+            "/leading",
+            "trailing/",
+            "trailing.",
+            "two..dots",
+            "double//slash",
+            "at@{brace",
+            "has space",
+            "tilde~",
+            "caret^",
+            "colon:",
+            "question?",
+            "star*",
+            "bracket[",
+            "back\\slash",
+            "control\u{7}",
+            ".hidden",
+            "feature/.hidden",
+            "topic.lock",
+            "feature/x.lock/y",
+        ] {
+            assert!(!is_valid_branch_name(invalid), "{invalid:?} is invalid");
+        }
+    }
+
+    #[test]
+    fn new_branch_problems_name_the_conflict_like_intellij() {
+        let refs = sample_refs();
+        let problem = |name: &str| new_branch_problem(name, &refs);
+        assert_eq!(
+            problem("").as_deref(),
+            Some("Specify name for the new branch")
+        );
+        assert_eq!(
+            problem("head").as_deref(),
+            Some("HEAD is a reserved keyword")
+        );
+        assert_eq!(
+            problem("bad name").as_deref(),
+            Some("bad name is not a valid branch name")
+        );
+        assert_eq!(
+            problem("topic").as_deref(),
+            Some("Branch topic already exists; choose Existing Branch to check it out")
+        );
+        assert_eq!(
+            problem("origin/review").as_deref(),
+            Some("Branch name origin/review conflicts with remote branch with the same name")
+        );
+        assert_eq!(
+            problem("feature").as_deref(),
+            Some("Branch name feature conflicts with local branch directory with the same name")
+        );
+        assert_eq!(
+            problem("main/child").as_deref(),
+            Some("Branch name main/child conflicts with local branch main")
+        );
+        assert_eq!(problem("feature/y"), None);
+        assert_eq!(problem("review"), None);
+    }
+
+    #[test]
+    fn folder_names_are_named_after_the_branch_like_intellij() {
+        assert_eq!(worktree_folder_name("feature/login"), "feature_login");
+        assert_eq!(worktree_folder_name("fix it"), "fix_it");
+        assert_eq!(worktree_folder_name("a\\b:c"), "a_b_c");
+        assert_eq!(worktree_folder_name("v1.0."), "v1.0");
+        assert_eq!(worktree_folder_name("__"), "worktree");
+
+        assert_eq!(
+            folder_name_problem("").as_deref(),
+            Some("Specify the name of the worktree folder")
+        );
+        assert_eq!(
+            folder_name_problem("..").as_deref(),
+            Some(".. cannot be a folder name")
+        );
+        assert_eq!(
+            folder_name_problem("a/b").as_deref(),
+            Some("The folder name cannot contain /, \\ or :")
+        );
+        assert_eq!(folder_name_problem("feature_login"), None);
+    }
+
+    #[test]
+    fn locations_expand_home_and_resolve_dots() {
+        let home = util::paths::home_dir().clone();
+        assert_eq!(resolve_location("~"), Ok(home.clone()));
+        assert_eq!(resolve_location(" ~/trees "), Ok(home.join("trees")));
+        assert_eq!(
+            resolve_location(path!("/work/app/../trees/./x")),
+            Ok(PathBuf::from(path!("/work/trees/x")))
+        );
+        assert_eq!(
+            resolve_location("trees"),
+            Err("The location must be an absolute path".to_string())
+        );
+        assert_eq!(
+            resolve_location("  "),
+            Err("Specify where to put the worktree".to_string())
+        );
+    }
+
+    #[test]
+    fn refs_are_sorted_and_remote_twins_of_local_branches_are_hidden() {
+        let refs = sample_refs();
+        // The current branch first, then by the last commit; the remote default branch first.
+        assert_eq!(
+            names(&refs.bases),
+            [
+                "main",
+                "feature/x",
+                "release",
+                "topic",
+                "origin/main",
+                "origin/review",
+                "origin/topic"
+            ]
+        );
+        assert_eq!(
+            names(&refs.checkouts),
+            ["main", "feature/x", "release", "topic", "origin/review"]
+        );
+        let base = refs.default_base().expect("there is a default base");
+        assert_eq!(base.name.as_ref(), "origin/main");
+        assert!(base.is_default);
+        assert_eq!(
+            refs.default_checkout().map(|entry| entry.name.as_ref()),
+            Some("feature/x"),
+            "branches checked out elsewhere are not the default"
+        );
+        let topic = refs.find(BranchMode::Existing, "topic").expect("topic");
+        assert_eq!(
+            topic.checked_out_at,
+            Some(PathBuf::from("/work/trees/topic"))
+        );
+        assert_eq!(
+            refs.find_checkout("origin/topic")
+                .map(|entry| entry.name.as_ref()),
+            Some("topic"),
+            "a remote branch with a local twin checks the local branch out"
+        );
+        assert!(
+            refs.find_checkout("origin/review")
+                .is_some_and(BranchEntry::is_remote)
+        );
+        assert!(refs.worktree_paths.contains(Path::new("/work/trees/topic")));
+    }
+
+    #[test]
+    fn the_current_branch_is_the_default_base_without_a_remote_default() {
+        let refs = LoadedRefs::new(RepositoryRefs {
+            branches: vec![
+                branch("refs/heads/develop", false, 50),
+                branch("refs/heads/main", true, 10),
+            ],
+            worktrees: Vec::new(),
+            default_branch: None,
+            anchor_path: PathBuf::from("/work/app"),
+        });
+        assert_eq!(
+            refs.default_base().map(|entry| entry.name.as_ref()),
+            Some("main")
+        );
+    }
+
+    #[test]
+    fn requests_become_git_targets() {
+        let remote = RemoteBranchName::parse("origin/review").expect("a remote branch");
+        let tracking = NewWorktreeRequest {
+            repository: PathBuf::from("/work/app"),
+            path: PathBuf::from("/work/trees/review"),
+            branch: WorktreeBranch::Tracking {
+                remote: remote.clone(),
+            },
+        };
+        assert_eq!(
+            tracking.target(),
+            CreateWorktreeTarget::NewBranch {
+                branch_name: "review".to_string(),
+                base_sha: Some("refs/remotes/origin/review".to_string()),
+            }
+        );
+        assert_eq!(
+            tracking.upstream(),
+            Some(("review".to_string(), "origin/review".to_string()))
+        );
+        assert_eq!(tracking.remote_to_fetch(), Some(&remote));
+        assert_eq!(
+            tracking.branch_target(),
+            NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: "origin".to_string(),
+                branch_name: "review".to_string(),
+            }
+        );
+        assert_eq!(tracking.folder_name(), "review");
+
+        let existing = NewWorktreeRequest {
+            branch: WorktreeBranch::Existing {
+                name: "topic".to_string(),
+            },
+            ..tracking.clone()
+        };
+        assert_eq!(
+            existing.target(),
+            CreateWorktreeTarget::ExistingBranch {
+                branch_name: "topic".to_string()
+            }
+        );
+        assert_eq!(existing.upstream(), None);
+        assert_eq!(existing.remote_to_fetch(), None);
+
+        let new_branch = NewWorktreeRequest {
+            branch: WorktreeBranch::New {
+                name: "feature/y".to_string(),
+                base_ref: "refs/remotes/origin/main".to_string(),
+                base_remote: RemoteBranchName::parse("origin/main"),
+            },
+            ..tracking
+        };
+        assert_eq!(
+            new_branch.target(),
+            CreateWorktreeTarget::NewBranch {
+                branch_name: "feature/y".to_string(),
+                base_sha: Some("refs/remotes/origin/main".to_string()),
+            }
+        );
+        assert_eq!(new_branch.upstream(), None);
+        assert_eq!(
+            new_branch
+                .remote_to_fetch()
+                .map(RemoteBranchName::display_name),
+            Some("origin/main".to_string())
+        );
+    }
+
+    fn init_test(cx: &mut TestAppContext) {
+        zlog::init_test();
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(LoadThemes::JustBase, cx);
+            AllLanguageSettings::register(cx);
+            editor::init(cx);
+            ProjectSettings::register(cx);
+            WorktreeSettings::register(cx);
+            WorkspaceSettings::register(cx);
+            cx.set_global(db::AppDatabase::test_new());
+        });
+    }
+
+    const DOT_GIT: &str = path!("/root/project/.git");
+
+    async fn repository_project(
+        branches: &[&str],
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Project>) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "project": { ".git": {}, "src": { "main.rs": "fn main() {}" } },
+                "other": { ".git": {}, "lib.rs": "" },
+            }),
+        )
+        .await;
+        fs.insert_branches(Path::new(DOT_GIT), branches);
+        fs.insert_branches(Path::new(path!("/root/other/.git")), &["trunk", "api"]);
+        let project = Project::test(
+            fs.clone(),
+            [
+                path!("/root/project").as_ref(),
+                path!("/root/other").as_ref(),
+            ],
+            cx,
+        )
+        .await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        (fs, project)
+    }
+
+    fn project_repository(
+        project: &Entity<Project>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<Repository> {
+        project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| {
+                    repository.read(cx).work_directory_abs_path.as_ref()
+                        == Path::new(path!("/root/project"))
+                })
+                .cloned()
+                .expect("the project repository is open")
+        })
+    }
+
+    fn open_dialog(
+        workspace: &Entity<Workspace>,
+        prefill: NewWorktreePrefill,
+        cx: &mut VisualTestContext,
+    ) -> Entity<NewWorktreeForm> {
+        let prefill = NewWorktreePrefill {
+            repository: prefill
+                .repository
+                .or_else(|| Some(PathBuf::from(path!("/root/project")))),
+            ..prefill
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_new_worktree_dialog(workspace, prefill, window, cx)
+        });
+        cx.run_until_parked();
+        dialog_form(workspace, cx).expect("the New Worktree dialog is open")
+    }
+
+    fn dialog_form(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<Entity<NewWorktreeForm>> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<NewWorktreeModal>(cx)
+                .map(|modal| modal.read(cx).form().clone())
+        })
+    }
+
+    fn set_text(editor: &Entity<Editor>, text: &str, cx: &mut VisualTestContext) {
+        editor.update_in(cx, |editor, window, cx| editor.set_text(text, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+        editor.read_with(cx, |editor, cx| editor.text(cx))
+    }
+
+    fn choose(form: &Entity<NewWorktreeForm>, name: &str, cx: &mut VisualTestContext) {
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.update_in(cx, |picker, window, cx| {
+            let index = picker
+                .delegate
+                .visible_entries()
+                .iter()
+                .position(|entry| entry.name.as_ref() == name)
+                .unwrap_or_else(|| panic!("{name} is listed"));
+            picker.set_selected_index(index, None, true, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn request(
+        form: &Entity<NewWorktreeForm>,
+        cx: &mut VisualTestContext,
+    ) -> Result<NewWorktreeRequest, String> {
+        form.read_with(cx, |form, cx| form.request(cx))
+    }
+
+    fn submit(form: &Entity<NewWorktreeForm>, cx: &mut VisualTestContext) {
+        form.update(cx, |form, cx| form.submit(false, cx));
+        cx.run_until_parked();
+    }
+
+    async fn worktree_refs(
+        repository: &Entity<Repository>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(PathBuf, Option<String>)> {
+        repository
+            .update(cx, |repository, _| repository.worktrees())
+            .await
+            .expect("the job ran")
+            .expect("git listed the worktrees")
+            .into_iter()
+            .map(|worktree| {
+                (
+                    worktree.path,
+                    worktree.ref_name.map(|ref_name| ref_name.to_string()),
+                )
+            })
+            .collect()
+    }
+
+    fn active_roots(
+        multi_workspace: &Entity<MultiWorkspace>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<PathBuf> {
+        multi_workspace.read_with(cx, |multi_workspace, cx| {
+            multi_workspace
+                .workspace()
+                .read(cx)
+                .root_paths(cx)
+                .into_iter()
+                .map(|path| path.to_path_buf())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn the_branch_list_loads_for_the_chosen_repository(cx: &mut TestAppContext) {
+        let (_fs, project) =
+            repository_project(&["main", "topic", "origin/main", "origin/review"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.repositories()
+                    .iter()
+                    .map(|repository| repository.work_directory.clone())
+                    .collect::<Vec<_>>(),
+                [
+                    PathBuf::from(path!("/root/other")),
+                    PathBuf::from(path!("/root/project"))
+                ]
+            );
+            assert_eq!(
+                form.repository().map(|repository| repository.name.as_ref()),
+                Some("project")
+            );
+            assert_eq!(form.mode(), BranchMode::New);
+            let refs = form.loaded_refs().expect("the branches loaded");
+            assert_eq!(
+                names(&refs.bases),
+                ["main", "topic", "origin/main", "origin/review"]
+            );
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some("origin/main"),
+                "a new branch starts from the remote default branch"
+            );
+        });
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.read_with(cx, |picker, _| {
+            assert_eq!(
+                names(picker.delegate.entries()),
+                ["main", "topic", "origin/main", "origin/review"]
+            );
+        });
+        assert_eq!(
+            text(
+                &form.read_with(cx, |form, _| form.location_editor().clone()),
+                cx
+            ),
+            path!("/root/worktrees/project")
+        );
+
+        form.update_in(cx, |form, window, cx| {
+            let other = form.repositories()[0].clone();
+            form.select_repository(other, window, cx);
+            assert!(form.is_loading());
+            assert!(form.loaded_refs().is_none());
+        });
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            let refs = form
+                .loaded_refs()
+                .expect("the other repository's branches loaded");
+            assert_eq!(names(&refs.bases), ["trunk", "api"]);
+        });
+        list.read_with(cx, |picker, _| {
+            assert_eq!(names(picker.delegate.entries()), ["trunk", "api"]);
+        });
+        assert_eq!(
+            text(
+                &form.read_with(cx, |form, _| form.location_editor().clone()),
+                cx
+            ),
+            path!("/root/worktrees/other")
+        );
+    }
+
+    #[gpui::test]
+    async fn a_new_branch_worktree_is_created_and_opened(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                git_ref: Some("topic".to_string()),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        assert_eq!(
+            request(&form, cx),
+            Err("Specify name for the new branch".to_string())
+        );
+        let (branch_name_editor, folder_name_editor) = form.read_with(cx, |form, _| {
+            (
+                form.branch_name_editor().clone(),
+                form.folder_name_editor().clone(),
+            )
+        });
+        // The fake repository lists only the worktrees of branches without a slash.
+        set_text(&branch_name_editor, "login", cx);
+        assert_eq!(text(&folder_name_editor, cx), "login");
+        let expected_path = PathBuf::from(path!("/root/worktrees/project/login"));
+        assert_eq!(
+            request(&form, cx),
+            Ok(NewWorktreeRequest {
+                repository: PathBuf::from(path!("/root/project")),
+                path: expected_path.clone(),
+                branch: WorktreeBranch::New {
+                    name: "login".to_string(),
+                    base_ref: "refs/heads/topic".to_string(),
+                    base_remote: None,
+                },
+            })
+        );
+
+        submit(&form, cx);
+        assert!(
+            dialog_form(&workspace, cx).is_none(),
+            "Create closes the dialog"
+        );
+        let worktrees = worktree_refs(&repository, cx).await;
+        assert!(
+            worktrees.contains(&(expected_path.clone(), Some("refs/heads/login".to_string()))),
+            "{worktrees:?}"
+        );
+        assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+    }
+
+    #[gpui::test]
+    async fn a_branch_from_the_remote_default_branch_can_open_in_a_new_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, project) = repository_project(&["main", "origin/main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "fresh", cx);
+        let expected_path = PathBuf::from(path!("/root/worktrees/project/fresh"));
+        assert_eq!(
+            request(&form, cx).map(|request| request.branch),
+            Ok(WorktreeBranch::New {
+                name: "fresh".to_string(),
+                base_ref: "refs/remotes/origin/main".to_string(),
+                base_remote: RemoteBranchName::parse("origin/main"),
+            })
+        );
+        let roots_before = active_roots(&multi_workspace, cx);
+        let windows_before = cx.update(|_, cx| cx.windows().len());
+
+        form.update(cx, |form, cx| form.submit(true, cx));
+        cx.run_until_parked();
+        let worktrees = worktree_refs(&repository, cx).await;
+        assert!(
+            worktrees.contains(&(expected_path, Some("refs/heads/fresh".to_string()))),
+            "{worktrees:?}"
+        );
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before + 1);
+        assert_eq!(
+            active_roots(&multi_workspace, cx),
+            roots_before,
+            "this window keeps its project"
+        );
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.active_worktree_creation().label.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn an_existing_local_branch_is_checked_out_in_the_worktree(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic", "origin/topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        // New Worktree from 'origin/topic' checks the local twin out.
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                mode: Some(BranchMode::Existing),
+                git_ref: Some("origin/topic".to_string()),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.mode(), BranchMode::Existing);
+            let chosen = form.chosen().expect("a branch is chosen");
+            assert_eq!(chosen.name.as_ref(), "topic");
+            assert_eq!(chosen.kind, RefKind::Local);
+        });
+        let expected_path = PathBuf::from(path!("/root/worktrees/project/topic"));
+        assert_eq!(
+            request(&form, cx),
+            Ok(NewWorktreeRequest {
+                repository: PathBuf::from(path!("/root/project")),
+                path: expected_path.clone(),
+                branch: WorktreeBranch::Existing {
+                    name: "topic".to_string()
+                },
+            })
+        );
+
+        submit(&form, cx);
+        assert!(
+            worktree_refs(&repository, cx)
+                .await
+                .contains(&(expected_path.clone(), Some("refs/heads/topic".to_string())))
+        );
+        assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+    }
+
+    #[gpui::test]
+    async fn a_remote_only_branch_gets_a_local_tracking_branch(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main", "origin/main", "origin/review"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                mode: Some(BranchMode::Existing),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.read_with(cx, |picker, _| {
+            assert_eq!(
+                names(picker.delegate.entries()),
+                ["main", "origin/review"],
+                "origin/main has a local twin, origin/review does not"
+            );
+        });
+        choose(&form, "origin/review", cx);
+        let folder_name_editor = form.read_with(cx, |form, _| form.folder_name_editor().clone());
+        assert_eq!(text(&folder_name_editor, cx), "review");
+        let expected_path = PathBuf::from(path!("/root/worktrees/project/review"));
+        assert_eq!(
+            request(&form, cx),
+            Ok(NewWorktreeRequest {
+                repository: PathBuf::from(path!("/root/project")),
+                path: expected_path.clone(),
+                branch: WorktreeBranch::Tracking {
+                    remote: RemoteBranchName::parse("origin/review").expect("a remote branch"),
+                },
+            })
+        );
+
+        submit(&form, cx);
+        assert!(
+            worktree_refs(&repository, cx)
+                .await
+                .contains(&(expected_path.clone(), Some("refs/heads/review".to_string())))
+        );
+        let upstream = fs
+            .with_git_state(Path::new(DOT_GIT), false, |state| {
+                state.upstreams.get("review").cloned()
+            })
+            .expect("the repository exists");
+        assert_eq!(
+            upstream,
+            Some(Upstream {
+                ref_name: "refs/remotes/origin/review".into(),
+                tracking: UpstreamTracking::Tracked(git::repository::UpstreamTrackingStatus {
+                    ahead: 0,
+                    behind: 0,
+                }),
+            })
+        );
+        assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+    }
+
+    #[gpui::test]
+    async fn a_branch_checked_out_elsewhere_offers_its_worktree(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main", "topic"], cx).await;
+        let topic_worktree = PathBuf::from(path!("/root/trees/topic"));
+        fs.insert_tree(path!("/root/trees/topic"), json!({ "a.rs": "" }))
+            .await;
+        fs.add_linked_worktree_for_repo(
+            Path::new(DOT_GIT),
+            true,
+            GitWorktree {
+                path: topic_worktree.clone(),
+                ref_name: Some("refs/heads/topic".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+            },
+        )
+        .await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                mode: Some(BranchMode::Existing),
+                git_ref: Some("topic".to_string()),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        let problem = format!(
+            "topic is checked out in {}",
+            topic_worktree.compact().display()
+        );
+        form.read_with(cx, |form, cx| {
+            assert_eq!(
+                form.chosen().and_then(|entry| entry.checked_out_at.clone()),
+                Some(topic_worktree.clone())
+            );
+            assert_eq!(form.branch_problem(cx), Some(problem.clone()));
+        });
+        assert_eq!(request(&form, cx), Err(problem));
+
+        form.update(cx, |form, cx| form.open_checked_out_worktree(cx));
+        cx.run_until_parked();
+        assert!(dialog_form(&workspace, cx).is_none());
+        assert_eq!(active_roots(&multi_workspace, cx), [topic_worktree]);
+    }
+
+    #[gpui::test]
+    async fn the_location_mode_and_base_are_remembered_per_repository(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic", "origin/main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let (branch_name_editor, location_editor) = form.read_with(cx, |form, _| {
+            (
+                form.branch_name_editor().clone(),
+                form.location_editor().clone(),
+            )
+        });
+        set_text(&branch_name_editor, "spike", cx);
+        set_text(&location_editor, path!("/root/elsewhere"), cx);
+        choose(&form, "topic", cx);
+        let request = form
+            .update(cx, |form, cx| form.confirm(cx))
+            .expect("the form is valid");
+        assert_eq!(request.path, PathBuf::from(path!("/root/elsewhere/spike")));
+        cx.run_until_parked();
+        let anchor = PathBuf::from(path!("/root/project"));
+        assert_eq!(
+            cx.update(|_, cx| remembered_choices(&anchor, cx)),
+            RememberedChoices {
+                location: Some(path!("/root/elsewhere").to_string()),
+                mode: Some(BranchMode::New),
+                base: Some("topic".to_string()),
+            }
+        );
+        assert_eq!(
+            cx.update(|_, cx| recent_repositories(cx)),
+            [PathBuf::from(path!("/root/project"))]
+        );
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.hide_modal(window, cx);
+        });
+        cx.run_until_parked();
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let location_editor = form.read_with(cx, |form, _| form.location_editor().clone());
+        assert_eq!(text(&location_editor, cx), path!("/root/elsewhere"));
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.mode(), BranchMode::New);
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some("topic")
+            );
+        });
+
+        // Going back to the default location forgets the repository's own one, so later changes
+        // of `git.worktree_directory` apply again.
+        set_text(&location_editor, path!("/root/worktrees/project"), cx);
+        form.update_in(cx, |form, window, cx| {
+            form.set_mode(BranchMode::Existing, window, cx)
+        });
+        choose(&form, "topic", cx);
+        form.update(cx, |form, cx| form.confirm(cx))
+            .expect("the form is valid");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| remembered_choices(&anchor, cx)),
+            RememberedChoices {
+                location: None,
+                mode: Some(BranchMode::Existing),
+                base: Some("topic".to_string()),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn existing_folders_and_branches_block_creation(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main", "topic"], cx).await;
+        fs.insert_tree(
+            path!("/root/worktrees/project"),
+            json!({ "busy": { "file.txt": "" }, "empty": {}, "file": "" }),
+        )
+        .await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let (branch_name_editor, folder_name_editor, location_editor) =
+            form.read_with(cx, |form, _| {
+                (
+                    form.branch_name_editor().clone(),
+                    form.folder_name_editor().clone(),
+                    form.location_editor().clone(),
+                )
+            });
+
+        set_text(&branch_name_editor, "topic", cx);
+        assert_eq!(
+            request(&form, cx),
+            Err("Branch topic already exists; choose Existing Branch to check it out".to_string())
+        );
+
+        set_text(&branch_name_editor, "busy", cx);
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.path_status(), &PathStatus::NotEmpty)
+        });
+        assert_eq!(
+            request(&form, cx),
+            Err(format!(
+                "{} already exists and is not empty",
+                path!("/root/worktrees/project/busy")
+            ))
+        );
+
+        set_text(&branch_name_editor, "file", cx);
+        assert_eq!(
+            request(&form, cx),
+            Err(format!(
+                "{} is a file",
+                path!("/root/worktrees/project/file")
+            ))
+        );
+
+        set_text(&branch_name_editor, "empty", cx);
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.path_status(), &PathStatus::Available)
+        });
+        assert!(
+            request(&form, cx).is_ok(),
+            "an empty folder can hold the worktree"
+        );
+
+        set_text(&folder_name_editor, "a/b", cx);
+        assert_eq!(
+            request(&form, cx),
+            Err("The folder name cannot contain /, \\ or :".to_string())
+        );
+        set_text(&folder_name_editor, "fresh", cx);
+        set_text(&location_editor, "relative/path", cx);
+        assert_eq!(
+            request(&form, cx),
+            Err("The location must be an absolute path".to_string())
+        );
+
+        // The main worktree is where git already has a worktree.
+        set_text(&location_editor, path!("/root"), cx);
+        set_text(&folder_name_editor, "project", cx);
+        assert_eq!(
+            request(&form, cx),
+            Err(format!(
+                "A worktree already exists at {}",
+                path!("/root/project")
+            ))
+        );
+    }
+
+    #[gpui::test]
+    async fn the_folder_follows_the_branch_until_it_is_named(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic", "release"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let (branch_name_editor, folder_name_editor) = form.read_with(cx, |form, _| {
+            (
+                form.branch_name_editor().clone(),
+                form.folder_name_editor().clone(),
+            )
+        });
+        set_text(&branch_name_editor, "fix/crash on start", cx);
+        assert_eq!(text(&folder_name_editor, cx), "fix_crash_on_start");
+
+        set_text(&folder_name_editor, "crash", cx);
+        set_text(&branch_name_editor, "fix/other", cx);
+        assert_eq!(
+            text(&folder_name_editor, cx),
+            "crash",
+            "a named folder is kept"
+        );
+        form.update_in(cx, |form, window, cx| {
+            form.set_mode(BranchMode::Existing, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&folder_name_editor, cx), "crash");
+
+        set_text(&folder_name_editor, "", cx);
+        assert_eq!(
+            text(&folder_name_editor, cx),
+            "",
+            "clearing the folder hands it back to the branch on its next change"
+        );
+        choose(&form, "topic", cx);
+        assert_eq!(text(&folder_name_editor, cx), "topic");
+
+        form.update_in(cx, |form, window, cx| {
+            form.set_mode(BranchMode::New, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&folder_name_editor, cx), "fix_other");
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some("main"),
+                "each mode keeps its own choice"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn a_tag_starts_a_new_branch(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                mode: Some(BranchMode::New),
+                git_ref: Some("refs/tags/v1.0".to_string()),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "hotfix", cx);
+        assert_eq!(
+            request(&form, cx).map(|request| request.branch),
+            Ok(WorktreeBranch::New {
+                name: "hotfix".to_string(),
+                base_ref: "refs/tags/v1.0".to_string(),
+                base_remote: None,
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn git_errors_leave_no_worktree_behind(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.simulated_create_worktree_error = Some("fatal: disk full".to_string());
+        })
+        .expect("the repository exists");
+        let before = worktree_refs(&repository, cx).await;
+
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from(path!("/root/project")),
+            path: PathBuf::from(path!("/root/worktrees/project/doomed")),
+            branch: WorktreeBranch::New {
+                name: "doomed".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: None,
+            },
+        };
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            crate::worktree_service::create_worktree_from_request(
+                workspace,
+                repository.clone(),
+                request,
+                false,
+                window,
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let error = task.await.expect_err("git refused");
+        assert!(format!("{error:#}").contains("disk full"), "{error:#}");
+
+        assert_eq!(worktree_refs(&repository, cx).await, before);
+        assert!(
+            fs.metadata(Path::new(path!("/root/worktrees/project/doomed")))
+                .await
+                .expect("metadata")
+                .is_none()
+        );
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.active_worktree_creation().label.is_none());
+        });
+        assert_eq!(
+            active_roots(&multi_workspace, cx),
+            [
+                PathBuf::from(path!("/root/project")),
+                PathBuf::from(path!("/root/other"))
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn projects_without_repositories_get_no_dialog(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/notes"), json!({ "todo.md": "" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_new_worktree_dialog(workspace, NewWorktreePrefill::default(), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(dialog_form(&workspace, cx).is_none());
+    }
+
+    #[gpui::test]
+    async fn the_new_worktree_action_opens_the_dialog(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            register(workspace);
+            window.focus(&workspace.active_pane().focus_handle(cx), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(NewWorktree);
+        cx.run_until_parked();
+        let form = dialog_form(&workspace, cx).expect("the dialog is open");
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.repository()
+                    .map(|repository| repository.work_directory.clone()),
+                Some(PathBuf::from(path!("/root/project"))),
+                "the dialog starts on the active repository"
+            );
+        });
+
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        assert!(
+            dialog_form(&workspace, cx).is_none(),
+            "Escape closes the dialog"
+        );
+    }
+
+    /// Answers loads only when the test says so, to see what the form does meanwhile.
+    #[derive(Default)]
+    struct ManualBackend {
+        pending: RefCell<Vec<(PathBuf, oneshot::Sender<Result<RepositoryRefs>>)>>,
+    }
+
+    impl ManualBackend {
+        fn answer(&self, path: &str, refs: RepositoryRefs) -> bool {
+            let mut pending = self.pending.borrow_mut();
+            let Some(index) = pending
+                .iter()
+                .position(|(pending_path, _)| pending_path == Path::new(path))
+            else {
+                panic!("no load of {path} is waiting");
+            };
+            let (_, sender) = pending.remove(index);
+            sender.send(Ok(refs)).is_ok()
+        }
+    }
+
+    impl WorktreeFormBackend for ManualBackend {
+        fn load_refs(
+            &self,
+            repository: &WorktreeFormRepository,
+            cx: &mut App,
+        ) -> Task<Result<RepositoryRefs>> {
+            let (sender, receiver) = oneshot::channel();
+            self.pending
+                .borrow_mut()
+                .push((repository.work_directory.clone(), sender));
+            cx.background_spawn(async move { receiver.await? })
+        }
+    }
+
+    fn refs_with_branches(anchor: &str, branches: Vec<Branch>) -> RepositoryRefs {
+        RepositoryRefs {
+            branches,
+            worktrees: vec![worktree(anchor, Some("main"), true)],
+            default_branch: None,
+            anchor_path: PathBuf::from(anchor),
+        }
+    }
+
+    fn manual_form<'a>(
+        repositories: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Rc<ManualBackend>,
+        Entity<NewWorktreeForm>,
+        &'a mut VisualTestContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let backend = Rc::new(ManualBackend::default());
+        let repositories: Vec<WorktreeFormRepository> = repositories
+            .iter()
+            .map(|path| WorktreeFormRepository::new(PathBuf::from(path)))
+            .collect();
+        let (form, cx) = cx.add_window_view({
+            let backend: Rc<dyn WorktreeFormBackend> = backend.clone();
+            move |window, cx| {
+                NewWorktreeForm::new(
+                    backend,
+                    fs,
+                    repositories,
+                    NewWorktreePrefill::default(),
+                    window,
+                    cx,
+                )
+            }
+        });
+        (backend, form, cx)
+    }
+
+    #[gpui::test]
+    async fn a_repository_switch_drops_the_load_still_running(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/slow", "/work/fast"], cx);
+        cx.run_until_parked();
+        assert!(form.read_with(cx, |form, _| form.is_loading()));
+        assert_eq!(request(&form, cx), Err("Loading branches…".to_string()));
+
+        form.update_in(cx, |form, window, cx| {
+            let fast = form.repositories()[1].clone();
+            form.select_repository(fast, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            !backend.answer(
+                "/work/slow",
+                refs_with_branches("/work/slow", vec![branch("refs/heads/slow", true, 1)]),
+            ),
+            "the slow repository's load was dropped with its task"
+        );
+        assert!(backend.answer(
+            "/work/fast",
+            refs_with_branches("/work/fast", vec![branch("refs/heads/fast", true, 1)]),
+        ));
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.repository().map(|repository| repository.name.as_ref()),
+                Some("fast")
+            );
+            let refs = form.loaded_refs().expect("the fast repository loaded");
+            assert_eq!(names(&refs.bases), ["fast"]);
+            assert_eq!(refs.anchor_path, PathBuf::from("/work/fast"));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_load_that_fails_is_reported_in_place_of_the_list(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/broken"], cx);
+        cx.run_until_parked();
+        let (_, sender) = backend.pending.borrow_mut().remove(0);
+        sender
+            .send(Err(anyhow::anyhow!("fatal: not a git repository")))
+            .expect("the form waits for the load");
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.load_error().map(|error| error.as_ref()),
+                Some("fatal: not a git repository")
+            );
+        });
+        assert_eq!(
+            request(&form, cx),
+            Err("Cannot read the branches: fatal: not a git repository".to_string())
+        );
+    }
+
+    #[gpui::test]
+    async fn large_branch_lists_filter_off_the_main_thread_after_typing_pauses(
+        cx: &mut TestAppContext,
+    ) {
+        const BRANCH_COUNT: usize = 10_000;
+        let (backend, form, cx) = manual_form(&["/work/monorepo"], cx);
+        cx.run_until_parked();
+        let branches = (0..BRANCH_COUNT)
+            .flat_map(|index| {
+                [
+                    branch(
+                        &format!("refs/heads/team/branch-{index:05}"),
+                        index == 0,
+                        index as i64,
+                    ),
+                    branch(
+                        &format!("refs/remotes/origin/remote-{index:05}"),
+                        false,
+                        index as i64,
+                    ),
+                ]
+            })
+            .collect();
+        assert!(backend.answer(
+            "/work/monorepo",
+            refs_with_branches("/work/monorepo", branches)
+        ));
+        cx.run_until_parked();
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.entries().len(), BRANCH_COUNT * 2);
+            assert_eq!(picker.delegate.match_count(), BRANCH_COUNT * 2);
+        });
+
+        list.update_in(cx, |picker, window, cx| {
+            picker.set_query("branch-0420", window, cx)
+        });
+        list.update_in(cx, |picker, window, cx| {
+            picker.set_query("branch-04242", window, cx)
+        });
+        cx.run_until_parked();
+        list.read_with(cx, |picker, _| {
+            assert_eq!(
+                picker.delegate.match_count(),
+                BRANCH_COUNT * 2,
+                "the filter waits for typing to pause"
+            );
+        });
+
+        cx.executor().advance_clock(FILTER_DEBOUNCE);
+        cx.run_until_parked();
+        list.read_with(cx, |picker, _| {
+            let visible = picker.delegate.visible_entries();
+            assert_eq!(
+                visible.first().map(|entry| entry.name.as_ref()),
+                Some("team/branch-04242")
+            );
+            assert!(visible.len() <= MAX_FILTER_MATCHES);
+            assert_eq!(
+                picker.delegate.chosen().map(|entry| entry.name.as_ref()),
+                Some("team/branch-04242"),
+                "the best match is chosen as the list filters"
+            );
+        });
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some("team/branch-04242")
+            );
+        });
+
+        list.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+        cx.run_until_parked();
+        list.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.match_count(), BRANCH_COUNT * 2);
+            let selected = picker.delegate.selected_index();
+            assert_eq!(
+                picker.delegate.visible_entries()[selected].name.as_ref(),
+                "team/branch-04242",
+                "clearing the filter keeps the choice in view"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn small_branch_lists_filter_without_waiting(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/app"], cx);
+        cx.run_until_parked();
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches(
+                "/work/app",
+                vec![
+                    branch("refs/heads/main", true, 3),
+                    branch("refs/heads/feature/login", false, 2),
+                    branch("refs/heads/fix/logout", false, 1),
+                ],
+            )
+        ));
+        cx.run_until_parked();
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.update_in(cx, |picker, window, cx| picker.set_query("log", window, cx));
+        cx.run_until_parked();
+        list.read_with(cx, |picker, _| {
+            let mut visible: Vec<&str> = picker
+                .delegate
+                .visible_entries()
+                .into_iter()
+                .map(|entry| entry.name.as_ref())
+                .collect();
+            visible.sort_unstable();
+            assert_eq!(visible, ["feature/login", "fix/logout"]);
+        });
+    }
+}

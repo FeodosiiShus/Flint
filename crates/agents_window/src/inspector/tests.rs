@@ -404,6 +404,40 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = cx.add_window_view({
+        let thread = thread.clone();
+        |window, cx| Inspector::new(root(), thread, fs, None, window, cx)
+    });
+    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
+    cx.run_until_parked();
+
+    // Counts no diff could produce show whether a later update diffed the files again.
+    inspector.update(cx, |inspector, _| {
+        assert_eq!(inspector.changes.len(), 2);
+        for change in &mut inspector.changes {
+            change.added = 1000;
+            change.removed = 2000;
+        }
+    });
+    thread.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    inspector.read_with(cx, |inspector, _| {
+        let counts = inspector
+            .changes
+            .iter()
+            .map(|change| (change.added, change.removed))
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [(1000, 2000), (1000, 2000)]);
+        assert_eq!(inspector.total_line_counts(), (2000, 4000));
+    });
+}
+
 #[test]
 fn the_terminal_is_ghostty_when_it_is_installed() {
     let directory = Path::new("/code/my app");

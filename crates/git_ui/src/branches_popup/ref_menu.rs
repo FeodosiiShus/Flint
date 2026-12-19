@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use git::repository::{Branch, UpstreamTracking, Worktree};
+use git_ui_core::worktree_dialog::{BranchMode, NewWorktreePrefill};
 use gpui::{Action, App, SharedString, Window};
 use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, prelude::*};
-use zed_actions::{CreateWorktree, NewWorktreeBranchTarget};
 
 use crate::branch_operations::{
     BranchContext, checkout, compare, integrate, manage, quoted_ref_label,
@@ -602,66 +602,42 @@ pub fn build_ref_menu(
     })
 }
 
-/// IntelliJ asks for the new worktree in a dialog; Flint's worktree picker is where a new
-/// worktree is named and created.
-pub(super) fn open_worktree_picker(context: &BranchContext, window: &mut Window, cx: &mut App) {
+/// Opens the New Worktree dialog on the popup's repository, filled in with `prefill`.
+pub(super) fn open_new_worktree_dialog(
+    context: &BranchContext,
+    prefill: NewWorktreePrefill,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(workspace) = context.workspace.upgrade() else {
         return;
     };
+    let repository = context
+        .repository
+        .read(cx)
+        .work_directory_abs_path
+        .to_path_buf();
+    let prefill = NewWorktreePrefill {
+        repository: Some(repository),
+        ..prefill
+    };
     workspace.update(cx, |workspace, cx| {
-        let project = workspace.project().clone();
-        let workspace_handle = workspace.weak_handle();
-        workspace.toggle_modal(window, cx, |window, cx| {
-            git_ui_core::worktree_picker::WorktreePicker::new_modal(
-                project,
-                workspace_handle,
-                None,
-                window,
-                cx,
-            )
-        });
+        git_ui_core::worktree_dialog::open_new_worktree_dialog(workspace, prefill, window, cx)
     });
 }
 
-pub fn worktree_branch_target(target: &RefTarget) -> NewWorktreeBranchTarget {
-    match target.kind {
-        RefKind::Local => NewWorktreeBranchTarget::ExistingBranch {
-            name: target.name.to_string(),
-        },
-        RefKind::Remote => match target.remote_name() {
-            Some(remote_name) => NewWorktreeBranchTarget::RemoteBranch {
-                remote_name: remote_name.to_string(),
-                branch_name: target.name_without_remote().to_string(),
-            },
-            None => NewWorktreeBranchTarget::ExistingBranch {
-                name: target.full_ref_name(),
-            },
-        },
-        RefKind::Tag => NewWorktreeBranchTarget::ExistingBranch {
-            name: target.full_ref_name(),
-        },
-    }
-}
-
-/// IntelliJ names the worktree's directory after the ref, with the characters a file name can't
-/// hold (and whitespace) replaced by `_` (`sanitizeFileName`).
-fn worktree_directory_name(target: &RefTarget) -> String {
-    let sanitized = target
-        .name_without_remote()
-        .chars()
-        .map(|character| {
-            if character.is_whitespace() || matches!(character, '/' | '\\' | ':') {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    let trimmed = sanitized.trim_end_matches(['-', '_', '.']);
-    if trimmed.is_empty() {
-        "worktree".to_string()
-    } else {
-        trimmed.to_string()
+/// IntelliJ's New Worktree from 'X'…: a branch is checked out in the new worktree (a remote one
+/// as a local branch tracking it), and a tag starts a new branch.
+pub fn worktree_prefill(target: &RefTarget) -> NewWorktreePrefill {
+    let (mode, git_ref) = match target.kind {
+        RefKind::Local | RefKind::Remote => (BranchMode::Existing, target.name.to_string()),
+        RefKind::Tag => (BranchMode::New, target.full_ref_name()),
+    };
+    NewWorktreePrefill {
+        repository: None,
+        mode: Some(mode),
+        branch_name: None,
+        git_ref: Some(git_ref),
     }
 }
 
@@ -671,38 +647,12 @@ fn create_worktree_from(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(workspace) = context.workspace.upgrade() else {
-        return;
-    };
-    let action = CreateWorktree {
-        worktree_name: Some(worktree_directory_name(target)),
-        branch_target: worktree_branch_target(target),
-    };
-    let repository = context.repository.clone();
-    workspace.update(cx, |workspace, cx| {
-        git_ui_core::worktree_service::handle_create_worktree_in_repository(
-            workspace, repository, &action, window, None, cx,
-        )
-    });
+    open_new_worktree_dialog(context, worktree_prefill(target), window, cx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn new_worktree_directories_are_named_after_the_ref_like_intellij() {
-        assert_eq!(
-            worktree_directory_name(&RefTarget::local("feature/login")),
-            "feature_login"
-        );
-        assert_eq!(
-            worktree_directory_name(&RefTarget::remote("origin/fix it")),
-            "fix_it"
-        );
-        assert_eq!(worktree_directory_name(&RefTarget::tag("v1.0.")), "v1.0");
-        assert_eq!(worktree_directory_name(&RefTarget::local("__")), "worktree");
-    }
 
     struct Scenario {
         target: RefTarget,
@@ -1236,22 +1186,30 @@ mod tests {
             format!("New Worktree from '{long_name}'…")
         );
         assert_eq!(
-            worktree_branch_target(&RefTarget::local("topic")),
-            NewWorktreeBranchTarget::ExistingBranch {
-                name: "topic".to_string()
+            worktree_prefill(&RefTarget::local("topic")),
+            NewWorktreePrefill {
+                repository: None,
+                mode: Some(BranchMode::Existing),
+                branch_name: None,
+                git_ref: Some("topic".to_string()),
             }
         );
         assert_eq!(
-            worktree_branch_target(&RefTarget::remote("origin/feature/x")),
-            NewWorktreeBranchTarget::RemoteBranch {
-                remote_name: "origin".to_string(),
-                branch_name: "feature/x".to_string()
+            worktree_prefill(&RefTarget::remote("origin/feature/x")),
+            NewWorktreePrefill {
+                repository: None,
+                mode: Some(BranchMode::Existing),
+                branch_name: None,
+                git_ref: Some("origin/feature/x".to_string()),
             }
         );
         assert_eq!(
-            worktree_branch_target(&RefTarget::tag("v1.0")),
-            NewWorktreeBranchTarget::ExistingBranch {
-                name: "refs/tags/v1.0".to_string()
+            worktree_prefill(&RefTarget::tag("v1.0")),
+            NewWorktreePrefill {
+                repository: None,
+                mode: Some(BranchMode::New),
+                branch_name: None,
+                git_ref: Some("refs/tags/v1.0".to_string()),
             }
         );
     }

@@ -28,6 +28,7 @@ use util::ResultExt as _;
 
 use crate::askpass_modal::AskPassModal;
 use crate::notifications::{open_output, show_error_toast};
+use crate::worktree_dialog::NewWorktreeRequest;
 use crate::worktree_names;
 
 /// A remote-tracking branch reference parsed into its remote and branch parts,
@@ -146,6 +147,10 @@ struct WorktreeCreationScope {
     /// Checks the branch out in the new worktree (IntelliJ's `WorktreeBranchSpec.CheckoutExisting`)
     /// instead of starting a detached HEAD at its tip.
     check_out_branch: bool,
+    /// The New Worktree dialog's choice of branch and path, which replaces the naming and the
+    /// layout of `git.worktree_directory`.
+    request: Option<NewWorktreeRequest>,
+    open_in_new_window: bool,
 }
 
 #[derive(Debug)]
@@ -729,10 +734,43 @@ pub fn handle_create_worktree_in_repository(
         WorktreeCreationScope {
             only_repository: Some(repository),
             check_out_branch: true,
+            request: None,
+            open_in_new_window: false,
         },
         cx,
     );
     task.detach_and_log_err(cx);
+}
+
+/// Creates the worktree the New Worktree dialog describes in `repository`, then opens it in this
+/// window, or in a new one.
+pub fn create_worktree_from_request(
+    workspace: &mut Workspace,
+    repository: Entity<Repository>,
+    request: NewWorktreeRequest,
+    open_in_new_window: bool,
+    window: &mut gpui::Window,
+    fallback_focused_dock: Option<DockPosition>,
+    cx: &mut gpui::Context<Workspace>,
+) -> Task<anyhow::Result<Entity<Workspace>>> {
+    let action = zed_actions::CreateWorktree {
+        worktree_name: Some(request.folder_name()),
+        branch_target: request.branch_target(),
+    };
+    create_worktree_workspace_inner(
+        workspace,
+        &action,
+        window,
+        fallback_focused_dock,
+        RemoteBranchFetchMode::Fetch,
+        WorktreeCreationScope {
+            only_repository: Some(repository),
+            check_out_branch: true,
+            request: Some(request),
+            open_in_new_window,
+        },
+        cx,
+    )
 }
 
 fn create_worktree_workspace_inner(
@@ -816,20 +854,39 @@ fn create_worktree_workspace_inner(
     workspace.set_active_worktree_creation(Some(display_name), false, cx);
 
     cx.spawn_in(window, async move |_workspace_entity, mut cx| {
-        let result = do_create_worktree(
-            git_repos,
-            non_git_paths,
-            worktree_name.clone(),
-            branch_target.clone(),
-            scope.check_out_branch,
-            fetch_askpass_delegates,
-            remote_branch_fetch_mode,
-            previous_state,
-            workspace_handle.clone(),
-            window_handle,
-            &mut cx,
-        )
-        .await;
+        let result = match scope.request.clone() {
+            Some(request) => {
+                do_create_requested_worktree(
+                    git_repos,
+                    non_git_paths,
+                    request,
+                    scope.open_in_new_window,
+                    fetch_askpass_delegates,
+                    remote_branch_fetch_mode,
+                    previous_state,
+                    workspace_handle.clone(),
+                    window_handle,
+                    &mut cx,
+                )
+                .await
+            }
+            None => {
+                do_create_worktree(
+                    git_repos,
+                    non_git_paths,
+                    worktree_name.clone(),
+                    branch_target.clone(),
+                    scope.check_out_branch,
+                    fetch_askpass_delegates,
+                    remote_branch_fetch_mode,
+                    previous_state,
+                    workspace_handle.clone(),
+                    window_handle,
+                    &mut cx,
+                )
+                .await
+            }
+        };
 
         if let Err(err) = &result {
             log::error!("Failed to create worktree: {err}");
@@ -1029,6 +1086,104 @@ async fn do_create_worktree(
     open_worktree_workspace(
         all_paths,
         path_remapping,
+        non_git_paths,
+        has_non_git,
+        previous_state,
+        workspace,
+        window_handle,
+        WorktreeOperation::Create,
+        cx,
+    )
+    .await
+}
+
+async fn do_create_requested_worktree(
+    git_repos: Vec<Entity<Repository>>,
+    non_git_paths: Vec<PathBuf>,
+    request: NewWorktreeRequest,
+    open_in_new_window: bool,
+    fetch_askpass_delegates: Vec<AskPassDelegate>,
+    remote_branch_fetch_mode: RemoteBranchFetchMode,
+    previous_state: PreviousWorkspaceState,
+    workspace: WeakEntity<Workspace>,
+    window_handle: Option<gpui::WindowHandle<MultiWorkspace>>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Entity<Workspace>> {
+    let repository = git_repos
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow!("{} is not open", request.repository.display()))?;
+
+    if remote_branch_fetch_mode.should_fetch()
+        && let Some(remote) = request.remote_to_fetch()
+    {
+        if let Err(error) = fetch_remote_for_worktree_base(
+            std::slice::from_ref(&repository),
+            remote.remote_name.clone(),
+            fetch_askpass_delegates,
+            cx,
+        )
+        .await
+        {
+            return Err(WorktreeFetchError {
+                remote_name: remote.remote_name.clone(),
+                branch_name: remote.branch_name.clone(),
+                source: error,
+            }
+            .into());
+        }
+    }
+
+    let (work_directory, receiver) = cx.update(|_, cx| {
+        repository.update(cx, |repository, _| {
+            (
+                repository.work_directory_abs_path.to_path_buf(),
+                repository.create_worktree(request.target(), request.path.clone()),
+            )
+        })
+    })?;
+    let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
+    let created_paths = await_and_rollback_on_failure(
+        vec![(repository.clone(), request.path.clone(), receiver)],
+        fs,
+        cx,
+    )
+    .await?;
+
+    if let Some((branch, upstream)) = request.upstream() {
+        let receiver = cx.update(|_, cx| {
+            repository.update(cx, |repository, _| {
+                repository.set_upstream(branch, Some(upstream))
+            })
+        })?;
+        // The worktree exists either way; without an upstream it only lacks the tracking.
+        match receiver.await {
+            Ok(result) => {
+                result.log_err();
+            }
+            Err(error) => log::error!("setting the new worktree's upstream was canceled: {error}"),
+        }
+    }
+
+    if open_in_new_window {
+        workspace
+            .update(cx, |workspace, cx| {
+                workspace.set_active_worktree_creation(None, false, cx);
+            })
+            .log_err();
+        let open = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_workspace_for_paths(OpenMode::NewWindow, created_paths, window, cx)
+        })?;
+        return open.await;
+    }
+
+    let mut all_paths = created_paths;
+    let has_non_git = !non_git_paths.is_empty();
+    all_paths.extend(non_git_paths.iter().cloned());
+
+    open_worktree_workspace(
+        all_paths,
+        vec![(work_directory, request.path.clone())],
         non_git_paths,
         has_non_git,
         previous_state,
