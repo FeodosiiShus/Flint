@@ -5155,11 +5155,12 @@ fn typescript_lang() -> Arc<Language> {
     )
 }
 
-async fn import_fold_texts(
+/// Each fold as the text it covers and the text left visible before it on its first line.
+async fn import_folds(
     language: Arc<Language>,
     source: &str,
     cx: &mut TestAppContext,
-) -> Vec<String> {
+) -> Vec<(String, String)> {
     let buffer = cx.new(|cx| Buffer::local(source, cx).with_language(language, cx));
     buffer
         .read_with(cx, |buffer, _| buffer.parsing_idle())
@@ -5168,7 +5169,29 @@ async fn import_fold_texts(
     snapshot
         .import_fold_regions()
         .into_iter()
-        .map(|range| snapshot.text_for_range(range).collect::<String>())
+        .map(|range| {
+            let line_start =
+                snapshot.point_to_offset(Point::new(snapshot.offset_to_point(range.start).row, 0));
+            (
+                snapshot
+                    .text_for_range(line_start..range.start)
+                    .collect::<String>(),
+                snapshot.text_for_range(range).collect::<String>(),
+            )
+        })
+        .collect()
+}
+
+/// The imports each fold hides, from the start of their first line.
+async fn import_fold_texts(
+    language: Arc<Language>,
+    source: &str,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    import_folds(language, source, cx)
+        .await
+        .into_iter()
+        .map(|(visible, folded)| visible + &folded)
         .collect()
 }
 
@@ -5386,6 +5409,67 @@ async fn test_import_fold_regions_cover_python_and_c(cx: &mut TestAppContext) {
         import_fold_texts(c_lang(), source, cx).await,
         &["#include <stdio.h>\n#include \"local.h\""],
         "C includes fold together"
+    );
+}
+
+#[gpui::test]
+async fn test_import_folds_keep_the_leading_keyword_visible(cx: &mut TestAppContext) {
+    let visible_prefixes = |folds: Vec<(String, String)>| {
+        folds
+            .into_iter()
+            .map(|(visible, _)| visible)
+            .collect::<Vec<_>>()
+    };
+
+    let source = indoc! {r#"
+        import a from 'a';
+        import {
+          b,
+        } from 'b';
+
+        export * from 'z';
+    "#};
+    assert_eq!(
+        import_folds(typescript_lang(), source, cx).await,
+        &[
+            (
+                "import ".to_string(),
+                "a from 'a';\nimport {\n  b,\n} from 'b';".to_string()
+            ),
+            ("export ".to_string(), "* from 'z';".to_string()),
+        ],
+        "a folded run reads `import ...` like IntelliJ, and a re-export reads `export ...`"
+    );
+
+    let rust = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Rust".into(),
+            ..Default::default()
+        },
+        Some(tree_sitter_rust::LANGUAGE.into()),
+    ));
+    assert_eq!(
+        visible_prefixes(import_folds(rust, "use std::sync::Arc;\nuse std::rc::Rc;\n", cx).await),
+        &["use "]
+    );
+
+    let python = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Python".into(),
+            ..Default::default()
+        },
+        Some(tree_sitter_python::LANGUAGE.into()),
+    ));
+    assert_eq!(
+        visible_prefixes(import_folds(python, "from os import path\nimport sys\n", cx).await),
+        &["from "]
+    );
+
+    assert_eq!(
+        visible_prefixes(
+            import_folds(c_lang(), "#include <stdio.h>\n#include <stdlib.h>\n", cx).await
+        ),
+        &["#include "]
     );
 }
 

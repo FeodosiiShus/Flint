@@ -1758,7 +1758,10 @@ const ready = true;"#;
 
     editor.update_in(cx, |editor, window, cx| {
         let collapsed_text = editor.display_text(cx);
-        assert!(collapsed_text.contains("⋯"));
+        assert!(
+            collapsed_text.starts_with("import ⋯\n"),
+            "the folded imports read `import ...` like IntelliJ: {collapsed_text:?}"
+        );
         assert!(!collapsed_text.contains("Beta,"));
 
         editor.unfold_lines(&UnfoldLines, window, cx);
@@ -1831,8 +1834,8 @@ async fn test_first_open_folds_only_imports_whatever_the_grammar_marks_foldable(
     editor.update(cx, |editor, cx| {
         let text = editor.display_text(cx);
         assert!(
-            text.contains("⋯") && !text.contains("std::sync::Arc"),
-            "the imports fold when the file opens: {text:?}"
+            text.starts_with("use ⋯\n") && !text.contains("std::sync::Arc"),
+            "the imports fold when the file opens, behind their keyword: {text:?}"
         );
         assert!(
             text.contains("let ready = true;"),
