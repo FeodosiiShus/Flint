@@ -176,6 +176,18 @@ pub struct ResetAllZoom {
     pub persist: bool,
 }
 
+pub mod agents_window {
+    use gpui::actions;
+
+    actions!(
+        agents_window,
+        [
+            /// Opens the agents window, where coding agents run side by side.
+            OpenAgentsWindow
+        ]
+    );
+}
+
 pub mod editor {
     use gpui::actions;
     actions!(

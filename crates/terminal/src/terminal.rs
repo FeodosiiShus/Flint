@@ -3357,6 +3357,18 @@ const AI_HARNESSES: &[AiHarness] = &[
         command: "droid",
         name: "Droid",
     },
+    AiHarness {
+        command: "kiro-cli",
+        name: "Kiro CLI",
+    },
+    AiHarness {
+        command: "kiro-cli-chat",
+        name: "Kiro CLI",
+    },
+    AiHarness {
+        command: "omp",
+        name: "omp",
+    },
 ];
 
 fn ai_harness_for_command(command: &str) -> Option<&'static AiHarness> {
@@ -3658,6 +3670,9 @@ mod tests {
         );
         assert_eq!(harness_name(&["codex", "exec"]), Some("Codex"));
         assert_eq!(harness_name(&["opencode"]), Some("OpenCode"));
+        assert_eq!(harness_name(&["kiro-cli", "chat"]), Some("Kiro CLI"));
+        assert_eq!(harness_name(&["kiro-cli-chat"]), Some("Kiro CLI"));
+        assert_eq!(harness_name(&["omp", "--model", "opus"]), Some("omp"));
         assert_eq!(harness_name(&["zsh"]), None);
         assert_eq!(harness_name(&["node", "server.js"]), None);
     }

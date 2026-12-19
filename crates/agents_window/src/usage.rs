@@ -1,0 +1,966 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use async_trait::async_trait;
+use chrono::{DateTime, TimeZone as _, Utc};
+use fs::Fs;
+use futures::AsyncReadExt as _;
+use gpui::{AppContext as _, BackgroundExecutor, Context, SharedString, Task};
+use http_client::{AsyncBody, HttpClient, Method, Request};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::harness::Harness;
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+/// Usage at or above this share of a window is shown as close to the limit.
+pub const NEAR_LIMIT_PERCENT: f32 = 85.;
+const MAX_WINDOWS: usize = 4;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageWindow {
+    pub label: SharedString,
+    pub used_percent: f32,
+    pub resets_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageReport {
+    pub plan: Option<SharedString>,
+    pub windows: Vec<UsageWindow>,
+    pub credits: Option<SharedString>,
+}
+
+impl UsageReport {
+    pub fn most_used(&self) -> Option<&UsageWindow> {
+        self.windows
+            .iter()
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UsageState {
+    Loading,
+    Ready(UsageReport),
+    Unavailable(SharedString),
+}
+
+/// Why usage could not be read. Problems only the user can fix are not
+/// retried on the timer, so a denied Keychain prompt does not come back
+/// every two minutes.
+#[derive(Debug)]
+pub enum UsageError {
+    NeedsUser(String),
+    Failed(anyhow::Error),
+}
+
+impl From<anyhow::Error> for UsageError {
+    fn from(error: anyhow::Error) -> Self {
+        UsageError::Failed(error)
+    }
+}
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UsageError::NeedsUser(message) => formatter.write_str(message),
+            UsageError::Failed(error) => write!(formatter, "{error:#}"),
+        }
+    }
+}
+
+/// Runs a local program and returns its standard output.
+#[async_trait]
+pub trait CommandRunner: Send + Sync {
+    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String>;
+}
+
+pub struct SystemCommandRunner {
+    executor: BackgroundExecutor,
+}
+
+impl SystemCommandRunner {
+    pub fn new(executor: BackgroundExecutor) -> Self {
+        Self { executor }
+    }
+}
+
+#[async_trait]
+impl CommandRunner for SystemCommandRunner {
+    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
+        let mut command = util::command::new_command(program);
+        command
+            .args(arguments)
+            .stdin(util::command::Stdio::null())
+            .kill_on_drop(true);
+        // A harness that does not know a flag may start an interactive
+        // session instead of exiting, so it must not run forever.
+        let output = smol::future::or(async { Some(command.output().await) }, async {
+            self.executor.timer(COMMAND_TIMEOUT).await;
+            None
+        })
+        .await
+        .with_context(|| format!("{program} did not finish in {COMMAND_TIMEOUT:?}"))?
+        .with_context(|| format!("running {program}"))?;
+        if !output.status.success() {
+            bail!(
+                "{program} exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        String::from_utf8(output.stdout).with_context(|| format!("{program} printed invalid UTF-8"))
+    }
+}
+
+/// Where each harness keeps its sign-in, read fresh on every poll because the
+/// harnesses rotate their tokens themselves.
+#[derive(Clone, Debug)]
+pub struct UsageEnvironment {
+    pub home: PathBuf,
+    pub claude_config_dir: Option<PathBuf>,
+    pub codex_home: Option<PathBuf>,
+    pub use_keychain: bool,
+}
+
+impl UsageEnvironment {
+    pub fn from_process() -> Self {
+        let directory = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            home: util::paths::home_dir().clone(),
+            claude_config_dir: directory("CLAUDE_CONFIG_DIR"),
+            codex_home: directory("CODEX_HOME"),
+            use_keychain: cfg!(target_os = "macos"),
+        }
+    }
+}
+
+pub struct UsageSources {
+    pub http_client: Arc<dyn HttpClient>,
+    pub fs: Arc<dyn Fs>,
+    pub commands: Arc<dyn CommandRunner>,
+    pub environment: UsageEnvironment,
+}
+
+pub struct UsageMonitor {
+    states: HashMap<Harness, UsageState>,
+    waiting_for_user: HashSet<Harness>,
+    sources: Arc<UsageSources>,
+    _refresh: Task<()>,
+}
+
+impl UsageMonitor {
+    pub fn new(sources: UsageSources, cx: &mut Context<Self>) -> Self {
+        let refresh = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(fetch) = this.update(cx, |this, cx| this.fetch(false, cx)) else {
+                    break;
+                };
+                fetch.await;
+                cx.background_executor().timer(REFRESH_INTERVAL).await;
+            }
+        });
+        Self {
+            states: Harness::ALL
+                .into_iter()
+                .map(|harness| (harness, UsageState::Loading))
+                .collect(),
+            waiting_for_user: HashSet::default(),
+            sources: Arc::new(sources),
+            _refresh: refresh,
+        }
+    }
+
+    pub fn state(&self, harness: Harness) -> &UsageState {
+        self.states.get(&harness).unwrap_or(&UsageState::Loading)
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.fetch(true, cx).detach();
+    }
+
+    fn fetch(&mut self, requested_by_user: bool, cx: &mut Context<Self>) -> Task<()> {
+        if requested_by_user {
+            self.waiting_for_user.clear();
+        }
+        let harnesses = Harness::ALL
+            .into_iter()
+            .filter(|harness| !self.waiting_for_user.contains(harness))
+            .collect::<Vec<_>>();
+        let sources = self.sources.clone();
+        cx.spawn(async move |this, cx| {
+            let fetches = harnesses.into_iter().map(|harness| {
+                let sources = sources.clone();
+                cx.background_spawn(async move { (harness, fetch_usage(harness, &sources).await) })
+            });
+            for (harness, result) in futures::future::join_all(fetches).await {
+                this.update(cx, |this, cx| {
+                    let state = match result {
+                        Ok(report) => UsageState::Ready(report),
+                        Err(error) => {
+                            if matches!(error, UsageError::NeedsUser(_)) {
+                                this.waiting_for_user.insert(harness);
+                            }
+                            UsageState::Unavailable(error.to_string().into())
+                        }
+                    };
+                    this.states.insert(harness, state);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+    }
+}
+
+pub async fn fetch_usage(
+    harness: Harness,
+    sources: &UsageSources,
+) -> std::result::Result<UsageReport, UsageError> {
+    match harness {
+        Harness::ClaudeCode => {
+            let credentials = claude_credentials(sources).await?;
+            if credentials
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= Utc::now())
+            {
+                return Err(UsageError::NeedsUser(
+                    "Claude Code's sign-in expired. Run claude once to refresh it.".into(),
+                ));
+            }
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri(CLAUDE_USAGE_URL)
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", credentials.access_token),
+                )
+                .header("anthropic-beta", "oauth-2025-04-20")
+                .header("Accept", "application/json")
+                .header("User-Agent", "claude-code/2.1.0")
+                .body(AsyncBody::empty())
+                .context("building the Claude usage request")?;
+            let body = send(sources.http_client.as_ref(), request).await?;
+            let mut report = parse_claude_usage(&body)?;
+            report.plan = credentials.plan;
+            Ok(report)
+        }
+        Harness::Codex => {
+            let credentials = codex_credentials(sources).await?;
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri(CODEX_USAGE_URL)
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", credentials.access_token),
+                )
+                .header("Accept", "application/json")
+                .header("User-Agent", "codex-cli");
+            if let Some(account_id) = &credentials.account_id {
+                request = request.header("chatgpt-account-id", account_id.as_str());
+            }
+            let request = request
+                .body(AsyncBody::empty())
+                .context("building the Codex usage request")?;
+            let body = send(sources.http_client.as_ref(), request).await?;
+            Ok(parse_codex_usage(&body)?)
+        }
+        Harness::KiroCli => {
+            let credentials = kiro_credentials(sources).await?;
+            let body = match &credentials.profile_arn {
+                Some(profile_arn) => serde_json::json!({ "profileArn": profile_arn }),
+                None => serde_json::json!({}),
+            };
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(kiro_endpoint(&credentials.region))
+                .header("Content-Type", "application/x-amz-json-1.0")
+                .header("X-Amz-Target", "AmazonCodeWhispererService.GetUsageLimits")
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", credentials.access_token),
+                )
+                .body(AsyncBody::from(body.to_string()))
+                .context("building the Kiro usage request")?;
+            let body = send(sources.http_client.as_ref(), request).await?;
+            Ok(parse_kiro_usage(&body)?)
+        }
+        Harness::Omp => {
+            let output = sources
+                .commands
+                .run("omp", &["usage", "--json"])
+                .await
+                .map_err(|error| {
+                    UsageError::NeedsUser(format!("omp usage --json failed: {error:#}"))
+                })?;
+            Ok(parse_omp_usage(&output)?)
+        }
+    }
+}
+
+const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+
+async fn send(
+    http_client: &dyn HttpClient,
+    request: Request<AsyncBody>,
+) -> Result<String, UsageError> {
+    let mut response = http_client.send(request).await?;
+    let mut body = String::new();
+    response
+        .body_mut()
+        .read_to_string(&mut body)
+        .await
+        .context("reading the usage response")?;
+    let status = response.status();
+    if status == http_client::StatusCode::UNAUTHORIZED
+        || status == http_client::StatusCode::FORBIDDEN
+    {
+        return Err(UsageError::NeedsUser(format!(
+            "The usage service refused the saved sign-in ({status}). Sign in to the harness again."
+        )));
+    }
+    if !status.is_success() {
+        return Err(UsageError::Failed(anyhow!(
+            "usage request failed with {status}"
+        )));
+    }
+    Ok(body)
+}
+
+#[derive(Debug, PartialEq)]
+struct ClaudeCredentials {
+    access_token: String,
+    expires_at: Option<DateTime<Utc>>,
+    plan: Option<SharedString>,
+}
+
+async fn claude_credentials(sources: &UsageSources) -> Result<ClaudeCredentials, UsageError> {
+    let environment = &sources.environment;
+    let config_dir = environment
+        .claude_config_dir
+        .clone()
+        .unwrap_or_else(|| environment.home.join(".claude"));
+    let file = config_dir.join(".credentials.json");
+    let from_file = sources.fs.load(&file).await.ok();
+    let text = match from_file {
+        Some(text) => text,
+        None if environment.use_keychain => {
+            let service = claude_keychain_service(environment.claude_config_dir.as_deref());
+            sources
+                .commands
+                .run("security", &["find-generic-password", "-s", &service, "-w"])
+                .await
+                .map_err(|_| {
+                    UsageError::NeedsUser(
+                        "Allow Flint to read Claude Code's Keychain item, then refresh.".into(),
+                    )
+                })?
+        }
+        None => {
+            return Err(UsageError::NeedsUser(
+                "Claude Code is not signed in with a subscription.".into(),
+            ));
+        }
+    };
+    parse_claude_credentials(&text)
+}
+
+fn claude_keychain_service(config_dir: Option<&Path>) -> String {
+    const SERVICE: &str = "Claude Code-credentials";
+    match config_dir {
+        Some(config_dir) => {
+            use sha2::Digest as _;
+            let digest = sha2::Sha256::digest(config_dir.to_string_lossy().as_bytes());
+            let hex = digest
+                .iter()
+                .take(4)
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            format!("{SERVICE}-{hex}")
+        }
+        None => SERVICE.to_string(),
+    }
+}
+
+fn parse_claude_credentials(text: &str) -> Result<ClaudeCredentials, UsageError> {
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(rename = "claudeAiOauth")]
+        oauth: Option<OAuth>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OAuth {
+        access_token: String,
+        expires_at: Option<i64>,
+        #[serde(default)]
+        scopes: Vec<String>,
+        subscription_type: Option<String>,
+        rate_limit_tier: Option<String>,
+    }
+
+    let file: File =
+        serde_json::from_str(text.trim()).context("parsing Claude Code's credentials")?;
+    let oauth = file.oauth.ok_or_else(|| {
+        UsageError::NeedsUser("Claude Code is not signed in with a subscription.".into())
+    })?;
+    if !oauth.scopes.is_empty() && !oauth.scopes.iter().any(|scope| scope == "user:profile") {
+        return Err(UsageError::NeedsUser(
+            "Claude Code's token cannot read usage. Sign in with /login.".into(),
+        ));
+    }
+    let plan = oauth
+        .subscription_type
+        .filter(|plan| !plan.is_empty())
+        .map(|plan| capitalize(&plan))
+        .or_else(|| {
+            oauth.rate_limit_tier.and_then(|tier| {
+                if tier.contains("max_20x") {
+                    Some("Max 20x".to_string())
+                } else if tier.contains("max_5x") {
+                    Some("Max 5x".to_string())
+                } else {
+                    None
+                }
+            })
+        })
+        .map(SharedString::from);
+    Ok(ClaudeCredentials {
+        access_token: oauth.access_token,
+        expires_at: oauth
+            .expires_at
+            .and_then(|milliseconds| Utc.timestamp_millis_opt(milliseconds).single()),
+        plan,
+    })
+}
+
+fn parse_claude_usage(body: &str) -> Result<UsageReport> {
+    let usage: Value = serde_json::from_str(body).context("parsing Claude usage")?;
+    let mut windows = Vec::new();
+    for (key, label) in [
+        ("five_hour", "5h"),
+        ("seven_day", "Weekly"),
+        ("seven_day_opus", "Weekly Opus"),
+        ("seven_day_sonnet", "Weekly Sonnet"),
+    ] {
+        let Some(window) = usage.get(key).filter(|window| window.is_object()) else {
+            continue;
+        };
+        let Some(utilization) = window.get("utilization").and_then(Value::as_f64) else {
+            continue;
+        };
+        windows.push(UsageWindow {
+            label: label.into(),
+            used_percent: utilization as f32,
+            resets_at: window
+                .get("resets_at")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp),
+        });
+    }
+    for limit in usage
+        .get("limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if limit.get("kind").and_then(Value::as_str) != Some("weekly_scoped") {
+            continue;
+        }
+        let Some(percent) = limit.get("percent").and_then(Value::as_f64) else {
+            continue;
+        };
+        let model = limit
+            .pointer("/scope/model/display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("model");
+        windows.push(UsageWindow {
+            label: format!("Weekly {model}").into(),
+            used_percent: percent as f32,
+            resets_at: limit
+                .get("resets_at")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp),
+        });
+    }
+    let credits = claude_extra_usage(&usage);
+    Ok(UsageReport {
+        plan: None,
+        windows: keep_most_used(windows),
+        credits,
+    })
+}
+
+fn claude_extra_usage(usage: &Value) -> Option<SharedString> {
+    let money = |value: &Value| -> Option<(f64, String)> {
+        let amount = value.get("amount_minor")?.as_f64()?;
+        let exponent = value.get("exponent").and_then(Value::as_i64).unwrap_or(2);
+        let currency = value
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("USD")
+            .to_string();
+        Some((amount / 10f64.powi(exponent as i32), currency))
+    };
+    if let Some(spend) = usage.get("spend").filter(|spend| {
+        spend
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }) {
+        let (used, currency) = money(spend.get("used")?)?;
+        return Some(
+            match spend.get("limit").and_then(money) {
+                Some((limit, _)) => format!("Extra usage {used:.2} of {limit:.2} {currency}"),
+                None => format!("Extra usage {used:.2} {currency}"),
+            }
+            .into(),
+        );
+    }
+    let extra = usage.get("extra_usage").filter(|extra| {
+        extra
+            .get("is_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    })?;
+    let scale = 10f64.powi(
+        extra
+            .get("decimal_places")
+            .and_then(Value::as_i64)
+            .unwrap_or(2) as i32,
+    );
+    let used = extra.get("used_credits").and_then(Value::as_f64)? / scale;
+    let currency = extra
+        .get("currency")
+        .and_then(Value::as_str)
+        .unwrap_or("USD");
+    Some(
+        match extra.get("monthly_limit").and_then(Value::as_f64) {
+            Some(limit) => format!("Extra usage {used:.2} of {:.2} {currency}", limit / scale),
+            None => format!("Extra usage {used:.2} {currency}"),
+        }
+        .into(),
+    )
+}
+
+#[derive(Debug, PartialEq)]
+struct CodexCredentials {
+    access_token: String,
+    account_id: Option<String>,
+}
+
+async fn codex_credentials(sources: &UsageSources) -> Result<CodexCredentials, UsageError> {
+    let environment = &sources.environment;
+    let codex_home = environment
+        .codex_home
+        .clone()
+        .unwrap_or_else(|| environment.home.join(".codex"));
+    let text = sources
+        .fs
+        .load(&codex_home.join("auth.json"))
+        .await
+        .map_err(|_| UsageError::NeedsUser("Codex is not signed in. Run codex login.".into()))?;
+    parse_codex_credentials(&text)
+}
+
+fn parse_codex_credentials(text: &str) -> Result<CodexCredentials, UsageError> {
+    #[derive(Deserialize)]
+    struct File {
+        tokens: Option<Tokens>,
+    }
+    #[derive(Deserialize)]
+    struct Tokens {
+        access_token: String,
+        account_id: Option<String>,
+        id_token: Option<String>,
+    }
+
+    let file: File = serde_json::from_str(text).context("parsing Codex's auth.json")?;
+    let tokens = file.tokens.ok_or_else(|| {
+        UsageError::NeedsUser("Codex uses an API key, which has no subscription limits.".into())
+    })?;
+    let account_id = tokens.account_id.or_else(|| {
+        let claims = jwt_claims(tokens.id_token.as_deref()?)?;
+        claims
+            .pointer("/https:~1~1api.openai.com~1auth/chatgpt_account_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    });
+    Ok(CodexCredentials {
+        access_token: tokens.access_token,
+        account_id,
+    })
+}
+
+fn jwt_claims(token: &str) -> Option<Value> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn parse_codex_usage(body: &str) -> Result<UsageReport> {
+    let usage: Value = serde_json::from_str(body).context("parsing Codex usage")?;
+    let mut windows = Vec::new();
+    let mut push_limits = |rate_limit: &Value, prefix: Option<&str>| {
+        for key in ["primary_window", "secondary_window"] {
+            let Some(window) = rate_limit.get(key).filter(|window| window.is_object()) else {
+                continue;
+            };
+            let Some(used_percent) = window.get("used_percent").and_then(Value::as_f64) else {
+                continue;
+            };
+            let duration = window.get("limit_window_seconds").and_then(Value::as_i64);
+            let label = window_label(duration);
+            windows.push(UsageWindow {
+                label: match prefix {
+                    Some(prefix) => format!("{prefix} {label}").into(),
+                    None => label.into(),
+                },
+                used_percent: used_percent as f32,
+                resets_at: window
+                    .get("reset_at")
+                    .and_then(Value::as_i64)
+                    .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single()),
+            });
+        }
+    };
+    if let Some(rate_limit) = usage.get("rate_limit") {
+        push_limits(rate_limit, None);
+    }
+    for additional in usage
+        .get("additional_rate_limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(rate_limit) = additional.get("rate_limit") {
+            let name = additional
+                .get("limit_name")
+                .and_then(Value::as_str)
+                .unwrap_or("Other");
+            push_limits(rate_limit, Some(name));
+        }
+    }
+    let credits = usage.get("credits").and_then(|credits| {
+        if credits.get("unlimited").and_then(Value::as_bool) == Some(true) {
+            return Some(SharedString::from("Unlimited credits"));
+        }
+        if credits.get("has_credits").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let balance = credits.get("balance")?;
+        let balance = balance
+            .as_f64()
+            .or_else(|| balance.as_str()?.parse::<f64>().ok())?;
+        Some(format!("{balance:.0} credits left").into())
+    });
+    Ok(UsageReport {
+        plan: usage
+            .get("plan_type")
+            .and_then(Value::as_str)
+            .map(|plan| capitalize(plan).into()),
+        windows: keep_most_used(windows),
+        credits,
+    })
+}
+
+fn window_label(duration_seconds: Option<i64>) -> String {
+    match duration_seconds {
+        Some(18_000) => "5h".into(),
+        Some(604_800) => "Weekly".into(),
+        Some(seconds) if seconds >= 86_400 && seconds % 86_400 == 0 => {
+            format!("{}d", seconds / 86_400)
+        }
+        Some(seconds) if seconds >= 3_600 => format!("{}h", seconds / 3_600),
+        Some(seconds) => format!("{}m", (seconds / 60).max(1)),
+        None => "Limit".into(),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct KiroCredentials {
+    access_token: String,
+    region: String,
+    profile_arn: Option<String>,
+}
+
+fn kiro_database(environment: &UsageEnvironment) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        environment
+            .home
+            .join("Library/Application Support/kiro-cli/data.sqlite3")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| environment.home.join(".local/share"))
+            .join("kiro-cli/data.sqlite3")
+    }
+}
+
+async fn kiro_credentials(sources: &UsageSources) -> Result<KiroCredentials, UsageError> {
+    let database = kiro_database(&sources.environment);
+    if sources
+        .fs
+        .metadata(&database)
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return Err(UsageError::NeedsUser(
+            "Kiro CLI is not signed in. Run kiro-cli login.".into(),
+        ));
+    }
+    let database = database.to_string_lossy().to_string();
+    let rows = sources
+        .commands
+        .run(
+            "sqlite3",
+            &[
+                "-readonly",
+                "-json",
+                &database,
+                "SELECT key, value FROM auth_kv WHERE key IN ('kirocli:odic:token', 'kirocli:social:token') \
+                 UNION ALL SELECT key, value FROM state WHERE key = 'api.codewhisperer.profile';",
+            ],
+        )
+        .await?;
+    parse_kiro_credentials(&rows)
+}
+
+fn parse_kiro_credentials(rows: &str) -> Result<KiroCredentials, UsageError> {
+    #[derive(Deserialize)]
+    struct Row {
+        key: String,
+        value: String,
+    }
+    #[derive(Deserialize)]
+    struct Token {
+        access_token: String,
+        expires_at: Option<String>,
+        region: Option<String>,
+    }
+
+    let rows: Vec<Row> = if rows.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(rows).context("parsing Kiro CLI's sign-in")?
+    };
+    let token_row = ["kirocli:odic:token", "kirocli:social:token"]
+        .iter()
+        .find_map(|key| rows.iter().find(|row| row.key == *key))
+        .ok_or_else(|| {
+            UsageError::NeedsUser("Kiro CLI is not signed in. Run kiro-cli login.".into())
+        })?;
+    let token: Token =
+        serde_json::from_str(&token_row.value).context("parsing Kiro CLI's token")?;
+    if token
+        .expires_at
+        .as_deref()
+        .and_then(parse_timestamp)
+        .is_some_and(|expires_at| expires_at <= Utc::now())
+    {
+        return Err(UsageError::NeedsUser(
+            "Kiro CLI's sign-in expired. Run kiro-cli once to refresh it.".into(),
+        ));
+    }
+    let profile_arn = rows
+        .iter()
+        .find(|row| row.key == "api.codewhisperer.profile")
+        .and_then(|row| serde_json::from_str::<Value>(&row.value).ok())
+        .and_then(|profile| profile.get("arn")?.as_str().map(ToOwned::to_owned));
+    let region = profile_arn
+        .as_deref()
+        .and_then(|arn| arn.split(':').nth(3))
+        .filter(|region| !region.is_empty())
+        .map(ToOwned::to_owned)
+        .or(token.region)
+        .unwrap_or_else(|| "us-east-1".to_string());
+    Ok(KiroCredentials {
+        access_token: token.access_token,
+        region,
+        profile_arn,
+    })
+}
+
+fn kiro_endpoint(region: &str) -> String {
+    if region == "us-east-1" {
+        "https://codewhisperer.us-east-1.amazonaws.com/".to_string()
+    } else {
+        format!("https://q.{region}.amazonaws.com/")
+    }
+}
+
+fn parse_kiro_usage(body: &str) -> Result<UsageReport> {
+    let usage: Value = serde_json::from_str(body).context("parsing Kiro usage")?;
+    let breakdowns = usage
+        .get("usageBreakdownList")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let breakdown = breakdowns
+        .iter()
+        .find(|entry| entry.get("resourceType").and_then(Value::as_str) == Some("CREDIT"))
+        .or_else(|| breakdowns.first());
+    let number = |entry: &Value, key: &str| {
+        entry
+            .get(format!("{key}WithPrecision"))
+            .and_then(Value::as_f64)
+            .or_else(|| entry.get(key).and_then(Value::as_f64))
+    };
+    let mut windows = Vec::new();
+    let mut credits = None;
+    if let Some(entry) = breakdown {
+        let overages = number(entry, "currentOverages").unwrap_or(0.);
+        let used = (number(entry, "currentUsage").unwrap_or(0.) - overages).max(0.);
+        if let Some(limit) = number(entry, "usageLimit").filter(|limit| *limit > 0.) {
+            let resets_at = entry
+                .get("nextDateReset")
+                .or_else(|| usage.get("nextDateReset"))
+                .and_then(Value::as_f64)
+                .and_then(|seconds| Utc.timestamp_opt(seconds as i64, 0).single());
+            windows.push(UsageWindow {
+                label: "Monthly".into(),
+                used_percent: (used / limit * 100.) as f32,
+                resets_at,
+            });
+            let unit = entry
+                .get("displayNamePlural")
+                .and_then(Value::as_str)
+                .unwrap_or("credits")
+                .to_lowercase();
+            credits = Some(
+                if overages > 0. {
+                    format!("{used:.1} of {limit:.0} {unit}, {overages:.1} over")
+                } else {
+                    format!("{used:.1} of {limit:.0} {unit}")
+                }
+                .into(),
+            );
+        }
+    }
+    Ok(UsageReport {
+        plan: usage
+            .pointer("/subscriptionInfo/subscriptionTitle")
+            .and_then(Value::as_str)
+            .map(|title| SharedString::from(title.to_string())),
+        windows,
+        credits,
+    })
+}
+
+fn parse_omp_usage(output: &str) -> Result<UsageReport> {
+    let usage: Value = serde_json::from_str(output).context("parsing omp usage")?;
+    let mut windows = Vec::new();
+    let mut credits = None;
+    for report in usage
+        .get("reports")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let provider = report
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("provider");
+        for limit in report
+            .get("limits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(amount) = limit.get("amount") else {
+                continue;
+            };
+            let used_fraction = amount
+                .get("usedFraction")
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    let used = amount.get("used")?.as_f64()?;
+                    let limit = amount.get("limit")?.as_f64()?;
+                    (limit > 0.).then(|| used / limit)
+                });
+            if amount.get("unit").and_then(Value::as_str) == Some("credits")
+                && let Some(remaining) = amount.get("remaining").and_then(Value::as_f64)
+            {
+                credits = Some(SharedString::from(format!(
+                    "{remaining:.0} {provider} credits left"
+                )));
+            }
+            let Some(used_fraction) = used_fraction else {
+                continue;
+            };
+            let window_label = limit
+                .pointer("/window/label")
+                .and_then(Value::as_str)
+                .or_else(|| limit.get("label").and_then(Value::as_str))
+                .unwrap_or("limit");
+            windows.push(UsageWindow {
+                label: format!("{provider} {window_label}").into(),
+                used_percent: (used_fraction * 100.) as f32,
+                resets_at: limit
+                    .pointer("/window/resetsAt")
+                    .and_then(Value::as_i64)
+                    .and_then(|milliseconds| Utc.timestamp_millis_opt(milliseconds).single()),
+            });
+        }
+    }
+    Ok(UsageReport {
+        plan: None,
+        windows: keep_most_used(windows),
+        credits,
+    })
+}
+
+/// The sidebar has room for a few bars; the windows closest to their limit
+/// are the ones that decide whether an agent can keep going.
+fn keep_most_used(mut windows: Vec<UsageWindow>) -> Vec<UsageWindow> {
+    if windows.len() > MAX_WINDOWS {
+        let mut ranked = windows
+            .iter()
+            .map(|window| window.used_percent)
+            .collect::<Vec<_>>();
+        ranked.sort_by(|left, right| right.total_cmp(left));
+        let threshold = ranked[MAX_WINDOWS - 1];
+        let mut kept = 0;
+        windows.retain(|window| {
+            let keep = window.used_percent >= threshold && kept < MAX_WINDOWS;
+            kept += usize::from(keep);
+            keep
+        });
+    }
+    windows
+}
+
+fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|timestamp| timestamp.to_utc())
+}
+
+fn capitalize(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

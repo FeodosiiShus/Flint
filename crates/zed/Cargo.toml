@@ -30,6 +30,7 @@ name = "flint"
 path = "src/main.rs"
 
 [dependencies]
+agents_window.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
