@@ -1508,6 +1508,75 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_several_worktrees_of_one_repository_stay_open_together(cx: &mut TestAppContext) {
+        let (fs, project) = git_project_with_a_worktree_folder(cx).await;
+        fs.insert_tree(
+            path!("/root/hotfix"),
+            json!({ "src": { "main.rs": "fn main() {}" } }),
+        )
+        .await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let main_workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        // The worktree folders of the fake file system are not repositories of their own, so
+        // every switch starts from the main checkout, as the branches popup there would.
+        let switch_from_main_checkout =
+            |action: zed_actions::SwitchWorktree, cx: &mut gpui::VisualTestContext| {
+                main_workspace.update_in(cx, |workspace, window, cx| {
+                    handle_switch_worktree(workspace, &action, window, None, cx);
+                });
+                cx.run_until_parked();
+            };
+
+        switch_from_main_checkout(switch_to_feature_worktree(), cx);
+        let feature_workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        switch_from_main_checkout(
+            zed_actions::SwitchWorktree {
+                path: PathBuf::from(path!("/root/hotfix")),
+                display_name: "hotfix".to_string(),
+            },
+            cx,
+        );
+
+        multi_workspace.read_with(cx, |multi_workspace, cx| {
+            let mut root_paths = multi_workspace
+                .workspaces()
+                .map(|workspace| workspace.read(cx).root_paths(cx))
+                .collect::<Vec<_>>();
+            root_paths.sort();
+            assert_eq!(
+                root_paths,
+                vec![
+                    vec![Arc::from(Path::new(path!("/root/feature")))],
+                    vec![Arc::from(Path::new(path!("/root/hotfix")))],
+                    vec![Arc::from(Path::new(path!("/root/project")))],
+                ],
+                "the main checkout and both worktrees are open in the one window"
+            );
+            assert_eq!(
+                multi_workspace.workspace().read(cx).root_paths(cx),
+                vec![Arc::from(Path::new(path!("/root/hotfix")))]
+            );
+        });
+
+        switch_from_main_checkout(switch_to_feature_worktree(), cx);
+        multi_workspace.read_with(cx, |multi_workspace, _| {
+            assert_eq!(
+                multi_workspace.workspaces().count(),
+                3,
+                "switching back to an open worktree does not open it a second time"
+            );
+            assert_eq!(multi_workspace.workspace(), &feature_workspace);
+        });
+        assert!(
+            main_workspace.read_with(cx, |workspace, _| workspace.session_id().is_some()),
+            "the main checkout stays part of the session"
+        );
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
     async fn test_switching_to_a_worktree_open_in_another_window_focuses_it(
         cx: &mut TestAppContext,
     ) {
