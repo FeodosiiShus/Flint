@@ -5,11 +5,10 @@ use std::{
 
 use gpui::SharedString;
 use ui::IconName;
-use util::shell::ShellKind;
 
 use crate::acp::AgentCommand;
 
-/// A command-line coding agent the agents window can run in a terminal.
+/// A command-line coding agent the agents window can chat with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Harness {
     ClaudeCode,
@@ -65,16 +64,6 @@ impl Harness {
         }
     }
 
-    /// Whether a foreground process with this command name is the harness;
-    /// Kiro CLI hands its chat to a `kiro-cli-chat` child.
-    pub fn runs_as(self, command: &str) -> bool {
-        let program = self.program();
-        command == program
-            || command
-                .strip_prefix(program)
-                .is_some_and(|suffix| suffix.starts_with('-'))
-    }
-
     pub fn icon(self) -> IconName {
         match self {
             Harness::ClaudeCode => IconName::AiClaude,
@@ -86,8 +75,10 @@ impl Harness {
 
     pub fn install_hint(self) -> &'static str {
         match self {
-            Harness::ClaudeCode => "npm install -g @anthropic-ai/claude-code",
-            Harness::Codex => "npm install -g @openai/codex",
+            Harness::ClaudeCode => {
+                "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp"
+            }
+            Harness::Codex => "npm install -g @openai/codex @agentclientprotocol/codex-acp",
             Harness::KiroCli => "curl -fsSL https://cli.kiro.dev/install | bash",
             Harness::Omp => "bun install -g @oh-my-pi/pi-coding-agent",
         }
@@ -210,86 +201,6 @@ impl Harness {
             Harness::Codex => adapter("codex-acp", "@agentclientprotocol/codex-acp", "CODEX_PATH"),
         }
     }
-
-    /// The arguments after the program name that start an interactive session.
-    pub fn arguments(self, model: Option<&str>, prompt: Option<&str>) -> Vec<String> {
-        let mut arguments = Vec::new();
-        if self == Harness::KiroCli {
-            arguments.push("chat".to_string());
-        }
-        if let Some(model) = model.filter(|model| !model.is_empty()) {
-            arguments.push(
-                match self {
-                    Harness::Codex => "-m",
-                    Harness::ClaudeCode | Harness::KiroCli | Harness::Omp => "--model",
-                }
-                .to_string(),
-            );
-            arguments.push(model.to_string());
-        }
-        if let Some(prompt) = prompt.map(str::trim).filter(|prompt| !prompt.is_empty()) {
-            arguments.push(prompt.to_string());
-        }
-        arguments
-    }
-
-    /// The line typed into the session's shell, so the harness runs with the
-    /// user's login environment and the shell stays when it exits.
-    pub fn shell_command(
-        self,
-        model: Option<&str>,
-        prompt: Option<&str>,
-        shell_kind: ShellKind,
-    ) -> String {
-        let mut arguments = self.arguments(model, None);
-        if let Some(prompt) = prompt.map(str::trim).filter(|prompt| !prompt.is_empty()) {
-            // A prompt such as "-h" must not be read as a flag.
-            arguments.push("--".to_string());
-            arguments.push(prompt.to_string());
-        }
-        std::iter::once(self.program().to_string())
-            .chain(arguments)
-            .map(|argument| quote(&argument, shell_kind))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
-fn quote(argument: &str, shell_kind: ShellKind) -> String {
-    // `[`, `]` and `=` are left out because zsh globs and expands them.
-    let is_plain = !argument.is_empty()
-        && argument
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "-_./:@+,%".contains(character));
-    if is_plain {
-        return argument.to_string();
-    }
-    match shell_kind {
-        ShellKind::Fish => format!("'{}'", argument.replace('\\', r"\\").replace('\'', r"\'")),
-        // csh expands `!` and ends a word at a newline even inside quotes.
-        ShellKind::Csh | ShellKind::Tcsh => format!(
-            "'{}'",
-            argument
-                .replace('\'', r"'\''")
-                .replace('!', r"\!")
-                .replace('\n', "\\\n")
-        ),
-        ShellKind::Rc => format!("'{}'", argument.replace('\'', "''")),
-        ShellKind::Posix => posix_quote(argument),
-        ShellKind::PowerShell
-        | ShellKind::Pwsh
-        | ShellKind::Nushell
-        | ShellKind::Cmd
-        | ShellKind::Xonsh
-        | ShellKind::Elvish => shell_kind
-            .try_quote(argument)
-            .map(|quoted| quoted.into_owned())
-            .unwrap_or_else(|| posix_quote(argument)),
-    }
-}
-
-fn posix_quote(argument: &str) -> String {
-    format!("'{}'", argument.replace('\'', r"'\''"))
 }
 
 /// Finds the harness's executable on a `PATH`-style search list.
@@ -315,85 +226,6 @@ pub fn session_title(harness: Harness, prompt: Option<&str>) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn each_harness_starts_with_its_own_model_flag() {
-        let posix = ShellKind::Posix;
-        assert_eq!(
-            Harness::ClaudeCode.shell_command(None, None, posix),
-            "claude"
-        );
-        assert_eq!(
-            Harness::ClaudeCode.shell_command(Some("opus"), Some("fix the build"), posix),
-            "claude --model opus -- 'fix the build'"
-        );
-        assert_eq!(
-            Harness::Codex.shell_command(Some("gpt-5.5-codex"), None, posix),
-            "codex -m gpt-5.5-codex"
-        );
-        assert_eq!(
-            Harness::KiroCli.shell_command(Some("claude-sonnet-4.5"), Some("hi"), posix),
-            "kiro-cli chat --model claude-sonnet-4.5 -- hi"
-        );
-        assert_eq!(
-            Harness::Omp.shell_command(Some("anthropic/claude-opus"), None, posix),
-            "omp --model anthropic/claude-opus"
-        );
-        assert_eq!(
-            Harness::Omp.shell_command(Some(""), Some("  "), posix),
-            "omp"
-        );
-    }
-
-    #[test]
-    fn prompts_reach_the_harness_as_one_argument() {
-        assert_eq!(
-            Harness::Codex.shell_command(
-                None,
-                Some("don't run `rm -rf $HOME`; echo"),
-                ShellKind::Posix
-            ),
-            r"codex -- 'don'\''t run `rm -rf $HOME`; echo'"
-        );
-        let arguments = Harness::ClaudeCode.arguments(Some("sonnet"), Some(" two\nlines "));
-        assert_eq!(arguments, ["--model", "sonnet", "two\nlines"]);
-    }
-
-    #[test]
-    fn prompts_that_look_like_flags_stay_prompts() {
-        assert_eq!(
-            Harness::ClaudeCode.shell_command(None, Some("--help"), ShellKind::Posix),
-            "claude -- --help"
-        );
-    }
-
-    #[test]
-    fn zsh_globs_and_assignments_are_quoted() {
-        assert_eq!(
-            Harness::Codex.shell_command(None, Some("fix[1]"), ShellKind::Posix),
-            "codex -- 'fix[1]'"
-        );
-        assert_eq!(
-            Harness::Omp.shell_command(Some("=ls"), None, ShellKind::Posix),
-            "omp --model '=ls'"
-        );
-    }
-
-    #[test]
-    fn fish_reads_backslashes_inside_single_quotes() {
-        assert_eq!(
-            Harness::Codex.shell_command(None, Some(r"it's a\'; rm x"), ShellKind::Fish),
-            r"codex -- 'it\'s a\\\'; rm x'"
-        );
-    }
-
-    #[test]
-    fn csh_history_and_newlines_are_escaped() {
-        assert_eq!(
-            Harness::Codex.shell_command(None, Some("run !!\nnow"), ShellKind::Tcsh),
-            "codex -- 'run \\!\\!\\\nnow'"
-        );
-    }
 
     #[test]
     fn every_harness_offers_its_default_model_first() {
@@ -455,15 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn harness_processes_are_recognized_in_the_terminal() {
-        assert!(Harness::KiroCli.runs_as("kiro-cli"));
-        assert!(Harness::KiroCli.runs_as("kiro-cli-chat"));
-        assert!(Harness::Omp.runs_as("omp"));
-        assert!(!Harness::Omp.runs_as("ompx"));
-        assert!(!Harness::ClaudeCode.runs_as("codex"));
-    }
-
-    #[test]
     fn harnesses_start_as_protocol_servers() {
         let installed = |programs: &'static [&'static str]| {
             move |program: &str| {
@@ -496,13 +319,18 @@ mod tests {
         );
         assert_eq!(
             command(Harness::ClaudeCode.acp_command(&everything)).as_deref(),
-            Some("/bin/npx -y @agentclientprotocol/claude-agent-acp CLAUDE_CODE_EXECUTABLE=/bin/claude")
+            Some(
+                "/bin/npx -y @agentclientprotocol/claude-agent-acp CLAUDE_CODE_EXECUTABLE=/bin/claude"
+            )
         );
         assert_eq!(
             command(Harness::Codex.acp_command(&everything)).as_deref(),
             Some("/bin/codex-acp CODEX_PATH=/bin/codex")
         );
-        assert_eq!(command(Harness::KiroCli.acp_command(installed(&["omp"]))), None);
+        assert_eq!(
+            command(Harness::KiroCli.acp_command(installed(&["omp"]))),
+            None
+        );
         assert_eq!(
             command(Harness::ClaudeCode.acp_command(installed(&["claude"]))),
             None,

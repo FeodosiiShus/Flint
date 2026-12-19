@@ -1,5 +1,6 @@
 use std::{
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -41,6 +42,7 @@ impl ThreadStatus {
     }
 }
 
+#[derive(Clone)]
 pub enum ThreadEntry {
     User {
         text: SharedString,
@@ -80,25 +82,60 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
-    pub fn line_counts(&self) -> (usize, usize) {
+    /// The unified diff, one entry per line, with a header before each hunk.
+    pub fn lines(&self) -> Vec<DiffLine> {
         let old_text = self.old_text.as_deref().unwrap_or("");
         let patch = diffy::create_patch(old_text, &self.new_text);
-        let mut added = 0;
-        let mut removed = 0;
+        let mut lines = Vec::new();
         for hunk in patch.hunks() {
+            lines.push(DiffLine::Hunk(format!(
+                "@@ -{},{} +{},{} @@",
+                hunk.old_range().start(),
+                hunk.old_range().len(),
+                hunk.new_range().start(),
+                hunk.new_range().len()
+            )));
             for line in hunk.lines() {
-                match line {
-                    diffy::Line::Insert(_) => added += 1,
-                    diffy::Line::Delete(_) => removed += 1,
-                    diffy::Line::Context(_) => {}
-                }
+                lines.push(match line {
+                    diffy::Line::Insert(text) => DiffLine::Added(trim_newline(text)),
+                    diffy::Line::Delete(text) => DiffLine::Removed(trim_newline(text)),
+                    diffy::Line::Context(text) => DiffLine::Context(trim_newline(text)),
+                });
             }
         }
+        lines
+    }
+
+    pub fn line_counts(&self) -> (usize, usize) {
+        let lines = self.lines();
+        let added = lines
+            .iter()
+            .filter(|line| matches!(line, DiffLine::Added(_)))
+            .count();
+        let removed = lines
+            .iter()
+            .filter(|line| matches!(line, DiffLine::Removed(_)))
+            .count();
         (added, removed)
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+fn trim_newline(text: &str) -> String {
+    text.strip_suffix('\n')
+        .map(|text| text.strip_suffix('\r').unwrap_or(text))
+        .unwrap_or(text)
+        .to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Hunk(String),
+    Context(String),
+    Added(String),
+    Removed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlanItem {
     pub content: SharedString,
     pub status: schema::PlanEntryStatus,
@@ -119,11 +156,11 @@ pub struct ContextUsage {
 
 impl ContextUsage {
     pub fn percent(&self) -> u64 {
-        if self.size == 0 {
-            0
-        } else {
-            (self.used.saturating_mul(100) / self.size).min(100)
-        }
+        self.used
+            .saturating_mul(100)
+            .checked_div(self.size)
+            .unwrap_or(0)
+            .min(100)
     }
 }
 
@@ -198,7 +235,7 @@ pub struct AgentThread {
     pub permissions: Vec<PendingPermission>,
     pub accepts_images: bool,
     queued_prompt: Option<String>,
-    connection: Option<Arc<AcpConnection>>,
+    connection: Option<Rc<AcpConnection>>,
     session_id: Option<schema::SessionId>,
     language_registry: Option<Arc<LanguageRegistry>>,
     _events: Task<()>,
@@ -319,10 +356,6 @@ impl AgentThread {
             .ok();
         });
         this
-    }
-
-    pub fn is_ready(&self) -> bool {
-        self.session_id.is_some()
     }
 
     /// Sends a message, or keeps it for when the running turn ends.
@@ -478,7 +511,11 @@ impl AgentThread {
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
-        let Some(option) = self.options.iter_mut().find(|option| option.id == option_id) else {
+        let Some(option) = self
+            .options
+            .iter_mut()
+            .find(|option| option.id == option_id)
+        else {
             return;
         };
         if option.current == value {
@@ -522,8 +559,10 @@ impl AgentThread {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        if let Some(option) =
-                            this.options.iter_mut().find(|option| option.id == option_id)
+                        if let Some(option) = this
+                            .options
+                            .iter_mut()
+                            .find(|option| option.id == option_id)
                         {
                             option.current = previous;
                         }
@@ -708,8 +747,7 @@ impl AgentThread {
                     .collect();
             }
             SessionUpdate::CurrentModeUpdate(update) => {
-                if let Some(option) = self.options.iter_mut().find(|option| option.is_legacy_mode)
-                {
+                if let Some(option) = self.options.iter_mut().find(|option| option.is_legacy_mode) {
                     option.current = update.current_mode_id.0.to_string().into();
                 }
             }

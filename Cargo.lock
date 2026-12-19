@@ -102,8 +102,6 @@ dependencies = [
  "settings",
  "sha2 0.10.9",
  "smol",
- "terminal",
- "terminal_view",
  "theme",
  "theme_settings",
  "ui",

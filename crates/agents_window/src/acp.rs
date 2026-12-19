@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -80,7 +81,7 @@ impl AcpConnection {
     pub fn new(
         transport: AgentTransport,
         executor: &BackgroundExecutor,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<AgentEvent>) {
+    ) -> (Rc<Self>, mpsc::UnboundedReceiver<AgentEvent>) {
         let (events_sender, events) = mpsc::unbounded();
         let pending = Arc::new(Mutex::new(PendingResponses::default()));
         let reader = executor.spawn({
@@ -118,7 +119,7 @@ impl AcpConnection {
                     .ok();
             }
         });
-        let connection = Arc::new(Self {
+        let connection = Rc::new(Self {
             outgoing: transport.outgoing,
             pending,
             next_id: AtomicU64::new(0),
@@ -154,7 +155,11 @@ impl AcpConnection {
         self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
-    pub fn respond<Result: Serialize>(&self, request_id: Value, result: Result) -> anyhow::Result<()> {
+    pub fn respond<Result: Serialize>(
+        &self,
+        request_id: Value,
+        result: Result,
+    ) -> anyhow::Result<()> {
         self.send(json!({"jsonrpc": "2.0", "id": request_id, "result": result}))
     }
 
@@ -165,11 +170,10 @@ impl AcpConnection {
     }
 
     pub async fn initialize(&self, client_version: String) -> Result<schema::InitializeResponse> {
-        let request = schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
-            .client_capabilities(client_capabilities())
-            .client_info(
-                schema::Implementation::new("flint", client_version).title("Flint"),
-            );
+        let request =
+            schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
+                .client_capabilities(client_capabilities())
+                .client_info(schema::Implementation::new("flint", client_version).title("Flint"));
         self.request(AGENT_METHOD_NAMES.initialize, request).await
     }
 }
@@ -177,11 +181,9 @@ impl AcpConnection {
 /// The agents run their own tools: Flint only shows what they report, so it
 /// offers no file system or terminal of its own.
 fn client_capabilities() -> schema::ClientCapabilities {
-    schema::ClientCapabilities::new().fs(
-        schema::FileSystemCapabilities::new()
-            .read_text_file(false)
-            .write_text_file(false),
-    )
+    schema::ClientCapabilities::new().fs(schema::FileSystemCapabilities::new()
+        .read_text_file(false)
+        .write_text_file(false))
 }
 
 fn handle_message(
