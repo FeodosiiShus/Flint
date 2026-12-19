@@ -28,8 +28,8 @@ Usage: install.sh [path/to/$dmg_name | path/to/flint-macos-aarch64.zip]
 Installs $app_name into \${FLINT_INSTALL_DIR:-/Applications} and removes the
 $quarantine_attribute attribute from it.
 
-Without an argument the DMG is downloaded from the latest GitHub release, or from
-the release tagged \$FLINT_VERSION when that variable is set.
+Without an argument the DMG is downloaded from the nightly release, the newest
+build of main, or from the release tagged \$FLINT_VERSION when that variable is set.
 EOF
 }
 
@@ -79,13 +79,9 @@ check_not_running() {
 
 download_dmg() {
     command -v curl >/dev/null 2>&1 || fail "curl was not found in PATH"
-    if [ -n "${FLINT_VERSION:-}" ]; then
-        url="$repository_url/releases/download/$FLINT_VERSION/$dmg_name"
-        log "Downloading Flint $FLINT_VERSION from $url"
-    else
-        url="$repository_url/releases/latest/download/$dmg_name"
-        log "Downloading the latest Flint release from $url"
-    fi
+    version="${FLINT_VERSION:-nightly}"
+    url="$repository_url/releases/download/$version/$dmg_name"
+    log "Downloading Flint $version from $url"
     curl --fail --location --show-error --progress-bar --proto '=https' --output "$1" "$url" \
         || fail "download failed: $url"
 }
@@ -117,7 +113,10 @@ resolve_source() {
 }
 
 remove_quarantine() {
-    xattr -d -r -s "$quarantine_attribute" "$1" || fail "could not remove $quarantine_attribute from $1"
+    # curl sets no quarantine, so usually nothing carries it; `xattr -d` fails on a file
+    # without the attribute, so only the files that have it are passed to it.
+    find "$1" -xattrname "$quarantine_attribute" -exec xattr -d -s "$quarantine_attribute" {} + \
+        || fail "could not remove $quarantine_attribute from $1"
     remaining="$(find "$1" -xattrname "$quarantine_attribute")" || fail "could not scan $1 for $quarantine_attribute"
     if [ -n "$remaining" ]; then
         printf '%s\n' "$remaining" >&2

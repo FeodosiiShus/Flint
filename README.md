@@ -26,7 +26,7 @@ Then start Actions → Build macOS → Run workflow and pick the `vX.Y.Z` tag in
 
 The app is ad-hoc signed and not notarized, so macOS Gatekeeper blocks a copy that carries the `com.apple.quarantine` attribute. Install it with [`script/install.sh`](script/install.sh). It mounts the DMG, copies `Flint.app` into `/Applications` (replacing an existing copy), removes the quarantine attribute from the whole bundle, checks that no file still carries it, and detaches the image. It refuses to run while Flint is open.
 
-Latest release:
+Newest build of main (the `nightly` release, updated by every successful main build):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh | sh
@@ -45,7 +45,7 @@ sh script/install.sh ~/Downloads/flint-macos-aarch64.zip
 curl -fsSL https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh | sh -s -- ~/Downloads/flint-macos-aarch64.zip
 ```
 
-The download uses GitHub's [`/releases/latest/download/<asset>`](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) link, which points at the newest published release; drafts and prereleases [cannot be latest](https://docs.github.com/en/rest/releases/releases), so the one-line install works once a `v*` release exists. `FLINT_INSTALL_DIR` installs somewhere other than `/Applications`.
+`curl` sets no quarantine attribute, so nothing needs `xattr` afterwards; the script still removes the attribute from a DMG or zip that a browser downloaded. Run the same command again to update. `FLINT_INSTALL_DIR` installs somewhere other than `/Applications`.
 
 The DMG cannot do this by itself: dragging the app out of it is a plain copy that runs no code, and [Gatekeeper checks downloaded apps the first time they are opened](https://support.apple.com/guide/security/gatekeeper-and-runtime-protection-sec5599b66df/web). The only way to avoid the check without a script is [notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), which needs a Developer ID certificate.
 

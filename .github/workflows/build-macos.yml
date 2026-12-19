@@ -90,6 +90,41 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  nightly:
+    name: Publish nightly release
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
+    steps:
+      - name: Download DMG
+        uses: actions/download-artifact@v8
+        with:
+          name: flint-macos-aarch64
+          path: dist
+
+      - name: Point the nightly release at this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          notes="Newest build of main: ${SHA}. Install with: curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/script/install.sh | sh"
+          if gh release view nightly > /dev/null 2>&1; then
+            # Moving the tag and replacing the asset in place keeps the download link working
+            # throughout; deleting and recreating the release would break it for a moment.
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${SHA}" -F force=true
+            gh release upload nightly dist/Flint-aarch64.dmg --clobber
+            gh release edit nightly --prerelease --title "Flint nightly" --notes "${notes}"
+          else
+            gh release create nightly dist/Flint-aarch64.dmg --prerelease --target "${SHA}" --title "Flint nightly" --notes "${notes}"
+          fi
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
