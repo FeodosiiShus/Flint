@@ -195,6 +195,7 @@ pub async fn prompt_blocks(
 /// background; searching it runs in the background too.
 pub struct FileIndex {
     candidates: Vec<StringMatchCandidate>,
+    #[cfg(test)]
     pub truncated: bool,
 }
 
@@ -206,6 +207,7 @@ impl FileIndex {
         };
         paths.sort_by(|left, right| depth(left).cmp(&depth(right)).then_with(|| left.cmp(right)));
         paths.dedup();
+        #[cfg(test)]
         let truncated = paths.len() > limit;
         paths.truncate(limit);
         Self {
@@ -214,14 +216,17 @@ impl FileIndex {
                 .enumerate()
                 .map(|(id, path)| StringMatchCandidate::new(id, path))
                 .collect(),
+            #[cfg(test)]
             truncated,
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.candidates.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.candidates.is_empty()
     }

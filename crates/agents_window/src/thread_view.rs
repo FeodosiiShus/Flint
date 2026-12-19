@@ -270,6 +270,7 @@ impl ThreadView {
 
     /// The commands matching what is typed, while the composer holds only a
     /// command name.
+    #[cfg(test)]
     pub fn matching_commands(&self, cx: &App) -> Vec<SlashCommand> {
         commands_matching(
             &self.composer.read(cx).text(cx),
