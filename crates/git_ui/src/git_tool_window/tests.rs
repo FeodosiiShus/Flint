@@ -269,12 +269,12 @@ fn the_tab_menu_shows_the_first_intellij_shortcut_of_each_tab_action(cx: &mut Te
         };
         assert_eq!(
             shown_shortcut(&SelectPreviousTab).as_deref(),
-            Some("cmd-{"),
+            Some(platform_keystroke("cmd-{").as_str()),
             "IntelliJ's PreviousTab lists ⇧⌘[ before ⌃←"
         );
         assert_eq!(
             shown_shortcut(&SelectNextTab).as_deref(),
-            Some("cmd-}"),
+            Some(platform_keystroke("cmd-}").as_str()),
             "IntelliJ's NextTab lists ⇧⌘] before ⌃→"
         );
         assert_eq!(
@@ -612,4 +612,12 @@ async fn show_list_of_tabs_opens_the_tab_list_only_when_there_are_several_tabs(
         tool_window.run_tab_menu_command(TabMenuCommand::SelectNextTab, &main_key(), window, cx)
     });
     assert_eq!(selected_key(&tool_window, &cx), Some(main_key()));
+}
+
+/// The keymap writes the platform modifier as `cmd`, which GPUI prints in
+/// each platform's own spelling (`super` on Linux).
+fn platform_keystroke(keystroke: &str) -> String {
+    gpui::Keystroke::parse(keystroke)
+        .expect("a valid keystroke")
+        .unparse()
 }

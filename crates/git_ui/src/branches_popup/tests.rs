@@ -1562,7 +1562,7 @@ fn the_ref_menu_binds_intellij_delete_and_shows_the_delete_key(cx: &mut TestAppC
                     .map(|keystroke| keystroke.unparse())
             })
             .collect();
-        assert_eq!(delete, vec!["backspace", "cmd-backspace", "delete"]);
+        assert_eq!(delete, platform_keystrokes(&["backspace", "cmd-backspace", "delete"]));
     });
 }
 
@@ -2181,4 +2181,17 @@ async fn a_search_runs_off_the_ui_thread_and_a_newer_query_cancels_it(cx: &mut T
     );
     let query = picker.read_with(&fixture.cx, |picker, _| picker.delegate.query.clone());
     assert_eq!(query, "main");
+}
+
+/// The keymap writes the platform modifier as `cmd`, which GPUI prints in
+/// each platform's own spelling (`super` on Linux).
+fn platform_keystrokes(keystrokes: &[&str]) -> Vec<String> {
+    keystrokes
+        .iter()
+        .map(|keystroke| {
+            gpui::Keystroke::parse(keystroke)
+                .expect("a valid keystroke")
+                .unparse()
+        })
+        .collect()
 }
