@@ -52,6 +52,7 @@ struct LanguageRegistryState {
     available_lsp_adapters:
         HashMap<LanguageServerName, Arc<dyn Fn() -> Arc<CachedLspAdapter> + 'static + Send + Sync>>,
     server_activation_rules: HashMap<LanguageServerName, Arc<ServerActivationRule>>,
+    server_project_packages: HashMap<LanguageServerName, Arc<[String]>>,
     loading_languages: HashMap<LanguageId, Vec<oneshot::Sender<Result<Arc<Language>>>>>,
     subscription: (watch::Sender<()>, watch::Receiver<()>),
     theme: Option<Arc<Theme>>,
@@ -127,6 +128,7 @@ impl LanguageRegistry {
                 all_lsp_adapters: Default::default(),
                 available_lsp_adapters: HashMap::default(),
                 server_activation_rules: HashMap::default(),
+                server_project_packages: HashMap::default(),
                 subscription: watch::channel(),
                 theme: Default::default(),
                 version: 0,
@@ -288,6 +290,24 @@ impl LanguageRegistry {
         name: &LanguageServerName,
     ) -> Option<Arc<ServerActivationRule>> {
         self.state.read().server_activation_rules.get(name).cloned()
+    }
+
+    /// Names the npm packages a project installs to pin the server's version, nearest first,
+    /// as Node resolves them. Folders that resolve different versions never share a server.
+    pub fn register_server_project_packages(&self, name: LanguageServerName, packages: &[&str]) {
+        self.state.write().server_project_packages.insert(
+            name,
+            packages.iter().map(|package| package.to_string()).collect(),
+        );
+    }
+
+    pub fn server_project_packages(&self, name: &LanguageServerName) -> Arc<[String]> {
+        self.state
+            .read()
+            .server_project_packages
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Arc::from([]))
     }
 
     pub fn server_activation_rules(&self) -> Vec<(LanguageServerName, Arc<ServerActivationRule>)> {

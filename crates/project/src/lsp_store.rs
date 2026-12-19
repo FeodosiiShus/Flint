@@ -273,7 +273,9 @@ impl FormatTrigger {
 #[derive(Clone)]
 struct UnifiedLanguageServer {
     id: LanguageServerId,
-    project_roots: HashSet<Arc<RelPath>>,
+    /// The folders this seed's worktree added to the server, removed from it with the worktree
+    /// while other worktrees keep using the server.
+    workspace_folders: BTreeSet<Uri>,
 }
 
 /// Settings that affect language server identity.
@@ -415,9 +417,19 @@ impl LocalLspStore {
             },
             toolchain: disposition.toolchain.clone(),
         };
-        if let Some(state) = self.language_server_ids.get_mut(&key) {
-            state.project_roots.insert(disposition.path.path.clone());
+        let server_id = if let Some(state) = self.language_server_ids.get(&key) {
             state.id
+        } else if let Some(shared_server_id) =
+            self.shareable_language_server(&key, worktree_handle, cx)
+        {
+            self.language_server_ids.insert(
+                key.clone(),
+                UnifiedLanguageServer {
+                    id: shared_server_id,
+                    workspace_folders: BTreeSet::new(),
+                },
+            );
+            shared_server_id
         } else {
             let adapter = self
                 .languages
@@ -425,7 +437,7 @@ impl LocalLspStore {
                 .into_iter()
                 .find(|adapter| adapter.name() == disposition.server_name)
                 .expect("To find LSP adapter");
-            let new_language_server_id = self.start_language_server(
+            self.start_language_server(
                 worktree_handle,
                 delegate,
                 adapter,
@@ -433,17 +445,86 @@ impl LocalLspStore {
                 key.clone(),
                 language_name.clone(),
                 cx,
-            );
+            )
+        };
+
+        if let Ok(workspace_folder) =
+            Uri::from_file_path(worktree_handle.read(cx).absolutize(&disposition.path.path))
+        {
+            if let Some(state) = self.language_servers.get(&server_id) {
+                state.add_workspace_folder(workspace_folder.clone());
+            }
             if let Some(state) = self.language_server_ids.get_mut(&key) {
-                state.project_roots.insert(disposition.path.path.clone());
+                state.workspace_folders.insert(workspace_folder);
             } else {
                 debug_assert!(
                     false,
                     "Expected `start_language_server` to ensure that `key` exists in a map"
                 );
             }
-            new_language_server_id
         }
+        server_id
+    }
+
+    /// A server that another folder of the project window started and that can serve this
+    /// folder too, so the window runs one ESLint, one tsgo, one Biome for all its folders the
+    /// way IntelliJ runs one per project: the folder becomes one more workspace folder of it.
+    ///
+    /// Folders whose server settings or toolchain differ keep a server of their own, and so
+    /// does a folder that is not trusted yet, whose server must wait for the trust prompt.
+    fn shareable_language_server(
+        &self,
+        key: &LanguageServerSeed,
+        worktree: &Entity<Worktree>,
+        cx: &mut App,
+    ) -> Option<LanguageServerId> {
+        if !worktree.read(cx).is_visible() {
+            return None;
+        }
+        if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
+            let can_trust = trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+                trusted_worktrees.can_trust(&self.worktree_store, key.worktree_id, cx)
+            });
+            if !can_trust {
+                return None;
+            }
+        }
+
+        // A project that pins its own version (TypeScript 7, Biome, oxlint in its
+        // `node_modules`) keeps a server of that version; folders share only the same version.
+        let installation = self
+            .server_activation
+            .installation(key.worktree_id, &key.name)?;
+        let worktree_store = self.worktree_store.read(cx);
+        self.language_server_ids
+            .iter()
+            .filter(|(seed, _)| {
+                seed.worktree_id != key.worktree_id
+                    && seed.name == key.name
+                    && seed.toolchain == key.toolchain
+                    && seed.settings == key.settings
+                    && self
+                        .server_activation
+                        .installation(seed.worktree_id, &seed.name)
+                        .as_ref()
+                        == Some(&installation)
+                    && worktree_store
+                        .worktree_for_id(seed.worktree_id, cx)
+                        .is_some_and(|worktree| worktree.read(cx).is_visible())
+            })
+            .map(|(_, state)| state.id)
+            .filter(|server_id| match self.language_servers.get(server_id) {
+                // A starting server sends every folder added so far in its `initialize`.
+                Some(LanguageServerState::Starting { .. }) => true,
+                Some(LanguageServerState::Running {
+                    server, adapter, ..
+                }) => {
+                    accepts_workspace_folder_changes(server)
+                        || adapter.adapter.finds_projects_from_open_files()
+                }
+                None => false,
+            })
+            .min()
     }
 
     fn update_binary_status(&self, server_name: LanguageServerName, status: BinaryStatus) {
@@ -725,7 +806,7 @@ impl LocalLspStore {
             .entry(key)
             .or_insert(UnifiedLanguageServer {
                 id: server_id,
-                project_roots: Default::default(),
+                workspace_folders: BTreeSet::new(),
             });
         server_id
     }
@@ -911,6 +992,29 @@ impl LocalLspStore {
         })
     }
 
+    /// The delegate of the visible worktree holding a `workspace/configuration` scope, when
+    /// that is not the worktree the server started in.
+    fn delegate_for_scope(
+        lsp_store: &mut LspStore,
+        scope_uri: Option<&Uri>,
+        server_worktree_id: WorktreeId,
+        cx: &mut Context<LspStore>,
+    ) -> Option<Arc<dyn LspAdapterDelegate>> {
+        let scope_path = scope_uri?.to_file_path().ok()?;
+        let (worktree, _) = lsp_store
+            .worktree_store
+            .read(cx)
+            .find_worktree(&scope_path, cx)?;
+        let scope_worktree = worktree.read(cx);
+        if scope_worktree.id() == server_worktree_id || !scope_worktree.is_visible() {
+            return None;
+        }
+        let local = lsp_store.as_local()?;
+        Some(LocalLspAdapterDelegate::from_local_lsp(
+            local, &worktree, cx,
+        ))
+    }
+
     fn setup_lsp_messages(
         lsp_store: WeakEntity<LspStore>,
         language_server: &LanguageServer,
@@ -984,9 +1088,25 @@ impl LocalLspStore {
                                 // We've already queried workspace configuration of this URI.
                                 continue;
                             };
+                            // A server shared by the window's folders asks about each folder's
+                            // files; their settings come from their own folder, not from the
+                            // one that started the server.
+                            let server_worktree_id = delegate.worktree_id();
+                            let scope_delegate = this
+                                .update(&mut cx, |this, cx| {
+                                    Self::delegate_for_scope(
+                                        this,
+                                        scope_uri.as_ref(),
+                                        server_worktree_id,
+                                        cx,
+                                    )
+                                })
+                                .ok()
+                                .flatten()
+                                .unwrap_or_else(|| delegate.clone());
                             let workspace_config = Self::workspace_configuration_for_adapter(
                                 adapter.clone(),
-                                &delegate,
+                                &scope_delegate,
                                 toolchain_for_id.clone(),
                                 scope_uri,
                                 &mut cx,
@@ -3176,7 +3296,7 @@ impl LocalLspStore {
             .entry(origin_seed)
             .or_insert_with(|| UnifiedLanguageServer {
                 id: language_server_id,
-                project_roots: Default::default(),
+                workspace_folders: BTreeSet::new(),
             });
     }
 
@@ -3302,26 +3422,13 @@ impl LocalLspStore {
                 }
 
                 let server_id = server_node.server_id_or_init(|disposition| {
-                    let path = &disposition.path;
-
-                    {
-                        let uri = Uri::from_file_path(worktree.read(cx).absolutize(&path.path));
-
-                        let server_id = self.get_or_insert_language_server(
-                            &worktree,
-                            delegate.clone(),
-                            disposition,
-                            &language_name,
-                            cx,
-                        );
-
-                        if let Some(state) = self.language_servers.get(&server_id)
-                            && let Ok(uri) = uri
-                        {
-                            state.add_workspace_folder(uri);
-                        };
-                        server_id
-                    }
+                    self.get_or_insert_language_server(
+                        &worktree,
+                        delegate.clone(),
+                        disposition,
+                        &language_name,
+                        cx,
+                    )
                 })?;
                 let server_state = self.language_servers.get(&server_id)?;
                 if let LanguageServerState::Running {
@@ -4130,6 +4237,29 @@ impl LocalLspStore {
             }
         }
         servers_to_remove.retain(|server_id| !servers_to_preserve.contains(server_id));
+        let mut folders_to_remove = Vec::new();
+        for (seed, state) in &self.language_server_ids {
+            if seed.worktree_id == id_to_remove && servers_to_preserve.contains(&state.id) {
+                for folder in &state.workspace_folders {
+                    let kept_by_another_worktree =
+                        self.language_server_ids
+                            .iter()
+                            .any(|(other_seed, other_state)| {
+                                other_seed.worktree_id != id_to_remove
+                                    && other_state.id == state.id
+                                    && other_state.workspace_folders.contains(folder)
+                            });
+                    if !kept_by_another_worktree {
+                        folders_to_remove.push((state.id, folder.clone()));
+                    }
+                }
+            }
+        }
+        for (server_id, folder) in folders_to_remove {
+            if let Some(state) = self.language_servers.get(&server_id) {
+                state.remove_workspace_folder(folder);
+            }
+        }
         self.language_server_ids.retain(|seed, state| {
             seed.worktree_id != id_to_remove && !servers_to_remove.contains(&state.id)
         });
@@ -6629,7 +6759,6 @@ impl LspStore {
                         }
                         let server_id = node.server_id_or_init(|disposition| {
                             let path = &disposition.path;
-                            let uri = Uri::from_file_path(worktree.read(cx).absolutize(&path.path));
                             let key = LanguageServerSeed {
                                 worktree_id,
                                 name: disposition.server_name.clone(),
@@ -6648,19 +6777,13 @@ impl LspStore {
                             };
                             local.language_server_ids.remove(&key);
 
-                            let server_id = local.get_or_insert_language_server(
+                            local.get_or_insert_language_server(
                                 &worktree,
                                 lsp_delegate.clone(),
                                 disposition,
                                 &language.name(),
                                 cx,
-                            );
-                            if let Some(state) = local.language_servers.get(&server_id)
-                                && let Ok(uri) = uri
-                            {
-                                state.add_workspace_folder(uri);
-                            };
-                            server_id
+                            )
                         });
 
                         if let Some(language_server_id) = server_id {
@@ -9990,15 +10113,35 @@ impl LspStore {
                         worktree_id,
                         server_name,
                         rule,
+                        project_packages,
                         snapshot,
                     } = request;
-                    let active = cx
+                    let pins_installation = !project_packages.is_empty();
+                    let (active, installation) = cx
                         .background_executor()
                         .spawn(async move {
-                            server_activation::probe(&rule, &snapshot, fs.as_ref()).await
+                            let active = match rule {
+                                Some(rule) => {
+                                    server_activation::probe(&rule, &snapshot, fs.as_ref()).await
+                                }
+                                None => Some(true),
+                            };
+                            let installation = if project_packages.is_empty() {
+                                None
+                            } else {
+                                server_activation::probe_installation(
+                                    &project_packages,
+                                    snapshot.abs_path(),
+                                    fs.as_ref(),
+                                )
+                                .await
+                            };
+                            (active, installation)
                         })
                         .await;
-                    if gate.record(worktree_id, &server_name, active) {
+                    let installation_changed = pins_installation
+                        && gate.record_installation(worktree_id, &server_name, installation);
+                    if gate.record(worktree_id, &server_name, active) || installation_changed {
                         this.update(cx, |lsp_store, cx| lsp_store.refresh_server_tree(cx))
                             .ok();
                     }
@@ -16391,7 +16534,7 @@ impl LanguageServerState {
             }
         }
     }
-    fn _remove_workspace_folder(&self, uri: Uri) {
+    fn remove_workspace_folder(&self, uri: Uri) {
         match self {
             LanguageServerState::Starting {
                 pending_workspace_folders,
@@ -16402,6 +16545,17 @@ impl LanguageServerState {
             LanguageServerState::Running { server, .. } => server.remove_workspace_folder(uri),
         }
     }
+}
+
+/// Whether the server takes `workspace/didChangeWorkspaceFolders`, without which a folder added
+/// after it started never reaches it.
+fn accepts_workspace_folder_changes(server: &LanguageServer) -> bool {
+    server
+        .capabilities()
+        .workspace
+        .and_then(|workspace| workspace.workspace_folders)
+        .and_then(|folders| folders.change_notifications)
+        .is_some_and(|notifications| !matches!(notifications, lsp::OneOf::Left(false)))
 }
 
 impl std::fmt::Debug for LanguageServerState {

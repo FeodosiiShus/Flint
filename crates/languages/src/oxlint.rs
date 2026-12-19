@@ -18,6 +18,7 @@ use util::{ResultExt as _, rel_path::RelPath};
 
 const SERVER_NAME: LanguageServerName = LanguageServerName::new_static("oxlint");
 /// The `oxlint` npm package's launcher, a Node script that loads oxlint's native binding.
+pub(crate) const PROJECT_PACKAGE: &str = "oxlint";
 const PROJECT_LAUNCHER: &str = "node_modules/oxlint/bin/oxlint";
 /// The section oxlint's server asks for in `workspace/configuration`.
 const CONFIGURATION_SECTION: &str = "oxc_language_server";
