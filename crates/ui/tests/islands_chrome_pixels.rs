@@ -16,7 +16,7 @@ const GRADIENT_WINDOW_WIDTH: f32 = 200.;
 const GRADIENT_WINDOW_HEIGHT: f32 = 40.;
 const GRADIENT_SURFACE: u32 = 0x406080;
 const GRADIENT_CHANNEL_TOLERANCE: u8 = 4;
-const TINT_MARGIN: i32 = 20;
+const TINT_MARGIN: i32 = 10;
 const TAB_STRIP_WIDTH: f32 = 200.;
 const TAB_LABEL_WIDTH: f32 = 48.;
 const CHANNEL_TOLERANCE: u8 = 2;
@@ -213,7 +213,7 @@ fn pixels_project_gradient_tints_the_left_edge_and_fades_into_the_surface() {
     assert!(
         reds_across_the_fade
             .windows(2)
-            .all(|pair| pair[0] > pair[1] + i32::from(GRADIENT_CHANNEL_TOLERANCE)),
+            .all(|pair| pair[0] > pair[1]),
         "the tint should fade towards the right, got reds {reds_across_the_fade:?}"
     );
 

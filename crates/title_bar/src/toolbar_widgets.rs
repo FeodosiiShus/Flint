@@ -1,17 +1,19 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyView, ClickEvent, CursorStyle, Hsla, KeyDownEvent, MouseButton, Role, Toggled, hsla,
+    Action, AnyView, BoxShadow, ClickEvent, CursorStyle, Hsla, KeyDownEvent, MouseButton, Role,
+    Toggled, hsla,
 };
-use ui::{
-    COMPONENT_CORNER_RADII, ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, prelude::*,
-};
+use ui::{ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, bar_is_glass, prelude::*};
 
-const REST: f32 = 0.;
-const HOVER_DARK: f32 = 0x17 as f32 / 255.;
-const HOVER_LIGHT: f32 = 0x12 as f32 / 255.;
-const PRESSED_DARK: f32 = 0x29 as f32 / 255.;
-const PRESSED_LIGHT: f32 = 0x20 as f32 / 255.;
+const DARK_GLASS_FILLS: [f32; 3] = [0.06, 0.1, 0.14];
+const DARK_GLASS_HAIRLINE: f32 = 0.12;
+// Over a light bar a white fill is what lifts the capsule off the glass, so light themes fill
+// with white and draw the hairline in black.
+const LIGHT_GLASS_FILLS: [f32; 3] = [0.5, 0.75, 0.9];
+const LIGHT_GLASS_HAIRLINE: f32 = 0.1;
+const GLASS_RIM: f32 = 0.08;
+const CAPSULE_HAIRLINE_WIDTH: Pixels = px(1.);
 
 pub(crate) const TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR: &str = "title_bar_widget_icon";
 pub(crate) const TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR: &str = "title_bar_widget_chevron";
@@ -28,28 +30,61 @@ pub const SEARCH_FIELD_DEBUG_SELECTOR: &str = "title_bar_search_field";
 const TOOLBAR_SEARCH_FIELD_WIDTH: Pixels = px(260.);
 const TOOLBAR_SEARCH_FIELD_PADDING: Pixels = px(8.);
 
+/// The Liquid Glass capsule the title bar widgets and the search field sit in: a translucent
+/// fill over the glass bar with a hairline edge. With Reduce Transparency the bar is opaque, so
+/// the capsule takes the theme's opaque element colours instead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ToolbarWidgetColors {
     pub(crate) rest: Hsla,
     pub(crate) hover: Hsla,
     pub(crate) open: Hsla,
+    pub(crate) hairline: Hsla,
+    pub(crate) rim: Option<Hsla>,
 }
 
 impl ToolbarWidgetColors {
     pub(crate) fn current(cx: &App) -> Self {
-        if cx.theme().appearance().is_light() {
-            Self::with_tint(0., [REST, HOVER_LIGHT, PRESSED_LIGHT])
+        if !bar_is_glass(cx) {
+            let colors = cx.theme().colors();
+            return Self {
+                rest: colors.element_background,
+                hover: colors.element_hover,
+                open: colors.element_active,
+                hairline: colors.border_variant,
+                rim: None,
+            };
+        }
+        let [rest, hover, open] = if cx.theme().appearance().is_light() {
+            LIGHT_GLASS_FILLS
         } else {
-            Self::with_tint(1., [REST, HOVER_DARK, PRESSED_DARK])
+            DARK_GLASS_FILLS
+        };
+        let hairline = if cx.theme().appearance().is_light() {
+            hsla(0., 0., 0., LIGHT_GLASS_HAIRLINE)
+        } else {
+            hsla(0., 0., 1., DARK_GLASS_HAIRLINE)
+        };
+        Self {
+            rest: hsla(0., 0., 1., rest),
+            hover: hsla(0., 0., 1., hover),
+            open: hsla(0., 0., 1., open),
+            hairline,
+            rim: Some(hsla(0., 0., 1., GLASS_RIM)),
         }
     }
 
-    fn with_tint(lightness: f32, [rest, hover, open]: [f32; 3]) -> Self {
-        Self {
-            rest: hsla(0., 0., lightness, rest),
-            hover: hsla(0., 0., lightness, hover),
-            open: hsla(0., 0., lightness, open),
+    /// The hairline edge and the specular rim along the top of the glass. Both are inset
+    /// shadows, so they take no room from the padding and leave the border free for the focus
+    /// ring.
+    fn capsule_shadows(&self) -> Vec<BoxShadow> {
+        let hairline = BoxShadow::new(px(0.), px(0.), self.hairline)
+            .spread_radius(CAPSULE_HAIRLINE_WIDTH)
+            .inset();
+        let mut shadows = vec![hairline];
+        if let Some(rim) = self.rim {
+            shadows.push(BoxShadow::new(px(0.), px(1.), rim).inset());
         }
+        shadows
     }
 }
 
@@ -197,7 +232,8 @@ impl RenderOnce for ToolbarWidget {
             .pl(TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
             .pr(TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
             .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded(COMPONENT_CORNER_RADII.toolbar_widget)
+            .rounded_full()
+            .shadow(colors.capsule_shadows())
             // IntelliJ's combo paints its hover colour while the popup is shown and has no
             // pressed state (`ToolbarComboButtonUI.paintBackground`).
             .bg(if toggled { colors.hover } else { colors.rest })
@@ -295,12 +331,14 @@ impl RenderOnce for ToolbarSearchField {
             .h(ui::utils::title_bar_widget_height(cx))
             .px(TOOLBAR_SEARCH_FIELD_PADDING)
             .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded(COMPONENT_CORNER_RADII.toolbar_widget)
+            .rounded_full()
             .border_1()
-            .border_color(colors.open)
-            .bg(colors.hover)
+            .border_color(gpui::transparent_black())
+            .shadow(colors.capsule_shadows())
+            .bg(colors.rest)
             .cursor(CursorStyle::IBeam)
-            .hover(move |style| style.bg(colors.open))
+            .hover(move |style| style.bg(colors.hover))
+            .active(move |style| style.bg(colors.open))
             .focus_visible(move |style| style.border_color(focus_color))
             // Keep the keyboard focus where it is, so Search Everywhere opens for the focused
             // editor just like Double Shift does.

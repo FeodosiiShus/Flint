@@ -61,6 +61,33 @@ pub enum ThreadEntry {
         text: SharedString,
         is_error: bool,
     },
+    TurnEnd(TurnStats),
+}
+
+/// What one turn took, as the agent reports it when the turn ends.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnStats {
+    pub duration: Duration,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cached_write_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cost: Option<f64>,
+}
+
+impl TurnStats {
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        let output_tokens = self.output_tokens.filter(|tokens| *tokens > 0)? as f64;
+        let seconds = self.duration.as_secs_f64();
+        (seconds > 0.).then(|| output_tokens / seconds)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionCost {
+    pub amount: f64,
+    pub currency: SharedString,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +99,173 @@ pub struct ToolEntry {
     pub paths: Vec<PathBuf>,
     pub diffs: Vec<FileDiff>,
     pub output: Option<SharedString>,
+    /// The agent's own result data. omp's `task` tool reports its subagents
+    /// here while they run.
+    pub raw_output: Option<Value>,
+}
+
+impl ToolEntry {
+    pub fn subagents(&self) -> Vec<Subagent> {
+        self.raw_output
+            .as_ref()
+            .map(subagents_of)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Aborted,
+}
+
+/// One agent a `task` tool runs, as omp reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subagent {
+    pub id: SharedString,
+    pub agent: SharedString,
+    pub task: SharedString,
+    pub status: SubagentStatus,
+    pub activity: Option<SharedString>,
+    pub recent_tools: Vec<SharedString>,
+    pub tool_count: u64,
+    pub tokens: u64,
+    pub context: Option<ContextUsage>,
+    pub cost: Option<f64>,
+    pub duration: Option<Duration>,
+    pub model: Option<SharedString>,
+    pub output: Option<String>,
+}
+
+fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
+    let Some(details) = raw_output.get("details") else {
+        return Vec::new();
+    };
+    let text = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| SharedString::from(text.to_string()))
+    };
+    let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64);
+    let context = |value: &Value| {
+        Some(ContextUsage {
+            used: number(value, "contextTokens")?,
+            size: number(value, "contextWindow").filter(|size| *size > 0)?,
+        })
+    };
+    let identity = |value: &Value| {
+        text(value, "id").unwrap_or_else(|| {
+            SharedString::from(number(value, "index").unwrap_or_default().to_string())
+        })
+    };
+    let mut subagents: Vec<Subagent> = details
+        .get("progress")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|progress| Subagent {
+            id: identity(progress),
+            agent: text(progress, "agent").unwrap_or_else(|| "agent".into()),
+            task: text(progress, "description")
+                .or_else(|| text(progress, "task"))
+                .unwrap_or_default(),
+            status: match progress.get("status").and_then(Value::as_str) {
+                Some("running") => SubagentStatus::Running,
+                Some("completed") => SubagentStatus::Completed,
+                Some("failed") => SubagentStatus::Failed,
+                Some("aborted") => SubagentStatus::Aborted,
+                _ => SubagentStatus::Pending,
+            },
+            activity: text(progress, "currentToolIntent")
+                .or_else(|| text(progress, "lastIntent"))
+                .or_else(|| text(progress, "currentTool")),
+            recent_tools: progress
+                .get("recentTools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|tool| text(tool, "intent").or_else(|| text(tool, "tool")))
+                .collect(),
+            tool_count: number(progress, "toolCount").unwrap_or_default(),
+            tokens: number(progress, "tokens").unwrap_or_default(),
+            context: context(progress),
+            cost: progress.get("cost").and_then(Value::as_f64),
+            duration: number(progress, "durationMs").map(Duration::from_millis),
+            model: text(progress, "resolvedModel"),
+            output: None,
+        })
+        .collect();
+    for result in details
+        .get("results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = identity(result);
+        let failed = result.get("error").is_some_and(|error| !error.is_null())
+            || number(result, "exitCode").is_some_and(|code| code != 0);
+        let aborted = result.get("aborted").and_then(Value::as_bool) == Some(true);
+        let status = if aborted {
+            SubagentStatus::Aborted
+        } else if failed {
+            SubagentStatus::Failed
+        } else {
+            SubagentStatus::Completed
+        };
+        let output = text(result, "output")
+            .or_else(|| text(result, "error"))
+            .map(|output| output.to_string());
+        let index = match subagents.iter().position(|subagent| subagent.id == id) {
+            Some(index) => index,
+            None => {
+                subagents.push(Subagent {
+                    id,
+                    agent: text(result, "agent").unwrap_or_else(|| "agent".into()),
+                    task: text(result, "description")
+                        .or_else(|| text(result, "task"))
+                        .unwrap_or_default(),
+                    status,
+                    activity: text(result, "lastIntent"),
+                    recent_tools: Vec::new(),
+                    tool_count: 0,
+                    tokens: 0,
+                    context: None,
+                    cost: None,
+                    duration: None,
+                    model: None,
+                    output: None,
+                });
+                subagents.len() - 1
+            }
+        };
+        let Some(subagent) = subagents.get_mut(index) else {
+            continue;
+        };
+        subagent.status = status;
+        subagent.output = output;
+        if let Some(tokens) = number(result, "tokens") {
+            subagent.tokens = tokens;
+        }
+        if let Some(duration) = number(result, "durationMs") {
+            subagent.duration = Some(Duration::from_millis(duration));
+        }
+        if let Some(model) = text(result, "resolvedModel") {
+            subagent.model = Some(model);
+        }
+        if let Some(context) = context(result) {
+            subagent.context = Some(context);
+        }
+        if let Some(cost) = result.pointer("/usage/cost/total").and_then(Value::as_f64) {
+            subagent.cost = Some(cost);
+        }
+    }
+    subagents
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -222,10 +416,25 @@ pub struct StartOptions {
     pub client_version: String,
 }
 
+/// What a session is called until the agent or the first message names it.
+pub const UNTITLED: &str = "New session";
+/// How often omp's subscription numbers are fetched while nothing happens.
+const QUOTA_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+const OMP_USAGE_METHOD: &str = "_omp/usage";
+
 pub struct AgentThread {
     pub harness: Harness,
     pub directory: PathBuf,
     pub title: SharedString,
+    /// What the agent has spent in this session, subagents included.
+    pub cost: Option<SessionCost>,
+    pub last_turn: Option<TurnStats>,
+    /// omp's subscription reports for every account it can use; the footer
+    /// picks the ones of the model's provider.
+    pub quota_reports: Option<Value>,
+    has_agent_title: bool,
+    quota_unsupported: bool,
+    turn_started: Option<(Instant, Option<f64>)>,
     pub status: ThreadStatus,
     pub entries: Vec<ThreadEntry>,
     pub plan: Vec<PlanItem>,
@@ -240,6 +449,8 @@ pub struct AgentThread {
     language_registry: Option<Arc<LanguageRegistry>>,
     _events: Task<()>,
     _turn: Task<()>,
+    _quota_fetch: Task<()>,
+    _quota_timer: Task<()>,
 }
 
 impl EventEmitter<ThreadEvent> for AgentThread {}
@@ -259,14 +470,17 @@ impl AgentThread {
             model,
             client_version,
         } = options;
-        let title = prompt
-            .as_deref()
-            .map(|prompt| crate::harness::session_title(harness, Some(prompt)))
-            .unwrap_or_else(|| harness.name().into());
+        let title = crate::harness::session_title(prompt.as_deref());
         let mut this = Self {
             harness,
             directory: directory.clone(),
             title,
+            cost: None,
+            last_turn: None,
+            quota_reports: None,
+            has_agent_title: false,
+            quota_unsupported: false,
+            turn_started: None,
             status: ThreadStatus::Starting,
             entries: Vec::new(),
             plan: Vec::new(),
@@ -281,6 +495,8 @@ impl AgentThread {
             language_registry,
             _events: Task::ready(()),
             _turn: Task::ready(()),
+            _quota_fetch: Task::ready(()),
+            _quota_timer: Task::ready(()),
         };
         if let Some(prompt) = prompt {
             this.entries.push(ThreadEntry::User {
@@ -335,6 +551,7 @@ impl AgentThread {
                     this.status = ThreadStatus::Idle;
                     cx.emit(ThreadEvent::StatusChanged);
                     cx.notify();
+                    this.watch_quota(cx);
                     model.and_then(|model| this.model_request(&model))
                 }
                 Err(error) => {
@@ -367,6 +584,10 @@ impl AgentThread {
         self.entries.push(ThreadEntry::User {
             text: text.clone().into(),
         });
+        if !self.has_agent_title && self.title == UNTITLED {
+            self.title = crate::harness::session_title(Some(&text));
+            cx.emit(ThreadEvent::TitleChanged);
+        }
         if self.status == ThreadStatus::Idle && self.session_id.is_some() {
             self.run_turn(text, cx);
         } else {
@@ -385,9 +606,9 @@ impl AgentThread {
         else {
             return;
         };
-        self.status = ThreadStatus::Working {
-            since: Instant::now(),
-        };
+        let now = Instant::now();
+        self.status = ThreadStatus::Working { since: now };
+        self.turn_started = Some((now, self.cost.as_ref().map(|cost| cost.amount)));
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
         self._turn = cx.spawn(async move |this, cx| {
@@ -423,6 +644,10 @@ impl AgentThread {
                         is_error: false,
                     });
                 }
+                if let Some(stats) = self.turn_stats(response.usage.as_ref()) {
+                    self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
+                    self.last_turn = Some(stats);
+                }
                 if !matches!(self.status, ThreadStatus::Closed(_)) {
                     self.status = ThreadStatus::Idle;
                 }
@@ -439,14 +664,99 @@ impl AgentThread {
                 self.status = ThreadStatus::Idle;
             }
         }
+        self.turn_started = None;
         cx.emit(ThreadEvent::StatusChanged);
         cx.emit(ThreadEvent::TurnFinished);
         cx.notify();
+        self.refresh_quota(cx);
         if self.status == ThreadStatus::Idle
             && let Some(prompt) = self.queued_prompt.take()
         {
             self.run_turn(prompt, cx);
         }
+    }
+
+    fn turn_stats(&self, usage: Option<&schema::Usage>) -> Option<TurnStats> {
+        let (started, cost_before) = self.turn_started?;
+        let cost = self
+            .cost
+            .as_ref()
+            .map(|cost| cost.amount - cost_before.unwrap_or(0.))
+            .filter(|cost| *cost > 0.);
+        // An agent that reports neither would only add a line with the time.
+        if usage.is_none() && cost.is_none() {
+            return None;
+        }
+        Some(TurnStats {
+            duration: started.elapsed(),
+            input_tokens: usage.map(|usage| usage.input_tokens),
+            output_tokens: usage.map(|usage| usage.output_tokens),
+            cached_read_tokens: usage.and_then(|usage| usage.cached_read_tokens),
+            cached_write_tokens: usage.and_then(|usage| usage.cached_write_tokens),
+            total_tokens: usage.map(|usage| usage.total_tokens),
+            cost,
+        })
+    }
+
+    /// The model's provider and id, from a value such as omp's
+    /// `anthropic/claude-opus-4-5`.
+    pub fn model_route(&self) -> Option<(&str, &str)> {
+        let model = self.option(OptionCategory::Model)?;
+        model.current.split_once('/')
+    }
+
+    /// Keeps omp's subscription numbers fresh: other harnesses' numbers come
+    /// from their own sign-ins instead.
+    fn watch_quota(&mut self, cx: &mut Context<Self>) {
+        if self.harness != Harness::Omp {
+            return;
+        }
+        self._quota_timer = cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |this, cx| this.refresh_quota(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(QUOTA_REFRESH_INTERVAL).await;
+            }
+        });
+    }
+
+    fn refresh_quota(&mut self, cx: &mut Context<Self>) {
+        if self.harness != Harness::Omp || self.quota_unsupported {
+            return;
+        }
+        let (Some(connection), Some(session_id)) =
+            (self.connection.clone(), self.session_id.clone())
+        else {
+            return;
+        };
+        self._quota_fetch = cx.spawn(async move |this, cx| {
+            let response = connection
+                .request::<_, Value>(
+                    OMP_USAGE_METHOD,
+                    serde_json::json!({ "sessionId": session_id.0.as_ref() }),
+                )
+                .await;
+            match response {
+                Ok(response) => {
+                    this.update(cx, |this, cx| {
+                        this.quota_reports = response.get("reports").cloned();
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(error) => {
+                    // An omp without the method answers every time the same
+                    // way, so it is not asked again.
+                    log::info!("omp did not report subscription usage: {error:#}");
+                    this.update(cx, |this, _| {
+                        this.quota_unsupported = true;
+                        this._quota_timer = Task::ready(());
+                    })
+                    .ok();
+                }
+            }
+        });
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -709,6 +1019,7 @@ impl AgentThread {
                         .collect(),
                     diffs: diffs_of(&tool_call.content),
                     output: output_of(&tool_call.content),
+                    raw_output: tool_call.raw_output,
                 };
                 match self.tool_mut(&entry.id) {
                     Some(existing) => *existing = entry,
@@ -759,6 +1070,7 @@ impl AgentThread {
                     && !title.trim().is_empty()
                 {
                     self.title = title.into();
+                    self.has_agent_title = true;
                     cx.emit(ThreadEvent::TitleChanged);
                 }
             }
@@ -767,6 +1079,12 @@ impl AgentThread {
                     used: update.used,
                     size: update.size,
                 });
+                if let Some(cost) = update.cost {
+                    self.cost = Some(SessionCost {
+                        amount: cost.amount,
+                        currency: cost.currency.into(),
+                    });
+                }
             }
             SessionUpdate::Notice(notice) => {
                 let text = match notice.description {
@@ -843,6 +1161,7 @@ impl AgentThread {
                 paths: Vec::new(),
                 diffs: Vec::new(),
                 output: None,
+                raw_output: None,
             }));
         }
         let Some(tool) = self.tool_mut(&id) else {
@@ -866,6 +1185,9 @@ impl AgentThread {
         if let Some(content) = &fields.content {
             tool.diffs = diffs_of(content);
             tool.output = output_of(content);
+        }
+        if let Some(raw_output) = &fields.raw_output {
+            tool.raw_output = Some(raw_output.clone());
         }
     }
 

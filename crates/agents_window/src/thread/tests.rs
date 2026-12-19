@@ -83,11 +83,21 @@ fn start(
     model: Option<&str>,
     cx: &mut TestAppContext,
 ) -> Entity<AgentThread> {
+    start_harness(Harness::KiroCli, launcher, prompt, model, cx)
+}
+
+fn start_harness(
+    harness: Harness,
+    launcher: &Arc<FakeLauncher>,
+    prompt: Option<&str>,
+    model: Option<&str>,
+    cx: &mut TestAppContext,
+) -> Entity<AgentThread> {
     let launcher = launcher.clone();
     cx.new(|cx| {
         AgentThread::start(
             StartOptions {
-                harness: Harness::KiroCli,
+                harness,
                 command: AgentCommand {
                     program: PathBuf::from("kiro-cli"),
                     arguments: vec!["acp".to_string()],
@@ -123,6 +133,10 @@ fn summary(thread: &AgentThread) -> Vec<String> {
                 tool.diffs.len()
             ),
             ThreadEntry::Notice { text, is_error } => format!("notice: {text} (error: {is_error})"),
+            ThreadEntry::TurnEnd(stats) => format!(
+                "turn: in={:?} out={:?} cost={:?}",
+                stats.input_tokens, stats.output_tokens, stats.cost
+            ),
         })
         .collect()
 }
@@ -454,4 +468,273 @@ async fn an_agent_that_fails_to_start_reports_why(cx: &mut TestAppContext) {
         ThreadStatus::Failed(reason) => assert!(reason.contains("kiro-cli login"), "{reason}"),
         other => panic!("expected a failure, got {other:?}"),
     });
+}
+
+/// Answers the way omp does: a `provider/id` model option, usage updates
+/// with the session's cost, turn usage in the prompt response, and its
+/// `_omp/usage` extension with subscription reports.
+fn omp_agent(
+    on_prompt: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(
+                id,
+                json!({
+                    "sessionId": "session-1",
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "openai-codex/gpt-6.3-astra",
+                        "options": [
+                            {"value": "openai-codex/gpt-6.3-astra", "name": "GPT-6.3 Astra"},
+                            {"value": "anthropic/claude-opus-4-5", "name": "Claude Opus 4.5"},
+                        ],
+                    }],
+                }),
+            ),
+            Some("_omp/usage") => agent.respond(
+                id,
+                json!({"reports": [{
+                    "provider": "openai-codex",
+                    "limits": [{
+                        "id": "codex:5h",
+                        "scope": {"provider": "openai-codex", "windowId": "5h"},
+                        "amount": {"usedFraction": 0.09, "unit": "percent"},
+                    }],
+                }]}),
+            ),
+            Some("session/prompt") => on_prompt(message, agent),
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "usage_update", "used": 21000, "size": 272000,
+                "cost": {"amount": 0.21, "currency": "USD"}}),
+        );
+        agent.respond(
+            &message["id"],
+            json!({"stopReason": "end_turn", "usage": {
+                "inputTokens": 18000, "outputTokens": 70, "cachedReadTokens": 18000,
+                "totalTokens": 18070,
+            }}),
+        );
+    });
+    let thread = start_harness(Harness::Omp, &launcher, Some("explore"), None, cx);
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.model_route(),
+            Some(("openai-codex", "gpt-6.3-astra"))
+        );
+        assert_eq!(
+            thread.cost,
+            Some(SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            })
+        );
+        assert_eq!(
+            thread.context,
+            Some(ContextUsage {
+                used: 21000,
+                size: 272000,
+            })
+        );
+        let turn = thread.last_turn.clone().expect("the turn's numbers");
+        assert_eq!(turn.input_tokens, Some(18000));
+        assert_eq!(turn.output_tokens, Some(70));
+        assert_eq!(turn.cached_read_tokens, Some(18000));
+        assert_eq!(turn.cost, Some(0.21));
+        assert!(matches!(
+            thread.entries.last(),
+            Some(ThreadEntry::TurnEnd(_))
+        ));
+        let quota = crate::usage::omp_quota(
+            thread.quota_reports.as_ref().expect("omp's reports"),
+            "openai-codex",
+            "gpt-6.3-astra",
+            chrono::Utc::now(),
+        )
+        .expect("a quota for the model's provider");
+        assert_eq!(quota.windows.len(), 1);
+    });
+    let methods = launcher.agent().received_methods();
+    assert!(
+        methods.iter().any(|method| method == "_omp/usage"),
+        "{methods:?}"
+    );
+}
+
+#[gpui::test]
+async fn only_omp_is_asked_for_its_usage_extension(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}))
+    });
+    let thread = start(&launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.quota_reports.is_none());
+        assert!(thread.last_turn.is_none(), "no usage, no turn line");
+    });
+    assert!(
+        !launcher
+            .agent()
+            .received_methods()
+            .iter()
+            .any(|method| method == "_omp/usage")
+    );
+}
+
+#[gpui::test]
+async fn omp_task_tools_show_their_subagents(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "task-1", "title": "Explore",
+                "kind": "other", "status": "in_progress"}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "task-1",
+                "rawOutput": {"content": [], "details": {"results": [], "totalDurationMs": 0,
+                    "progress": [
+                        {"index": 0, "id": "0-Scout", "agent": "scout", "status": "running",
+                            "task": "Map the repo", "description": "Map the repository layout",
+                            "currentTool": "read", "currentToolIntent": "Reading package.json",
+                            "recentTools": [{"tool": "glob", "args": "**/*.json", "intent": "Finding manifests", "endMs": 1}],
+                            "recentOutput": [], "toolCount": 3, "requests": 2, "tokens": 18000,
+                            "contextTokens": 9000, "contextWindow": 200000, "cost": 0.03,
+                            "durationMs": 4000, "resolvedModel": "anthropic/claude-haiku-4-5"},
+                        {"index": 1, "id": "1-Review", "agent": "reviewer", "status": "pending",
+                            "task": "Review the diff", "recentTools": [], "recentOutput": [],
+                            "toolCount": 0, "requests": 0, "tokens": 0, "cost": 0, "durationMs": 0},
+                    ]}}}),
+        );
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_harness(Harness::Omp, &launcher, Some("explore"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let subagents = thread.tool("task-1").expect("the task tool").subagents();
+        assert_eq!(subagents.len(), 2);
+        assert_eq!(subagents[0].agent, "scout");
+        assert_eq!(subagents[0].task, "Map the repository layout");
+        assert_eq!(subagents[0].status, SubagentStatus::Running);
+        assert_eq!(
+            subagents[0].activity.as_deref(),
+            Some("Reading package.json")
+        );
+        assert_eq!(subagents[0].recent_tools, ["Finding manifests"]);
+        assert_eq!(subagents[0].tool_count, 3);
+        assert_eq!(subagents[0].tokens, 18000);
+        assert_eq!(
+            subagents[0].context.as_ref().map(ContextUsage::percent),
+            Some(4)
+        );
+        assert_eq!(subagents[1].status, SubagentStatus::Pending);
+    });
+}
+
+#[test]
+fn finished_subagents_take_their_results() {
+    let tool = ToolEntry {
+        id: "task-1".into(),
+        title: "Explore".into(),
+        kind: ToolKind::Other,
+        status: ToolCallStatus::Completed,
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_output: Some(json!({"details": {
+            "progress": [{"index": 0, "id": "0-Scout", "agent": "scout", "status": "running",
+                "task": "Map", "toolCount": 3, "tokens": 100}],
+            "results": [
+                {"index": 0, "id": "0-Scout", "agent": "scout", "task": "Map", "exitCode": 0,
+                    "output": "## Layout\n- apps/", "tokens": 2000, "durationMs": 9000},
+                {"index": 1, "id": "1-Fix", "agent": "fixer", "task": "Fix", "exitCode": 1,
+                    "output": "", "error": "tests failed", "tokens": 10, "durationMs": 100},
+                {"index": 2, "id": "2-Stop", "agent": "fixer", "task": "Stop", "exitCode": 0,
+                    "output": "", "aborted": true, "tokens": 0, "durationMs": 10},
+            ],
+        }})),
+    };
+    let subagents = tool.subagents();
+    assert_eq!(
+        subagents
+            .iter()
+            .map(|subagent| (subagent.agent.to_string(), subagent.status))
+            .collect::<Vec<_>>(),
+        [
+            ("scout".to_string(), SubagentStatus::Completed),
+            ("fixer".to_string(), SubagentStatus::Failed),
+            ("fixer".to_string(), SubagentStatus::Aborted),
+        ]
+    );
+    assert_eq!(subagents[0].output.as_deref(), Some("## Layout\n- apps/"));
+    assert_eq!(subagents[0].tokens, 2000);
+    assert_eq!(subagents[0].tool_count, 3);
+    assert_eq!(subagents[1].output.as_deref(), Some("tests failed"));
+    assert!(
+        ToolEntry {
+            raw_output: Some(json!({"content": "plain"})),
+            ..tool
+        }
+        .subagents()
+        .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn sessions_are_named_by_the_agent_or_the_first_message(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        if message["params"]["prompt"][0]["text"] == "second" {
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "session_info_update", "title": "Explore the repo"}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(thread.title, UNTITLED));
+
+    thread.update(cx, |thread, cx| {
+        thread.send("\n how do I run it?\nlocally".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(thread.title, "how do I run it?"));
+
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(thread.title, "Explore the repo"));
+}
+
+#[gpui::test]
+async fn an_empty_todo_list_clears_the_plan(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "plan", "entries": [
+                {"content": "Read", "priority": "high", "status": "completed"},
+            ]}),
+        );
+        agent.update("session-1", json!({"sessionUpdate": "plan", "entries": []}));
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start(&launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(thread.plan.is_empty()));
 }

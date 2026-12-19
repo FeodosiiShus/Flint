@@ -88,10 +88,6 @@ fn claude_usage_reads_session_weekly_and_per_model_limits() {
     );
     assert_eq!(report.windows[0].resets_at, at("2026-12-19T15:00:00Z"));
     assert_eq!(
-        report.most_used().map(|window| window.label.as_ref()),
-        Some("Weekly Fable")
-    );
-    assert_eq!(
         report.credits.as_deref(),
         Some("Extra usage 12.34 of 50.00 USD")
     );
@@ -465,9 +461,9 @@ async fn the_monitor_stops_polling_harnesses_that_need_the_user(cx: &mut TestApp
         "a refused Keychain read is not retried on the timer"
     );
 
-    monitor.update(cx, |monitor, cx| monitor.refresh(cx));
+    monitor.update(cx, |monitor, cx| monitor.retry(Harness::ClaudeCode, cx));
     cx.run_until_parked();
-    assert_eq!(keychain_reads(), 2, "refreshing by hand asks again");
+    assert_eq!(keychain_reads(), 2, "a finished session asks again");
 }
 
 #[gpui::test]
@@ -543,4 +539,147 @@ async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext
     monitor.update(cx, |monitor, cx| monitor.retry(Harness::ClaudeCode, cx));
     cx.run_until_parked();
     assert_eq!(commands.calls.lock().len(), 2);
+}
+
+fn omp_reports(now_ms: i64) -> Value {
+    let limit = |id: &str, window: &str, fraction: f64, resets_in_ms: i64, scope: Value| {
+        json!({
+            "id": id,
+            "label": id,
+            "scope": scope,
+            "window": {"id": window, "label": window, "resetsAt": now_ms + resets_in_ms},
+            "amount": {"usedFraction": fraction, "unit": "percent"},
+        })
+    };
+    let hour = 3_600_000;
+    json!([
+        {
+            "provider": "openai-codex",
+            "fetchedAt": now_ms,
+            "metadata": {"planType": "plus"},
+            "limits": [
+                limit("codex:5h", "5h", 0.09, 2 * hour + 47 * 60_000,
+                    json!({"provider": "openai-codex", "windowId": "5h"})),
+                limit("codex:7d", "7d", 0.14, (5 * 24 + 6) * hour,
+                    json!({"provider": "openai-codex", "windowId": "7d"})),
+                limit("codex:spark:5h", "5h", 0.6, hour,
+                    json!({"provider": "openai-codex", "windowId": "5h", "modelId": "gpt-spark"})),
+            ],
+            "resetCredits": {
+                "availableCount": 1,
+                "credits": [{"id": "reset-1", "expiresAt": "2026-12-26T13:30:00Z"}],
+            },
+        },
+        {
+            "provider": "anthropic",
+            "fetchedAt": now_ms,
+            "metadata": {"subscriptionPlan": "max"},
+            "limits": [
+                limit("claude:5h", "5h", 0.31, 3 * hour,
+                    json!({"provider": "anthropic", "windowId": "5h"})),
+                limit("claude:7d", "7d", 0.52, 30 * hour,
+                    json!({"provider": "anthropic", "windowId": "7d"})),
+                limit("claude:7d:opus", "7d", 0.81, 30 * hour,
+                    json!({"provider": "anthropic", "windowId": "7d", "modelId": "claude-opus-4-5"})),
+            ],
+        },
+        {
+            "provider": "opencode-go",
+            "fetchedAt": now_ms,
+            "limits": [
+                limit("go:weekly", "7d", 0.55, 30 * hour,
+                    json!({"provider": "opencode-go", "windowId": "7d"})),
+                limit("go:monthly", "monthly", 0.46, 211 * hour,
+                    json!({"provider": "opencode-go", "windowId": "monthly"})),
+            ],
+        },
+        // A second opencode-go account repeats the same windows; the status
+        // line shows them once, not once per account.
+        {
+            "provider": "opencode-go",
+            "fetchedAt": now_ms,
+            "limits": [
+                limit("go:weekly", "7d", 0.55, 30 * hour,
+                    json!({"provider": "opencode-go", "windowId": "7d"})),
+                limit("go:monthly", "monthly", 0.46, 211 * hour,
+                    json!({"provider": "opencode-go", "windowId": "monthly"})),
+            ],
+        },
+    ])
+}
+
+fn quota_line(report: &UsageReport, now: DateTime<Utc>) -> String {
+    report
+        .plan
+        .iter()
+        .map(ToString::to_string)
+        .chain(report.windows.iter().map(|window| quota_text(window, now)))
+        .chain(report.credits.iter().map(ToString::to_string))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+#[test]
+fn omp_quota_follows_the_provider_and_model_of_the_session() {
+    let now = at("2026-12-19T16:00:00Z").expect("a time");
+    let reports = omp_reports(now.timestamp_millis());
+
+    let codex = omp_quota(&reports, "openai-codex", "gpt-6.3-astra", now).expect("codex quota");
+    assert_eq!(
+        quota_line(&codex, now),
+        "plus · 5h 9% (2h 47m) · 7d 14% (5d 6h) · ✦ 1 exp 6d 22h"
+    );
+
+    let spark = omp_quota(&reports, "openai-codex", "gpt-spark", now).expect("spark quota");
+    assert_eq!(
+        spark
+            .windows
+            .first()
+            .map(|window| window.used_percent.round()),
+        Some(60.),
+        "a limit scoped to the model wins over the provider-wide one"
+    );
+
+    let opus = omp_quota(&reports, "anthropic", "claude-opus-4-5", now).expect("opus quota");
+    assert_eq!(quota_line(&opus, now), "max · 7d 81% (1d 6h)");
+    let sonnet = omp_quota(&reports, "anthropic", "claude-sonnet-4-5", now).expect("sonnet quota");
+    assert_eq!(
+        quota_line(&sonnet, now),
+        "max · 5h 31% (3h) · 7d 52% (1d 6h)"
+    );
+
+    let go = omp_quota(&reports, "opencode-go", "deepseek-v4.1-flash", now).expect("go quota");
+    assert_eq!(quota_line(&go, now), "7d 55% (1d 6h) · mo 46% (8d 19h)");
+
+    assert_eq!(omp_quota(&reports, "cursor", "auto", now), None);
+    assert_eq!(
+        omp_quota(&json!({"reports": []}), "anthropic", "x", now),
+        None
+    );
+}
+
+#[test]
+fn quota_windows_read_like_the_omp_status_line() {
+    let now = at("2026-12-19T16:00:00Z").expect("a time");
+    let window = |label: &str, used_percent: f32, resets_in_minutes: i64| UsageWindow {
+        label: label.to_string().into(),
+        used_percent,
+        resets_at: Some(now + chrono::Duration::minutes(resets_in_minutes)),
+    };
+    assert_eq!(quota_text(&window("5h", 9.4, 42), now), "5h 9% (42m)");
+    assert_eq!(quota_text(&window("5h", 9.5, 120), now), "5h 10% (2h)");
+    assert_eq!(
+        quota_text(&window("Weekly", 14., 7_560), now),
+        "7d 14% (5d 6h)"
+    );
+    assert_eq!(quota_text(&window("Weekly", 14., 600), now), "7d 14% (10h)");
+    assert_eq!(
+        quota_text(&window("Monthly", 46.9, 2_880), now),
+        "mo 46% (2d)"
+    );
+    let without_reset = UsageWindow {
+        resets_at: None,
+        ..window("7d", 3., 0)
+    };
+    assert_eq!(quota_text(&without_reset, now), "7d 3%");
 }

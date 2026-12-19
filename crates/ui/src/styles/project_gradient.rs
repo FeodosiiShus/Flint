@@ -4,7 +4,9 @@ use gpui::{
 };
 
 const LEFT_TO_RIGHT_DEGREES: f32 = 90.;
-const PROJECT_GRADIENT_START_OPACITY: f32 = 0.35;
+// A faint wash rather than a saturated band, so the tint reads as part of the glass bar the way
+// macOS 26 toolbars stay neutral.
+const PROJECT_GRADIENT_START_OPACITY: f32 = 0.14;
 const PROJECT_GRADIENT_FADE_END: f32 = 0.5;
 
 fn project_gradient_stops(color: Hsla) -> (LinearColorStop, LinearColorStop) {

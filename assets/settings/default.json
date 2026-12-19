@@ -694,7 +694,7 @@
     "height": null,
     "icon_size": null,
     "show_search_button": true,
-    "show_project_gradient": true,
+    "show_project_gradient": false,
   },
   // Scrollbar related settings
   "scrollbar": {
