@@ -5100,6 +5100,7 @@ mod tests {
 
             let expected_namespaces = vec![
                 "action",
+                "agents_window",
                 "app_menu",
                 "branch_picker",
                 "branches",
