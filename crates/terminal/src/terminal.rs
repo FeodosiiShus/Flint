@@ -2907,6 +2907,11 @@ impl Terminal {
         }
     }
 
+    /// The AI coding harness running in the foreground, if one is.
+    pub fn ai_harness(&self) -> Option<&'static AiHarness> {
+        ai_harness_for_command(self.foreground_process_command_name()?.as_str())
+    }
+
     /// Normalizes the command name of the foreground process, if one is known.
     pub fn foreground_process_command_name(&self) -> Option<String> {
         match &self.terminal_type {
@@ -3005,15 +3010,23 @@ impl Terminal {
                             .unwrap_or_default();
 
                         let argv = fpi.argv.as_slice();
-                        let process_name = format!(
-                            "{}{}",
-                            fpi.name,
-                            if !argv.is_empty() {
-                                format!(" {}", (argv[1..]).join(" "))
-                            } else {
-                                "".to_string()
-                            }
-                        );
+                        // An agent CLI runs as `node …/cli.js` or `python …`; its name says
+                        // what the tab is, its interpreter's command line does not.
+                        let process_name = match foreground_process_command_from_argv(argv)
+                            .as_deref()
+                            .and_then(ai_harness_for_command)
+                        {
+                            Some(harness) => harness.name.to_string(),
+                            None => format!(
+                                "{}{}",
+                                fpi.name,
+                                match argv.get(1..) {
+                                    Some(arguments) if !arguments.is_empty() =>
+                                        format!(" {}", arguments.join(" ")),
+                                    _ => String::new(),
+                                }
+                            ),
+                        };
                         let (process_file, process_name) = if truncate {
                             (
                                 truncate_and_trailoff(&process_file, MAX_CHARS),
@@ -3287,6 +3300,71 @@ impl Drop for Terminal {
 
 impl EventEmitter<Event> for Terminal {}
 
+/// An AI coding agent's command-line harness, named in terminal tabs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AiHarness {
+    /// The normalized command name, as [`Terminal::foreground_process_command_name`] gives it.
+    pub command: &'static str,
+    pub name: &'static str,
+}
+
+const AI_HARNESSES: &[AiHarness] = &[
+    AiHarness {
+        command: "claude",
+        name: "Claude Code",
+    },
+    AiHarness {
+        command: "codex",
+        name: "Codex",
+    },
+    AiHarness {
+        command: "gemini",
+        name: "Gemini CLI",
+    },
+    AiHarness {
+        command: "opencode",
+        name: "OpenCode",
+    },
+    AiHarness {
+        command: "copilot",
+        name: "Copilot CLI",
+    },
+    AiHarness {
+        command: "cursor-agent",
+        name: "Cursor Agent",
+    },
+    AiHarness {
+        command: "amp",
+        name: "Amp",
+    },
+    AiHarness {
+        command: "aider",
+        name: "Aider",
+    },
+    AiHarness {
+        command: "qwen",
+        name: "Qwen Code",
+    },
+    AiHarness {
+        command: "crush",
+        name: "Crush",
+    },
+    AiHarness {
+        command: "goose",
+        name: "Goose",
+    },
+    AiHarness {
+        command: "droid",
+        name: "Droid",
+    },
+];
+
+fn ai_harness_for_command(command: &str) -> Option<&'static AiHarness> {
+    AI_HARNESSES
+        .iter()
+        .find(|harness| harness.command == command)
+}
+
 fn normalize_path_command_name(command: &str) -> Option<String> {
     const MAX_COMMAND_NAME_LENGTH: usize = 64;
 
@@ -3555,6 +3633,33 @@ mod tests {
         assert_eq!(normalize_path_command_name("zsh"), Some("zsh".into()));
         assert_eq!(normalize_path_command_name("-zsh"), None);
         assert_eq!(normalize_path_command_name("pwsh.exe"), Some("pwsh".into()));
+    }
+
+    #[test]
+    fn test_ai_harnesses_are_named_whatever_runs_them() {
+        let harness_name = |argv: &[&str]| {
+            let argv = argv.iter().map(ToString::to_string).collect::<Vec<_>>();
+            foreground_process_command_from_argv(&argv)
+                .as_deref()
+                .and_then(ai_harness_for_command)
+                .map(|harness| harness.name)
+        };
+        assert_eq!(harness_name(&["claude"]), Some("Claude Code"));
+        assert_eq!(
+            harness_name(&["node", "/opt/homebrew/bin/claude", "--continue"]),
+            Some("Claude Code")
+        );
+        assert_eq!(
+            harness_name(&[
+                "node",
+                "/opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js"
+            ]),
+            Some("Gemini CLI")
+        );
+        assert_eq!(harness_name(&["codex", "exec"]), Some("Codex"));
+        assert_eq!(harness_name(&["opencode"]), Some("OpenCode"));
+        assert_eq!(harness_name(&["zsh"]), None);
+        assert_eq!(harness_name(&["node", "server.js"]), None);
     }
 
     #[test]

@@ -1410,8 +1410,20 @@ impl Item for TerminalView {
             .into_any()
     }
 
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::Terminal))
+    fn tab_icon(&self, _window: &Window, cx: &App) -> Option<Icon> {
+        let icon = match self
+            .terminal
+            .read(cx)
+            .ai_harness()
+            .map(|harness| harness.command)
+        {
+            Some("claude") => IconName::AiClaude,
+            Some("gemini") => IconName::AiGemini,
+            Some("codex") => IconName::AiOpenAi,
+            Some("opencode") => IconName::AiOpenCode,
+            _ => IconName::Terminal,
+        };
+        Some(Icon::new(icon))
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {

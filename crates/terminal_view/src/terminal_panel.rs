@@ -2428,6 +2428,90 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_new_center_terminal_opens_a_tab_that_pins_and_closes_like_a_file(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+
+        window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    TerminalView::deploy(
+                        workspace,
+                        &workspace::NewCenterTerminal::default(),
+                        window,
+                        cx,
+                    );
+                })
+            })
+            .expect("Failed to dispatch new_center_terminal");
+        cx.run_until_parked();
+
+        let center_pane = window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).active_pane().clone()
+            })
+            .expect("Failed to read center pane");
+        center_pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.items_len(), 1, "the terminal opens as a center tab");
+            assert!(
+                pane.active_item()
+                    .and_then(|item| item.downcast::<TerminalView>())
+                    .is_some(),
+                "the center tab is the terminal"
+            );
+        });
+        assert_eq!(
+            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len()),
+            0,
+            "the terminal panel stays empty"
+        );
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                center_pane.update(cx, |pane, cx| {
+                    pane.set_pinned_count(1);
+                    pane.close_active_item(&pane::CloseActiveItem::default(), window, cx)
+                })
+            })
+            .expect("Failed to close the pinned terminal")
+            .await
+            .expect("Closing the pinned terminal failed");
+        cx.run_until_parked();
+        center_pane.read_with(cx, |pane, _| {
+            assert_eq!(
+                pane.items_len(),
+                1,
+                "a pinned terminal tab stays open like a pinned file"
+            );
+        });
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                center_pane.update(cx, |pane, cx| {
+                    pane.close_active_item(
+                        &pane::CloseActiveItem {
+                            close_pinned: true,
+                            ..pane::CloseActiveItem::default()
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("Failed to close the terminal")
+            .await
+            .expect("Closing the terminal failed");
+        cx.run_until_parked();
+        center_pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.items_len(), 0, "the terminal tab closes");
+        });
+    }
+
+    #[gpui::test]
     async fn test_new_terminal_opens_in_panel_when_panel_focused(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         init_test(cx);
