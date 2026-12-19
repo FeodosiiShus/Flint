@@ -24,8 +24,8 @@ use terminal::Terminal;
 use terminal_view::TerminalView;
 use theme::ActiveTheme as _;
 use ui::{
-    AgentThreadStatus, ChoiceCard, ContextMenu, DropdownMenu, KeyBinding, ProgressBar, ThreadItem,
-    ThreadItemWorktreeInfo, Tooltip, WorktreeKind, prelude::*,
+    AgentThreadStatus, ChoiceCard, CloseButton, CloseButtonSize, ContextMenu, DropdownMenu,
+    KeyBinding, ProgressBar, ThreadItem, ThreadItemWorktreeInfo, Tooltip, WorktreeKind, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{AppState, OpenOptions, Workspace};
@@ -1306,8 +1306,8 @@ impl AgentsWindow {
                                     })),
                             )
                             .child(
-                                IconButton::new("close-session", IconName::Close)
-                                    .icon_size(IconSize::Small)
+                                CloseButton::new("close-session", CloseButtonSize::Header)
+                                    .aria_label("Stop and close session")
                                     .tooltip(Tooltip::for_action_title(
                                         "Stop and Close Session",
                                         &CloseSession,
