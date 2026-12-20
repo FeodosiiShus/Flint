@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use collections::{HashMap, HashSet};
-use fs::Fs;
+use fs::{Fs, linked_worktree_for_path};
 use gpui::{AsyncApp, Entity};
 use language::language_settings::{LanguageSettings, PrettierSettings};
 use language::{Buffer, Diff, Language, OffsetUtf16};
@@ -101,6 +101,7 @@ impl Prettier {
         }
 
         let mut closest_package_json_path = None;
+        let mut tried_linked_worktree_fallback = false;
         loop {
             if installed_prettiers.contains(&path_to_check) {
                 log::debug!("Found prettier path {path_to_check:?} in installed prettiers");
@@ -160,6 +161,37 @@ impl Prettier {
             }
 
             if !path_to_check.pop() {
+                if !tried_linked_worktree_fallback
+                    && let Some(linked_worktree) = linked_worktree_for_path(fs, locate_from).await
+                {
+                    tried_linked_worktree_fallback = true;
+                    let candidate_path = locate_from
+                        .strip_prefix(&linked_worktree.worktree_root)
+                        .map_or_else(
+                            |_| linked_worktree.main_repository_root.clone(),
+                            |relative_path| {
+                                linked_worktree.main_repository_root.join(relative_path)
+                            },
+                        );
+                    match fs.metadata(&candidate_path).await.with_context(|| {
+                        format!(
+                            "failed to get metadata for linked worktree path {candidate_path:?}"
+                        )
+                    })? {
+                        Some(metadata) if metadata.is_dir => {
+                            path_to_check = candidate_path;
+                        }
+                        Some(_) => {
+                            path_to_check = candidate_path;
+                            path_to_check.pop();
+                        }
+                        None => {
+                            path_to_check = linked_worktree.main_repository_root;
+                        }
+                    }
+                    closest_package_json_path = None;
+                    continue;
+                }
                 log::debug!("Found no prettier in ancestors of {locate_from:?}");
                 return Ok(ControlFlow::Continue(None));
             }
@@ -778,6 +810,114 @@ mod tests {
             .unwrap(),
             ControlFlow::Break(()),
             "Should not format files inside node_modules/"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_prettier_lookup_in_linked_git_worktree(cx: &mut gpui::TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/repo",
+            json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": {
+                            "commondir": "../../",
+                            "HEAD": "ref: refs/heads/feature"
+                        }
+                    }
+                },
+                "node_modules": {
+                    "prettier": {
+                        "index.js": "// Dummy prettier package file"
+                    }
+                },
+                "package.json": "{}"
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            "/worktrees/feature",
+            json!({
+                ".git": "gitdir: /repo/.git/worktrees/feature",
+                "src": {
+                    "index.ts": "// index.ts file contents"
+                },
+                "packages": {
+                    "web": {
+                        "index.ts": "// index.ts file contents"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(
+            Prettier::locate_prettier_installation(
+                fs.as_ref(),
+                &HashSet::default(),
+                Path::new("/worktrees/feature/src/index.ts")
+            )
+            .await
+            .unwrap(),
+            ControlFlow::Continue(Some(PathBuf::from("/repo"))),
+            "Should find prettier in the main repository from a linked worktree file"
+        );
+        assert_eq!(
+            Prettier::locate_prettier_installation(
+                fs.as_ref(),
+                &HashSet::default(),
+                Path::new("/worktrees/feature/packages/web/index.ts")
+            )
+            .await
+            .unwrap(),
+            ControlFlow::Continue(Some(PathBuf::from("/repo"))),
+            "Should find prettier in the main repository from a nested linked worktree folder"
+        );
+
+        fs.insert_tree(
+            "/worktrees/feature",
+            json!({
+                "package.json": "{}",
+                "node_modules": {
+                    "prettier": {
+                        "index.js": "// Dummy prettier package file"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            Prettier::locate_prettier_installation(
+                fs.as_ref(),
+                &HashSet::default(),
+                Path::new("/worktrees/feature/src/index.ts")
+            )
+            .await
+            .unwrap(),
+            ControlFlow::Continue(Some(PathBuf::from("/worktrees/feature"))),
+            "Should prefer prettier installed in the linked worktree"
+        );
+
+        fs.insert_tree(
+            "/plain",
+            json!({
+                "src": {
+                    "index.ts": "// index.ts file contents"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            Prettier::locate_prettier_installation(
+                fs.as_ref(),
+                &HashSet::default(),
+                Path::new("/plain/src/index.ts")
+            )
+            .await
+            .unwrap(),
+            ControlFlow::Continue(None),
+            "Should find no prettier outside a repository"
         );
     }
 

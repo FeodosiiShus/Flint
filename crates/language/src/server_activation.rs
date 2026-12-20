@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use fs::Fs;
+use fs::{Fs, linked_worktree_for_path};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use gpui::SharedString;
 use util::rel_path::RelPath;
@@ -193,6 +193,21 @@ pub async fn installed_package_in(
     })
 }
 
+pub async fn package_resolution_directories(fs: &dyn Fs, worktree_root: &Path) -> Vec<PathBuf> {
+    let mut directories: Vec<PathBuf> = worktree_root.ancestors().map(Path::to_path_buf).collect();
+    if let Some(linked_worktree) = linked_worktree_for_path(fs, worktree_root).await {
+        for ancestor in linked_worktree.main_repository_root.ancestors() {
+            if !directories
+                .iter()
+                .any(|directory| directory.as_path() == ancestor)
+            {
+                directories.push(ancestor.to_path_buf());
+            }
+        }
+    }
+    directories
+}
+
 /// The package as Node resolves it from `directory`: from the `node_modules` of the directory or
 /// of the nearest ancestor that has it, which covers a package of a monorepo opened on its own.
 pub async fn find_installed_package(
@@ -200,8 +215,8 @@ pub async fn find_installed_package(
     directory: &Path,
     name: &str,
 ) -> Option<InstalledPackage> {
-    for directory in directory.ancestors() {
-        if let Some(package) = installed_package_in(fs, directory, name).await {
+    for directory in package_resolution_directories(fs, directory).await {
+        if let Some(package) = installed_package_in(fs, &directory, name).await {
             return Some(package);
         }
     }

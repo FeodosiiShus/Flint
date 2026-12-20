@@ -929,6 +929,329 @@ async fn test_changing_a_folders_package_version_restarts_its_server(cx: &mut Te
     assert!(type_checkers.next().now_or_never().is_none());
 }
 
+async fn insert_linked_worktree(
+    fs: &FakeFs,
+    repo_root: &str,
+    worktree_root: &str,
+    mut repo_tree: serde_json::Value,
+    mut worktree_tree: serde_json::Value,
+) {
+    repo_tree
+        .as_object_mut()
+        .expect("repository fixture should be an object")
+        .insert(
+            ".git".to_string(),
+            json!({
+                "worktrees": {
+                    "feature": {
+                        "commondir": "../..",
+                        "HEAD": "ref: refs/heads/feature",
+                        "gitdir": format!("{worktree_root}/.git"),
+                    },
+                },
+            }),
+        );
+    worktree_tree
+        .as_object_mut()
+        .expect("worktree fixture should be an object")
+        .insert(
+            ".git".to_string(),
+            json!(format!("gitdir: {repo_root}/.git/worktrees/feature")),
+        );
+    fs.insert_tree(repo_root, repo_tree).await;
+    fs.insert_tree(worktree_root, worktree_tree).await;
+}
+
+#[gpui::test]
+async fn test_linked_worktree_folders_of_a_project_share_the_repository_server(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let typescript = |version: &str| json!({ "typescript": { "package.json": format!(r#"{{ "version": "{version}" }}"#) } });
+    let fs = FakeFs::new(cx.executor());
+    insert_linked_worktree(
+        &fs,
+        "/repos/app",
+        "/worktrees/feature",
+        json!({
+            "node_modules": typescript("7.0.1"),
+            "package.json": r#"{ "name": "app" }"#,
+            "src": { "main.rs": "fn main() {}" },
+        }),
+        json!({
+            "package.json": r#"{ "name": "feature" }"#,
+            "src": { "main.rs": "fn main() {}" },
+            "packages": { "web": { "src": { "main.rs": "fn main() {}" } } },
+        }),
+    )
+    .await;
+
+    let project = Project::test(
+        fs.clone(),
+        [
+            path!("/repos/app").as_ref(),
+            path!("/worktrees/feature").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_project_fit(
+        LanguageServerName::new_static("the-type-checker"),
+        Arc::new(InstalledPackageFit {
+            package: "typescript",
+            pins_version: true,
+            probes: std::sync::atomic::AtomicUsize::new(0),
+        }),
+    );
+    let mut type_checkers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-type-checker",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (repo_buffer, _repo_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/repos/app/src/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let shared_server = type_checkers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let (worktree_buffer, _worktree_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/worktrees/feature/src/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        type_checkers.next().now_or_never().is_none(),
+        "the worktree reuses the repository folder's server instead of starting another"
+    );
+    let repo_servers = running_server_ids(&project, &repo_buffer, cx);
+    assert_eq!(repo_servers.len(), 1);
+    assert_eq!(
+        running_server_ids(&project, &worktree_buffer, cx),
+        repo_servers,
+        "the worktree and the repository are served by one type checker"
+    );
+    assert_eq!(
+        shared_server.server.workspace_folders(),
+        [
+            Uri::from_file_path(path!("/repos/app")).unwrap(),
+            Uri::from_file_path(path!("/worktrees/feature")).unwrap(),
+        ]
+        .into_iter()
+        .collect()
+    );
+
+    fs.save(
+        path!("/worktrees/feature/node_modules/typescript/package.json").as_ref(),
+        &r#"{ "version": "7.1.0" }"#.into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    fs.save(
+        path!("/worktrees/feature/package.json").as_ref(),
+        &r#"{ "name": "feature", "version": "1.0.0" }"#.into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+
+    let new_server = type_checkers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let new_worktree_servers = running_server_ids(&project, &worktree_buffer, cx);
+    assert_eq!(new_worktree_servers.len(), 1);
+    assert_ne!(
+        new_worktree_servers, repo_servers,
+        "the worktree whose TypeScript version changed gets a fresh server"
+    );
+    assert_eq!(
+        running_server_ids(&project, &repo_buffer, cx),
+        repo_servers,
+        "the repository folder keeps its server"
+    );
+    assert_eq!(
+        shared_server.server.workspace_folders(),
+        [Uri::from_file_path(path!("/repos/app")).unwrap()]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(
+        new_server.server.workspace_folders(),
+        [Uri::from_file_path(path!("/worktrees/feature")).unwrap()]
+            .into_iter()
+            .collect()
+    );
+    assert!(type_checkers.next().now_or_never().is_none());
+}
+
+#[gpui::test]
+async fn test_a_linked_worktree_project_gets_the_repository_linter_server(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    insert_linked_worktree(
+        &fs,
+        "/repos/app",
+        "/worktrees/feature",
+        json!({
+            "node_modules": {
+                "oxlint": { "package.json": r#"{ "name": "oxlint", "version": "1.20.0" }"# },
+            },
+            "package.json": r#"{ "name": "app" }"#,
+        }),
+        json!({
+            ".linterrc": "",
+            "package.json": r#"{ "name": "feature" }"#,
+            "src": { "main.rs": "fn main() {}" },
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/worktrees/feature").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_activation(
+        LanguageServerName::new_static("the-linter"),
+        language::ServerActivationRule::new(&["**/.linterrc"], &[]),
+    );
+    language_registry.register_server_project_fit(
+        LanguageServerName::new_static("the-linter"),
+        Arc::new(InstalledPackageFit {
+            package: "oxlint",
+            pins_version: true,
+            probes: std::sync::atomic::AtomicUsize::new(0),
+        }),
+    );
+    let mut linters = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-linter",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/worktrees/feature/src/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    linters.next().await.unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        !running_server_ids(&project, &buffer, cx).is_empty(),
+        "a worktree project tab starts the linter installed in its repository"
+    );
+}
+
+#[gpui::test]
+async fn test_folders_under_a_repository_share_its_installed_linter(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/repos/app"),
+        json!({
+            ".git": {},
+            "package.json": r#"{ "name": "app" }"#,
+            "node_modules": {
+                "oxlint": { "package.json": r#"{ "name": "oxlint", "version": "1.20.0" }"# },
+            },
+            "packages": {
+                "web": { ".linterrc": "", "src": { "main.rs": "fn main() {}" } },
+                "api": { ".linterrc": "", "src": { "main.rs": "pub fn api() {}" } },
+            },
+        }),
+    )
+    .await;
+
+    let project = Project::test(
+        fs,
+        [
+            path!("/repos/app/packages/web").as_ref(),
+            path!("/repos/app/packages/api").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_activation(
+        LanguageServerName::new_static("the-linter"),
+        language::ServerActivationRule::new(&["**/.linterrc"], &[]),
+    );
+    language_registry.register_server_project_fit(
+        LanguageServerName::new_static("the-linter"),
+        Arc::new(InstalledPackageFit {
+            package: "oxlint",
+            pins_version: true,
+            probes: std::sync::atomic::AtomicUsize::new(0),
+        }),
+    );
+    let mut linters = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-linter",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (web_buffer, _web_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/repos/app/packages/web/src/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let linter = linters.next().await.unwrap();
+    cx.run_until_parked();
+
+    let (api_buffer, _api_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/repos/app/packages/api/src/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        linters.next().now_or_never().is_none(),
+        "the second package reuses the first package's linter"
+    );
+    let web_servers = running_server_ids(&project, &web_buffer, cx);
+    assert_eq!(web_servers.len(), 1);
+    assert_eq!(
+        running_server_ids(&project, &api_buffer, cx),
+        web_servers,
+        "both packages are linted by the repository's linter"
+    );
+    assert_eq!(
+        linter.server.workspace_folders(),
+        [
+            Uri::from_file_path(path!("/repos/app/packages/api")).unwrap(),
+            Uri::from_file_path(path!("/repos/app/packages/web")).unwrap(),
+        ]
+        .into_iter()
+        .collect()
+    );
+}
+
 /// Serves the folders whose `checker.json` names it, like the TypeScript servers that each serve
 /// the projects whose TypeScript they check like.
 struct CheckerFileFit {

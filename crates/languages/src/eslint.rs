@@ -1,13 +1,17 @@
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
+use collections::HashSet;
 use gpui::AsyncApp;
 use http_client::{
     github::{AssetKind, GitHubLspBinaryVersion, build_asset_url},
     github_download::download_server_binary,
 };
-use language::{LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain};
+use language::{
+    LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain, find_installed_package,
+    package_resolution_directories,
+};
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
-use node_runtime::{NodeRuntime, read_package_installed_version};
+use node_runtime::NodeRuntime;
 use project::Fs;
 use project::lsp_store::language_server_settings_for;
 use semver::Version;
@@ -279,6 +283,7 @@ impl LspAdapter for EsLintLspAdapter {
             .and_then(|uri| uri.to_file_path().ok())
             .filter(|path| path.starts_with(worktree_root));
         let eslint_version = find_eslint_version(
+            self.fs.as_ref(),
             delegate.as_ref(),
             worktree_root,
             requested_file_path.as_deref(),
@@ -293,12 +298,15 @@ impl LspAdapter for EsLintLspAdapter {
         .await;
         let eslint_settings_overrides =
             eslint_settings_overrides_for(eslint_version.as_ref(), config_kind);
+        let eslint_node_path = eslint_node_path(self.fs.as_ref(), worktree_root).await;
 
         let mut default_workspace_configuration = json!({
             "validate": "on",
             "rulesCustomizations": [],
             "run": "onType",
-            "nodePath": null,
+            "nodePath": eslint_node_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             "workingDirectory": {
                 "mode": "auto"
             },
@@ -435,6 +443,26 @@ fn flat_config_file_names(version: Option<&Version>) -> &'static [&'static str] 
     }
 }
 
+async fn eslint_search_directories(
+    fs: &dyn Fs,
+    worktree_root: &Path,
+    requested_file: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    let mut visited_directories = HashSet::default();
+    for directory in ancestor_directories(worktree_root, requested_file) {
+        if visited_directories.insert(directory.to_path_buf()) {
+            directories.push(directory.to_path_buf());
+        }
+    }
+    for directory in package_resolution_directories(fs, worktree_root).await {
+        if visited_directories.insert(directory.clone()) {
+            directories.push(directory);
+        }
+    }
+    directories
+}
+
 async fn find_eslint_config_kind(
     worktree_root: &Path,
     requested_file: Option<&Path>,
@@ -442,8 +470,9 @@ async fn find_eslint_config_kind(
     fs: &dyn Fs,
 ) -> Option<EslintConfigKind> {
     let flat_config_file_names = flat_config_file_names(version);
+    let directories = eslint_search_directories(fs, worktree_root, requested_file).await;
 
-    for directory in ancestor_directories(worktree_root, requested_file) {
+    for directory in &directories {
         for file_name in flat_config_file_names {
             if fs.is_file(&directory.join(file_name)).await {
                 return Some(EslintConfigKind::Flat);
@@ -491,23 +520,65 @@ fn eslint_settings_overrides_for(
     }
 }
 
+async fn read_installed_eslint_version(fs: &dyn Fs, directory: &Path) -> Result<Option<Version>> {
+    let package_json_path = directory
+        .join("node_modules")
+        .join("eslint")
+        .join("package.json");
+    let Some(metadata) = fs.metadata(&package_json_path).await? else {
+        return Ok(None);
+    };
+    if metadata.is_dir {
+        return Ok(None);
+    }
+    let contents = fs
+        .load(&package_json_path)
+        .await
+        .with_context(|| format!("reading {package_json_path:?}"))?;
+    #[derive(Deserialize)]
+    struct PackageJson {
+        version: Version,
+    }
+    let package_json: PackageJson = serde_json::from_str(&contents)
+        .with_context(|| format!("parsing {package_json_path:?}"))?;
+    Ok(Some(package_json.version))
+}
+
+async fn find_installed_eslint_version(
+    fs: &dyn Fs,
+    worktree_root: &Path,
+    requested_file: Option<&Path>,
+) -> Result<Option<Version>> {
+    for directory in eslint_search_directories(fs, worktree_root, requested_file).await {
+        if let Some(version) = read_installed_eslint_version(fs, &directory).await? {
+            return Ok(Some(version));
+        }
+    }
+    Ok(None)
+}
+
 async fn find_eslint_version(
+    fs: &dyn Fs,
     delegate: &dyn LspAdapterDelegate,
     worktree_root: &Path,
     requested_file: Option<&Path>,
 ) -> Result<Option<Version>> {
-    for directory in ancestor_directories(worktree_root, requested_file) {
-        if let Some(version) =
-            read_package_installed_version(directory.join("node_modules"), "eslint").await?
-        {
-            return Ok(Some(version));
-        }
+    if let Some(version) = find_installed_eslint_version(fs, worktree_root, requested_file).await? {
+        return Ok(Some(version));
     }
 
     Ok(delegate
         .npm_package_installed_version("eslint")
         .await?
         .map(|(_, version)| version))
+}
+
+async fn eslint_node_path(fs: &dyn Fs, worktree_root: &Path) -> Option<PathBuf> {
+    let package = find_installed_package(fs, worktree_root, "eslint").await?;
+    if package.directory.starts_with(worktree_root) {
+        return None;
+    }
+    package.directory.parent().map(Path::to_path_buf)
 }
 
 /// On Windows, converts Unix-style separators (/) to Windows-style (\).
@@ -1117,6 +1188,175 @@ mod tests {
             .await;
 
             assert_eq!(config_kind, Some(EslintConfigKind::Legacy));
+        }
+
+        async fn insert_linked_worktree_fixture(fs: &FakeFs) {
+            let main_repository_root = PathBuf::from(unix_path_to_platform("/repo"));
+            let git_dir = main_repository_root.join(".git/worktrees/feature");
+            fs.insert_tree(
+                &main_repository_root,
+                json!({
+                    ".git": {
+                        "worktrees": {
+                            "feature": {
+                                "commondir": "../../",
+                                "HEAD": "ref: refs/heads/feature"
+                            }
+                        }
+                    },
+                    "node_modules": {
+                        "eslint": {
+                            "package.json": r#"{"version": "8.57.0"}"#
+                        }
+                    },
+                    "package.json": "{}",
+                    "src": {
+                        "main.rs": ""
+                    }
+                }),
+            )
+            .await;
+            fs.insert_tree(
+                PathBuf::from(unix_path_to_platform("/worktrees/feature")),
+                json!({
+                    ".git": format!("gitdir: {}", git_dir.display()),
+                    "package.json": "{}",
+                    "src": {
+                        "index.js": ""
+                    },
+                    "packages": {
+                        "web": {
+                            "src": {
+                                "index.js": ""
+                            }
+                        }
+                    }
+                }),
+            )
+            .await;
+        }
+
+        #[gpui::test]
+        async fn test_find_installed_eslint_version_for_linked_worktree(cx: &mut TestAppContext) {
+            let fs = FakeFs::new(cx.executor());
+            insert_linked_worktree_fixture(&fs).await;
+            let worktree_root = PathBuf::from(unix_path_to_platform("/worktrees/feature"));
+            let repository_version = Version::parse("8.57.0").expect("valid ESLint version");
+
+            let root_version = find_installed_eslint_version(fs.as_ref(), &worktree_root, None)
+                .await
+                .expect("version lookup succeeds");
+            assert_eq!(root_version, Some(repository_version.clone()));
+
+            let nested_file = PathBuf::from(unix_path_to_platform(
+                "/worktrees/feature/packages/web/src/index.js",
+            ));
+            let nested_version =
+                find_installed_eslint_version(fs.as_ref(), &worktree_root, Some(&nested_file))
+                    .await
+                    .expect("version lookup succeeds");
+            assert_eq!(nested_version, Some(repository_version.clone()));
+
+            let subfolder_root =
+                PathBuf::from(unix_path_to_platform("/worktrees/feature/packages/web"));
+            let subfolder_version =
+                find_installed_eslint_version(fs.as_ref(), &subfolder_root, None)
+                    .await
+                    .expect("version lookup succeeds");
+            assert_eq!(subfolder_version, Some(repository_version));
+
+            fs.insert_tree(
+                PathBuf::from(unix_path_to_platform("/worktrees/feature")),
+                json!({
+                    "node_modules": {
+                        "eslint": {
+                            "package.json": r#"{"version": "9.0.0"}"#
+                        }
+                    }
+                }),
+            )
+            .await;
+            let local_version = find_installed_eslint_version(fs.as_ref(), &worktree_root, None)
+                .await
+                .expect("version lookup succeeds");
+            assert_eq!(
+                local_version,
+                Some(Version::parse("9.0.0").expect("valid ESLint version"))
+            );
+        }
+
+        #[gpui::test]
+        async fn test_find_eslint_config_kind_for_linked_worktree(cx: &mut TestAppContext) {
+            let fs = FakeFs::new(cx.executor());
+            insert_linked_worktree_fixture(&fs).await;
+            fs.insert_tree(
+                PathBuf::from(unix_path_to_platform("/repo")),
+                json!({ ".eslintrc.json": "{}" }),
+            )
+            .await;
+            let worktree_root = PathBuf::from(unix_path_to_platform("/worktrees/feature"));
+            let requested_file = PathBuf::from(unix_path_to_platform(
+                "/worktrees/feature/packages/web/src/index.js",
+            ));
+            let version = Version::parse("8.57.0").expect("valid ESLint version");
+
+            let repository_config_kind = find_eslint_config_kind(
+                &worktree_root,
+                Some(&requested_file),
+                Some(&version),
+                fs.as_ref(),
+            )
+            .await;
+            assert_eq!(repository_config_kind, Some(EslintConfigKind::Legacy));
+
+            fs.insert_tree(
+                PathBuf::from(unix_path_to_platform("/worktrees/feature/packages/web")),
+                json!({ "eslint.config.js": "" }),
+            )
+            .await;
+            let nested_config_kind = find_eslint_config_kind(
+                &worktree_root,
+                Some(&requested_file),
+                Some(&version),
+                fs.as_ref(),
+            )
+            .await;
+            assert_eq!(nested_config_kind, Some(EslintConfigKind::Flat));
+        }
+
+        #[gpui::test]
+        async fn test_eslint_node_path_for_linked_worktree(cx: &mut TestAppContext) {
+            let fs = FakeFs::new(cx.executor());
+            insert_linked_worktree_fixture(&fs).await;
+            let worktree_root = PathBuf::from(unix_path_to_platform("/worktrees/feature"));
+
+            assert_eq!(
+                eslint_node_path(fs.as_ref(), &worktree_root).await,
+                Some(PathBuf::from(unix_path_to_platform("/repo/node_modules")))
+            );
+
+            fs.insert_tree(
+                PathBuf::from(unix_path_to_platform("/worktrees/feature")),
+                json!({
+                    "node_modules": {
+                        "eslint": {
+                            "package.json": r#"{"version": "9.0.0"}"#
+                        }
+                    }
+                }),
+            )
+            .await;
+
+            assert_eq!(eslint_node_path(fs.as_ref(), &worktree_root).await, None);
+
+            let subfolder_root =
+                PathBuf::from(unix_path_to_platform("/worktrees/feature/packages/web"));
+            assert_eq!(
+                eslint_node_path(fs.as_ref(), &subfolder_root).await,
+                Some(PathBuf::from(unix_path_to_platform(
+                    "/worktrees/feature/node_modules"
+                )))
+            );
         }
     }
 

@@ -350,9 +350,9 @@ pub(crate) async fn probe_installation(
     worktree_root: &Path,
     fs: &dyn Fs,
 ) -> Option<SharedString> {
-    for directory in worktree_root.ancestors() {
+    for directory in language::package_resolution_directories(fs, worktree_root).await {
         for package in project_packages {
-            if let Some(installed) = language::installed_package_in(fs, directory, package).await {
+            if let Some(installed) = language::installed_package_in(fs, &directory, package).await {
                 return Some(installed.installation());
             }
         }
@@ -834,6 +834,95 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn probe_installation_resolves_packages_from_a_linked_worktrees_repository(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/repos/app"),
+            json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": {
+                            "commondir": "../..",
+                            "HEAD": "ref: refs/heads/feature",
+                            "gitdir": "/worktrees/feature/.git",
+                        },
+                    },
+                },
+                "node_modules": {
+                    "typescript": { "package.json": r#"{ "name": "typescript", "version": "7.0.1" }"# },
+                },
+                "package.json": "{}",
+                "src": { "main.ts": "" },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/worktrees/feature"),
+            json!({
+                ".git": "gitdir: /repos/app/.git/worktrees/feature",
+                "package.json": "{}",
+                "src": { "main.rs": "" },
+                "packages": {
+                    "web": { "src": { "main.rs": "" } },
+                },
+            }),
+        )
+        .await;
+        let packages = ["typescript".to_string()];
+
+        assert_eq!(
+            probe_installation(
+                &packages,
+                Path::new(path!("/worktrees/feature")),
+                fs.as_ref()
+            )
+            .await,
+            Some("typescript@7.0.1".into()),
+            "a linked worktree resolves its repository's installation"
+        );
+        assert_eq!(
+            probe_installation(
+                &packages,
+                Path::new(path!("/worktrees/feature/packages/web")),
+                fs.as_ref()
+            )
+            .await,
+            Some("typescript@7.0.1".into()),
+            "a package inside a linked worktree resolves the repository's installation"
+        );
+
+        fs.save(
+            path!("/worktrees/feature/node_modules/typescript/package.json").as_ref(),
+            &r#"{ "name": "typescript", "version": "7.1.0" }"#.into(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            probe_installation(
+                &packages,
+                Path::new(path!("/worktrees/feature")),
+                fs.as_ref()
+            )
+            .await,
+            Some("typescript@7.1.0".into()),
+            "a worktree's own installation overrides its repository's"
+        );
+        assert_eq!(
+            probe_installation(
+                &packages,
+                Path::new(path!("/worktrees/feature/packages/web")),
+                fs.as_ref()
+            )
+            .await,
+            Some("typescript@7.1.0".into()),
+            "a package inside the worktree uses the worktree's installation"
+        );
+    }
     #[gpui::test]
     async fn probe_reads_nested_manifests_and_marker_directories(cx: &mut TestAppContext) {
         cx.update(|cx| {

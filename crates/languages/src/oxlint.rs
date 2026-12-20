@@ -42,7 +42,7 @@ impl OxlintLspAdapter {
 /// Finds oxlint the way Node resolves a package: in the worktree's `node_modules` or the
 /// nearest ancestor's, which covers a package opened inside a monorepo.
 async fn find_project_launcher(fs: &dyn Fs, worktree_root: &Path) -> Option<PathBuf> {
-    for directory in worktree_root.ancestors() {
+    for directory in language::package_resolution_directories(fs, worktree_root).await {
         let launcher = directory.join(PROJECT_LAUNCHER);
         if fs.is_file(&launcher).await {
             return Some(launcher);
@@ -219,6 +219,66 @@ mod tests {
                 "/repo/packages/api/node_modules/oxlint/bin/oxlint"
             ))),
             "the nearest oxlint wins, as for Node"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_linked_worktree_resolves_oxlint_from_the_repository_unless_it_installs_its_own(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/repo"),
+            json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": { "commondir": "../../", "HEAD": "ref: refs/heads/feature" },
+                        "local": { "commondir": "../../", "HEAD": "ref: refs/heads/local" },
+                    },
+                },
+                "node_modules": { "oxlint": { "bin": { "oxlint": "" } } },
+                "package.json": "{}",
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/worktrees/feature"),
+            json!({
+                ".git": "gitdir: /repo/.git/worktrees/feature",
+                "package.json": "{}",
+                "packages": { "web": { "src": { "main.ts": "" } } },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/worktrees/local"),
+            json!({
+                ".git": "gitdir: /repo/.git/worktrees/local",
+                "node_modules": { "oxlint": { "bin": { "oxlint": "" } } },
+            }),
+        )
+        .await;
+
+        assert_eq!(
+            find_project_launcher(fs.as_ref(), Path::new(path!("/worktrees/feature"))).await,
+            Some(PathBuf::from(path!("/repo/node_modules/oxlint/bin/oxlint"))),
+            "a linked worktree uses the repository's oxlint"
+        );
+        assert_eq!(
+            find_project_launcher(
+                fs.as_ref(),
+                Path::new(path!("/worktrees/feature/packages/web"))
+            )
+            .await,
+            Some(PathBuf::from(path!("/repo/node_modules/oxlint/bin/oxlint"))),
+            "a folder inside a linked worktree uses the repository's oxlint"
+        );
+        assert_eq!(
+            find_project_launcher(fs.as_ref(), Path::new(path!("/worktrees/local"))).await,
+            Some(PathBuf::from(path!(
+                "/worktrees/local/node_modules/oxlint/bin/oxlint"
+            ))),
+            "the worktree's own oxlint wins over the repository's"
         );
     }
 

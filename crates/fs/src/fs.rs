@@ -32,6 +32,7 @@ use std::mem::MaybeUninit;
 
 use async_tar::Archive;
 use futures::{AsyncRead, Stream, StreamExt, future::BoxFuture};
+use git::DOT_GIT;
 use git::console::GitConsoleSink;
 use git::repository::{GitRepository, RealGitRepository};
 #[cfg(windows)]
@@ -104,6 +105,80 @@ pub struct PathEvent {
 impl From<PathEvent> for PathBuf {
     fn from(event: PathEvent) -> Self {
         event.path
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedWorktree {
+    pub worktree_root: PathBuf,
+    pub main_repository_root: PathBuf,
+}
+
+pub async fn linked_worktree_for_path(fs: &dyn Fs, path: &Path) -> Option<LinkedWorktree> {
+    for ancestor in path.ancestors() {
+        let dot_git = ancestor.join(DOT_GIT);
+        let metadata = match fs.metadata(&dot_git).await {
+            Ok(Some(metadata)) => metadata,
+            Ok(None) => continue,
+            Err(error) => {
+                log::debug!("failed to inspect {dot_git:?} for linked worktree: {error}");
+                return None;
+            }
+        };
+        if metadata.is_dir {
+            return None;
+        }
+        let git_file = match fs.load(&dot_git).await {
+            Ok(git_file) => git_file,
+            Err(error) => {
+                log::debug!("failed to read {dot_git:?} for linked worktree: {error}");
+                return None;
+            }
+        };
+        let Some(git_dir_pointer) = git_file.trim().strip_prefix("gitdir:") else {
+            log::debug!("invalid git file at {dot_git:?}: missing gitdir pointer");
+            return None;
+        };
+        let git_dir = resolve_git_pointer(fs, ancestor, git_dir_pointer).await?;
+        let common_dir_file = git_dir.join("commondir");
+        let common_dir_pointer = match fs.load(&common_dir_file).await {
+            Ok(common_dir_pointer) => common_dir_pointer,
+            Err(error) => {
+                log::debug!("failed to read {common_dir_file:?} for linked worktree: {error}");
+                return None;
+            }
+        };
+        let common_dir = resolve_git_pointer(fs, &git_dir, &common_dir_pointer).await?;
+        let main_repository_root = match common_dir.file_name() {
+            Some(name) if name.to_string_lossy().starts_with('.') => {
+                common_dir.parent()?.to_path_buf()
+            }
+            _ => common_dir,
+        };
+        if main_repository_root.as_path() == ancestor {
+            return None;
+        }
+        return Some(LinkedWorktree {
+            worktree_root: ancestor.to_path_buf(),
+            main_repository_root,
+        });
+    }
+    None
+}
+
+async fn resolve_git_pointer(fs: &dyn Fs, base: &Path, value: &str) -> Option<PathBuf> {
+    let path = Path::new(value.trim());
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    };
+    match fs.canonicalize(&resolved).await {
+        Ok(canonical) => Some(canonical),
+        Err(error) => {
+            log::debug!("failed to resolve git pointer {resolved:?}: {error}");
+            None
+        }
     }
 }
 

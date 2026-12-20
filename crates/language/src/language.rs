@@ -107,7 +107,7 @@ pub use lsp::{LanguageServerId, LanguageServerName};
 pub use outline::*;
 pub use server_activation::{
     InstalledPackage, ProjectFit, ServerActivationRule, ServerProjectFit, find_installed_package,
-    installed_package_in,
+    installed_package_in, package_resolution_directories,
 };
 pub use syntax_map::{
     OwnedSyntaxLayer, SyntaxLayer, SyntaxMapMatches, ToTreeSitterPoint, TreeSitterOptions,

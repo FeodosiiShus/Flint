@@ -229,6 +229,170 @@ mod server_activation_tests {
         );
     }
 
+    #[gpui::test]
+    async fn a_linter_serves_linked_worktrees_using_repository_or_local_installations(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = ::fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/repo"),
+            serde_json::json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": { "commondir": "../../", "HEAD": "ref: refs/heads/feature" },
+                        "local": { "commondir": "../../", "HEAD": "ref: refs/heads/local" },
+                    },
+                },
+                "node_modules": { "oxlint": { "package.json": r#"{ "version": "1.20.0" }"# } },
+                "package.json": "{}",
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            util::path!("/worktrees/feature"),
+            serde_json::json!({
+                ".git": "gitdir: /repo/.git/worktrees/feature",
+                "package.json": "{}",
+                "packages": { "web": { "src": { "main.ts": "" } } },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            util::path!("/worktrees/local"),
+            serde_json::json!({
+                ".git": "gitdir: /repo/.git/worktrees/local",
+                "node_modules": { "oxlint": { "package.json": r#"{ "version": "1.21.0" }"# } },
+            }),
+        )
+        .await;
+
+        let probe = |root: &'static str| {
+            let fs = fs.clone();
+            async move {
+                InstalledToolFit::new("oxlint", true)
+                    .probe(Path::new(root), &[], fs.as_ref())
+                    .await
+            }
+        };
+        assert_eq!(
+            probe(util::path!("/worktrees/feature")).await,
+            ProjectFit {
+                serves: true,
+                installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
+            },
+            "a linked worktree lints with the repository's oxlint"
+        );
+        assert_eq!(
+            probe(util::path!("/worktrees/feature/packages/web")).await,
+            ProjectFit {
+                serves: true,
+                installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
+            },
+            "a folder inside a linked worktree lints with the repository's oxlint"
+        );
+        assert_eq!(
+            probe(util::path!("/worktrees/local")).await,
+            ProjectFit {
+                serves: true,
+                installation: Some(gpui::SharedString::new_static("oxlint@1.21.0")),
+            },
+            "the worktree's own oxlint overrides the repository's"
+        );
+    }
+
+    #[gpui::test]
+    async fn linked_worktrees_resolve_packages_from_worktree_then_repository(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = ::fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/repo"),
+            serde_json::json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": { "commondir": "../../" },
+                    },
+                },
+                "packages": { "web": {} },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            util::path!("/plain"),
+            serde_json::json!({
+                ".git": { "HEAD": "ref: refs/heads/main" },
+                "packages": { "web": {} },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            util::path!("/worktrees/feature"),
+            serde_json::json!({
+                ".git": "gitdir: /repo/.git/worktrees/feature",
+                "packages": { "web": {} },
+            }),
+        )
+        .await;
+
+        assert_eq!(
+            ::fs::linked_worktree_for_path(
+                fs.as_ref(),
+                Path::new(util::path!("/worktrees/feature/packages/web"))
+            )
+            .await,
+            Some(::fs::LinkedWorktree {
+                worktree_root: PathBuf::from(util::path!("/worktrees/feature")),
+                main_repository_root: PathBuf::from(util::path!("/repo")),
+            })
+        );
+        assert_eq!(
+            ::fs::linked_worktree_for_path(
+                fs.as_ref(),
+                Path::new(util::path!("/repo/packages/web"))
+            )
+            .await,
+            None,
+            "a normal checkout with a .git directory has no main repository fallback"
+        );
+        assert_eq!(
+            ::fs::linked_worktree_for_path(
+                fs.as_ref(),
+                Path::new(util::path!("/plain/packages/web"))
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            language::package_resolution_directories(
+                fs.as_ref(),
+                Path::new(util::path!("/worktrees/feature/packages/web"))
+            )
+            .await,
+            vec![
+                PathBuf::from(util::path!("/worktrees/feature/packages/web")),
+                PathBuf::from(util::path!("/worktrees/feature/packages")),
+                PathBuf::from(util::path!("/worktrees/feature")),
+                PathBuf::from(util::path!("/worktrees")),
+                PathBuf::from("/"),
+                PathBuf::from(util::path!("/repo")),
+            ]
+        );
+        assert_eq!(
+            language::package_resolution_directories(
+                fs.as_ref(),
+                Path::new(util::path!("/repo/packages/web"))
+            )
+            .await,
+            vec![
+                PathBuf::from(util::path!("/repo/packages/web")),
+                PathBuf::from(util::path!("/repo/packages")),
+                PathBuf::from(util::path!("/repo")),
+                PathBuf::from("/"),
+            ],
+            "a normal checkout only resolves through its own ancestors"
+        );
+    }
+
     #[test]
     fn server_activation_gates_exactly_the_project_specific_servers() {
         let mut gated: Vec<&str> = SERVER_ACTIVATIONS

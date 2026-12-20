@@ -136,7 +136,7 @@ async fn find_project_tsgo(
     platform_package: &str,
 ) -> Option<PathBuf> {
     let executable = Path::new("lib").join(TSGO_EXECUTABLE_NAME);
-    for directory in worktree_root.ancestors() {
+    for directory in language::package_resolution_directories(fs, worktree_root).await {
         let node_modules = directory.join("node_modules");
         let typescript = node_modules.join(TsgoLspAdapter::PROJECT_PACKAGE);
         let mut candidates = vec![
@@ -165,7 +165,7 @@ pub(crate) async fn find_project_typescript(
     fs: &dyn Fs,
     worktree_root: &Path,
 ) -> Option<InstalledPackage> {
-    for directory in worktree_root.ancestors() {
+    for directory in language::package_resolution_directories(fs, worktree_root).await {
         let yarn_sdk = directory.join(YARN_TYPESCRIPT_SDK);
         if fs
             .is_file(&yarn_sdk.join("lib").join(TSSERVER_LIBRARY))
@@ -184,7 +184,7 @@ pub(crate) async fn find_project_typescript(
             });
         }
         if let Some(typescript) =
-            language::installed_package_in(fs, directory, TsgoLspAdapter::PROJECT_PACKAGE).await
+            language::installed_package_in(fs, &directory, TsgoLspAdapter::PROJECT_PACKAGE).await
         {
             return Some(typescript);
         }
@@ -692,7 +692,8 @@ mod tests {
     use super::{
         GIBIBYTE, GO_MEMORY_LIMIT_VARIABLE, NativeServer, ProjectTypeScript, TSGO_EXECUTABLE_NAME,
         TypeScriptServerFit, default_server_env, enhance_diagnostic_message, find_project_tsgo,
-        go_memory_limit, project_typescript, workspace_configuration_with_overrides,
+        find_project_typescript, go_memory_limit, project_typescript,
+        workspace_configuration_with_overrides,
     };
     use ::fs::FakeFs;
     use gpui::TestAppContext;
@@ -948,6 +949,156 @@ mod tests {
                 },
             ),
             "exactly one of the two servers serves a project"
+        );
+    }
+
+    #[gpui::test]
+    async fn linked_worktrees_use_the_repository_typescript_unless_they_install_their_own(
+        cx: &mut TestAppContext,
+    ) {
+        const PLATFORM_PACKAGE: &str = "@typescript/typescript-darwin-arm64";
+        let native_package = json!({ "lib": { (TSGO_EXECUTABLE_NAME): "" } });
+        let tsc = |package_directory: &str| -> PathBuf {
+            Path::new(package_directory)
+                .join("lib")
+                .join(TSGO_EXECUTABLE_NAME)
+        };
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/repo"),
+            json!({
+                ".git": {
+                    "worktrees": {
+                        "feature": { "commondir": "../../", "HEAD": "ref: refs/heads/feature" },
+                        "local": { "commondir": "../../", "HEAD": "ref: refs/heads/local" },
+                    },
+                },
+                "node_modules": {
+                    "typescript": typescript("5.9.3", true),
+                    "@typescript": { "typescript-darwin-arm64": native_package.clone() },
+                },
+                "package.json": "{}",
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/repo-seven"),
+            json!({
+                ".git": {
+                    "worktrees": {
+                        "seven": { "commondir": "../../", "HEAD": "ref: refs/heads/seven" },
+                    },
+                },
+                "node_modules": {
+                    "typescript": typescript("7.0.1", false),
+                    "@typescript": { "typescript-darwin-arm64": native_package.clone() },
+                },
+                "package.json": "{}",
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/worktrees/feature"),
+            json!({
+                ".git": "gitdir: /repo/.git/worktrees/feature",
+                "package.json": "{}",
+                "packages": { "web": { "src": { "main.ts": "" } } },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/worktrees/local"),
+            json!({
+                ".git": "gitdir: /repo/.git/worktrees/local",
+                "node_modules": {
+                    "typescript": typescript("7.1.0", true),
+                    "@typescript": { "typescript-darwin-arm64": native_package },
+                },
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/worktrees/seven"),
+            json!({
+                ".git": "gitdir: /repo-seven/.git/worktrees/seven",
+                "packages": { "web": { "src": { "main.ts": "" } } },
+            }),
+        )
+        .await;
+
+        let feature_root = Path::new(path!("/worktrees/feature"));
+        let typescript = find_project_typescript(fs.as_ref(), feature_root)
+            .await
+            .expect("a linked worktree resolves the repository's TypeScript");
+        assert_eq!(
+            typescript.directory,
+            PathBuf::from(path!("/repo/node_modules/typescript"))
+        );
+        assert_eq!(typescript.version.as_deref(), Some("5.9.3"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), feature_root, &[]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/repo/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@5.9.3"),
+            }
+        );
+        assert_eq!(
+            find_project_tsgo(fs.as_ref(), feature_root, PLATFORM_PACKAGE).await,
+            Some(tsc(path!(
+                "/repo/node_modules/@typescript/typescript-darwin-arm64"
+            )))
+        );
+
+        let web = Path::new(path!("/worktrees/feature/packages/web"));
+        let typescript = find_project_typescript(fs.as_ref(), web)
+            .await
+            .expect("a folder inside a linked worktree resolves the repository's TypeScript");
+        assert_eq!(
+            typescript.directory,
+            PathBuf::from(path!("/repo/node_modules/typescript"))
+        );
+        assert_eq!(
+            project_typescript(fs.as_ref(), web, &[]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/repo/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@5.9.3"),
+            }
+        );
+
+        let seven_web = Path::new(path!("/worktrees/seven/packages/web"));
+        assert_eq!(
+            find_project_tsgo(fs.as_ref(), seven_web, PLATFORM_PACKAGE).await,
+            Some(tsc(path!(
+                "/repo-seven/node_modules/@typescript/typescript-darwin-arm64"
+            )))
+        );
+        assert_eq!(
+            project_typescript(fs.as_ref(), seven_web, &[]).await,
+            ProjectTypeScript::Native {
+                installation: Some(gpui::SharedString::new_static("typescript@7.0.1"))
+            }
+        );
+
+        let local = Path::new(path!("/worktrees/local"));
+        let typescript = find_project_typescript(fs.as_ref(), local)
+            .await
+            .expect("a worktree-local TypeScript overrides the repository's");
+        assert_eq!(
+            typescript.directory,
+            PathBuf::from(path!("/worktrees/local/node_modules/typescript"))
+        );
+        assert_eq!(typescript.version.as_deref(), Some("7.1.0"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), local, &[]).await,
+            ProjectTypeScript::Native {
+                installation: Some(gpui::SharedString::new_static("typescript@7.1.0"))
+            }
+        );
+        assert_eq!(
+            find_project_tsgo(fs.as_ref(), local, PLATFORM_PACKAGE).await,
+            Some(tsc(path!(
+                "/worktrees/local/node_modules/@typescript/typescript-darwin-arm64"
+            )))
         );
     }
 
