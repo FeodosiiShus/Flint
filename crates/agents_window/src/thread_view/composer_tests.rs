@@ -860,7 +860,7 @@ async fn stop_button_stops_a_starting_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn send_button_sends_the_typed_text_with_open_suggestions(cx: &mut TestAppContext) {
+async fn send_button_accepts_the_open_suggestion(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(
         json!([{"name": "review", "description": "Review the changes"}]),
@@ -880,10 +880,8 @@ async fn send_button_sends_the_typed_text_with_open_suggestions(cx: &mut TestApp
     cx.simulate_click(send.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(suggested(&view, cx).is_empty());
-    assert_eq!(composer_text(&view, cx), "");
-    let sent = prompts(&launcher);
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0][0]["text"], json!("/rev"));
+    assert_eq!(composer_text(&view, cx), "/review ");
+    assert!(prompts(&launcher).is_empty());
 }
 
 #[gpui::test]
