@@ -820,12 +820,10 @@ fn create_worktree_workspace_inner(
         )));
     }
 
-    // Guard against concurrent creation. We treat a concurrent creation as
-    // a hard error here so the caller can surface it; the user-facing
-    // wrapper [`handle_create_worktree`] swallows the error via
-    // `detach_and_log_err`, matching the pre-existing silent return.
     if workspace.active_worktree_creation().label.is_some() {
-        return Task::ready(Err(anyhow!("A worktree creation is already in progress")));
+        let message = anyhow!("A worktree creation is already in progress");
+        show_error_toast(cx.entity(), "worktree create", anyhow!("{message:#}"), cx);
+        return Task::ready(Err(message));
     }
 
     let previous_state =
@@ -833,10 +831,16 @@ fn create_worktree_workspace_inner(
     let workspace_handle = workspace.weak_handle();
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
 
-    let (mut git_repos, non_git_paths) = classify_worktrees(project.read(cx), cx);
+    let (all_git_repos, non_git_paths) = classify_worktrees(project.read(cx), cx);
+    let mut git_repos = all_git_repos.clone();
     if let Some(only_repository) = &scope.only_repository {
         git_repos.retain(|repository| repository == only_repository);
     }
+    let preserved_git_paths: Vec<PathBuf> = all_git_repos
+        .iter()
+        .filter(|repo| !git_repos.iter().any(|selected| selected == *repo))
+        .map(|repo| repo.read(cx).work_directory_abs_path.to_path_buf())
+        .collect();
 
     if git_repos.is_empty() {
         let toast_workspace = cx.entity();
@@ -884,6 +888,7 @@ fn create_worktree_workspace_inner(
                 do_create_requested_worktree(
                     git_repos,
                     non_git_paths,
+                    preserved_git_paths,
                     request,
                     scope.open_in_new_window,
                     fetch_askpass_delegates,
@@ -899,6 +904,7 @@ fn create_worktree_workspace_inner(
                 do_create_worktree(
                     git_repos,
                     non_git_paths,
+                    preserved_git_paths,
                     worktree_name.clone(),
                     branch_target.clone(),
                     scope.check_out_branch,
@@ -960,7 +966,6 @@ pub fn handle_switch_worktree(
         return;
     }
 
-    // Guard against concurrent creation
     if workspace.active_worktree_creation().label.is_some() {
         return;
     }
@@ -971,11 +976,15 @@ pub fn handle_switch_worktree(
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
 
     let (git_repos, non_git_paths) = classify_worktrees(project.read(cx), cx);
-
-    let git_repo_work_dirs: Vec<PathBuf> = git_repos
-        .iter()
-        .map(|repo| repo.read(cx).work_directory_abs_path.to_path_buf())
-        .collect();
+    if git_repos.is_empty() {
+        show_error_toast(
+            cx.entity(),
+            "worktree switch",
+            anyhow!("No git repositories found in the project"),
+            cx,
+        );
+        return;
+    }
 
     let display_name: SharedString = action.display_name.clone().into();
 
@@ -986,7 +995,7 @@ pub fn handle_switch_worktree(
     cx.spawn_in(window, async move |_workspace_entity, mut cx| {
         let result = do_switch_worktree(
             worktree_path,
-            git_repo_work_dirs,
+            git_repos,
             non_git_paths,
             previous_state,
             workspace_handle.clone(),
@@ -1013,6 +1022,7 @@ pub fn handle_switch_worktree(
 async fn do_create_worktree(
     git_repos: Vec<Entity<Repository>>,
     non_git_paths: Vec<PathBuf>,
+    preserved_git_paths: Vec<PathBuf>,
     worktree_name: Option<String>,
     branch_target: NewWorktreeBranchTarget,
     check_out_branch: bool,
@@ -1105,8 +1115,9 @@ async fn do_create_worktree(
     let created_paths = await_and_rollback_on_failure(creation_infos, fs, cx).await?;
 
     let mut all_paths = created_paths;
-    let has_non_git = !non_git_paths.is_empty();
+    let has_non_git = !non_git_paths.is_empty() || !preserved_git_paths.is_empty();
     all_paths.extend(non_git_paths.iter().cloned());
+    all_paths.extend(preserved_git_paths);
 
     open_worktree_workspace(
         all_paths,
@@ -1125,6 +1136,7 @@ async fn do_create_worktree(
 async fn do_create_requested_worktree(
     git_repos: Vec<Entity<Repository>>,
     non_git_paths: Vec<PathBuf>,
+    preserved_git_paths: Vec<PathBuf>,
     request: NewWorktreeRequest,
     open_in_new_window: bool,
     fetch_askpass_delegates: Vec<AskPassDelegate>,
@@ -1209,6 +1221,11 @@ async fn do_create_requested_worktree(
         }
     }
 
+    let mut all_paths = created_paths;
+    let has_non_git = !non_git_paths.is_empty() || !preserved_git_paths.is_empty();
+    all_paths.extend(non_git_paths.iter().cloned());
+    all_paths.extend(preserved_git_paths);
+
     if open_in_new_window {
         workspace
             .update(cx, |workspace, cx| {
@@ -1216,14 +1233,10 @@ async fn do_create_requested_worktree(
             })
             .log_err();
         let open = workspace.update_in(cx, |workspace, window, cx| {
-            workspace.open_workspace_for_paths(OpenMode::NewWindow, created_paths, window, cx)
+            workspace.open_workspace_for_paths(OpenMode::NewWindow, all_paths, window, cx)
         })?;
         return open.await;
     }
-
-    let mut all_paths = created_paths;
-    let has_non_git = !non_git_paths.is_empty();
-    all_paths.extend(non_git_paths.iter().cloned());
 
     open_worktree_workspace(
         all_paths,
@@ -1239,23 +1252,150 @@ async fn do_create_requested_worktree(
     .await
 }
 
+pub fn resolve_worktree_switch_remapping(
+    selected_worktree_path: &std::path::Path,
+    repo_work_dirs_and_worktrees: &[(PathBuf, Vec<git::repository::Worktree>)],
+) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
+    if repo_work_dirs_and_worktrees.len() <= 1 {
+        return Ok(repo_work_dirs_and_worktrees
+            .iter()
+            .map(|(work_dir, _)| (work_dir.clone(), selected_worktree_path.to_path_buf()))
+            .collect());
+    }
+
+    let selected_basename = selected_worktree_path.file_name();
+    let selected_ref_name = repo_work_dirs_and_worktrees
+        .iter()
+        .flat_map(|(_, worktrees)| worktrees.iter())
+        .find(|worktree| worktree.path == selected_worktree_path)
+        .and_then(|worktree| worktree.ref_name.clone());
+
+    let mut remapping = Vec::with_capacity(repo_work_dirs_and_worktrees.len());
+    for (work_dir, worktrees) in repo_work_dirs_and_worktrees {
+        let basename_matches: Vec<&git::repository::Worktree> = worktrees
+            .iter()
+            .filter(|worktree| {
+                selected_basename.is_some() && worktree.path.file_name() == selected_basename
+            })
+            .collect();
+
+        let resolved_path = if basename_matches.len() == 1 {
+            Some(basename_matches[0].path.clone())
+        } else if basename_matches.is_empty() {
+            match selected_ref_name.as_ref() {
+                Some(selected_ref_name) => {
+                    let branch_matches: Vec<&git::repository::Worktree> = worktrees
+                        .iter()
+                        .filter(|worktree| worktree.ref_name.as_ref() == Some(selected_ref_name))
+                        .collect();
+                    (branch_matches.len() == 1).then(|| branch_matches[0].path.clone())
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let target_path = resolved_path.unwrap_or_else(|| work_dir.clone());
+        remapping.push((work_dir.clone(), target_path));
+    }
+
+    Ok(remapping)
+}
+
+pub async fn resolve_worktree_switch_targets(
+    selected_worktree_path: &std::path::Path,
+    git_repos: &[Entity<Repository>],
+    non_git_paths: &[PathBuf],
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<(Vec<PathBuf>, Vec<(PathBuf, PathBuf)>)> {
+    if git_repos.len() <= 1 {
+        let path_remapping = git_repos
+            .iter()
+            .map(|repo| {
+                let work_dir =
+                    cx.update(|_, cx| repo.read(cx).work_directory_abs_path.to_path_buf())?;
+                anyhow::Ok((work_dir, selected_worktree_path.to_path_buf()))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut all_paths = vec![selected_worktree_path.to_path_buf()];
+        all_paths.extend(non_git_paths.iter().cloned());
+        return Ok((all_paths, path_remapping));
+    }
+
+    let mut repo_work_dirs_and_worktrees = Vec::with_capacity(git_repos.len());
+    for repo in git_repos {
+        let work_dir = cx.update(|_, cx| repo.read(cx).work_directory_abs_path.to_path_buf())?;
+        let worktrees_request = cx.update(|_, cx| repo.update(cx, |repo, _| repo.worktrees()))?;
+        let worktrees = match worktrees_request.await {
+            Ok(Ok(worktrees)) => worktrees,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => return Err(anyhow!("Worktree listing was cancelled")),
+        };
+        repo_work_dirs_and_worktrees.push((work_dir, worktrees));
+    }
+
+    let path_remapping =
+        resolve_worktree_switch_remapping(selected_worktree_path, &repo_work_dirs_and_worktrees)?;
+
+    let mut all_paths = Vec::new();
+    for (_, target_path) in &path_remapping {
+        if !all_paths.iter().any(|path| path == target_path) {
+            all_paths.push(target_path.clone());
+        }
+    }
+    all_paths.extend(non_git_paths.iter().cloned());
+    Ok((all_paths, path_remapping))
+}
+
+pub fn handle_open_worktree_in_new_window(
+    workspace: &mut Workspace,
+    action: &zed_actions::OpenWorktreeInNewWindow,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let (git_repos, non_git_paths) = classify_worktrees(project.read(cx), cx);
+    let selected_path = action.path.clone();
+    let weak_workspace = workspace.weak_handle();
+
+    cx.spawn_in(window, async move |_workspace, mut cx| {
+        let resolved =
+            resolve_worktree_switch_targets(&selected_path, &git_repos, &non_git_paths, &mut cx)
+                .await;
+        match resolved {
+            Ok((all_paths, _)) => {
+                weak_workspace.update_in(cx, |workspace, window, cx| {
+                    workspace
+                        .open_workspace_for_paths(OpenMode::NewWindow, all_paths, window, cx)
+                        .detach_and_log_err(cx);
+                })?;
+            }
+            Err(err) => {
+                weak_workspace
+                    .update(cx, |_workspace, cx| {
+                        show_error_toast(cx.entity(), "worktree open", anyhow!("{err:#}"), cx);
+                    })
+                    .ok();
+            }
+        }
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
 async fn do_switch_worktree(
     worktree_path: PathBuf,
-    git_repo_work_dirs: Vec<PathBuf>,
+    git_repos: Vec<Entity<Repository>>,
     non_git_paths: Vec<PathBuf>,
     previous_state: PreviousWorkspaceState,
     workspace: WeakEntity<Workspace>,
     window_handle: Option<gpui::WindowHandle<MultiWorkspace>>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<Entity<Workspace>> {
-    let path_remapping: Vec<(PathBuf, PathBuf)> = git_repo_work_dirs
-        .iter()
-        .map(|work_dir| (work_dir.clone(), worktree_path.clone()))
-        .collect();
-
-    let mut all_paths = vec![worktree_path];
+    let (all_paths, path_remapping) =
+        resolve_worktree_switch_targets(&worktree_path, &git_repos, &non_git_paths, cx).await?;
     let has_non_git = !non_git_paths.is_empty();
-    all_paths.extend(non_git_paths.iter().cloned());
 
     open_worktree_workspace(
         all_paths,

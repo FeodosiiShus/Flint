@@ -195,6 +195,7 @@ impl WorktreePicker {
                                 .collect();
                             picker.update_in(cx, |picker, window, cx| {
                                 picker.delegate.all_worktrees = all_worktrees;
+                                picker.delegate.refresh_project_worktree_paths(window, cx);
                                 picker.refresh(window, cx);
                             })?;
                             anyhow::Ok(())
@@ -646,7 +647,13 @@ impl WorktreePickerDelegate {
     }
 
     fn refresh_project_worktree_paths(&mut self, window: &mut Window, cx: &mut App) {
-        let mut paths = self.active_worktree_paths.clone();
+        let mut paths: HashSet<PathBuf> = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+            .collect();
+        self.active_worktree_paths = paths.clone();
 
         if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
             && let Some(workspace) = self.workspace.upgrade()
@@ -2300,6 +2307,39 @@ mod tests {
         assert!(pending_paths.contains(&worktree_path));
 
         cx.run_until_parked();
+    }
+    #[gpui::test]
+    async fn test_refresh_project_worktree_paths_recomputes_active_paths(cx: &mut TestAppContext) {
+        let (_fs, worktree_picker, _repository, _worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+
+        let stale_path = PathBuf::from("/tmp/stale-worktree");
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker
+                    .delegate
+                    .active_worktree_paths
+                    .insert(stale_path.clone());
+                picker
+                    .delegate
+                    .project_worktree_paths
+                    .insert(stale_path.clone());
+                picker.delegate.refresh_project_worktree_paths(window, cx);
+            });
+        });
+
+        worktree_picker.update(&mut cx, |worktree_picker, cx| {
+            worktree_picker.picker.update(cx, |picker, _| {
+                assert!(
+                    !picker.delegate.active_worktree_paths.contains(&stale_path),
+                    "stale active worktree path should be removed during refresh"
+                );
+                assert!(
+                    !picker.delegate.project_worktree_paths.contains(&stale_path),
+                    "stale project worktree path should be removed during refresh"
+                );
+            });
+        });
     }
 
     #[gpui::test]

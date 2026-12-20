@@ -13,7 +13,7 @@ use git::{
 };
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    SharedString, Subscription, Task, TaskExt, WeakEntity, Window,
+    SharedString, Subscription, Task, WeakEntity, Window,
 };
 use menu::{Cancel, Confirm};
 use project::git_store::Repository;
@@ -24,7 +24,7 @@ use ui::{
     PopoverMenuHandle, TintColor, prelude::*,
 };
 use workspace::{
-    ModalView, OpenMode, Workspace,
+    ModalView, Workspace,
     notifications::{DetachAndPromptErr, NotifyTaskExt},
 };
 use zed_actions;
@@ -150,10 +150,9 @@ pub fn init(cx: &mut App) {
 
         workspace.register_action(
             |workspace, action: &zed_actions::OpenWorktreeInNewWindow, window, cx| {
-                let path = action.path.clone();
-                workspace
-                    .open_workspace_for_paths(OpenMode::NewWindow, vec![path], window, cx)
-                    .detach_and_log_err(cx);
+                git_ui_core::worktree_service::handle_open_worktree_in_new_window(
+                    workspace, action, window, cx,
+                );
             },
         );
 

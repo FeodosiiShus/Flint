@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
@@ -14,7 +14,7 @@ use git::repository::{Branch, CreateWorktreeTarget, Worktree as GitWorktree};
 use gpui::{
     Action, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription, Task,
-    TaskExt as _, WeakEntity, Window, actions,
+    WeakEntity, Window, actions,
 };
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::Project;
@@ -2291,26 +2291,59 @@ impl NewWorktreeModal {
                     })
                     .cloned()
                 else {
+                    if let Some(workspace) = self.workspace.upgrade() {
+                        show_error_toast(
+                            workspace,
+                            "worktree create",
+                            anyhow!("Selected repository is no longer available"),
+                            cx,
+                        );
+                    }
                     return;
                 };
+                let is_busy = self.workspace.upgrade().is_some_and(|workspace| {
+                    workspace
+                        .read(cx)
+                        .active_worktree_creation()
+                        .label
+                        .is_some()
+                });
+                if is_busy {
+                    if let Some(workspace) = self.workspace.upgrade() {
+                        show_error_toast(
+                            workspace,
+                            "worktree create",
+                            anyhow!("A worktree creation is already in progress"),
+                            cx,
+                        );
+                    }
+                    return;
+                }
                 let request = request.clone();
                 let in_new_window = *in_new_window;
                 let focused_dock = self.focused_dock;
-                self.workspace
-                    .update(cx, |workspace, cx| {
-                        crate::worktree_service::create_worktree_from_request(
-                            workspace,
-                            repository,
-                            request,
-                            in_new_window,
-                            window,
-                            focused_dock,
-                            cx,
-                        )
-                        .detach_and_log_err(cx);
-                    })
-                    .log_err();
-                cx.emit(DismissEvent);
+                let task = self.workspace.update(cx, |workspace, cx| {
+                    crate::worktree_service::create_worktree_from_request(
+                        workspace,
+                        repository,
+                        request,
+                        in_new_window,
+                        window,
+                        focused_dock,
+                        cx,
+                    )
+                });
+                let task = match task {
+                    Ok(task) => task,
+                    Err(_) => return,
+                };
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = task.await;
+                    if result.is_ok() {
+                        this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                    }
+                })
+                .detach();
             }
             NewWorktreeFormEvent::OpenWorktree(path) => {
                 let action = zed_actions::SwitchWorktree {
@@ -4464,7 +4497,11 @@ mod tests {
             worktrees.contains(&(expected_path.clone(), Some("refs/heads/login".to_string()))),
             "{worktrees:?}"
         );
-        assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+        let mut roots = active_roots(&multi_workspace, cx);
+        roots.sort();
+        let mut expected = vec![expected_path, PathBuf::from(path!("/root/other"))];
+        expected.sort();
+        assert_eq!(roots, expected);
     }
 
     #[gpui::test]
@@ -4588,7 +4625,11 @@ mod tests {
                 .await
                 .contains(&(expected_path.clone(), Some("refs/heads/topic".to_string())))
         );
-        assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+        let mut roots = active_roots(&multi_workspace, cx);
+        roots.sort();
+        let mut expected = vec![expected_path, PathBuf::from(path!("/root/other"))];
+        expected.sort();
+        assert_eq!(roots, expected);
     }
 
     #[gpui::test]
@@ -4650,7 +4691,11 @@ mod tests {
                 }),
             })
         );
-        assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+        let mut roots = active_roots(&multi_workspace, cx);
+        roots.sort();
+        let mut expected = vec![expected_path, PathBuf::from(path!("/root/other"))];
+        expected.sort();
+        assert_eq!(roots, expected);
     }
 
     #[gpui::test]
@@ -4699,7 +4744,11 @@ mod tests {
         form.update(cx, |form, cx| form.open_checked_out_worktree(cx));
         cx.run_until_parked();
         assert!(dialog_form(&workspace, cx).is_none());
-        assert_eq!(active_roots(&multi_workspace, cx), [topic_worktree]);
+        let mut roots = active_roots(&multi_workspace, cx);
+        roots.sort();
+        let mut expected = vec![topic_worktree, PathBuf::from(path!("/root/other"))];
+        expected.sort();
+        assert_eq!(roots, expected);
     }
 
     #[gpui::test]
@@ -5013,6 +5062,60 @@ mod tests {
                 PathBuf::from(path!("/root/other"))
             ]
         );
+    }
+    #[gpui::test]
+    async fn submit_with_missing_repository_keeps_modal_and_form_state(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "keep-me", cx);
+
+        workspace.update(cx, |workspace, cx| {
+            let modal = workspace
+                .active_modal::<NewWorktreeModal>(cx)
+                .expect("modal open");
+            modal.update(cx, |modal, _| {
+                modal.repositories.clear();
+            });
+        });
+
+        submit(&form, cx);
+
+        assert!(
+            dialog_form(&workspace, cx).is_some(),
+            "modal should stay open when the selected repository is missing"
+        );
+        assert_eq!(text(&branch_name_editor, cx), "keep-me");
+    }
+
+    #[gpui::test]
+    async fn submit_while_creation_in_progress_keeps_modal_and_form_state(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "busy-feature", cx);
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_active_worktree_creation(Some("existing".into()), false, cx);
+        });
+
+        submit(&form, cx);
+
+        assert!(
+            dialog_form(&workspace, cx).is_some(),
+            "modal should stay open when a worktree creation is already in progress"
+        );
+        assert_eq!(text(&branch_name_editor, cx), "busy-feature");
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_active_worktree_creation(None, false, cx);
+        });
     }
 
     #[gpui::test]

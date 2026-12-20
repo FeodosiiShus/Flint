@@ -812,3 +812,147 @@ async fn service_rollback_returns_created_paths_on_success(cx: &mut TestAppConte
     let created = task.await.expect("creation succeeded");
     assert_eq!(created, vec![path]);
 }
+#[test]
+fn resolve_worktree_switch_remapping_resolves_each_repo_by_basename() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                git::repository::Worktree {
+                    path: PathBuf::from("/repos/frontend-main"),
+                    ref_name: Some("main".into()),
+                    sha: "aaa".into(),
+                    is_main: true,
+                    is_bare: false,
+                },
+                git::repository::Worktree {
+                    path: PathBuf::from("/repos/frontend-feature"),
+                    ref_name: Some("feature".into()),
+                    sha: "bbb".into(),
+                    is_main: false,
+                    is_bare: false,
+                },
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                git::repository::Worktree {
+                    path: PathBuf::from("/repos/backend-main"),
+                    ref_name: Some("main".into()),
+                    sha: "ccc".into(),
+                    is_main: true,
+                    is_bare: false,
+                },
+                git::repository::Worktree {
+                    path: PathBuf::from("/repos/backend-feature"),
+                    ref_name: Some("feature".into()),
+                    sha: "ddd".into(),
+                    is_main: false,
+                    is_bare: false,
+                },
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-feature"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_errors_when_multi_repo_match_is_missing() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![git::repository::Worktree {
+                path: PathBuf::from("/repos/frontend-feature"),
+                ref_name: Some("feature".into()),
+                sha: "bbb".into(),
+                is_main: false,
+                is_bare: false,
+            }],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![git::repository::Worktree {
+                path: PathBuf::from("/repos/backend-main"),
+                ref_name: Some("main".into()),
+                sha: "ccc".into(),
+                is_main: true,
+                is_bare: false,
+            }],
+        ),
+    ];
+
+    let error = resolve_worktree_switch_remapping(selected, &repos).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Could not resolve a matching worktree")
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_uses_branch_identity_when_basename_missing() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![git::repository::Worktree {
+                path: PathBuf::from("/repos/frontend-feature"),
+                ref_name: Some("feature".into()),
+                sha: "bbb".into(),
+                is_main: false,
+                is_bare: false,
+            }],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                git::repository::Worktree {
+                    path: PathBuf::from("/repos/backend-main"),
+                    ref_name: Some("main".into()),
+                    sha: "ccc".into(),
+                    is_main: true,
+                    is_bare: false,
+                },
+                git::repository::Worktree {
+                    path: PathBuf::from("/repos/backend-worktree-custom-name"),
+                    ref_name: Some("feature".into()),
+                    sha: "ddd".into(),
+                    is_main: false,
+                    is_bare: false,
+                },
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-worktree-custom-name"),
+            ),
+        ]
+    );
+}
