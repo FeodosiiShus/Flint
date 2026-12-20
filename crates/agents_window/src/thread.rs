@@ -1458,6 +1458,46 @@ impl AgentThread {
         .detach_and_log_err(cx);
     }
 
+    pub(in crate::thread) fn set_option_then(
+        &mut self,
+        option_id: &str,
+        value: SharedString,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let Some(option) = self.options.iter().find(|option| option.id == option_id) else {
+            after(self, cx);
+            return;
+        };
+        if option.current == value {
+            after(self, cx);
+            return;
+        }
+        let option_id = option.id.clone();
+        let Some(request) = self.option_request(option.source, option_id.clone(), value.clone())
+        else {
+            after(self, cx);
+            return;
+        };
+        let Some(previous) = self.choose(&option_id, value) else {
+            after(self, cx);
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                let succeeded = result.as_ref().is_ok();
+                this.finish_option_change(&option_id, previous, result, cx);
+                if succeeded {
+                    after(this, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Marks `value` as chosen right away, and returns what it replaced so a
     /// failed change can be undone.
     fn choose(&mut self, option_id: &str, value: SharedString) -> Option<SharedString> {

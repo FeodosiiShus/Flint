@@ -1954,9 +1954,13 @@ impl AgentThread {
                 }
             }
             "plan" => {
-                self.set_option("mode", PLAN_AGENT.into(), cx);
-                if !args.is_empty() {
-                    self.send_to_agent(args, cx);
+                if args.is_empty() {
+                    self.set_option("mode", PLAN_AGENT.into(), cx);
+                } else {
+                    let prompt = args;
+                    self.set_option_then("mode", PLAN_AGENT.into(), cx, move |this, cx| {
+                        this.send_to_agent(prompt, cx);
+                    });
                 }
             }
             "autonomous" => self.set_autonomous(&args, cx),
