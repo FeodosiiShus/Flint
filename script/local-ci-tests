@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+local_features="fs/test-support,project/test-support,worktree/test-support"
+
 cd "$(dirname "$0")/.."
 
 if ! command -v rustup >/dev/null 2>&1 && [[ -d "${HOME}/.cargo/bin" ]]; then
@@ -44,10 +46,537 @@ export CARGO_UNSTABLE_FEATURE_UNIFICATION=true
 export CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
 export RUSTC="$(rustup which rustc)"
 
-if [[ $# -gt 0 ]]; then
-    exec cargo "+${nightly}" test --locked "$@"
+features_for_args() {
+    local workspace=0
+    local package_specs=()
+    local package_specs_count=0
+    local exclude_specs=()
+    local exclude_specs_count=0
+    local arg=""
+    local spec=""
+    local remaining=""
+    local feature_package=""
+    local matched=0
+    local features=""
+    while [[ $# -gt 0 ]]; do
+        arg="$1"
+        case "$arg" in
+            --)
+                break
+                ;;
+            -p|--package)
+                if [[ $# -ge 2 ]]; then
+                    remaining="$2"
+                    while [[ -n "$remaining" ]]; do
+                        case "$remaining" in
+                            *,*)
+                                spec="${remaining%%,*}"
+                                remaining="${remaining#*,}"
+                                ;;
+                            *)
+                                spec="$remaining"
+                                remaining=""
+                                ;;
+                        esac
+                        if [[ -n "$spec" ]]; then
+                            package_specs+=("$spec")
+                            package_specs_count=$((package_specs_count + 1))
+                        fi
+                    done
+                    shift
+                fi
+                ;;
+            --package=*)
+                remaining="${arg#--package=}"
+                while [[ -n "$remaining" ]]; do
+                    case "$remaining" in
+                        *,*)
+                            spec="${remaining%%,*}"
+                            remaining="${remaining#*,}"
+                            ;;
+                        *)
+                            spec="$remaining"
+                            remaining=""
+                            ;;
+                    esac
+                    if [[ -n "$spec" ]]; then
+                        package_specs+=("$spec")
+                        package_specs_count=$((package_specs_count + 1))
+                    fi
+                done
+                ;;
+            --workspace|--all)
+                workspace=1
+                ;;
+            --exclude)
+                if [[ $# -ge 2 ]]; then
+                    remaining="$2"
+                    while [[ -n "$remaining" ]]; do
+                        case "$remaining" in
+                            *,*)
+                                spec="${remaining%%,*}"
+                                remaining="${remaining#*,}"
+                                ;;
+                            *)
+                                spec="$remaining"
+                                remaining=""
+                                ;;
+                        esac
+                        if [[ -n "$spec" ]]; then
+                            exclude_specs+=("$spec")
+                            exclude_specs_count=$((exclude_specs_count + 1))
+                        fi
+                    done
+                    shift
+                fi
+                ;;
+            --exclude=*)
+                remaining="${arg#--exclude=}"
+                while [[ -n "$remaining" ]]; do
+                    case "$remaining" in
+                        *,*)
+                            spec="${remaining%%,*}"
+                            remaining="${remaining#*,}"
+                            ;;
+                        *)
+                            spec="$remaining"
+                            remaining=""
+                            ;;
+                    esac
+                    if [[ -n "$spec" ]]; then
+                        exclude_specs+=("$spec")
+                        exclude_specs_count=$((exclude_specs_count + 1))
+                    fi
+                done
+                ;;
+        esac
+        shift
+    done
+
+    if [[ "$workspace" -eq 1 ]]; then
+        for feature_package in fs project worktree; do
+            matched=0
+            if [[ "$exclude_specs_count" -gt 0 ]]; then
+                for spec in "${exclude_specs[@]}"; do
+                    case "$feature_package" in
+                        $spec)
+                            matched=1
+                            ;;
+                    esac
+                done
+            fi
+            if [[ "$matched" -eq 0 ]]; then
+                features="${features:+${features},}${feature_package}/test-support"
+            fi
+        done
+    elif [[ "$package_specs_count" -gt 0 ]]; then
+        for feature_package in fs project worktree; do
+            matched=0
+            for spec in "${package_specs[@]}"; do
+                case "$feature_package" in
+                    $spec)
+                        matched=1
+                        ;;
+                esac
+            done
+            if [[ "$matched" -eq 1 ]]; then
+                features="${features:+${features},}${feature_package}/test-support"
+            fi
+        done
+    fi
+
+    printf '%s' "$features"
+}
+
+usage() {
+    cat <<'EOF'
+Usage:
+  local-ci-tests
+      Run the full workspace test suite (excluding zed and gpui).
+
+  local-ci-tests <cargo test args...>
+      Run cargo test with the given arguments, for example:
+      local-ci-tests -p fs some_filter -- --nocapture
+
+  local-ci-tests --affected [options] [-- <libtest args...>]
+      Run tests for packages affected by changed files (tracked changes
+      relative to HEAD plus untracked files), including reverse dependents.
+
+Options for --affected:
+  --base <ref>      Compare against merge-base(<ref>, HEAD) instead of HEAD
+  --no-dependents   Select only directly changed packages
+  --exclude <pkg>   Exclude a package from the final selection (repeatable)
+  --list            Print selected package names, one per line, and exit
+  -h, --help        Show this help
+EOF
+}
+
+if [[ $# -eq 0 ]]; then
+    exec cargo "+${nightly}" test --locked --no-fail-fast \
+        --workspace --exclude zed --exclude gpui --tests \
+        --features "$local_features"
 fi
 
-exec cargo "+${nightly}" test --locked --no-fail-fast \
-    --workspace --exclude zed --exclude gpui --tests \
-    --features fs/test-support,project/test-support
+case "$1" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --affected)
+        shift
+        ;;
+    *)
+        passthrough_features="$(features_for_args "$@")"
+        if [[ -n "$passthrough_features" ]]; then
+            exec cargo "+${nightly}" test --locked --features "$passthrough_features" "$@"
+        fi
+        exec cargo "+${nightly}" test --locked "$@"
+        ;;
+    esac
+
+base_ref=""
+diff_base="HEAD"
+no_dependents=0
+list_only=0
+excludes_arg=""
+extra_args=()
+extra_count=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --base)
+            if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+                echo "Error: --base requires a git ref" >&2
+                usage >&2
+                exit 2
+            fi
+            base_ref="$2"
+            shift
+            ;;
+        --base=*)
+            base_ref="${1#--base=}"
+            if [[ -z "$base_ref" ]]; then
+                echo "Error: --base requires a git ref" >&2
+                usage >&2
+                exit 2
+            fi
+            ;;
+        --no-dependents)
+            no_dependents=1
+            ;;
+        --exclude)
+            if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+                echo "Error: --exclude requires a package name" >&2
+                usage >&2
+                exit 2
+            fi
+            excludes_arg="${excludes_arg}${2}"$'\n'
+            shift
+            ;;
+        --exclude=*)
+            exclude_value="${1#--exclude=}"
+            if [[ -z "$exclude_value" ]]; then
+                echo "Error: --exclude requires a package name" >&2
+                usage >&2
+                exit 2
+            fi
+            excludes_arg="${excludes_arg}${exclude_value}"$'\n'
+            ;;
+        --list)
+            list_only=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            extra_args=()
+            extra_count=0
+            if [[ $# -gt 0 ]]; then
+                extra_args=("$@")
+                extra_count=$#
+            fi
+            break
+            ;;
+        *)
+            echo "Unknown option for --affected: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [[ -n "$base_ref" ]]; then
+    if ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null; then
+        echo "Error: git ref not found: ${base_ref}" >&2
+        exit 1
+    fi
+    if ! merge_base="$(git merge-base "$base_ref" HEAD)"; then
+        echo "Error: could not find merge-base between ${base_ref} and HEAD" >&2
+        exit 1
+    fi
+    diff_base="$merge_base"
+fi
+
+host="$("$RUSTC" -vV | awk -F': ' '/^host:/ {print $2}')"
+if [[ -z "$host" ]]; then
+    echo "Error: could not determine host target from ${RUSTC} -vV" >&2
+    exit 1
+fi
+
+repo_root="$(pwd)"
+
+selected_packages="$(LOCAL_CI_EXCLUDES="$excludes_arg" python3 - "$diff_base" "$no_dependents" "$repo_root" "$nightly" "$host" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+diff_base = sys.argv[1]
+no_dependents = sys.argv[2] == "1"
+repo_root = sys.argv[3]
+nightly = sys.argv[4]
+host = sys.argv[5]
+excludes = set(filter(None, os.environ.get("LOCAL_CI_EXCLUDES", "").splitlines()))
+
+
+def fail(message):
+    sys.stderr.write(message + "\n")
+    sys.exit(1)
+
+
+def run_git(arguments):
+    proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *arguments],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        sys.exit(proc.returncode)
+    return proc.stdout
+
+
+changed = [
+    path
+    for path in run_git(["diff", "--name-only", "-z", diff_base, "--"]).split("\0")
+    if path
+]
+changed += [
+    path
+    for path in run_git(["ls-files", "-z", "--others", "--exclude-standard"]).split("\0")
+    if path
+]
+changed = list(dict.fromkeys(changed))
+
+if not changed:
+    sys.stderr.write("No changed files detected; nothing to test.\n")
+    sys.exit(0)
+
+global_trigger = None
+for path in changed:
+    if path in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+        global_trigger = path
+        break
+    if path.startswith(".cargo/"):
+        global_trigger = path
+        break
+
+metadata_proc = subprocess.run(
+    [
+        "cargo",
+        "+" + nightly,
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        host,
+    ],
+    cwd=repo_root,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+if metadata_proc.returncode != 0:
+    sys.stderr.write(metadata_proc.stderr)
+    sys.exit(metadata_proc.returncode)
+
+metadata = json.loads(metadata_proc.stdout)
+member_ids = set(metadata.get("workspace_members", []))
+packages = {package["id"]: package for package in metadata.get("packages", [])}
+id_to_name = {
+    package_id: packages[package_id]["name"]
+    for package_id in member_ids
+    if package_id in packages
+}
+
+roots = []
+for package_id in member_ids:
+    package = packages.get(package_id)
+    if package is None:
+        continue
+    root = os.path.relpath(os.path.dirname(package["manifest_path"]), repo_root)
+    roots.append((root, package_id))
+
+
+def path_matches_root(path, root):
+    if root == ".":
+        return True
+    return path == root or path.startswith(root + "/")
+
+
+changed_ids = set()
+if global_trigger is None:
+    for path in changed:
+        best_root = None
+        best_id = None
+        for root, package_id in roots:
+            if path_matches_root(path, root) and (
+                best_root is None or len(root) > len(best_root)
+            ):
+                best_root = root
+                best_id = package_id
+        if best_id is not None:
+            changed_ids.add(best_id)
+    if not changed_ids:
+        sys.stderr.write(
+            "No changed files belong to a workspace package; nothing to test.\n"
+        )
+        sys.exit(0)
+
+reverse_dependencies = {package_id: set() for package_id in member_ids}
+resolve_nodes = metadata.get("resolve", {}).get("nodes", [])
+for node in resolve_nodes:
+    node_id = node.get("id")
+    if node_id not in member_ids:
+        continue
+    for dependency in node.get("deps", []):
+        dependency_id = dependency.get("pkg")
+        if dependency_id in member_ids:
+            reverse_dependencies.setdefault(dependency_id, set()).add(node_id)
+
+if global_trigger is not None:
+    selected_ids = set(member_ids)
+else:
+    selected_ids = set(changed_ids)
+    if not no_dependents:
+        stack = list(changed_ids)
+        while stack:
+            current = stack.pop()
+            for dependent in reverse_dependencies.get(current, ()):
+                if dependent not in selected_ids:
+                    selected_ids.add(dependent)
+                    stack.append(dependent)
+
+selected_names = sorted(
+    {id_to_name[package_id] for package_id in selected_ids if package_id in id_to_name}
+)
+if excludes:
+    selected_names = [name for name in selected_names if name not in excludes]
+
+if global_trigger is not None:
+    sys.stderr.write("Global trigger: " + global_trigger + "\n")
+    sys.stderr.write("Changed packages: all workspace packages\n")
+else:
+    changed_names = sorted(
+        {id_to_name[package_id] for package_id in changed_ids if package_id in id_to_name}
+    )
+    sys.stderr.write(
+        "Changed packages: " + (", ".join(changed_names) if changed_names else "none") + "\n"
+    )
+
+sys.stderr.write(
+    "Selected packages: " + (", ".join(selected_names) if selected_names else "none") + "\n"
+)
+
+if not selected_names:
+    sys.stderr.write("No workspace packages selected; nothing to test.\n")
+    sys.exit(0)
+
+for name in selected_names:
+    sys.stdout.write(name + "\n")
+PY
+)"
+
+if [[ "$list_only" -eq 1 ]]; then
+    if [[ -n "$selected_packages" ]]; then
+        printf '%s\n' "$selected_packages"
+    fi
+    exit 0
+fi
+
+non_zed=()
+non_zed_count=0
+zed_selected=0
+fs_selected=0
+project_selected=0
+worktree_selected=0
+while IFS= read -r package; do
+    if [[ -z "$package" ]]; then
+        continue
+    fi
+    if [[ "$package" == "zed" ]]; then
+        zed_selected=1
+    else
+        non_zed+=("$package")
+        non_zed_count=$((non_zed_count + 1))
+        case "$package" in
+            fs)
+                fs_selected=1
+                ;;
+            project)
+                project_selected=1
+                ;;
+            worktree)
+                worktree_selected=1
+                ;;
+        esac
+    fi
+done <<< "$selected_packages"
+
+status=0
+
+if [[ "$non_zed_count" -gt 0 ]]; then
+    affected_features=""
+    if [[ "$fs_selected" -eq 1 ]]; then
+        affected_features="${affected_features:+${affected_features},}fs/test-support"
+    fi
+    if [[ "$project_selected" -eq 1 ]]; then
+        affected_features="${affected_features:+${affected_features},}project/test-support"
+    fi
+    if [[ "$worktree_selected" -eq 1 ]]; then
+        affected_features="${affected_features:+${affected_features},}worktree/test-support"
+    fi
+    cmd=(cargo "+${nightly}" test --locked --no-fail-fast --tests)
+    if [[ -n "$affected_features" ]]; then
+        cmd+=(--features "$affected_features")
+    fi
+    for package in "${non_zed[@]}"; do
+        cmd+=(-p "$package")
+    done
+    if [[ "$extra_count" -gt 0 ]]; then
+        cmd+=(-- "${extra_args[@]}")
+    fi
+    echo "Running: ${cmd[*]}" >&2
+    if ! "${cmd[@]}"; then
+        status=1
+    fi
+fi
+
+if [[ "$zed_selected" -eq 1 ]]; then
+    cmd=(cargo "+${nightly}" test --locked --no-fail-fast -p zed --bin flint)
+    if [[ "$extra_count" -gt 0 ]]; then
+        cmd+=(-- "${extra_args[@]}")
+    fi
+    echo "Running: ${cmd[*]}" >&2
+    if ! "${cmd[@]}"; then
+        status=1
+    fi
+fi
+
+exit "$status"

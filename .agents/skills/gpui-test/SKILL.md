@@ -69,7 +69,7 @@ Prefer env vars over editing the test when narrowing a reproduction.
 
 ## Reproducing a specific GPUI test
 
-1. Identify the crate/package and test name. Run every command below through `bash script/local-ci-tests`, which applies the workspace feature-unification prefix and pinned nightly; for the `zed` crate add `--bin flint`.
+1. Identify the crate/package and test name. Run every command below through `bash script/local-ci-tests`, which applies the workspace feature-unification prefix and pinned nightly; for the `zed` crate add `--bin flint`. For the narrow loop use `bash script/local-ci-tests -p <crate> <test>`, and before finishing run `bash script/local-ci-tests --affected` (or `--affected --base <ref>`) so reverse dependents of shared code are covered too.
 
 2. Run the narrowest test filter first, skip to 3. if a failing seed is known.
 
