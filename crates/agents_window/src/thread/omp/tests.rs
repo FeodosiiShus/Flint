@@ -8564,4 +8564,363 @@ async fn omp_matrix_tree_without_extension_leads_to_terminal(cx: &mut TestAppCon
     });
 }
 
+#[gpui::test]
+async fn omp_matrix_pick_up_from_terminal_while_running_keeps_in_terminal_state(
+    cx: &mut TestAppContext,
+) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| {
+        thread.omp.in_terminal = true;
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 2.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(7.0);
+        thread.entries.push(ThreadEntry::User {
+            text: "before".into(),
+        });
+    });
+    thread.update(cx, |thread, cx| thread.pick_up_from_terminal(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 0);
+    assert_eq!(count_requests(&launcher, "session/resume"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.in_terminal);
+        assert!(thread.status.is_running());
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(2.0));
+        assert_eq!(thread.credits, Some(7.0));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "before"
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.contains("cannot resume sessions")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_pick_up_from_terminal_success_clears_in_terminal_and_resets_cost_and_credits(
+    cx: &mut TestAppContext,
+) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Welcome back"}}),
+            );
+            agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| {
+        thread.omp.in_terminal = true;
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 1.5,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(3.0);
+    });
+    thread.update(cx, |thread, cx| thread.pick_up_from_terminal(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.in_terminal);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost, None);
+        assert_eq!(thread.credits, None);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Assistant { text, .. } if text == "Welcome back"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_pick_up_from_terminal_failure_restores_cost_credits_and_keeps_in_terminal(
+    cx: &mut TestAppContext,
+) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.fail(&message["id"], "load broke");
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    let original_session_id = session_id();
+    thread.update(cx, |thread, _| {
+        thread.omp.in_terminal = true;
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 9.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(11.0);
+        thread.entries.push(ThreadEntry::User {
+            text: "kept".into(),
+        });
+    });
+    thread.update(cx, |thread, cx| thread.pick_up_from_terminal(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.in_terminal);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(9.0));
+        assert_eq!(thread.credits, Some(11.0));
+        assert_eq!(thread.session_id(), Some(original_session_id.as_str()));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "kept"
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.contains("Could not resume the session:") && text.contains("load broke")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_new_conversation_resets_cost_and_credits_on_success(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 3.5,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(6.0);
+        thread
+            .entries
+            .push(ThreadEntry::User { text: "old".into() });
+    });
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/new"), 2);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost, None);
+        assert_eq!(thread.credits, None);
+        assert!(thread.entries.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_new_conversation_failure_restores_cost_credits_and_transcript(
+    cx: &mut TestAppContext,
+) {
+    let new_calls = Arc::new(Mutex::new(0usize));
+    let launcher = Arc::new(FakeLauncher::new({
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+                Some("session/new") => {
+                    let mut calls = new_calls.lock();
+                    *calls += 1;
+                    if *calls == 1 {
+                        agent.respond(id, fixture(fixtures::SESSION_NEW));
+                    } else {
+                        agent.fail(id, "nope");
+                    }
+                }
+                Some("session/close") => agent.respond(id, json!({})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_omp(&launcher, cx);
+    let original_session_id = session_id();
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 4.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(8.0);
+        thread.entries.push(ThreadEntry::User {
+            text: "keep me".into(),
+        });
+    });
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(4.0));
+        assert_eq!(thread.credits, Some(8.0));
+        assert_eq!(thread.session_id(), Some(original_session_id.as_str()));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "keep me"
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.contains("Could not start a new conversation:") && text.contains("nope")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_resume_session_failure_restores_cost_credits_and_transcript(
+    cx: &mut TestAppContext,
+) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.fail(&message["id"], "resume broke");
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    let original_session_id = session_id();
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 5.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(9.0);
+        thread.entries.push(ThreadEntry::User {
+            text: "old entry".into(),
+        });
+    });
+    thread.update(cx, |thread, cx| {
+        thread.resume_session(
+            crate::thread::sessions::PastSession {
+                id: "01a28ffe-4674-7751-afe0-fea3fe8c963a".into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("Old".into()),
+                updated_at: None,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(5.0));
+        assert_eq!(thread.credits, Some(9.0));
+        assert_eq!(thread.session_id(), Some(original_session_id.as_str()));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "old entry"
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.contains("Could not resume the session:") && text.contains("resume broke")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_resume_session_success_resets_cost_and_credits(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 1.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(2.0);
+    });
+    thread.update(cx, |thread, cx| {
+        thread.resume_session(
+            crate::thread::sessions::PastSession {
+                id: "01a28ffe-4674-7751-afe0-fea3fe8c963a".into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("Old".into()),
+                updated_at: None,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost, None);
+        assert_eq!(thread.credits, None);
+        assert!(!thread.omp.in_terminal);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
+    let set_config_requests = Arc::new(Mutex::new(Vec::new()));
+    let launcher = Arc::new(FakeLauncher::new({
+        let set_config_requests = set_config_requests.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+                Some("session/new") => agent.respond(id, fixture(fixtures::SESSION_NEW)),
+                Some("session/set_config_option") => {
+                    let config_id = message["params"]["configId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    let value = message["params"]["value"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    set_config_requests
+                        .lock()
+                        .push((config_id.clone(), value.clone()));
+                    let mut options = fixture(fixtures::SESSION_NEW)["configOptions"].clone();
+                    if let Some(model) = options
+                        .as_array_mut()
+                        .and_then(|opts| opts.iter_mut().find(|option| option["id"] == config_id))
+                    {
+                        model["currentValue"] = json!(value);
+                    }
+                    agent.respond(id, json!({"configOptions": options}));
+                }
+                _ => {}
+            }
+        }
+    }));
+    let thread = cx.new(|cx| {
+        AgentThread::start(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: Some("fakeco/fake-small".into()),
+                client_version: "0.0.0".into(),
+            },
+            None,
+            launcher,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let set_config_requests = set_config_requests.lock().clone();
+    assert_eq!(
+        set_config_requests,
+        vec![("model".to_string(), "fakeco/fake-small".to_string())]
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let model = thread
+            .options
+            .iter()
+            .find(|option| option.category == crate::thread::OptionCategory::Model)
+            .expect("model option");
+        assert_eq!(model.current.as_ref(), "fakeco/fake-small");
+    });
+}
+
 mod deep_omp_regression;

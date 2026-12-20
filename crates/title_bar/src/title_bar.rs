@@ -75,6 +75,31 @@ const DETACHED_HEAD_TOOLTIP: &str = "Git: Detached HEAD doesn't point to any bra
 const REBASE_IN_PROGRESS_TOOLTIP: &str = "Git: Rebase in progress";
 const PROJECT_GRADIENT_COLOR: u32 = 0x955AE0;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ProjectTabMetrics {
+    close_slot: Pixels,
+    tab_padding_x: Pixels,
+    tab_close_gap: Pixels,
+    tab_min_width: Pixels,
+    tab_max_width: Pixels,
+    tab_fill_inset: Pixels,
+    tabs_gap: Pixels,
+}
+
+impl ProjectTabMetrics {
+    fn scaled(icon_scale: f32) -> Self {
+        Self {
+            close_slot: PROJECT_TAB_CLOSE_SLOT * icon_scale,
+            tab_padding_x: PROJECT_TAB_PADDING_X * icon_scale,
+            tab_close_gap: PROJECT_TAB_CLOSE_GAP * icon_scale,
+            tab_min_width: PROJECT_TAB_MIN_WIDTH * icon_scale,
+            tab_max_width: PROJECT_TAB_MAX_WIDTH * icon_scale,
+            tab_fill_inset: PROJECT_TAB_FILL_INSET * icon_scale,
+            tabs_gap: PROJECT_TABS_GAP * icon_scale,
+        }
+    }
+}
+
 fn linked_worktree_name_anchor<'a>(
     main_worktree_path: Option<&'a Path>,
     repository_identity_path: Option<&'a Path>,
@@ -824,13 +849,14 @@ impl TitleBar {
         let corner_radius = WorkspaceSettings::get_global(cx).islands.corner_radius;
         let height = ui::utils::title_bar_widget_height(cx);
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
-        let close_slot = PROJECT_TAB_CLOSE_SLOT * icon_scale;
-        let tab_padding_x = PROJECT_TAB_PADDING_X * icon_scale;
-        let tab_close_gap = PROJECT_TAB_CLOSE_GAP * icon_scale;
-        let tab_min_width = PROJECT_TAB_MIN_WIDTH * icon_scale;
-        let tab_max_width = PROJECT_TAB_MAX_WIDTH * icon_scale;
-        let tab_fill_inset = PROJECT_TAB_FILL_INSET * icon_scale;
-        let tabs_gap = PROJECT_TABS_GAP * icon_scale;
+        let metrics = ProjectTabMetrics::scaled(icon_scale);
+        let close_slot = metrics.close_slot;
+        let tab_padding_x = metrics.tab_padding_x;
+        let tab_close_gap = metrics.tab_close_gap;
+        let tab_min_width = metrics.tab_min_width;
+        let tab_max_width = metrics.tab_max_width;
+        let tab_fill_inset = metrics.tab_fill_inset;
+        let tabs_gap = metrics.tabs_gap;
         let menu_workspace_id = self.project_tab_menu.as_ref().map(|menu| menu.workspace_id);
         let highlighted = |tab: &ProjectTab| {
             let id = tab.workspace.entity_id();
@@ -3815,6 +3841,214 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn project_tab_metrics_default_scale_matches_base_constants() {
+        let metrics = ProjectTabMetrics::scaled(1.0);
+        assert_eq!(metrics.close_slot, PROJECT_TAB_CLOSE_SLOT);
+        assert_eq!(metrics.tab_padding_x, PROJECT_TAB_PADDING_X);
+        assert_eq!(metrics.tab_close_gap, PROJECT_TAB_CLOSE_GAP);
+        assert_eq!(metrics.tab_min_width, PROJECT_TAB_MIN_WIDTH);
+        assert_eq!(metrics.tab_max_width, PROJECT_TAB_MAX_WIDTH);
+        assert_eq!(metrics.tab_fill_inset, PROJECT_TAB_FILL_INSET);
+        assert_eq!(metrics.tabs_gap, PROJECT_TABS_GAP);
+    }
+
+    #[test]
+    fn project_tab_metrics_scale_to_concrete_values_for_common_icon_sizes() {
+        let one_and_a_half = ProjectTabMetrics::scaled(1.5);
+        assert_eq!(one_and_a_half.close_slot, px(30.));
+        assert_eq!(one_and_a_half.tab_padding_x, px(9.));
+        assert_eq!(one_and_a_half.tab_close_gap, px(9.));
+        assert_eq!(one_and_a_half.tab_min_width, px(108.));
+        assert_eq!(one_and_a_half.tab_max_width, px(330.));
+        assert_eq!(one_and_a_half.tab_fill_inset, px(1.5));
+        assert_eq!(one_and_a_half.tabs_gap, px(15.));
+
+        let double = ProjectTabMetrics::scaled(2.0);
+        assert_eq!(double.close_slot, px(40.));
+        assert_eq!(double.tab_padding_x, px(12.));
+        assert_eq!(double.tab_close_gap, px(12.));
+        assert_eq!(double.tab_min_width, px(144.));
+        assert_eq!(double.tab_max_width, px(440.));
+        assert_eq!(double.tab_fill_inset, px(2.));
+        assert_eq!(double.tabs_gap, px(20.));
+    }
+
+    #[test]
+    fn project_tab_metrics_small_scale_stays_positive_and_ordered() {
+        let small = ProjectTabMetrics::scaled(10.0 / 14.0);
+        let baseline = ProjectTabMetrics::scaled(1.0);
+
+        assert!(small.close_slot > px(0.));
+        assert!(small.tab_padding_x > px(0.));
+        assert!(small.tab_close_gap > px(0.));
+        assert!(small.tab_min_width > px(0.));
+        assert!(small.tab_max_width > px(0.));
+        assert!(small.tab_fill_inset > px(0.));
+        assert!(small.tabs_gap > px(0.));
+
+        assert!(small.close_slot < baseline.close_slot);
+        assert!(small.tab_padding_x < baseline.tab_padding_x);
+        assert!(small.tab_close_gap < baseline.tab_close_gap);
+        assert!(small.tab_min_width < baseline.tab_min_width);
+        assert!(small.tab_max_width < baseline.tab_max_width);
+        assert!(small.tab_fill_inset < baseline.tab_fill_inset);
+        assert!(small.tabs_gap < baseline.tabs_gap);
+
+        assert!(small.tab_min_width < small.tab_max_width);
+        let horizontal_chrome =
+            small.tab_padding_x * 2. + small.close_slot * 2. + small.tab_close_gap * 2.;
+        assert!(
+            small.tab_min_width > horizontal_chrome,
+            "even a small scale must leave room for the label: min_width={:?} chrome={:?}",
+            small.tab_min_width,
+            horizontal_chrome
+        );
+    }
+
+    #[test]
+    fn project_tab_metrics_scale_all_dimensions_linearly() {
+        for scale in [0.5_f32, 10.0 / 14.0, 1.0, 21.0 / 14.0, 2.0, 32.0 / 14.0] {
+            let metrics = ProjectTabMetrics::scaled(scale);
+            assert_eq!(metrics.close_slot, PROJECT_TAB_CLOSE_SLOT * scale);
+            assert_eq!(metrics.tab_padding_x, PROJECT_TAB_PADDING_X * scale);
+            assert_eq!(metrics.tab_close_gap, PROJECT_TAB_CLOSE_GAP * scale);
+            assert_eq!(metrics.tab_min_width, PROJECT_TAB_MIN_WIDTH * scale);
+            assert_eq!(metrics.tab_max_width, PROJECT_TAB_MAX_WIDTH * scale);
+            assert_eq!(metrics.tab_fill_inset, PROJECT_TAB_FILL_INSET * scale);
+            assert_eq!(metrics.tabs_gap, PROJECT_TABS_GAP * scale);
+        }
+    }
+
+    #[test]
+    fn project_tab_metrics_horizontal_chrome_grows_with_scale_and_preserves_label_room() {
+        let baseline = ProjectTabMetrics::scaled(1.0);
+        let baseline_chrome =
+            baseline.tab_padding_x * 2. + baseline.close_slot * 2. + baseline.tab_close_gap * 2.;
+        let baseline_label_room = baseline.tab_min_width - baseline_chrome;
+        assert_eq!(baseline_chrome, px(64.));
+        assert_eq!(baseline_label_room, px(8.));
+
+        for scale in [10.0 / 14.0, 1.0, 1.5, 2.0] {
+            let metrics = ProjectTabMetrics::scaled(scale);
+            let chrome =
+                metrics.tab_padding_x * 2. + metrics.close_slot * 2. + metrics.tab_close_gap * 2.;
+            let label_room = metrics.tab_min_width - chrome;
+            let chrome_delta = (f32::from(chrome) - f32::from(baseline_chrome * scale)).abs();
+            let label_room_delta =
+                (f32::from(label_room) - f32::from(baseline_label_room * scale)).abs();
+            assert!(
+                chrome_delta < 0.01,
+                "chrome scales linearly at {scale}: {chrome:?} vs {:?}",
+                baseline_chrome * scale
+            );
+            assert!(
+                label_room_delta < 0.01,
+                "label room scales linearly at {scale}: {label_room:?} vs {:?}",
+                baseline_label_room * scale
+            );
+            assert!(label_room > px(0.));
+            assert!(metrics.tab_max_width - chrome > label_room);
+        }
+    }
+
+    #[gpui::test]
+    async fn project_tab_metrics_match_rendered_tab_bounds_across_icon_scales_and_font_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+
+        let configurations = [
+            (Some(10), 14., 1.),
+            (None, 16., 1.),
+            (Some(21), 16., 1.),
+            (Some(28), 16., 1.),
+            (Some(21), 20., 1.),
+            (Some(28), 20., 2.),
+        ];
+        for (icon_size, ui_font_size, scale_factor) in configurations {
+            update_user_settings(cx, |settings| {
+                settings.title_bar.get_or_insert_default().icon_size = icon_size;
+                settings.theme.ui_font_size = Some(ui_font_size.into());
+            });
+            cx.update(|window, cx| {
+                theme_settings::setup_ui_font(window, cx);
+            });
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.run_until_parked();
+
+            let icon_scale =
+                cx.update(|_, cx| ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.));
+            let metrics = ProjectTabMetrics::scaled(icon_scale);
+            let description = format!(
+                "icon_size={icon_size:?}, ui_font_size={ui_font_size}, scale_factor={scale_factor}, icon_scale={icon_scale}"
+            );
+
+            let tab = cx
+                .debug_bounds("PROJECT_TAB-flint")
+                .unwrap_or_else(|| panic!("project tab is rendered at {description}"));
+            cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+            cx.run_until_parked();
+
+            let tab = cx
+                .debug_bounds("PROJECT_TAB-flint")
+                .unwrap_or_else(|| panic!("project tab is rendered at {description}"));
+            let label = cx
+                .debug_bounds("PROJECT_TAB_LABEL-flint")
+                .unwrap_or_else(|| panic!("project tab label is rendered at {description}"));
+            let close_button = cx
+                .debug_bounds("PROJECT_TAB_CLOSE-flint")
+                .unwrap_or_else(|| panic!("project tab close button is rendered at {description}"));
+
+            let close_width_delta =
+                (f32::from(close_button.size.width) - f32::from(metrics.close_slot)).abs();
+            let close_height_delta =
+                (f32::from(close_button.size.height) - f32::from(metrics.close_slot)).abs();
+            assert!(
+                close_width_delta <= 1.0,
+                "close slot width at {description}: actual={:?} expected={:?}",
+                close_button.size.width,
+                metrics.close_slot
+            );
+            assert!(
+                close_height_delta <= 1.0,
+                "close slot height at {description}: actual={:?} expected={:?}",
+                close_button.size.height,
+                metrics.close_slot
+            );
+
+            let left_chrome = label.left() - tab.left();
+            let right_chrome = tab.right() - label.right();
+            let expected_chrome =
+                metrics.tab_padding_x + metrics.close_slot + metrics.tab_close_gap;
+            let left_chrome_delta = (f32::from(left_chrome) - f32::from(expected_chrome)).abs();
+            let right_chrome_delta = (f32::from(right_chrome) - f32::from(expected_chrome)).abs();
+            assert!(
+                left_chrome_delta <= 2.0,
+                "left padding/gap/close-slot at {description}: actual={left_chrome:?} expected={expected_chrome:?}"
+            );
+            assert!(
+                right_chrome_delta <= 2.0,
+                "right padding/gap/close-slot at {description}: actual={right_chrome:?} expected={expected_chrome:?}"
+            );
+
+            let min_width = metrics.tab_min_width - metrics.tab_fill_inset * 2.;
+            let max_width = metrics.tab_max_width - metrics.tab_fill_inset * 2.;
+            assert!(
+                tab.size.width + px(1.) >= min_width,
+                "tab respects scaled min width at {description}: tab={tab:?} min={min_width:?}"
+            );
+            assert!(
+                tab.size.width <= max_width + px(1.),
+                "tab respects scaled max width at {description}: tab={tab:?} max={max_width:?}"
+            );
+            assert!(
+                label.size.width > px(0.),
+                "label has room at {description}: {label:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3823,3 +4057,7 @@ mod coverage_tests;
 #[cfg(test)]
 #[path = "title_bar_deep_tests.rs"]
 mod title_bar_deep_tests;
+
+#[cfg(test)]
+#[path = "title_bar_metrics_mass_tests.rs"]
+mod title_bar_metrics_mass_tests;

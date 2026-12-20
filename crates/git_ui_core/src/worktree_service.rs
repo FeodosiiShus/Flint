@@ -41,7 +41,13 @@ pub struct RemoteBranchName {
 
 impl RemoteBranchName {
     pub fn parse(name: &str) -> Option<Self> {
-        let name = name.strip_prefix("refs/remotes/").unwrap_or(name);
+        let name = if let Some(name) = name.strip_prefix("refs/remotes/") {
+            name
+        } else if name.starts_with("refs/") {
+            return None;
+        } else {
+            name
+        };
         let (remote_name, branch_name) = name.split_once('/')?;
         if remote_name.is_empty() || branch_name.is_empty() {
             return None;
@@ -1639,6 +1645,14 @@ async fn open_worktree_workspace(
 mod worktree_service_tests;
 
 #[cfg(test)]
+#[path = "worktree_dialog_target_tests.rs"]
+mod worktree_target_mass_tests;
+
+#[cfg(test)]
+#[path = "worktree_remap_mass_tests.rs"]
+mod worktree_remap_mass_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fs::Fs;
@@ -1978,7 +1992,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_creating_a_worktree_in_one_repository_leaves_the_others_alone(
+    async fn test_creating_a_worktree_in_one_repository_preserves_other_repositories(
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
@@ -2047,14 +2061,19 @@ mod tests {
         });
         assert_eq!(
             roots.len(),
-            1,
-            "only the repository the ref belongs to gets a worktree: {roots:?}"
+            2,
+            "the selected repository gets the new worktree and other repositories are preserved: {roots:?}"
+        );
+        assert!(
+            roots.iter().any(|root| {
+                root.ends_with("feature-tree/frontend") || root.ends_with("feature-tree")
+            }),
+            "{roots:?}"
         );
         assert!(
             roots
                 .iter()
-                .all(|root| root.ends_with("feature-tree/frontend")
-                    || root.ends_with("feature-tree")),
+                .any(|root| root.as_ref() == Path::new(path!("/root/backend"))),
             "{roots:?}"
         );
         let worktrees = frontend

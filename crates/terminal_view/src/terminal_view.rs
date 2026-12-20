@@ -1,5 +1,7 @@
 mod persistence;
 pub mod terminal_element;
+#[cfg(test)]
+mod terminal_harness_mass_tests;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
@@ -3664,5 +3666,244 @@ mod extra_tests {
         );
 
         assert_eq!(super::preferred_split_cwd(None, None), None);
+    }
+
+    #[test]
+    fn icon_for_ai_harness_maps_each_known_command_to_expected_icon() {
+        let cases = [
+            ("claude", IconName::AiClaude),
+            ("gemini", IconName::AiGemini),
+            ("codex", IconName::AiOpenAi),
+            ("opencode", IconName::AiOpenCode),
+            ("copilot", IconName::Copilot),
+            ("cursor-agent", IconName::Sparkle),
+            ("amp", IconName::Sparkle),
+            ("aider", IconName::Sparkle),
+            ("qwen", IconName::Sparkle),
+            ("crush", IconName::Sparkle),
+            ("goose", IconName::Sparkle),
+            ("droid", IconName::Sparkle),
+            ("kiro-cli", IconName::Sparkle),
+            ("kiro-cli-chat", IconName::Sparkle),
+            ("omp", IconName::Sparkle),
+        ];
+
+        for (command, expected_icon) in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: "display name",
+            };
+            let icon = super::icon_for_ai_harness(Some(&harness));
+            assert_eq!(icon, expected_icon, "unexpected icon for command {command}");
+            assert_ne!(
+                icon,
+                IconName::Terminal,
+                "known harness command {command} must not use terminal icon"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_for_ai_harness_command_matching_is_case_sensitive() {
+        let cases = [
+            "Claude",
+            "CLAUDE",
+            "Gemini",
+            "GEMINI",
+            "Codex",
+            "CODEX",
+            "OpenCode",
+            "OPENCODE",
+            "Copilot",
+            "COPILOT",
+            "Cursor-Agent",
+            "AIDER",
+            "Omp",
+            "OMP",
+        ];
+
+        for command in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: command,
+            };
+            assert_eq!(
+                super::icon_for_ai_harness(Some(&harness)),
+                IconName::Sparkle,
+                "case variant {command} should not match a branded icon"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_for_ai_harness_treats_path_prefixed_commands_as_unknown() {
+        let cases = [
+            "/usr/local/bin/claude",
+            "/opt/homebrew/bin/gemini",
+            "./codex",
+            "../bin/opencode",
+            "C:\\Tools\\copilot.exe",
+            "/usr/bin/cursor-agent",
+        ];
+
+        for command in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: command,
+            };
+            assert_eq!(
+                super::icon_for_ai_harness(Some(&harness)),
+                IconName::Sparkle,
+                "path-prefixed command {command} should be unknown to icon_for_ai_harness"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_for_ai_harness_treats_commands_with_args_as_unknown() {
+        let cases = [
+            "claude --resume",
+            "codex exec",
+            "gemini --help",
+            "opencode run",
+            "copilot --version",
+            "aider --model gpt-4o",
+        ];
+
+        for command in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: command,
+            };
+            assert_eq!(
+                super::icon_for_ai_harness(Some(&harness)),
+                IconName::Sparkle,
+                "command with args {command} should be unknown to icon_for_ai_harness"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_for_ai_harness_treats_empty_and_whitespace_commands_as_unknown() {
+        let cases = ["", " ", "   ", "\t", "\n", " claude", "claude ", " claude "];
+
+        for command in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: command,
+            };
+            assert_eq!(
+                super::icon_for_ai_harness(Some(&harness)),
+                IconName::Sparkle,
+                "empty or whitespace-padded command {command:?} should be unknown"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_for_ai_harness_returns_sparkle_for_unknown_commands() {
+        let cases = [
+            "bash",
+            "zsh",
+            "fish",
+            "python",
+            "node",
+            "vim",
+            "nvim",
+            "unknown-agent",
+            "claude-code",
+            "open-code",
+        ];
+
+        for command in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: command,
+            };
+            let icon = super::icon_for_ai_harness(Some(&harness));
+            assert_eq!(icon, IconName::Sparkle, "unknown command {command}");
+            assert_ne!(
+                icon,
+                IconName::Terminal,
+                "unknown harness command {command} should use sparkle, not terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_for_ai_harness_uses_command_not_name() {
+        let branded_by_command = terminal::AiHarness {
+            command: "claude",
+            name: "some other name",
+        };
+        assert_eq!(
+            super::icon_for_ai_harness(Some(&branded_by_command)),
+            IconName::AiClaude
+        );
+
+        let branded_name_only = terminal::AiHarness {
+            command: "unknown",
+            name: "Claude Code",
+        };
+        assert_eq!(
+            super::icon_for_ai_harness(Some(&branded_name_only)),
+            IconName::Sparkle
+        );
+    }
+
+    #[test]
+    fn icon_for_ai_harness_distinguishes_missing_harness_from_unknown_command() {
+        let unknown = terminal::AiHarness {
+            command: "",
+            name: "",
+        };
+        assert_eq!(super::icon_for_ai_harness(None), IconName::Terminal);
+        assert_eq!(
+            super::icon_for_ai_harness(Some(&unknown)),
+            IconName::Sparkle
+        );
+    }
+
+    #[test]
+    fn preferred_split_cwd_returns_terminal_path_even_when_not_a_directory() {
+        let terminal_cwd = Some(PathBuf::from("/tmp/some-file.txt"));
+        let project_cwd = Some(PathBuf::from("/project/cwd"));
+        assert_eq!(
+            super::preferred_split_cwd(terminal_cwd.clone(), project_cwd),
+            terminal_cwd
+        );
+    }
+
+    #[test]
+    fn preferred_split_cwd_falls_back_to_project_path_when_terminal_missing() {
+        let project_cwd = Some(PathBuf::from("/tmp/not-a-directory.txt"));
+        assert_eq!(
+            super::preferred_split_cwd(None, project_cwd.clone()),
+            project_cwd
+        );
+    }
+
+    #[test]
+    fn preferred_split_cwd_preserves_relative_paths() {
+        let terminal_cwd = Some(PathBuf::from("relative/terminal"));
+        let project_cwd = Some(PathBuf::from("relative/project"));
+        assert_eq!(
+            super::preferred_split_cwd(terminal_cwd.clone(), project_cwd.clone()),
+            terminal_cwd
+        );
+        assert_eq!(
+            super::preferred_split_cwd(None, project_cwd.clone()),
+            project_cwd
+        );
+    }
+
+    #[test]
+    fn preferred_split_cwd_treats_empty_path_as_present_value() {
+        let terminal_cwd = Some(PathBuf::from(""));
+        let project_cwd = Some(PathBuf::from("/project/cwd"));
+        assert_eq!(
+            super::preferred_split_cwd(terminal_cwd.clone(), project_cwd),
+            terminal_cwd
+        );
     }
 }

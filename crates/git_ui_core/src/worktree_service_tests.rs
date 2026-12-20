@@ -873,7 +873,7 @@ fn resolve_worktree_switch_remapping_resolves_each_repo_by_basename() {
 }
 
 #[test]
-fn resolve_worktree_switch_remapping_errors_when_multi_repo_match_is_missing() {
+fn resolve_worktree_switch_remapping_keeps_unmapped_repo_when_multi_repo_match_is_missing() {
     let selected = Path::new("/repos/frontend-feature");
     let repos = vec![
         (
@@ -898,11 +898,19 @@ fn resolve_worktree_switch_remapping_errors_when_multi_repo_match_is_missing() {
         ),
     ];
 
-    let error = resolve_worktree_switch_remapping(selected, &repos).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Could not resolve a matching worktree")
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-main"),
+            ),
+        ]
     );
 }
 
@@ -955,4 +963,657 @@ fn resolve_worktree_switch_remapping_uses_branch_identity_when_basename_missing(
             ),
         ]
     );
+}
+
+fn make_worktree(path: &str, ref_name: Option<&str>) -> git::repository::Worktree {
+    git::repository::Worktree {
+        path: PathBuf::from(path),
+        ref_name: ref_name.map(Into::into),
+        sha: "deadbeef".into(),
+        is_main: false,
+        is_bare: false,
+    }
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_single_repo_maps_to_selected_path() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![(
+        PathBuf::from("/repos/frontend-main"),
+        vec![
+            make_worktree("/repos/frontend-main", Some("main")),
+            make_worktree("/repos/frontend-feature", Some("feature")),
+        ],
+    )];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![(
+            PathBuf::from("/repos/frontend-main"),
+            PathBuf::from("/repos/frontend-feature"),
+        )]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_single_repo_ignores_worktree_listing() {
+    let selected = Path::new("/repos/selected-worktree");
+    let repos = vec![(
+        PathBuf::from("/repos/current-workdir"),
+        vec![make_worktree("/repos/current-workdir", Some("main"))],
+    )];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![(
+            PathBuf::from("/repos/current-workdir"),
+            PathBuf::from("/repos/selected-worktree"),
+        )]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_empty_repos_returns_empty() {
+    let remapping = resolve_worktree_switch_remapping(
+        Path::new("/repos/feature"),
+        &[] as &[(PathBuf, Vec<git::repository::Worktree>)],
+    )
+    .unwrap();
+    assert!(remapping.is_empty());
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_multi_repo_exact_basename_match_per_repo() {
+    let selected = Path::new("/worktrees/feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                make_worktree("/repos/frontend-main", Some("main")),
+                make_worktree("/worktrees/feature", Some("feature")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-main", Some("main")),
+                make_worktree("/other/place/feature", Some("backend-feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/worktrees/feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/other/place/feature"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_multi_repo_no_match_falls_back_to_current_workdir() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![make_worktree("/repos/frontend-feature", Some("feature"))],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-main", Some("main")),
+                make_worktree("/repos/backend-release", Some("release")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-main"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_multi_repo_branch_ref_match_when_basename_differs() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                make_worktree("/repos/frontend-main", Some("main")),
+                make_worktree("/repos/frontend-feature", Some("feature")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-main", Some("main")),
+                make_worktree("/repos/backend-custom-folder", Some("feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-custom-folder"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_ambiguous_basenames_fall_back_to_current_workdir() {
+    let selected = Path::new("/worktrees/feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![make_worktree("/worktrees/feature", Some("feature"))],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-a/feature", Some("feature-a")),
+                make_worktree("/repos/backend-b/feature", Some("feature-b")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/worktrees/feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-main"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_ambiguous_basename_does_not_use_ref_match() {
+    let selected = Path::new("/worktrees/feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![make_worktree("/worktrees/feature", Some("feature"))],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-a/feature", Some("one")),
+                make_worktree("/repos/backend-b/feature", Some("two")),
+                make_worktree("/repos/backend-custom", Some("feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping[1],
+        (
+            PathBuf::from("/repos/backend-main"),
+            PathBuf::from("/repos/backend-main"),
+        )
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_ambiguous_ref_matches_fall_back_to_current_workdir() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![make_worktree("/repos/frontend-feature", Some("feature"))],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-one", Some("feature")),
+                make_worktree("/repos/backend-two", Some("feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping[1],
+        (
+            PathBuf::from("/repos/backend-main"),
+            PathBuf::from("/repos/backend-main"),
+        )
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_mixed_repos_use_basename_ref_or_fallback() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                make_worktree("/repos/frontend-main", Some("main")),
+                make_worktree("/repos/frontend-feature", Some("feature")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-dev"),
+            vec![
+                make_worktree("/repos/backend-dev", Some("dev")),
+                make_worktree("/repos/backend-custom-name", Some("feature")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/docs-main"),
+            vec![
+                make_worktree("/repos/docs-main", Some("main")),
+                make_worktree("/repos/docs-release", Some("release")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-dev"),
+                PathBuf::from("/repos/backend-custom-name"),
+            ),
+            (
+                PathBuf::from("/repos/docs-main"),
+                PathBuf::from("/repos/docs-main"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_selected_path_missing_from_list_disables_ref_match() {
+    let selected = Path::new("/unknown/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                make_worktree("/repos/frontend-main", Some("main")),
+                make_worktree("/repos/frontend-feature", Some("feature")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-main", Some("main")),
+                make_worktree("/repos/backend-custom", Some("feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-main"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_selected_without_ref_name_disables_ref_match() {
+    let selected = Path::new("/repos/frontend-feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                make_worktree("/repos/frontend-main", Some("main")),
+                make_worktree("/repos/frontend-feature", None),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-main", Some("main")),
+                make_worktree("/repos/backend-custom", Some("feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/repos/frontend-feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-main"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_prefers_basename_match_over_ref_match() {
+    let selected = Path::new("/worktrees/feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![make_worktree("/worktrees/feature", Some("feature"))],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-feature-by-ref", Some("feature")),
+                make_worktree("/repos/backend-other/feature", Some("other")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping[1],
+        (
+            PathBuf::from("/repos/backend-main"),
+            PathBuf::from("/repos/backend-other/feature"),
+        )
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_no_basename_uses_ref_match_when_selected_has_no_file_name() {
+    let selected = Path::new("/");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![make_worktree("/", Some("root-ref"))],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![make_worktree("/repos/backend-root", Some("root-ref"))],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (PathBuf::from("/repos/frontend-main"), PathBuf::from("/"),),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-root"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn resolve_worktree_switch_remapping_mixed_repos_with_ambiguous_basename_fall_back() {
+    let selected = Path::new("/worktrees/feature");
+    let repos = vec![
+        (
+            PathBuf::from("/repos/frontend-main"),
+            vec![
+                make_worktree("/repos/frontend-main", Some("main")),
+                make_worktree("/worktrees/feature", Some("feature")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/backend-main"),
+            vec![
+                make_worktree("/repos/backend-a/feature", Some("one")),
+                make_worktree("/repos/backend-b/feature", Some("two")),
+            ],
+        ),
+        (
+            PathBuf::from("/repos/docs-main"),
+            vec![
+                make_worktree("/repos/docs-main", Some("main")),
+                make_worktree("/repos/docs-renamed", Some("feature")),
+            ],
+        ),
+    ];
+
+    let remapping = resolve_worktree_switch_remapping(selected, &repos).unwrap();
+    assert_eq!(
+        remapping,
+        vec![
+            (
+                PathBuf::from("/repos/frontend-main"),
+                PathBuf::from("/worktrees/feature"),
+            ),
+            (
+                PathBuf::from("/repos/backend-main"),
+                PathBuf::from("/repos/backend-main"),
+            ),
+            (
+                PathBuf::from("/repos/docs-main"),
+                PathBuf::from("/repos/docs-renamed"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn worktree_creation_scope_default_request_is_none_and_flags_false() {
+    let scope = WorktreeCreationScope::default();
+    assert!(scope.only_repository.is_none());
+    assert!(scope.request.is_none());
+    assert!(!scope.check_out_branch);
+    assert!(!scope.open_in_new_window);
+}
+
+#[test]
+fn worktree_creation_scope_with_request_preserves_request_and_flags() {
+    use crate::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+
+    let request = NewWorktreeRequest {
+        repository: PathBuf::from("/repos/backend"),
+        path: PathBuf::from("/worktrees/backend-feature"),
+        branch: WorktreeBranch::New {
+            name: "feature".to_string(),
+            base_ref: "refs/heads/main".to_string(),
+            base_remote: None,
+        },
+    };
+    let scope = WorktreeCreationScope {
+        only_repository: None,
+        check_out_branch: true,
+        request: Some(request.clone()),
+        open_in_new_window: true,
+    };
+
+    assert!(scope.check_out_branch);
+    assert!(scope.open_in_new_window);
+    assert_eq!(scope.request, Some(request));
+}
+
+#[test]
+fn new_worktree_request_target_for_new_branch_uses_base_ref() {
+    use crate::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+
+    let request = NewWorktreeRequest {
+        repository: PathBuf::from("/repos/backend"),
+        path: PathBuf::from("/worktrees/backend-feature"),
+        branch: WorktreeBranch::New {
+            name: "feature".to_string(),
+            base_ref: "refs/heads/main".to_string(),
+            base_remote: None,
+        },
+    };
+
+    assert_eq!(
+        request.target(),
+        CreateWorktreeTarget::NewBranch {
+            branch_name: "feature".to_string(),
+            base_sha: Some("refs/heads/main".to_string()),
+        }
+    );
+    assert_eq!(request.branch_name(), "feature");
+    assert_eq!(request.folder_name(), "backend-feature");
+    assert_eq!(request.upstream(), None);
+    assert_eq!(request.remote_to_fetch(), None);
+    assert_eq!(
+        request.branch_target(),
+        NewWorktreeBranchTarget::ExistingBranch {
+            name: "feature".to_string(),
+        }
+    );
+}
+
+#[test]
+fn new_worktree_request_target_for_existing_branch_checks_out_branch() {
+    use crate::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+
+    let request = NewWorktreeRequest {
+        repository: PathBuf::from("/repos/backend"),
+        path: PathBuf::from("/worktrees/backend-main"),
+        branch: WorktreeBranch::Existing {
+            name: "main".to_string(),
+        },
+    };
+
+    assert_eq!(
+        request.target(),
+        CreateWorktreeTarget::ExistingBranch {
+            branch_name: "main".to_string(),
+        }
+    );
+    assert_eq!(request.upstream(), None);
+    assert_eq!(request.remote_to_fetch(), None);
+    assert_eq!(
+        request.branch_target(),
+        NewWorktreeBranchTarget::ExistingBranch {
+            name: "main".to_string(),
+        }
+    );
+}
+
+#[test]
+fn new_worktree_request_tracking_remote_sets_target_upstream_and_fetch() {
+    use crate::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+
+    let remote = remote("origin", "feature/login");
+    let request = NewWorktreeRequest {
+        repository: PathBuf::from("/repos/backend"),
+        path: PathBuf::from("/worktrees/feature-login"),
+        branch: WorktreeBranch::Tracking {
+            remote: remote.clone(),
+        },
+    };
+
+    assert_eq!(
+        request.target(),
+        CreateWorktreeTarget::NewBranch {
+            branch_name: "feature/login".to_string(),
+            base_sha: Some("refs/remotes/origin/feature/login".to_string()),
+        }
+    );
+    assert_eq!(
+        request.upstream(),
+        Some((
+            "feature/login".to_string(),
+            "origin/feature/login".to_string()
+        ))
+    );
+    assert_eq!(request.remote_to_fetch(), Some(&remote));
+    assert_eq!(
+        request.branch_target(),
+        NewWorktreeBranchTarget::RemoteBranch {
+            remote_name: "origin".to_string(),
+            branch_name: "feature/login".to_string(),
+        }
+    );
+    assert_eq!(request.branch_name(), "feature/login");
+}
+
+#[test]
+fn new_worktree_request_new_branch_from_remote_fetches_remote_and_uses_existing_branch_target() {
+    use crate::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+
+    let remote = remote("upstream", "main");
+    let request = NewWorktreeRequest {
+        repository: PathBuf::from("/repos/backend"),
+        path: PathBuf::from("/worktrees/my-feature"),
+        branch: WorktreeBranch::New {
+            name: "my-feature".to_string(),
+            base_ref: "refs/remotes/upstream/main".to_string(),
+            base_remote: Some(remote.clone()),
+        },
+    };
+
+    assert_eq!(
+        request.target(),
+        CreateWorktreeTarget::NewBranch {
+            branch_name: "my-feature".to_string(),
+            base_sha: Some("refs/remotes/upstream/main".to_string()),
+        }
+    );
+    assert_eq!(request.remote_to_fetch(), Some(&remote));
+    assert_eq!(request.upstream(), None);
+    assert_eq!(
+        request.branch_target(),
+        NewWorktreeBranchTarget::RemoteBranch {
+            remote_name: "upstream".to_string(),
+            branch_name: "main".to_string(),
+        }
+    );
+}
+
+#[test]
+fn new_worktree_request_folder_name_falls_back_to_branch_name_without_path_name() {
+    use crate::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+
+    let request = NewWorktreeRequest {
+        repository: PathBuf::from("/repos/backend"),
+        path: PathBuf::from("/"),
+        branch: WorktreeBranch::Existing {
+            name: "release".to_string(),
+        },
+    };
+
+    assert_eq!(request.folder_name(), "release");
 }

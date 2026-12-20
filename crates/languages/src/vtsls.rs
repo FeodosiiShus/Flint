@@ -18,7 +18,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use util::{ResultExt, maybe, merge_json_value_into, rel_path::RelPath};
+use util::{
+    ResultExt, maybe, merge_json_value_into,
+    rel_path::{RelPath, RelPathBuf},
+};
 
 use crate::tsgo::{
     TSSERVER_LIBRARY, completion_label, editor_features_configuration, enhance_diagnostic_message,
@@ -92,6 +95,31 @@ fn workspace_configuration_for(
         merge_json_value_into(override_options, &mut configuration);
     }
     configuration
+}
+
+fn scoped_configuration_paths(
+    requested_uri: Option<&Uri>,
+    worktree_root: &Path,
+) -> (RelPathBuf, RelPathBuf) {
+    let requested_path = requested_uri
+        .filter(|uri| uri.scheme() == "file")
+        .and_then(|uri| uri.to_file_path().ok())
+        .and_then(|path| {
+            path.strip_prefix(worktree_root)
+                .ok()
+                .and_then(|path| RelPath::from_unix_str(&path).ok().map(ToOwned::to_owned))
+        });
+    let typescript_path = requested_path.clone().unwrap_or_else(|| {
+        RelPath::from_unix_str("file.ts")
+            .unwrap_or(RelPath::empty())
+            .to_owned()
+    });
+    let javascript_path = requested_path.unwrap_or_else(|| {
+        RelPath::from_unix_str("file.js")
+            .unwrap_or(RelPath::empty())
+            .to_owned()
+    });
+    (typescript_path, javascript_path)
 }
 
 impl LspInstaller for VtslsLspAdapter {
@@ -247,24 +275,8 @@ impl LspAdapter for VtslsLspAdapter {
 
         // `.editorconfig` sections match file paths, so none of them apply to the worktree root,
         // and vtsls keeps one value per language.
-        let requested_path = requested_uri
-            .filter(|uri| uri.scheme() == "file")
-            .and_then(|uri| uri.to_file_path().ok())
-            .and_then(|path| {
-                path.strip_prefix(delegate.worktree_root_path())
-                    .ok()
-                    .and_then(|path| RelPath::from_unix_str(&path).ok().map(ToOwned::to_owned))
-            });
-        let typescript_path = requested_path.clone().unwrap_or_else(|| {
-            RelPath::from_unix_str("file.ts")
-                .unwrap_or(RelPath::empty())
-                .to_owned()
-        });
-        let javascript_path = requested_path.unwrap_or_else(|| {
-            RelPath::from_unix_str("file.js")
-                .unwrap_or(RelPath::empty())
-                .to_owned()
-        });
+        let (typescript_path, javascript_path) =
+            scoped_configuration_paths(requested_uri.as_ref(), delegate.worktree_root_path());
         let (typescript_format, javascript_format, override_options) = cx.update(|cx| {
             let format_settings = |language_name: &'static str, path: &RelPath| {
                 let location = Some(SettingsLocation {
@@ -385,6 +397,10 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "vtsls_mass_tests.rs"]
+mod vtsls_mass_tests;
 
 #[cfg(test)]
 mod extra_tests {
@@ -551,6 +567,85 @@ mod extra_tests {
             adapter.diagnostic_message_to_markdown("Property 'x' is missing"),
             Some("Property `x` is missing".to_string())
         );
+    }
+
+    #[test]
+    fn scoped_configuration_paths_uses_file_uri_inside_worktree_root() {
+        let root = Path::new("/repo");
+        let uri = lsp::Uri::from_file_path("/repo/src/main.ts").unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "src/main.ts");
+        assert_eq!(javascript_path.as_unix_str(), "src/main.ts");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_uses_nested_file_inside_worktree_root() {
+        let root = Path::new("/repo");
+        let uri = lsp::Uri::from_file_path("/repo/packages/app/src/index.tsx").unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "packages/app/src/index.tsx");
+        assert_eq!(javascript_path.as_unix_str(), "packages/app/src/index.tsx");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_falls_back_for_file_outside_worktree_root() {
+        let root = Path::new("/repo");
+        let uri = lsp::Uri::from_file_path("/other/src/main.ts").unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "file.js");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_falls_back_for_sibling_prefix_trap() {
+        let root = Path::new("/repo");
+        let uri = lsp::Uri::from_file_path("/repo-old/src/main.ts").unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "file.js");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_falls_back_for_non_file_scheme() {
+        let root = Path::new("/repo");
+        let uri: lsp::Uri = "untitled:Untitled-1".parse().unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "file.js");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_falls_back_when_no_requested_uri() {
+        let root = Path::new("/repo");
+        let (typescript_path, javascript_path) = scoped_configuration_paths(None, root);
+
+        assert_eq!(typescript_path.as_unix_str(), "file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "file.js");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_falls_back_for_malformed_scoped_path() {
+        let root = Path::new("/repo");
+        let uri: lsp::Uri = "file:///repo/%2e%2e/outside.ts".parse().unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "file.js");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_normalizes_percent_encoded_file_uri() {
+        let root = Path::new("/repo");
+        let uri: lsp::Uri = "file:///repo/src/my%20file.ts".parse().unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "src/my file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "src/my file.ts");
     }
 
     #[test]
