@@ -11,7 +11,6 @@ fn collaborator_proto() -> proto::Collaborator {
         is_host: true,
         committer_name: Some("Committer".to_string()),
         committer_email: Some("committer@example.com".to_string()),
-        ..Default::default()
     }
 }
 
@@ -521,7 +520,7 @@ fn collaborator_from_proto_truncates_replica_id_to_u16() {
     let collaborator = Collaborator::from_proto(message).unwrap();
     assert_eq!(
         collaborator.replica_id,
-        text::ReplicaId::new((70_000u64 as u16))
+        text::ReplicaId::new(70_000u64 as u16)
     );
 }
 

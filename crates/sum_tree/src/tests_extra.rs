@@ -28,14 +28,8 @@ impl Item for Weighted {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 struct Key(usize);
-
-impl Default for Key {
-    fn default() -> Self {
-        Key(0)
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct KeySummary(Key);

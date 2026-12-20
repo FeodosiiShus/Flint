@@ -537,8 +537,8 @@ fn buffer_apply_remote_edits_converge() {
     let mut second = Buffer::new(ReplicaId::new(2), bid(), "abcdef");
     let op1 = first.edit([(1..2, "12")]);
     let op2 = second.edit([(4..5, "45")]);
-    first.apply_ops([op2.clone()]);
-    second.apply_ops([op1.clone()]);
+    first.apply_ops([op2]);
+    second.apply_ops([op1]);
     assert_eq!(first.text(), "a12cd45f");
     assert_eq!(second.text(), "a12cd45f");
 }
@@ -547,7 +547,7 @@ fn buffer_apply_remote_edits_converge() {
 fn buffer_snapshot_versions_and_edits_since() {
     let mut buffer = make_buffer("abcdef");
     let before = buffer.version();
-    let old_snapshot_version = before.clone();
+    let old_snapshot_version = before;
     let op = buffer.edit([(2..2, "XYZ")]);
     assert_eq!(buffer.text(), "abXYZcdef");
     assert!(buffer.has_edits_since(&old_snapshot_version));
@@ -1041,14 +1041,14 @@ fn patch_empty_and_basic() {
     let empty: Patch<usize> = Patch::empty();
     assert!(empty.is_empty());
     assert!(empty.edits().is_empty());
-    assert_eq!(empty.clone().into_inner(), Vec::new());
+    assert_eq!(empty.into_inner(), Vec::new());
     let edit = Edit {
         old: 1..3usize,
         new: 1..2usize,
     };
     let patch = Patch::new(vec![edit.clone()]);
     assert!(!patch.is_empty());
-    assert_eq!(patch.edits(), &[edit.clone()]);
+    assert_eq!(patch.edits(), std::slice::from_ref(&edit));
     assert_eq!(patch.into_inner(), vec![edit]);
 }
 

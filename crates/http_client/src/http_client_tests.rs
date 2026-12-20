@@ -909,7 +909,7 @@ fn blocked_client_new_is_unit_struct() {
 
 #[test]
 fn blocked_client_default_reports_no_metadata() {
-    let client = BlockedHttpClient::default();
+    let client = BlockedHttpClient;
     assert!(client.user_agent().is_none());
     assert!(client.proxy().is_none());
 }

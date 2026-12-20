@@ -535,7 +535,7 @@ fn rpc_error_cloned_retains_structured_data() {
     let rpc = ErrorCode::SignedOut
         .message("not signed in".to_string())
         .with_tag("source", "test");
-    let error: anyhow::Error = rpc.clone().into();
+    let error: anyhow::Error = rpc.into();
     let cloned = error.cloned();
     assert_eq!(cloned.error_code(), ErrorCode::SignedOut);
     assert_eq!(cloned.error_tag("source"), Some("test"));

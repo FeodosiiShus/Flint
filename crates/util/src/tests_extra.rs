@@ -468,7 +468,7 @@ fn sanitized_path_unchecked_and_conversions() {
     assert_eq!(new_arc.as_path(), Path::new("/z"));
     let cast: Arc<Path> = SanitizedPath::cast_arc(arc);
     assert_eq!(&*cast, Path::new("/x/y.txt"));
-    let from_arc = SanitizedPath::from_arc(cast.clone());
+    let from_arc = SanitizedPath::from_arc(cast);
     let cast_ref: &Arc<Path> = SanitizedPath::cast_arc_ref(&from_arc);
     assert_eq!(&**cast_ref, Path::new("/x/y.txt"));
     assert_eq!(
@@ -1421,7 +1421,9 @@ fn merge_non_null_replaces_scalars_and_objects() {
 
 #[test]
 fn range_ext_range_helpers() {
-    assert_eq!(RangeExt::sorted(&(5..2)), 2..5);
+    #[allow(clippy::reversed_empty_ranges)]
+    let sorted_reversed = RangeExt::sorted(&(5..2));
+    assert_eq!(sorted_reversed, 2..5);
     assert_eq!(RangeExt::sorted(&(2..5)), 2..5);
     assert_eq!(RangeExt::to_inclusive(&(2..5)), 2..=5);
     assert!((0..5).overlaps(&(3..8)));
@@ -1435,7 +1437,9 @@ fn range_ext_range_helpers() {
 
 #[test]
 fn range_ext_inclusive_helpers() {
-    assert_eq!(RangeExt::sorted(&(5..=2)), 2..=5);
+    #[allow(clippy::reversed_empty_ranges)]
+    let sorted_reversed = RangeExt::sorted(&(5..=2));
+    assert_eq!(sorted_reversed, 2..=5);
     assert_eq!(RangeExt::to_inclusive(&(2..=5)), 2..=5);
     assert!((0..=5).overlaps(&(3..8)));
     assert!(!(0..=5).overlaps(&(6..8)));
@@ -2490,14 +2494,12 @@ fn marked_text_ranges_generated_roundtrip() {
     let ranges = vec![1..3, 4..6];
     let (_, parsed) = marked_text_ranges(&generate_marked_text(text, &ranges, false), false);
     assert_eq!(parsed, ranges);
+    #[allow(clippy::reversed_empty_ranges)]
     let directed = vec![4..2];
     let marked = generate_marked_text(text, &directed, true);
     let (unmarked, parsed) = marked_text_ranges(&marked, true);
     assert_eq!(unmarked, text);
-    #[allow(clippy::reversed_empty_ranges)]
-    {
-        assert_eq!(parsed, directed);
-    }
+    assert_eq!(parsed, directed);
 }
 
 #[test]

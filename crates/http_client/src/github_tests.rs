@@ -502,7 +502,7 @@ fn latest_release_skips_prerelease_when_stable_requested() {
         "zed-industries/zed",
         false,
         false,
-        client.clone(),
+        client,
     ))
     .unwrap();
     assert_eq!(release.tag_name, "v1.9.0");

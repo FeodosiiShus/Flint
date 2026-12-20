@@ -144,14 +144,14 @@ from_settings_cases!(
     from_settings_only_case_sensitive: false, true, false, false => SearchOptions::CASE_SENSITIVE.bits(),
     from_settings_only_include_ignored: false, false, true, false => SearchOptions::INCLUDE_IGNORED.bits(),
     from_settings_only_regex: false, false, false, true => SearchOptions::REGEX.bits(),
-    from_settings_whole_word_and_case: true, true, false, false => (SearchOptions::WHOLE_WORD.bits() | SearchOptions::CASE_SENSITIVE.bits()),
-    from_settings_whole_word_and_ignored: true, false, true, false => (SearchOptions::WHOLE_WORD.bits() | SearchOptions::INCLUDE_IGNORED.bits()),
-    from_settings_whole_word_and_regex: true, false, false, true => (SearchOptions::WHOLE_WORD.bits() | SearchOptions::REGEX.bits()),
-    from_settings_case_and_ignored: false, true, true, false => (SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::INCLUDE_IGNORED.bits()),
-    from_settings_case_and_regex: false, true, false, true => (SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::REGEX.bits()),
-    from_settings_ignored_and_regex: false, false, true, true => (SearchOptions::INCLUDE_IGNORED.bits() | SearchOptions::REGEX.bits()),
-    from_settings_three_flags: true, true, true, false => (SearchOptions::WHOLE_WORD.bits() | SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::INCLUDE_IGNORED.bits()),
-    from_settings_all_flags: true, true, true, true => (SearchOptions::WHOLE_WORD.bits() | SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::INCLUDE_IGNORED.bits() | SearchOptions::REGEX.bits()),
+    from_settings_whole_word_and_case: true, true, false, false => SearchOptions::WHOLE_WORD.bits() | SearchOptions::CASE_SENSITIVE.bits(),
+    from_settings_whole_word_and_ignored: true, false, true, false => SearchOptions::WHOLE_WORD.bits() | SearchOptions::INCLUDE_IGNORED.bits(),
+    from_settings_whole_word_and_regex: true, false, false, true => SearchOptions::WHOLE_WORD.bits() | SearchOptions::REGEX.bits(),
+    from_settings_case_and_ignored: false, true, true, false => SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::INCLUDE_IGNORED.bits(),
+    from_settings_case_and_regex: false, true, false, true => SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::REGEX.bits(),
+    from_settings_ignored_and_regex: false, false, true, true => SearchOptions::INCLUDE_IGNORED.bits() | SearchOptions::REGEX.bits(),
+    from_settings_three_flags: true, true, true, false => SearchOptions::WHOLE_WORD.bits() | SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::INCLUDE_IGNORED.bits(),
+    from_settings_all_flags: true, true, true, true => SearchOptions::WHOLE_WORD.bits() | SearchOptions::CASE_SENSITIVE.bits() | SearchOptions::INCLUDE_IGNORED.bits() | SearchOptions::REGEX.bits(),
 );
 
 #[test]

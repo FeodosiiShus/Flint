@@ -291,7 +291,7 @@ fn global_join_merges_maximums() {
     ]
     .into_iter()
     .collect();
-    let mut joined = left.clone();
+    let mut joined = left;
     joined.join(&right);
     assert_eq!(joined.get(ReplicaId::new(0)), 3);
     assert_eq!(joined.get(ReplicaId::new(1)), 4);
@@ -603,7 +603,7 @@ fn global_changed_since_cases() {
     });
     assert!(longer.changed_since(&base));
     assert!(!base.changed_since(&longer));
-    let mut higher_common = base.clone();
+    let mut higher_common = base;
     higher_common.observe(Lamport {
         value: 5,
         replica_id: ReplicaId::new(0),

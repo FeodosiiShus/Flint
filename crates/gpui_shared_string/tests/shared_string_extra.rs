@@ -202,7 +202,7 @@ fn shared_hash_set_behavior() {
 
 #[test]
 fn shared_sorting_matches_str() {
-    let mut values = vec![
+    let mut values = [
         SharedString::new("banana"),
         SharedString::new("apple"),
         SharedString::new("cherry"),

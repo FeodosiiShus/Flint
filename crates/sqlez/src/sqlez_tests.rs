@@ -1217,7 +1217,7 @@ fn migration_formatting_difference_is_detected_as_change() {
 #[test]
 fn migration_removes_orphaned_child_rows() {
     let connection = Connection::open_memory(None);
-    connection.exec("PRAGMA foreign_keys = OFF").unwrap()();
+    let _ = connection.exec("PRAGMA foreign_keys = OFF").unwrap()();
     connection
         .migrate(
             "domain_orphan",

@@ -82,7 +82,7 @@ fn unix_stream_connect_to_bound_listener_succeeds() {
     let temp = tempfile::tempdir().unwrap();
     let path = socket_path(&temp, "connect.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let connect_path = path.clone();
+    let connect_path = path;
     let client = std::thread::spawn(move || {
         let _stream = UnixStream::connect(connect_path).unwrap();
     });
@@ -95,7 +95,7 @@ fn unix_stream_sends_bytes_to_server() {
     let temp = tempfile::tempdir().unwrap();
     let path = socket_path(&temp, "send.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let client_path = path.clone();
+    let client_path = path;
     let client = std::thread::spawn(move || {
         let mut stream = UnixStream::connect(client_path).unwrap();
         stream.write_all(b"hello server").unwrap();
@@ -129,7 +129,7 @@ fn unix_stream_empty_message_roundtrip_leaves_connection_open() {
     let temp = tempfile::tempdir().unwrap();
     let path = socket_path(&temp, "empty.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let client_path = path.clone();
+    let client_path = path;
     let client = std::thread::spawn(move || {
         let mut stream = UnixStream::connect(client_path).unwrap();
         stream.write_all(b"ping").unwrap();
@@ -184,7 +184,7 @@ fn unix_stream_multiple_messages_in_sequence() {
     let temp = tempfile::tempdir().unwrap();
     let path = socket_path(&temp, "sequence.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let client_path = path.clone();
+    let client_path = path;
     let client = std::thread::spawn(move || {
         let mut stream = UnixStream::connect(client_path).unwrap();
         for i in 0..3u8 {
@@ -237,7 +237,7 @@ fn unix_stream_connection_closes_when_peer_drops() {
     let temp = tempfile::tempdir().unwrap();
     let path = socket_path(&temp, "close.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let client_path = path.clone();
+    let client_path = path;
     let client = std::thread::spawn(move || {
         let stream = UnixStream::connect(client_path).unwrap();
         drop(stream);
