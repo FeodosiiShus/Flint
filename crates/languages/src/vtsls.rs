@@ -232,7 +232,7 @@ impl LspAdapter for VtslsLspAdapter {
         self: Arc<Self>,
         delegate: &Arc<dyn LspAdapterDelegate>,
         _: Option<Toolchain>,
-        _: Option<Uri>,
+        requested_uri: Option<Uri>,
         cx: &mut AsyncApp,
     ) -> Result<Value> {
         let mut tsdk = find_project_typescript(self.fs.as_ref(), delegate.worktree_root_path())
@@ -247,8 +247,24 @@ impl LspAdapter for VtslsLspAdapter {
 
         // `.editorconfig` sections match file paths, so none of them apply to the worktree root,
         // and vtsls keeps one value per language.
-        let typescript_path = RelPath::from_unix_str("file.ts")?;
-        let javascript_path = RelPath::from_unix_str("file.js")?;
+        let requested_path = requested_uri
+            .filter(|uri| uri.scheme() == "file")
+            .and_then(|uri| uri.to_file_path().ok())
+            .and_then(|path| {
+                path.strip_prefix(delegate.worktree_root_path())
+                    .ok()
+                    .and_then(|path| RelPath::from_unix_str(&path).ok().map(ToOwned::to_owned))
+            });
+        let typescript_path = requested_path.clone().unwrap_or_else(|| {
+            RelPath::from_unix_str("file.ts")
+                .unwrap_or(RelPath::empty())
+                .to_owned()
+        });
+        let javascript_path = requested_path.unwrap_or_else(|| {
+            RelPath::from_unix_str("file.js")
+                .unwrap_or(RelPath::empty())
+                .to_owned()
+        });
         let (typescript_format, javascript_format, override_options) = cx.update(|cx| {
             let format_settings = |language_name: &'static str, path: &RelPath| {
                 let location = Some(SettingsLocation {
@@ -267,8 +283,8 @@ impl LspAdapter for VtslsLspAdapter {
                 })
             };
             (
-                format_settings("TypeScript", typescript_path),
-                format_settings("JavaScript", javascript_path),
+                format_settings("TypeScript", &typescript_path),
+                format_settings("JavaScript", &javascript_path),
                 language_server_settings(delegate.as_ref(), &SERVER_NAME, cx)
                     .and_then(|settings| settings.settings.clone()),
             )

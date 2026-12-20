@@ -825,6 +825,12 @@ impl TitleBar {
         let height = ui::utils::title_bar_widget_height(cx);
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
         let close_slot = PROJECT_TAB_CLOSE_SLOT * icon_scale;
+        let tab_padding_x = PROJECT_TAB_PADDING_X * icon_scale;
+        let tab_close_gap = PROJECT_TAB_CLOSE_GAP * icon_scale;
+        let tab_min_width = PROJECT_TAB_MIN_WIDTH * icon_scale;
+        let tab_max_width = PROJECT_TAB_MAX_WIDTH * icon_scale;
+        let tab_fill_inset = PROJECT_TAB_FILL_INSET * icon_scale;
+        let tabs_gap = PROJECT_TABS_GAP * icon_scale;
         let menu_workspace_id = self.project_tab_menu.as_ref().map(|menu| menu.workspace_id);
         let highlighted = |tab: &ProjectTab| {
             let id = tab.workspace.entity_id();
@@ -910,8 +916,8 @@ impl TitleBar {
                     .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                     .size_full()
                     .min_w_0()
-                    .px(PROJECT_TAB_PADDING_X)
-                    .gap(PROJECT_TAB_CLOSE_GAP)
+                    .px(tab_padding_x)
+                    .gap(tab_close_gap)
                     .rounded(corner_radius)
                     .when(is_active, |pill| pill.bg(selected_background))
                     .when(!is_active && is_hovered, |pill| pill.bg(hover_background))
@@ -1016,10 +1022,10 @@ impl TitleBar {
                     .relative()
                     .flex()
                     .flex_1()
-                    .min_w(PROJECT_TAB_MIN_WIDTH)
-                    .max_w(PROJECT_TAB_MAX_WIDTH)
+                    .min_w(tab_min_width)
+                    .max_w(tab_max_width)
                     .h(height)
-                    .px(PROJECT_TAB_FILL_INSET)
+                    .px(tab_fill_inset)
                     .child(pill)
                     .when(separator_after, |slot| {
                         slot.child(
@@ -1050,7 +1056,7 @@ impl TitleBar {
                 .h(height)
                 .flex_1()
                 .min_w_0()
-                .ml(PROJECT_TABS_GAP)
+                .ml(tabs_gap)
                 .overflow_x_hidden()
                 .children(tab_elements)
                 .children(menu)
@@ -2598,6 +2604,72 @@ mod tests {
                     "{selector} stays inside the window at {description}: {bounds:?}"
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    async fn project_tabs_keep_label_room_at_larger_icon_scales_and_font_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+
+        let configurations = [
+            (None, 16., 1.),
+            (Some(21), 16., 1.),
+            (Some(28), 16., 1.),
+            (Some(21), 20., 1.),
+            (Some(28), 20., 2.),
+        ];
+        for (icon_size, ui_font_size, scale_factor) in configurations {
+            update_user_settings(cx, |settings| {
+                settings.title_bar.get_or_insert_default().icon_size = icon_size;
+                settings.theme.ui_font_size = Some(ui_font_size.into());
+            });
+            cx.update(|window, cx| {
+                theme_settings::setup_ui_font(window, cx);
+            });
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.run_until_parked();
+
+            let description = format!(
+                "icon_size={icon_size:?}, ui_font_size={ui_font_size}, scale_factor={scale_factor}"
+            );
+            let tab = cx
+                .debug_bounds("PROJECT_TAB-flint")
+                .unwrap_or_else(|| panic!("project tab is rendered at {description}"));
+            cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+            cx.run_until_parked();
+
+            let tab = cx
+                .debug_bounds("PROJECT_TAB-flint")
+                .unwrap_or_else(|| panic!("project tab is rendered at {description}"));
+            let label = cx
+                .debug_bounds("PROJECT_TAB_LABEL-flint")
+                .unwrap_or_else(|| panic!("project tab label is rendered at {description}"));
+            let close_button = cx
+                .debug_bounds("PROJECT_TAB_CLOSE-flint")
+                .unwrap_or_else(|| panic!("project tab close button is rendered at {description}"));
+
+            assert!(
+                label.left() >= tab.left() && label.right() <= tab.right(),
+                "project tab label stays inside the tab at {description}: tab={tab:?}, label={label:?}"
+            );
+            assert!(
+                label.size.width > px(0.),
+                "project tab label has room at {description}: {label:?}"
+            );
+            assert!(
+                close_button.left() >= tab.left() && close_button.right() <= tab.right(),
+                "close button stays inside the tab at {description}: tab={tab:?}, close={close_button:?}"
+            );
+            assert!(
+                close_button.right() <= label.left(),
+                "project tab label does not overlap the close button at {description}: close={close_button:?}, label={label:?}"
+            );
+            assert!(
+                (label.center().x - tab.center().x).abs() <= px(2.),
+                "project tab label stays centered at {description}: tab={tab:?}, label={label:?}"
+            );
         }
     }
 

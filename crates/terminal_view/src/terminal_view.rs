@@ -1415,19 +1415,9 @@ impl Item for TerminalView {
     }
 
     fn tab_icon(&self, _window: &Window, cx: &App) -> Option<Icon> {
-        let icon = match self
-            .terminal
-            .read(cx)
-            .ai_harness()
-            .map(|harness| harness.command)
-        {
-            Some("claude") => IconName::AiClaude,
-            Some("gemini") => IconName::AiGemini,
-            Some("codex") => IconName::AiOpenAi,
-            Some("opencode") => IconName::AiOpenCode,
-            _ => IconName::Terminal,
-        };
-        Some(Icon::new(icon))
+        Some(Icon::new(icon_for_ai_harness(
+            self.terminal.read(cx).ai_harness(),
+        )))
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
@@ -1612,9 +1602,11 @@ impl Item for TerminalView {
         cx: &mut Context<Self>,
     ) -> Task<Option<Entity<Self>>> {
         let Ok(terminal) = self.project.update(cx, |project, cx| {
-            let cwd = project
+            let terminal_cwd = self.terminal.read(cx).working_directory();
+            let project_cwd = project
                 .active_project_directory(cx)
                 .map(|it| it.to_path_buf());
+            let cwd = preferred_split_cwd(terminal_cwd, project_cwd);
             project.clone_terminal(self.terminal(), cx, cwd)
         }) else {
             return Task::ready(None);
@@ -2003,6 +1995,27 @@ fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
         // If worktree is a file, return its parent directory
         worktree_path.parent().map(|p| p.to_path_buf())
     }
+}
+
+fn icon_for_ai_harness(harness: Option<&terminal::AiHarness>) -> IconName {
+    let Some(harness) = harness else {
+        return IconName::Terminal;
+    };
+    match harness.command {
+        "claude" => IconName::AiClaude,
+        "gemini" => IconName::AiGemini,
+        "codex" => IconName::AiOpenAi,
+        "opencode" => IconName::AiOpenCode,
+        "copilot" => IconName::Copilot,
+        _ => IconName::Sparkle,
+    }
+}
+
+fn preferred_split_cwd(
+    terminal_cwd: Option<PathBuf>,
+    project_cwd: Option<PathBuf>,
+) -> Option<PathBuf> {
+    terminal_cwd.or(project_cwd)
 }
 
 #[cfg(test)]
@@ -3592,5 +3605,64 @@ mod extra_tests {
             let handle = TerminalScrollHandle::new(terminal);
             assert_eq!(handle.max_offset(), point(px(0.), px(0.)));
         });
+    }
+
+    #[test]
+    fn recognized_ai_harness_commands_map_to_expected_icons() {
+        let cases = [
+            ("claude", IconName::AiClaude),
+            ("gemini", IconName::AiGemini),
+            ("codex", IconName::AiOpenAi),
+            ("opencode", IconName::AiOpenCode),
+            ("copilot", IconName::Copilot),
+            ("cursor-agent", IconName::Sparkle),
+            ("amp", IconName::Sparkle),
+            ("aider", IconName::Sparkle),
+            ("qwen", IconName::Sparkle),
+            ("crush", IconName::Sparkle),
+            ("goose", IconName::Sparkle),
+            ("droid", IconName::Sparkle),
+            ("kiro-cli", IconName::Sparkle),
+            ("kiro-cli-chat", IconName::Sparkle),
+            ("omp", IconName::Sparkle),
+        ];
+
+        for (command, expected_icon) in cases {
+            let harness = terminal::AiHarness {
+                command,
+                name: command,
+            };
+            let icon = super::icon_for_ai_harness(Some(&harness));
+            assert_eq!(icon, expected_icon, "unexpected icon for harness {command}");
+            assert_ne!(
+                icon,
+                IconName::Terminal,
+                "recognized harness {command} must not fall back to terminal icon"
+            );
+        }
+
+        assert_eq!(super::icon_for_ai_harness(None), IconName::Terminal);
+    }
+
+    #[test]
+    fn preferred_split_cwd_prefers_terminal_working_directory() {
+        let terminal_cwd = Some(PathBuf::from("/terminal/cwd"));
+        let project_cwd = Some(PathBuf::from("/project/cwd"));
+        assert_eq!(
+            super::preferred_split_cwd(terminal_cwd.clone(), project_cwd.clone()),
+            terminal_cwd
+        );
+
+        assert_eq!(
+            super::preferred_split_cwd(terminal_cwd.clone(), None),
+            terminal_cwd
+        );
+
+        assert_eq!(
+            super::preferred_split_cwd(None, project_cwd.clone()),
+            project_cwd
+        );
+
+        assert_eq!(super::preferred_split_cwd(None, None), None);
     }
 }

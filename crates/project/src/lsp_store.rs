@@ -10058,28 +10058,34 @@ impl LspStore {
                 .update(cx, |lsp_store, cx| {
                     let local = lsp_store.as_local()?;
 
-                    let servers = local
-                        .language_server_ids
-                        .iter()
+                    let mut seeds = local.language_server_ids.iter().collect::<Vec<_>>();
+                    seeds.sort_by_key(|(seed, _)| seed.worktree_id);
+                    let mut seen_server_ids = HashSet::default();
+
+                    let servers = seeds
+                        .into_iter()
                         .filter_map(|(seed, state)| {
+                            let server_id = state.id;
+                            if !seen_server_ids.insert(server_id) {
+                                return None;
+                            }
+
                             let worktree = lsp_store
                                 .worktree_store
                                 .read(cx)
-                                .worktree_for_id(seed.worktree_id, cx);
+                                .worktree_for_id(seed.worktree_id, cx)?;
+                            let requested_uri =
+                                Uri::from_file_path(worktree.read(cx).abs_path()).ok();
                             let delegate: Arc<dyn LspAdapterDelegate> =
-                                worktree.map(|worktree| {
-                                    LocalLspAdapterDelegate::new(
-                                        local.languages.clone(),
-                                        &local.environment,
-                                        cx.weak_entity(),
-                                        &worktree,
-                                        local.http_client.clone(),
-                                        local.fs.clone(),
-                                        cx,
-                                    )
-                                })?;
-                            let server_id = state.id;
-
+                                LocalLspAdapterDelegate::new(
+                                    local.languages.clone(),
+                                    &local.environment,
+                                    cx.weak_entity(),
+                                    &worktree,
+                                    local.http_client.clone(),
+                                    local.fs.clone(),
+                                    cx,
+                                );
                             let states = local.language_servers.get(&server_id)?;
 
                             match states {
@@ -10097,7 +10103,7 @@ impl LspStore {
                                                 adapter.adapter.clone(),
                                                 &delegate,
                                                 toolchain,
-                                                None,
+                                                requested_uri,
                                                 cx,
                                             )
                                             .await

@@ -585,6 +585,163 @@ async fn test_a_shared_server_serves_only_the_folders_its_activation_rule_matche
 }
 
 #[gpui::test]
+async fn test_shared_server_receives_one_configuration_refresh_not_one_per_worktree(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { "main.rs": "fn main() {}" },
+            "api": { "lib.rs": "pub fn api() {}" },
+        }),
+    )
+    .await;
+    let project = Project::test(
+        fs,
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/api").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-fake-server",
+            capabilities: workspace_folder_capabilities(),
+            finds_projects_from_open_files: true,
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (web_buffer, _web_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/web/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.run_until_parked();
+    let (api_buffer, _api_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/api/lib.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        fake_servers.next().now_or_never().is_none(),
+        "the second worktree should join the running server instead of starting another one"
+    );
+    assert_eq!(
+        running_server_ids(&project, &web_buffer, cx),
+        running_server_ids(&project, &api_buffer, cx),
+    );
+
+    let did_change_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    fake_server.handle_notification::<lsp::notification::DidChangeConfiguration, _>({
+        let did_change_count = did_change_count.clone();
+        move |_, _| {
+            did_change_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    cx.run_until_parked();
+    did_change_count.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |settings, cx| {
+            settings.update_user_settings(cx, |settings| {
+                settings.project.lsp.0.insert(
+                    "the-fake-server".into(),
+                    settings::LspSettings {
+                        settings: Some(json!({ "foo": true })),
+                        ..Default::default()
+                    },
+                );
+            });
+        })
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        did_change_count.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a shared server should receive one workspace/didChangeConfiguration refresh, not one per worktree seed"
+    );
+}
+
+#[gpui::test]
+async fn test_single_worktree_server_receives_one_configuration_refresh(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": { "main.rs": "fn main() {}" },
+        }),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/projects/web").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-fake-server",
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (_buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/web/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let did_change_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    fake_server.handle_notification::<lsp::notification::DidChangeConfiguration, _>({
+        let did_change_count = did_change_count.clone();
+        move |_, _| {
+            did_change_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    cx.run_until_parked();
+    did_change_count.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |settings, cx| {
+            settings.update_user_settings(cx, |settings| {
+                settings.project.lsp.0.insert(
+                    "the-fake-server".into(),
+                    settings::LspSettings {
+                        settings: Some(json!({ "foo": true })),
+                        ..Default::default()
+                    },
+                );
+            });
+        })
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        did_change_count.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a single-worktree server should still receive one workspace/didChangeConfiguration refresh"
+    );
+}
+
+#[gpui::test]
 async fn test_folders_share_a_server_only_with_the_same_project_version(cx: &mut TestAppContext) {
     init_test(cx);
 
