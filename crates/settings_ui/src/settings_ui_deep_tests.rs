@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use gpui::prelude::*;
 use gpui::{AnyElement, TestAppContext, div};
 use util::rel_path::RelPath;
 
@@ -12,7 +11,11 @@ fn rel_path(path: &str) -> Arc<RelPath> {
     Arc::from(RelPath::from_unix_str(path).expect("valid relative path"))
 }
 
-fn bool_setting_item(title: &'static str, json_path: Option<&'static str>, files: FileMask) -> SettingItem {
+fn bool_setting_item(
+    title: &'static str,
+    json_path: Option<&'static str>,
+    files: FileMask,
+) -> SettingItem {
     SettingItem {
         title,
         description: "",
@@ -33,8 +36,17 @@ fn section_page(title: &'static str, items: Vec<SettingsPageItem>) -> SettingsPa
     }
 }
 
-fn sub_page_link(title: &'static str, json_path: Option<&'static str>, files: FileMask) -> SubPageLink {
-    fn render(_: &SettingsWindow, _: &ScrollHandle, _: &mut Window, _: &mut Context<SettingsWindow>) -> AnyElement {
+fn sub_page_link(
+    title: &'static str,
+    json_path: Option<&'static str>,
+    files: FileMask,
+) -> SubPageLink {
+    fn render(
+        _: &SettingsWindow,
+        _: &ScrollHandle,
+        _: &mut Window,
+        _: &mut Context<SettingsWindow>,
+    ) -> AnyElement {
         div().into_any_element()
     }
     SubPageLink {
@@ -120,9 +132,14 @@ fn settings_ui_file_project_mask_is_local_only() {
 
 #[test]
 fn settings_page_item_debug_formats_all_variants() {
-    let setting = SettingsPageItem::SettingItem(bool_setting_item("Setting", Some("vim_mode"), USER));
+    let setting =
+        SettingsPageItem::SettingItem(bool_setting_item("Setting", Some("vim_mode"), USER));
     assert_eq!(format!("{setting:?}"), "SettingItem(Setting)");
-    let sub_page = SettingsPageItem::SubPageLink(sub_page_link("Sub Page", Some("languages.Foo"), USER | PROJECT));
+    let sub_page = SettingsPageItem::SubPageLink(sub_page_link(
+        "Sub Page",
+        Some("languages.Foo"),
+        USER | PROJECT,
+    ));
     assert_eq!(format!("{sub_page:?}"), "SubPageLink(Sub Page)");
     let action = SettingsPageItem::ActionLink(ActionLink {
         title: "Action".into(),
@@ -136,7 +153,8 @@ fn settings_page_item_debug_formats_all_variants() {
 
 #[test]
 fn settings_page_item_header_text_is_none_for_links_and_settings() {
-    let setting = SettingsPageItem::SettingItem(bool_setting_item("Setting", Some("vim_mode"), USER));
+    let setting =
+        SettingsPageItem::SettingItem(bool_setting_item("Setting", Some("vim_mode"), USER));
     assert_eq!(setting.header_text(), None);
     let sub_page = SettingsPageItem::SubPageLink(sub_page_link("Page", None, USER));
     assert_eq!(sub_page.header_text(), None);
@@ -163,16 +181,23 @@ fn settings_page_item_equality_compares_titles_for_action_links() {
 
 #[test]
 fn settings_page_item_equality_distinguishes_section_headers() {
-    assert_eq!(SettingsPageItem::SectionHeader("A"), SettingsPageItem::SectionHeader("A"));
-    assert_ne!(SettingsPageItem::SectionHeader("A"), SettingsPageItem::SectionHeader("B"));
+    assert_eq!(
+        SettingsPageItem::SectionHeader("A"),
+        SettingsPageItem::SectionHeader("A")
+    );
+    assert_ne!(
+        SettingsPageItem::SectionHeader("A"),
+        SettingsPageItem::SectionHeader("B")
+    );
 }
 
 #[gpui::test]
 fn settings_window_test_has_expected_initial_state(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let settings_window = SettingsWindow::test(window, cx);
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
         assert_eq!(settings_window.current_file, SettingsUiFile::User);
         assert_eq!(settings_window.pages.len(), 1);
         assert_eq!(settings_window.pages[0].title, "Test");
@@ -188,16 +213,23 @@ fn settings_window_test_has_expected_initial_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn settings_window_build_navbar_creates_roots_and_section_entries(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, cx| {
         settings_window.pages = vec![
-            section_page("General", vec![
-                SettingsPageItem::SectionHeader("Section A"),
-                SettingsPageItem::SectionHeader("Section B"),
-            ]),
-            section_page("Editor", vec![SettingsPageItem::SectionHeader("Editor Section")]),
+            section_page(
+                "General",
+                vec![
+                    SettingsPageItem::SectionHeader("Section A"),
+                    SettingsPageItem::SectionHeader("Section B"),
+                ],
+            ),
+            section_page(
+                "Editor",
+                vec![SettingsPageItem::SectionHeader("Editor Section")],
+            ),
         ];
         settings_window.build_navbar(cx);
         let entries = &settings_window.navbar_entries;
@@ -220,11 +252,15 @@ fn settings_window_build_navbar_creates_roots_and_section_entries(cx: &mut TestA
 
 #[gpui::test]
 fn settings_window_toggle_navbar_entry_only_toggles_roots(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![SettingsPageItem::SectionHeader("Section")])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![SettingsPageItem::SectionHeader("Section")],
+        )];
         settings_window.build_navbar(cx);
         settings_window.build_filter_table();
         settings_window.navbar_entry = 0;
@@ -241,87 +277,130 @@ fn settings_window_toggle_navbar_entry_only_toggles_roots(cx: &mut TestAppContex
 
 #[gpui::test]
 fn settings_window_visible_navbar_entries_hides_children_when_collapsed(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, cx| {
         settings_window.pages = vec![
             section_page("General", vec![SettingsPageItem::SectionHeader("Section")]),
             section_page("Editor", vec![]),
         ];
         settings_window.build_navbar(cx);
         settings_window.build_filter_table();
-        let visible = settings_window.visible_navbar_entries().map(|(_, entry)| entry.title).collect::<Vec<_>>();
+        let visible = settings_window
+            .visible_navbar_entries()
+            .map(|(_, entry)| entry.title)
+            .collect::<Vec<_>>();
         assert_eq!(visible, vec!["General", "Editor"]);
         settings_window.navbar_entries[0].expanded = true;
-        let visible = settings_window.visible_navbar_entries().map(|(_, entry)| entry.title).collect::<Vec<_>>();
+        let visible = settings_window
+            .visible_navbar_entries()
+            .map(|(_, entry)| entry.title)
+            .collect::<Vec<_>>();
         assert_eq!(visible, vec!["General", "Section", "Editor"]);
     });
 }
 
 #[gpui::test]
 fn settings_window_visible_navbar_entries_shows_children_while_searching(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![SettingsPageItem::SectionHeader("Section")])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![SettingsPageItem::SectionHeader("Section")],
+        )];
         settings_window.build_navbar(cx);
         settings_window.build_filter_table();
         settings_window.has_query = true;
-        let visible = settings_window.visible_navbar_entries().map(|(_, entry)| entry.title).collect::<Vec<_>>();
+        let visible = settings_window
+            .visible_navbar_entries()
+            .map(|(_, entry)| entry.title)
+            .collect::<Vec<_>>();
         assert_eq!(visible, vec!["General", "Section"]);
     });
 }
 
 #[gpui::test]
 fn settings_window_filter_matches_to_file_filters_project_items_for_user(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![
-            SettingsPageItem::SectionHeader("User"),
-            SettingsPageItem::SettingItem(bool_setting_item("User Setting", Some("vim_mode"), USER)),
-            SettingsPageItem::SectionHeader("Local"),
-            SettingsPageItem::SettingItem(bool_setting_item("Local Setting", None, PROJECT)),
-        ])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![
+                SettingsPageItem::SectionHeader("User"),
+                SettingsPageItem::SettingItem(bool_setting_item(
+                    "User Setting",
+                    Some("vim_mode"),
+                    USER,
+                )),
+                SettingsPageItem::SectionHeader("Local"),
+                SettingsPageItem::SettingItem(bool_setting_item("Local Setting", None, PROJECT)),
+            ],
+        )];
         settings_window.build_filter_table();
         settings_window.current_file = SettingsUiFile::User;
         settings_window.filter_matches_to_file();
-        assert_eq!(settings_window.filter_table[0], vec![true, true, false, false]);
+        assert_eq!(
+            settings_window.filter_table[0],
+            vec![true, true, false, false]
+        );
     });
 }
 
 #[gpui::test]
 fn settings_window_filter_matches_to_file_filters_user_items_for_project(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![
-            SettingsPageItem::SectionHeader("User"),
-            SettingsPageItem::SettingItem(bool_setting_item("User Setting", Some("vim_mode"), USER)),
-            SettingsPageItem::SectionHeader("Local"),
-            SettingsPageItem::SettingItem(bool_setting_item("Local Setting", None, PROJECT)),
-        ])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![
+                SettingsPageItem::SectionHeader("User"),
+                SettingsPageItem::SettingItem(bool_setting_item(
+                    "User Setting",
+                    Some("vim_mode"),
+                    USER,
+                )),
+                SettingsPageItem::SectionHeader("Local"),
+                SettingsPageItem::SettingItem(bool_setting_item("Local Setting", None, PROJECT)),
+            ],
+        )];
         settings_window.build_filter_table();
-        settings_window.current_file = SettingsUiFile::Project((settings::WorktreeId::from_usize(1), rel_path("root")));
+        settings_window.current_file =
+            SettingsUiFile::Project((settings::WorktreeId::from_usize(1), rel_path("root")));
         settings_window.filter_matches_to_file();
-        assert_eq!(settings_window.filter_table[0], vec![false, false, true, true]);
+        assert_eq!(
+            settings_window.filter_table[0],
+            vec![false, false, true, true]
+        );
     });
 }
 
 #[gpui::test]
-fn settings_window_filter_matches_to_file_marks_empty_section_header_hidden(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+fn settings_window_filter_matches_to_file_marks_empty_section_header_hidden(
+    cx: &mut TestAppContext,
+) {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![
-            SettingsPageItem::SectionHeader("Empty"),
-            SettingsPageItem::SettingItem(bool_setting_item("Local Setting", None, PROJECT)),
-        ])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![
+                SettingsPageItem::SectionHeader("Empty"),
+                SettingsPageItem::SettingItem(bool_setting_item("Local Setting", None, PROJECT)),
+            ],
+        )];
         settings_window.build_filter_table();
         settings_window.current_file = SettingsUiFile::User;
         settings_window.filter_matches_to_file();
@@ -331,32 +410,51 @@ fn settings_window_filter_matches_to_file_marks_empty_section_header_hidden(cx: 
 
 #[gpui::test]
 fn settings_window_filter_by_json_path_matches_segment_prefix(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![
-            SettingsPageItem::SettingItem(bool_setting_item("Vim", Some("vim_mode"), USER)),
-            SettingsPageItem::SettingItem(bool_setting_item("Cursor", Some("editor.cursor_blink"), USER)),
-        ])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![
+                SettingsPageItem::SettingItem(bool_setting_item("Vim", Some("vim_mode"), USER)),
+                SettingsPageItem::SettingItem(bool_setting_item(
+                    "Cursor",
+                    Some("editor.cursor_blink"),
+                    USER,
+                )),
+            ],
+        )];
         settings_window.build_filter_table();
         settings_window.build_search_index();
         assert_eq!(settings_window.filter_by_json_path("#vim_mode").len(), 1);
         assert_eq!(settings_window.filter_by_json_path("#editor").len(), 1);
-        assert_eq!(settings_window.filter_by_json_path("#editor.cursor_blink").len(), 1);
+        assert_eq!(
+            settings_window
+                .filter_by_json_path("#editor.cursor_blink")
+                .len(),
+            1
+        );
         assert!(settings_window.filter_by_json_path("#vim").is_empty());
     });
 }
 
 #[gpui::test]
 fn settings_window_filter_by_json_path_requires_hash_prefix(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
-        settings_window.pages = vec![section_page("General", vec![
-            SettingsPageItem::SettingItem(bool_setting_item("Vim", Some("vim_mode"), USER)),
-        ])];
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
+        settings_window.pages = vec![section_page(
+            "General",
+            vec![SettingsPageItem::SettingItem(bool_setting_item(
+                "Vim",
+                Some("vim_mode"),
+                USER,
+            ))],
+        )];
         settings_window.build_search_index();
         assert!(settings_window.filter_by_json_path("vim_mode").is_empty());
         assert!(settings_window.filter_by_json_path("#nothing").is_empty());
@@ -365,20 +463,22 @@ fn settings_window_filter_by_json_path_requires_hash_prefix(cx: &mut TestAppCont
 
 #[gpui::test]
 fn settings_window_filter_by_json_path_without_index_is_empty(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let settings_window = SettingsWindow::test(window, cx);
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
         assert!(settings_window.filter_by_json_path("#vim_mode").is_empty());
     });
 }
 
 #[gpui::test]
 fn settings_window_navbar_navigation_helpers_use_entries(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, cx| {
         settings_window.pages = vec![
             section_page("A", vec![]),
             section_page("B", vec![]),
@@ -397,10 +497,11 @@ fn settings_window_navbar_navigation_helpers_use_entries(cx: &mut TestAppContext
 
 #[gpui::test]
 fn settings_window_sub_page_file_mask_intersects_stack(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (settings_window, cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
-        let mut settings_window = SettingsWindow::test(window, cx);
+        SettingsWindow::test(window, cx)
+    });
+    settings_window.update(cx, |settings_window, _cx| {
         assert_eq!(settings_window.sub_page_file_mask(), USER | PROJECT);
         settings_window.sub_page_stack.push(SubPage::new(
             sub_page_link("User", None, USER),
@@ -422,8 +523,7 @@ fn settings_window_sub_page_file_mask_intersects_stack(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn settings_window_test_methods_can_be_reset_to_initial_state(cx: &mut TestAppContext) {
-    let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    let (_settings_window, _cx) = cx.add_window_view(|window, cx| {
         crate::test::register_settings(cx);
         let mut settings_window = SettingsWindow::test(window, cx);
         settings_window.has_query = true;
@@ -432,20 +532,21 @@ fn settings_window_test_methods_can_be_reset_to_initial_state(cx: &mut TestAppCo
         let fresh = SettingsWindow::test(window, cx);
         assert!(!fresh.has_query);
         assert_eq!(fresh.last_copied_link_path, None);
+        settings_window
     });
 }
 
 #[gpui::test]
 fn setting_field_reports_default_file_before_override(cx: &mut TestAppContext) {
     let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    window.update(|_window, cx| {
         crate::test::register_settings(cx);
         install_settings_store(cx);
-        let field = SettingField::<bool> {
+        let field = Box::new(SettingField::<bool> {
             json_path: Some("vim_mode"),
             pick: |content| content.vim_mode.as_ref(),
             write: |content, value, _| content.vim_mode = value,
-        };
+        });
         let (file, found) = field.file_set_in(SettingsUiFile::User, cx);
         assert_eq!(file, settings::SettingsFile::Default);
         assert!(!found);
@@ -457,21 +558,27 @@ fn setting_field_reports_default_file_before_override(cx: &mut TestAppContext) {
 fn setting_field_reports_user_file_and_reset_when_overridden(cx: &mut TestAppContext) {
     use gpui::BorrowAppContext as _;
     let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    window.update(|_window, cx| {
         crate::test::register_settings(cx);
         install_settings_store(cx);
-        let field = SettingField::<bool> {
+        let field = Box::new(SettingField::<bool> {
             json_path: Some("vim_mode"),
             pick: |content| content.vim_mode.as_ref(),
             write: |content, value, _| content.vim_mode = value,
-        };
+        });
         cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-            store.set_user_settings(r#"{"vim_mode": true}"#, cx).expect("user settings");
+            store
+                .set_user_settings(r#"{"vim_mode": true}"#, cx)
+                .expect("user settings");
         });
         let (file, found) = field.file_set_in(SettingsUiFile::User, cx);
         assert_eq!(file, settings::SettingsFile::User);
         assert!(found);
-        assert!(field.reset_to_default_fn(&SettingsUiFile::User, &file, cx).is_some());
+        assert!(
+            field
+                .reset_to_default_fn(&SettingsUiFile::User, &file, cx)
+                .is_some()
+        );
     });
 }
 
@@ -479,21 +586,27 @@ fn setting_field_reports_user_file_and_reset_when_overridden(cx: &mut TestAppCon
 fn setting_field_reset_is_hidden_when_value_matches_default(cx: &mut TestAppContext) {
     use gpui::BorrowAppContext as _;
     let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    window.update(|_window, cx| {
         crate::test::register_settings(cx);
         install_settings_store(cx);
-        let field = SettingField::<bool> {
+        let field = Box::new(SettingField::<bool> {
             json_path: Some("vim_mode"),
             pick: |content| content.vim_mode.as_ref(),
             write: |content, value, _| content.vim_mode = value,
-        };
+        });
         cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-            store.set_user_settings(r#"{"vim_mode": false}"#, cx).expect("user settings");
+            store
+                .set_user_settings(r#"{"vim_mode": false}"#, cx)
+                .expect("user settings");
         });
         let (file, found) = field.file_set_in(SettingsUiFile::User, cx);
         assert_eq!(file, settings::SettingsFile::User);
         assert!(found);
-        assert!(field.reset_to_default_fn(&SettingsUiFile::User, &file, cx).is_none());
+        assert!(
+            field
+                .reset_to_default_fn(&SettingsUiFile::User, &file, cx)
+                .is_none()
+        );
     });
 }
 
@@ -501,14 +614,14 @@ fn setting_field_reset_is_hidden_when_value_matches_default(cx: &mut TestAppCont
 fn setting_field_file_set_in_project_local_override(cx: &mut TestAppContext) {
     use gpui::BorrowAppContext as _;
     let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    window.update(|_window, cx| {
         crate::test::register_settings(cx);
         install_settings_store(cx);
-        let field = SettingField::<bool> {
+        let field = Box::new(SettingField::<bool> {
             json_path: Some("vim_mode"),
             pick: |content| content.vim_mode.as_ref(),
             write: |content, value, _| content.vim_mode = value,
-        };
+        });
         let worktree = settings::WorktreeId::from_usize(1);
         let root = rel_path("root");
         cx.update_global::<settings::SettingsStore, _>(|store, cx| {
@@ -524,16 +637,26 @@ fn setting_field_file_set_in_project_local_override(cx: &mut TestAppContext) {
         });
         let project_file = SettingsUiFile::Project((worktree, root));
         let (file, found) = field.file_set_in(project_file.clone(), cx);
-        assert_eq!(file, settings::SettingsFile::Project((settings::WorktreeId::from_usize(1), Arc::from(RelPath::from_unix_str("root").unwrap()))));
+        assert_eq!(
+            file,
+            settings::SettingsFile::Project((
+                settings::WorktreeId::from_usize(1),
+                Arc::from(RelPath::from_unix_str("root").unwrap())
+            ))
+        );
         assert!(found);
-        assert!(field.reset_to_default_fn(&project_file, &file, cx).is_some());
+        assert!(
+            field
+                .reset_to_default_fn(&project_file, &file, cx)
+                .is_some()
+        );
     });
 }
 
 #[gpui::test]
 fn settings_window_exposes_unimplemented_field_unreachable_writer(cx: &mut TestAppContext) {
     let window = cx.add_empty_window();
-    window.update(|window, cx| {
+    window.update(|_window, cx| {
         crate::test::register_settings(cx);
         install_settings_store(cx);
         let field = SettingField::<bool> {
@@ -543,13 +666,18 @@ fn settings_window_exposes_unimplemented_field_unreachable_writer(cx: &mut TestA
         };
         let unimplemented = field.unimplemented();
         assert_eq!(unimplemented.json_path(), Some("vim_mode"));
-        assert_eq!(unimplemented.type_name(), std::any::type_name::<UnimplementedSettingField>());
+        assert_eq!(
+            unimplemented.type_name(),
+            std::any::type_name::<UnimplementedSettingField>()
+        );
     });
 }
-
 
 #[test]
 fn input_confirmed_value_normalizes_empty() {
     assert_eq!(input_confirmed_value(String::new()), None);
-    assert_eq!(input_confirmed_value("hello".to_string()), Some("hello".to_string()));
+    assert_eq!(
+        input_confirmed_value("hello".to_string()),
+        Some("hello".to_string())
+    );
 }

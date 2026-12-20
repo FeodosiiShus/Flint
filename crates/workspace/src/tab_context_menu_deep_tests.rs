@@ -81,12 +81,18 @@ fn unsplit_items_two_panes_has_unsplit_only() {
 
 #[test]
 fn unsplit_items_three_panes_has_unsplit_all() {
-    assert_eq!(labels(&unsplit_items(3)), strings(&["Unsplit", "Unsplit All"]));
+    assert_eq!(
+        labels(&unsplit_items(3)),
+        strings(&["Unsplit", "Unsplit All"])
+    );
 }
 
 #[test]
 fn unsplit_items_many_panes_has_both_entries() {
-    assert_eq!(labels(&unsplit_items(99)), strings(&["Unsplit", "Unsplit All"]));
+    assert_eq!(
+        labels(&unsplit_items(99)),
+        strings(&["Unsplit", "Unsplit All"])
+    );
 }
 
 #[test]
@@ -118,7 +124,10 @@ fn open_in_items_always_offer_finder() {
 #[test]
 fn open_in_items_offer_terminal_when_there_is_a_parent_directory() {
     let file = file_snapshot(false, false, true, true);
-    assert_eq!(labels(&open_in_items(&file)), strings(&["Finder", "Terminal"]));
+    assert_eq!(
+        labels(&open_in_items(&file)),
+        strings(&["Finder", "Terminal"])
+    );
 }
 
 #[test]
@@ -130,7 +139,10 @@ fn open_in_items_ignore_non_parent_fields() {
 #[test]
 fn open_in_items_terminal_only_controlled_by_parent_flag() {
     let file = file_snapshot(true, true, false, true);
-    assert_eq!(labels(&open_in_items(&file)), strings(&["Finder", "Terminal"]));
+    assert_eq!(
+        labels(&open_in_items(&file)),
+        strings(&["Finder", "Terminal"])
+    );
 }
 
 #[test]
@@ -140,13 +152,19 @@ fn normalized_empty_items() {
 
 #[test]
 fn normalized_drops_leading_separator() {
-    let items = vec![TabMenuItem::Separator, TabMenuItem::entry("A", TabMenuCommand::Close)];
+    let items = vec![
+        TabMenuItem::Separator,
+        TabMenuItem::entry("A", TabMenuCommand::Close),
+    ];
     assert_eq!(labels(&normalized(items)), strings(&["A"]));
 }
 
 #[test]
 fn normalized_drops_trailing_separator() {
-    let items = vec![TabMenuItem::entry("A", TabMenuCommand::Close), TabMenuItem::Separator];
+    let items = vec![
+        TabMenuItem::entry("A", TabMenuCommand::Close),
+        TabMenuItem::Separator,
+    ];
     assert_eq!(labels(&normalized(items)), strings(&["A"]));
 }
 
@@ -166,7 +184,10 @@ fn normalized_collapses_consecutive_separators() {
 fn normalized_drops_empty_submenu() {
     let items = vec![
         TabMenuItem::entry("A", TabMenuCommand::Close),
-        TabMenuItem::Submenu { label: "Empty", items: Vec::new() },
+        TabMenuItem::Submenu {
+            label: "Empty",
+            items: Vec::new(),
+        },
     ];
     assert_eq!(labels(&normalized(items)), strings(&["A"]));
 }
@@ -175,7 +196,10 @@ fn normalized_drops_empty_submenu() {
 fn normalized_drops_submenu_containing_only_empty_submenu() {
     let items = vec![TabMenuItem::Submenu {
         label: "Outer",
-        items: vec![TabMenuItem::Submenu { label: "Inner", items: Vec::new() }],
+        items: vec![TabMenuItem::Submenu {
+            label: "Inner",
+            items: Vec::new(),
+        }],
     }];
     assert!(normalized(items).is_empty());
 }
@@ -212,9 +236,15 @@ fn normalized_removes_separators_inside_submenu() {
 #[test]
 fn normalized_keeps_single_separator_between_submenus() {
     let items = vec![
-        TabMenuItem::Submenu { label: "A", items: vec![TabMenuItem::entry("a", TabMenuCommand::Close)] },
+        TabMenuItem::Submenu {
+            label: "A",
+            items: vec![TabMenuItem::entry("a", TabMenuCommand::Close)],
+        },
         TabMenuItem::Separator,
-        TabMenuItem::Submenu { label: "B", items: vec![TabMenuItem::entry("b", TabMenuCommand::Close)] },
+        TabMenuItem::Submenu {
+            label: "B",
+            items: vec![TabMenuItem::entry("b", TabMenuCommand::Close)],
+        },
     ];
     assert_eq!(labels(&normalized(items)), strings(&["A>", "-", "B>"]));
 }
@@ -230,7 +260,10 @@ fn normalized_collapses_separator_around_dropped_submenu() {
     let items = vec![
         TabMenuItem::entry("A", TabMenuCommand::Close),
         TabMenuItem::Separator,
-        TabMenuItem::Submenu { label: "Empty", items: Vec::new() },
+        TabMenuItem::Submenu {
+            label: "Empty",
+            items: Vec::new(),
+        },
         TabMenuItem::Separator,
         TabMenuItem::entry("B", TabMenuCommand::Close),
     ];
@@ -419,8 +452,14 @@ fn split_menu_adds_unsplit_all_and_hides_split_when_not_allowed() {
 fn preview_tab_offers_keep_tab_open() {
     let labels = menu_labels(&snapshot(1, 0, 0, true, true, 1, None));
     let pin = labels.iter().position(|label| label == "Pin Tab").unwrap();
-    let keep = labels.iter().position(|label| label == "Keep Tab Open").unwrap();
-    let configure = labels.iter().position(|label| label == "Configure Editor Tabs…").unwrap();
+    let keep = labels
+        .iter()
+        .position(|label| label == "Keep Tab Open")
+        .unwrap();
+    let configure = labels
+        .iter()
+        .position(|label| label == "Configure Editor Tabs…")
+        .unwrap();
     assert!(pin < keep && keep < configure);
 }
 
@@ -435,16 +474,16 @@ fn local_file_menu_offers_copy_path_open_in_and_git_submenus() {
             "Close Other Tabs",
             "Close All Tabs",
             "-",
-            "Copy Path/Reference…",
+            "Copy Path/Reference…>",
             "-",
             "Pin Tab",
             "Configure Editor Tabs…",
             "-",
             "Reopen Closed Tab",
             "-",
-            "Open In",
+            "Open In>",
             "-",
-            "Git",
+            "Git>",
         ])
     );
 }
@@ -453,23 +492,23 @@ fn local_file_menu_offers_copy_path_open_in_and_git_submenus() {
 fn remote_file_menu_offers_copy_path_but_no_open_in() {
     let file = file_snapshot(true, true, false, true);
     let labels = menu_labels(&snapshot(1, 0, 0, false, false, 1, Some(file)));
-    assert!(labels.contains(&"Copy Path/Reference…".to_string()));
-    assert!(!labels.contains(&"Open In".to_string()));
-    assert!(labels.contains(&"Git".to_string()));
+    assert!(labels.contains(&"Copy Path/Reference…>".to_string()));
+    assert!(!labels.contains(&"Open In>".to_string()));
+    assert!(labels.contains(&"Git>".to_string()));
 }
 
 #[test]
 fn file_without_repository_omits_git_submenu() {
     let file = file_snapshot(true, false, true, true);
     let labels = menu_labels(&snapshot(1, 0, 0, false, false, 1, Some(file)));
-    assert!(!labels.contains(&"Git".to_string()));
-    assert!(labels.contains(&"Open In".to_string()));
+    assert!(!labels.contains(&"Git>".to_string()));
+    assert!(labels.contains(&"Open In>".to_string()));
 }
 
 #[test]
 fn no_file_omits_copy_path_submenu() {
     let labels = menu_labels(&snapshot(1, 0, 0, false, false, 1, None));
-    assert!(!labels.contains(&"Copy Path/Reference…".to_string()));
+    assert!(!labels.contains(&"Copy Path/Reference…>".to_string()));
 }
 
 macro_rules! more_menu_case {
@@ -481,50 +520,66 @@ macro_rules! more_menu_case {
     };
 }
 
-more_menu_case!(more_menu_single_pane, 1, &[
-    "Recent Files",
-    "Go to File…",
-    "-",
-    "Close All Tabs",
-    "Reopen Closed Tab",
-    "-",
-    "Configure Editor Tabs…",
-]);
-more_menu_case!(more_menu_two_panes, 2, &[
-    "Recent Files",
-    "Go to File…",
-    "-",
-    "Close All Tabs In Group",
-    "Reopen Closed Tab",
-    "-",
-    "Unsplit",
-    "-",
-    "Configure Editor Tabs…",
-]);
-more_menu_case!(more_menu_three_panes, 3, &[
-    "Recent Files",
-    "Go to File…",
-    "-",
-    "Close All Tabs In Group",
-    "Reopen Closed Tab",
-    "-",
-    "Unsplit",
-    "Unsplit All",
-    "-",
-    "Configure Editor Tabs…",
-]);
-more_menu_case!(more_menu_many_panes, 12, &[
-    "Recent Files",
-    "Go to File…",
-    "-",
-    "Close All Tabs In Group",
-    "Reopen Closed Tab",
-    "-",
-    "Unsplit",
-    "Unsplit All",
-    "-",
-    "Configure Editor Tabs…",
-]);
+more_menu_case!(
+    more_menu_single_pane,
+    1,
+    &[
+        "Recent Files",
+        "Go to File…",
+        "-",
+        "Close All Tabs",
+        "Reopen Closed Tab",
+        "-",
+        "Configure Editor Tabs…",
+    ]
+);
+more_menu_case!(
+    more_menu_two_panes,
+    2,
+    &[
+        "Recent Files",
+        "Go to File…",
+        "-",
+        "Close All Tabs In Group",
+        "Reopen Closed Tab",
+        "-",
+        "Unsplit",
+        "-",
+        "Configure Editor Tabs…",
+    ]
+);
+more_menu_case!(
+    more_menu_three_panes,
+    3,
+    &[
+        "Recent Files",
+        "Go to File…",
+        "-",
+        "Close All Tabs In Group",
+        "Reopen Closed Tab",
+        "-",
+        "Unsplit",
+        "Unsplit All",
+        "-",
+        "Configure Editor Tabs…",
+    ]
+);
+more_menu_case!(
+    more_menu_many_panes,
+    12,
+    &[
+        "Recent Files",
+        "Go to File…",
+        "-",
+        "Close All Tabs In Group",
+        "Reopen Closed Tab",
+        "-",
+        "Unsplit",
+        "Unsplit All",
+        "-",
+        "Configure Editor Tabs…",
+    ]
+);
 
 macro_rules! command_action_case {
     ($name:ident, $variant:expr, $expected:expr) => {
@@ -536,30 +591,98 @@ macro_rules! command_action_case {
 }
 
 command_action_case!(action_close, TabMenuCommand::Close, true);
-command_action_case!(action_close_other_tabs, TabMenuCommand::CloseOtherTabs, true);
+command_action_case!(
+    action_close_other_tabs,
+    TabMenuCommand::CloseOtherTabs,
+    true
+);
 command_action_case!(action_close_all_tabs, TabMenuCommand::CloseAllTabs, true);
-command_action_case!(action_close_all_but_pinned, TabMenuCommand::CloseAllButPinned, true);
-command_action_case!(action_close_tabs_left, TabMenuCommand::CloseTabsToTheLeft, true);
-command_action_case!(action_close_tabs_right, TabMenuCommand::CloseTabsToTheRight, true);
-command_action_case!(action_copy_absolute_path, TabMenuCommand::CopyAbsolutePath, true);
-command_action_case!(action_copy_file_name_is_handler_only, TabMenuCommand::CopyFileName, false);
-command_action_case!(action_copy_content_root_path, TabMenuCommand::CopyContentRootPath, true);
-command_action_case!(action_copy_repository_root_path_is_handler_only, TabMenuCommand::CopyRepositoryRootPath, false);
+command_action_case!(
+    action_close_all_but_pinned,
+    TabMenuCommand::CloseAllButPinned,
+    true
+);
+command_action_case!(
+    action_close_tabs_left,
+    TabMenuCommand::CloseTabsToTheLeft,
+    true
+);
+command_action_case!(
+    action_close_tabs_right,
+    TabMenuCommand::CloseTabsToTheRight,
+    true
+);
+command_action_case!(
+    action_copy_absolute_path,
+    TabMenuCommand::CopyAbsolutePath,
+    true
+);
+command_action_case!(
+    action_copy_file_name_is_handler_only,
+    TabMenuCommand::CopyFileName,
+    false
+);
+command_action_case!(
+    action_copy_content_root_path,
+    TabMenuCommand::CopyContentRootPath,
+    true
+);
+command_action_case!(
+    action_copy_repository_root_path_is_handler_only,
+    TabMenuCommand::CopyRepositoryRootPath,
+    false
+);
 command_action_case!(action_split_right, TabMenuCommand::SplitRight, true);
-command_action_case!(action_split_and_move_right, TabMenuCommand::SplitAndMoveRight, true);
+command_action_case!(
+    action_split_and_move_right,
+    TabMenuCommand::SplitAndMoveRight,
+    true
+);
 command_action_case!(action_split_down, TabMenuCommand::SplitDown, true);
-command_action_case!(action_split_and_move_down, TabMenuCommand::SplitAndMoveDown, true);
+command_action_case!(
+    action_split_and_move_down,
+    TabMenuCommand::SplitAndMoveDown,
+    true
+);
 command_action_case!(action_unsplit, TabMenuCommand::Unsplit, true);
 command_action_case!(action_unsplit_all, TabMenuCommand::UnsplitAll, true);
 command_action_case!(action_pin_tab, TabMenuCommand::PinTab, true);
 command_action_case!(action_unpin_tab, TabMenuCommand::UnpinTab, true);
-command_action_case!(action_keep_tab_open_is_handler_only, TabMenuCommand::KeepTabOpen, false);
-command_action_case!(action_configure_editor_tabs, TabMenuCommand::ConfigureEditorTabs, true);
-command_action_case!(action_reopen_closed_tab, TabMenuCommand::ReopenClosedTab, true);
-command_action_case!(action_reveal_in_finder, TabMenuCommand::RevealInFinder, true);
-command_action_case!(action_open_in_terminal, TabMenuCommand::OpenInTerminal, true);
-command_action_case!(action_open_file_permalink, TabMenuCommand::OpenFilePermalink, true);
-command_action_case!(action_copy_file_permalink, TabMenuCommand::CopyFilePermalink, true);
+command_action_case!(
+    action_keep_tab_open_is_handler_only,
+    TabMenuCommand::KeepTabOpen,
+    false
+);
+command_action_case!(
+    action_configure_editor_tabs,
+    TabMenuCommand::ConfigureEditorTabs,
+    true
+);
+command_action_case!(
+    action_reopen_closed_tab,
+    TabMenuCommand::ReopenClosedTab,
+    true
+);
+command_action_case!(
+    action_reveal_in_finder,
+    TabMenuCommand::RevealInFinder,
+    true
+);
+command_action_case!(
+    action_open_in_terminal,
+    TabMenuCommand::OpenInTerminal,
+    true
+);
+command_action_case!(
+    action_open_file_permalink,
+    TabMenuCommand::OpenFilePermalink,
+    true
+);
+command_action_case!(
+    action_copy_file_permalink,
+    TabMenuCommand::CopyFilePermalink,
+    true
+);
 command_action_case!(action_recent_files, TabMenuCommand::RecentFiles, true);
 command_action_case!(action_go_to_file, TabMenuCommand::GoToFile, true);
 
@@ -605,7 +728,10 @@ fn go_to_file_action_targets_the_files_tab() {
 
 #[test]
 fn tab_bar_more_menu_tooltip_is_descriptive() {
-    assert_eq!(TAB_BAR_MORE_MENU_TOOLTIP, "Recent Files, Tab Actions, and More");
+    assert_eq!(
+        TAB_BAR_MORE_MENU_TOOLTIP,
+        "Recent Files, Tab Actions, and More"
+    );
 }
 
 #[test]

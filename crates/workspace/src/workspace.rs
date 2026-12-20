@@ -20241,7 +20241,7 @@ mod tests {
         assert_eq!(
             parsed["theme"],
             serde_json::json!({
-                "mode": "system",
+                "mode": "light",
                 "light": "One Light",
                 "dark": "One Dark"
             })
@@ -20255,7 +20255,7 @@ mod tests {
         cx.run_until_parked();
 
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""mode": "light""#));
+        assert!(settings_text.contains(r#""mode": "dark""#));
     }
 
     fn dirty_project_item(id: u64, path: &str, cx: &mut App) -> Entity<TestProjectItem> {

@@ -45,21 +45,81 @@ separator_case!(separators_one_hidden, &[false], &[false]);
 separator_case!(separators_one_highlighted, &[true], &[false]);
 separator_case!(separators_two_hidden, &[false, false], &[true, false]);
 separator_case!(separators_two_first_active, &[true, false], &[false, false]);
-separator_case!(separators_two_second_active, &[false, true], &[false, false]);
-separator_case!(separators_three_all_active, &[true, true, true], &[false, false, false]);
-separator_case!(separators_three_middle_active, &[false, true, false], &[false, false, false]);
-separator_case!(separators_three_left_active, &[true, false, false], &[false, true, false]);
-separator_case!(separators_three_right_active, &[false, false, true], &[true, false, false]);
-separator_case!(separators_four_middle_pair_active, &[false, true, true, false], &[false, false, false, false]);
-separator_case!(separators_four_ends_active, &[true, false, false, true], &[false, true, false, false]);
-separator_case!(separators_four_all_hidden, &[false, false, false, false], &[true, true, true, false]);
-separator_case!(separators_five_alternating, &[false, true, false, true, false], &[false, false, false, false, false]);
-separator_case!(separators_five_first_plain_rest_highlighted, &[false, true, true, true, true], &[false, false, false, false, false]);
-separator_case!(separators_five_only_last_hidden, &[true, true, true, true, false], &[false, false, false, false, false]);
-separator_case!(separators_six_alternating, &[false, true, false, true, false, true], &[false, false, false, false, false, false]);
-separator_case!(separators_six_all_hidden, &[false, false, false, false, false, false], &[true, true, true, true, true, false]);
-separator_case!(separators_seven_highlighted_edges, &[true, false, false, false, false, false, true], &[false, true, true, true, true, false, false]);
-separator_case!(separators_seven_all_hidden, &[false, false, false, false, false, false, false], &[true, true, true, true, true, true, false]);
+separator_case!(
+    separators_two_second_active,
+    &[false, true],
+    &[false, false]
+);
+separator_case!(
+    separators_three_all_active,
+    &[true, true, true],
+    &[false, false, false]
+);
+separator_case!(
+    separators_three_middle_active,
+    &[false, true, false],
+    &[false, false, false]
+);
+separator_case!(
+    separators_three_left_active,
+    &[true, false, false],
+    &[false, true, false]
+);
+separator_case!(
+    separators_three_right_active,
+    &[false, false, true],
+    &[true, false, false]
+);
+separator_case!(
+    separators_four_middle_pair_active,
+    &[false, true, true, false],
+    &[false, false, false, false]
+);
+separator_case!(
+    separators_four_ends_active,
+    &[true, false, false, true],
+    &[false, true, false, false]
+);
+separator_case!(
+    separators_four_all_hidden,
+    &[false, false, false, false],
+    &[true, true, true, false]
+);
+separator_case!(
+    separators_five_alternating,
+    &[false, true, false, true, false],
+    &[false, false, false, false, false]
+);
+separator_case!(
+    separators_five_first_plain_rest_highlighted,
+    &[false, true, true, true, true],
+    &[false, false, false, false, false]
+);
+separator_case!(
+    separators_five_only_last_hidden,
+    &[true, true, true, true, false],
+    &[false, false, false, false, false]
+);
+separator_case!(
+    separators_six_alternating,
+    &[false, true, false, true, false, true],
+    &[false, false, false, false, false, false]
+);
+separator_case!(
+    separators_six_all_hidden,
+    &[false, false, false, false, false, false],
+    &[true, true, true, true, true, false]
+);
+separator_case!(
+    separators_seven_highlighted_edges,
+    &[true, false, false, false, false, false, true],
+    &[false, true, true, true, true, false, false]
+);
+separator_case!(
+    separators_seven_all_hidden,
+    &[false, false, false, false, false, false, false],
+    &[true, true, true, true, true, true, false]
+);
 
 #[test]
 fn separators_are_never_drawn_after_the_last_tab() {
@@ -101,21 +161,96 @@ macro_rules! icon_case {
     };
 }
 
-icon_case!(icon_conflict_only, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 1, 0), IconName::Warning, Color::VersionControlConflict);
-icon_case!(icon_conflict_beats_everything, summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1), IconName::Warning, Color::VersionControlConflict);
-icon_case!(icon_index_modified_only, summary(tracked(0, 1, 0), TrackedSummary::UNCHANGED, 0, 0), IconName::SquareDot, Color::VersionControlModified);
-icon_case!(icon_worktree_modified_only, summary(TrackedSummary::UNCHANGED, tracked(0, 1, 0), 0, 0), IconName::SquareDot, Color::VersionControlModified);
-icon_case!(icon_index_and_worktree_modified, summary(tracked(0, 1, 0), tracked(0, 2, 0), 0, 0), IconName::SquareDot, Color::VersionControlModified);
-icon_case!(icon_index_added_only, summary(tracked(1, 0, 0), TrackedSummary::UNCHANGED, 0, 0), IconName::SquarePlus, Color::VersionControlAdded);
-icon_case!(icon_worktree_added_only, summary(TrackedSummary::UNCHANGED, tracked(2, 0, 0), 0, 0), IconName::SquarePlus, Color::VersionControlAdded);
-icon_case!(icon_untracked_only, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 3), IconName::SquarePlus, Color::VersionControlAdded);
-icon_case!(icon_untracked_beats_deleted, summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 1), IconName::SquarePlus, Color::VersionControlAdded);
-icon_case!(icon_index_deleted_only, summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 0), IconName::SquareMinus, Color::VersionControlDeleted);
-icon_case!(icon_worktree_deleted_only, summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 0), IconName::SquareMinus, Color::VersionControlDeleted);
-icon_case!(icon_added_beats_deleted, summary(tracked(1, 0, 1), TrackedSummary::UNCHANGED, 0, 0), IconName::SquarePlus, Color::VersionControlAdded);
-icon_case!(icon_modified_beats_added, summary(tracked(1, 1, 0), TrackedSummary::UNCHANGED, 0, 0), IconName::SquareDot, Color::VersionControlModified);
-icon_case!(icon_modified_beats_untracked, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 1), IconName::SquarePlus, Color::VersionControlAdded);
-icon_case!(icon_clean_with_accent, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 0), IconName::GitBranch, Color::Accent);
+icon_case!(
+    icon_conflict_only,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 1, 0),
+    IconName::Warning,
+    Color::VersionControlConflict
+);
+icon_case!(
+    icon_conflict_beats_everything,
+    summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1),
+    IconName::Warning,
+    Color::VersionControlConflict
+);
+icon_case!(
+    icon_index_modified_only,
+    summary(tracked(0, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
+    IconName::SquareDot,
+    Color::VersionControlModified
+);
+icon_case!(
+    icon_worktree_modified_only,
+    summary(TrackedSummary::UNCHANGED, tracked(0, 1, 0), 0, 0),
+    IconName::SquareDot,
+    Color::VersionControlModified
+);
+icon_case!(
+    icon_index_and_worktree_modified,
+    summary(tracked(0, 1, 0), tracked(0, 2, 0), 0, 0),
+    IconName::SquareDot,
+    Color::VersionControlModified
+);
+icon_case!(
+    icon_index_added_only,
+    summary(tracked(1, 0, 0), TrackedSummary::UNCHANGED, 0, 0),
+    IconName::SquarePlus,
+    Color::VersionControlAdded
+);
+icon_case!(
+    icon_worktree_added_only,
+    summary(TrackedSummary::UNCHANGED, tracked(2, 0, 0), 0, 0),
+    IconName::SquarePlus,
+    Color::VersionControlAdded
+);
+icon_case!(
+    icon_untracked_only,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 3),
+    IconName::SquarePlus,
+    Color::VersionControlAdded
+);
+icon_case!(
+    icon_untracked_beats_deleted,
+    summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 1),
+    IconName::SquarePlus,
+    Color::VersionControlAdded
+);
+icon_case!(
+    icon_index_deleted_only,
+    summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 0),
+    IconName::SquareMinus,
+    Color::VersionControlDeleted
+);
+icon_case!(
+    icon_worktree_deleted_only,
+    summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 0),
+    IconName::SquareMinus,
+    Color::VersionControlDeleted
+);
+icon_case!(
+    icon_added_beats_deleted,
+    summary(tracked(1, 0, 1), TrackedSummary::UNCHANGED, 0, 0),
+    IconName::SquarePlus,
+    Color::VersionControlAdded
+);
+icon_case!(
+    icon_modified_beats_added,
+    summary(tracked(1, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
+    IconName::SquareDot,
+    Color::VersionControlModified
+);
+icon_case!(
+    icon_modified_beats_untracked,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 1),
+    IconName::SquarePlus,
+    Color::VersionControlAdded
+);
+icon_case!(
+    icon_clean_with_accent,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 0),
+    IconName::GitBranch,
+    Color::Accent
+);
 
 #[test]
 fn clean_branch_icon_keeps_the_callers_clean_colour() {
@@ -131,27 +266,84 @@ macro_rules! reusable_case {
     ($name:ident, $lookup_sha:expr, $lookup_tag:expr, $head_sha:expr, $expected:expr) => {
         #[test]
         fn $name() {
-            let lookup = $lookup_sha.map(|sha: &str| HeadTagLookup {
-                head_sha: Some(shared(sha)),
+            let lookup = Some(HeadTagLookup {
+                head_sha: $lookup_sha.map(shared),
                 tag: $lookup_tag.map(shared),
             });
             let head_sha = $head_sha.map(shared);
             let expected_lookup: Option<Option<&str>> = $expected;
             let expected = expected_lookup.map(|outer| outer.map(shared));
-            assert_eq!(reusable_head_tag(lookup.as_ref(), head_sha.as_ref()), expected);
+            assert_eq!(
+                reusable_head_tag(lookup.as_ref(), head_sha.as_ref()),
+                expected
+            );
         }
     };
 }
 
-reusable_case!(reusable_missing_lookup_is_none, None, None, Some("abc"), None);
-reusable_case!(reusable_matching_sha_with_tag, Some("abc"), Some("v1"), Some("abc"), Some(Some("v1")));
-reusable_case!(reusable_matching_sha_without_tag, Some("abc"), None, Some("abc"), Some(None));
-reusable_case!(reusable_matching_sha_and_absent_head, Some("abc"), Some("v1"), None, None);
-reusable_case!(reusable_absent_sha_matches_absent_head, None, Some("v1"), None, Some(Some("v1")));
-reusable_case!(reusable_mismatched_sha_needs_lookup, Some("abc"), Some("v1"), Some("def"), None);
-reusable_case!(reusable_absent_lookup_sha_with_head, None, Some("v1"), Some("abc"), None);
-reusable_case!(reusable_lookup_sha_with_absent_head, Some("abc"), Some("v1"), None, None);
-reusable_case!(reusable_absent_tag_and_same_sha, Some("abc"), None, Some("abc"), Some(None));
+reusable_case!(
+    reusable_missing_lookup_is_none,
+    None,
+    None,
+    Some("abc"),
+    None
+);
+reusable_case!(
+    reusable_matching_sha_with_tag,
+    Some("abc"),
+    Some("v1"),
+    Some("abc"),
+    Some(Some("v1"))
+);
+reusable_case!(
+    reusable_matching_sha_without_tag,
+    Some("abc"),
+    None,
+    Some("abc"),
+    Some(None)
+);
+reusable_case!(
+    reusable_matching_sha_and_absent_head,
+    Some("abc"),
+    Some("v1"),
+    None,
+    None
+);
+reusable_case!(
+    reusable_absent_sha_matches_absent_head,
+    None,
+    Some("v1"),
+    None,
+    Some(Some("v1"))
+);
+reusable_case!(
+    reusable_mismatched_sha_needs_lookup,
+    Some("abc"),
+    Some("v1"),
+    Some("def"),
+    None
+);
+reusable_case!(
+    reusable_absent_lookup_sha_with_head,
+    None,
+    Some("v1"),
+    Some("abc"),
+    None
+);
+reusable_case!(
+    reusable_lookup_sha_with_absent_head,
+    Some("abc"),
+    Some("v1"),
+    None,
+    None
+);
+reusable_case!(
+    reusable_absent_tag_and_same_sha,
+    Some("abc"),
+    None,
+    Some("abc"),
+    Some(None)
+);
 
 macro_rules! presentation_case {
     ($name:ident, $operation:expr, $branch:expr, $sha:expr, $tag:expr, $rebased:expr, $expected_text:expr, $expected_icon:expr, $expected_tooltip:expr) => {
@@ -182,36 +374,336 @@ macro_rules! presentation_case {
     };
 }
 
-presentation_case!(presentation_branch_main, None, Some("main"), None, None, None, Some("main"), BranchWidgetIcon::Branch, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_branch_feature, None, Some("feature/login"), None, None, None, Some("feature/login"), BranchWidgetIcon::Branch, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_branch_empty_name, None, Some(""), None, None, None, Some(""), BranchWidgetIcon::Branch, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_branch_wins_over_tag, None, Some("main"), None, Some("v1.0"), None, Some("main"), BranchWidgetIcon::Branch, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_tag_detached_head, None, None, None, Some("v1.0"), None, Some("v1.0"), BranchWidgetIcon::Tag, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_tag_wins_over_sha, None, None, Some("abc12345"), Some("v1.0"), None, Some("v1.0"), BranchWidgetIcon::Tag, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_empty_tag_detached_head, None, None, Some("abc12345"), Some(""), None, Some(""), BranchWidgetIcon::Tag, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_sha_detached_head, None, None, Some("abc12345"), None, None, Some("abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_no_source_is_none, None, None, None, None, None, None, BranchWidgetIcon::Branch, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_branch_ignores_rebased_when_clean, None, Some("main"), None, None, Some("develop"), Some("main"), BranchWidgetIcon::Branch, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_merge_branch, Some(RepositoryOperation::Merge), Some("main"), None, None, Some("develop"), Some("Merging main"), BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_merge_uses_sha_when_detached, Some(RepositoryOperation::Merge), None, Some("abc12345"), None, None, Some("Merging abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_merge_needs_a_name, Some(RepositoryOperation::Merge), None, None, Some("v1"), Some("develop"), None, BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_merge_ignores_rebased_branch, Some(RepositoryOperation::Merge), None, None, None, Some("develop"), None, BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_rebase_branch, Some(RepositoryOperation::Rebase), Some("feature"), None, None, Some("develop"), Some("Rebasing feature"), BranchWidgetIcon::Warning, BranchWidgetTooltip::RebaseInProgress);
-presentation_case!(presentation_rebase_uses_rebased_branch, Some(RepositoryOperation::Rebase), None, Some("abc12345"), None, Some("develop"), Some("Rebasing develop"), BranchWidgetIcon::Warning, BranchWidgetTooltip::RebaseInProgress);
-presentation_case!(presentation_rebase_uses_sha_without_rebased, Some(RepositoryOperation::Rebase), None, Some("abc12345"), None, None, Some("Rebasing abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::RebaseInProgress);
-presentation_case!(presentation_rebase_without_name, Some(RepositoryOperation::Rebase), None, None, Some("v1"), None, None, BranchWidgetIcon::Warning, BranchWidgetTooltip::RebaseInProgress);
-presentation_case!(presentation_rebase_branch_wins_over_rebased, Some(RepositoryOperation::Rebase), Some("main"), None, None, Some("develop"), Some("Rebasing main"), BranchWidgetIcon::Warning, BranchWidgetTooltip::RebaseInProgress);
-presentation_case!(presentation_cherry_pick_branch, Some(RepositoryOperation::CherryPick), Some("main"), None, None, None, Some("Cherry-picking in main"), BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_cherry_pick_sha_detached, Some(RepositoryOperation::CherryPick), None, Some("abc12345"), None, None, Some("Cherry-picking in abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_cherry_pick_ignores_rebased, Some(RepositoryOperation::CherryPick), None, Some("abc12345"), None, Some("develop"), Some("Cherry-picking in abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_cherry_pick_without_name, Some(RepositoryOperation::CherryPick), None, None, Some("v1"), Some("develop"), None, BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_revert_branch, Some(RepositoryOperation::Revert), Some("main"), None, None, None, Some("Reverting in main"), BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_revert_sha_detached, Some(RepositoryOperation::Revert), None, Some("abc12345"), None, None, Some("Reverting in abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_revert_without_name, Some(RepositoryOperation::Revert), None, None, Some("v1"), Some("develop"), None, BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_operation_ignores_head_tag, Some(RepositoryOperation::Merge), None, Some("abc12345"), Some("v1"), None, Some("Merging abc12345"), BranchWidgetIcon::Warning, BranchWidgetTooltip::DetachedHead);
-presentation_case!(presentation_branch_empty_with_operation, Some(RepositoryOperation::Merge), Some(""), None, None, None, Some("Merging "), BranchWidgetIcon::Warning, BranchWidgetTooltip::Branch);
-presentation_case!(presentation_rebase_empty_branch_keeps_rebase_tooltip, Some(RepositoryOperation::Rebase), Some(""), None, None, Some("develop"), Some("Rebasing "), BranchWidgetIcon::Warning, BranchWidgetTooltip::RebaseInProgress);
-presentation_case!(presentation_clean_empty_tag, None, None, None, Some(""), None, Some(""), BranchWidgetIcon::Tag, BranchWidgetTooltip::DetachedHead);
+presentation_case!(
+    presentation_branch_main,
+    None,
+    Some("main"),
+    None,
+    None,
+    None,
+    Some("main"),
+    BranchWidgetIcon::Branch,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_branch_feature,
+    None,
+    Some("feature/login"),
+    None,
+    None,
+    None,
+    Some("feature/login"),
+    BranchWidgetIcon::Branch,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_branch_empty_name,
+    None,
+    Some(""),
+    None,
+    None,
+    None,
+    Some(""),
+    BranchWidgetIcon::Branch,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_branch_wins_over_tag,
+    None,
+    Some("main"),
+    None,
+    Some("v1.0"),
+    None,
+    Some("main"),
+    BranchWidgetIcon::Branch,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_tag_detached_head,
+    None,
+    None,
+    None,
+    Some("v1.0"),
+    None,
+    Some("v1.0"),
+    BranchWidgetIcon::Tag,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_tag_wins_over_sha,
+    None,
+    None,
+    Some("abc12345"),
+    Some("v1.0"),
+    None,
+    Some("v1.0"),
+    BranchWidgetIcon::Tag,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_empty_tag_detached_head,
+    None,
+    None,
+    Some("abc12345"),
+    Some(""),
+    None,
+    Some(""),
+    BranchWidgetIcon::Tag,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_sha_detached_head,
+    None,
+    None,
+    Some("abc12345"),
+    None,
+    None,
+    Some("abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_no_source_is_none,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    BranchWidgetIcon::Branch,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_branch_ignores_rebased_when_clean,
+    None,
+    Some("main"),
+    None,
+    None,
+    Some("develop"),
+    Some("main"),
+    BranchWidgetIcon::Branch,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_merge_branch,
+    Some(RepositoryOperation::Merge),
+    Some("main"),
+    None,
+    None,
+    Some("develop"),
+    Some("Merging main"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_merge_uses_sha_when_detached,
+    Some(RepositoryOperation::Merge),
+    None,
+    Some("abc12345"),
+    None,
+    None,
+    Some("Merging abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_merge_needs_a_name,
+    Some(RepositoryOperation::Merge),
+    None,
+    None,
+    Some("v1"),
+    Some("develop"),
+    None,
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_merge_ignores_rebased_branch,
+    Some(RepositoryOperation::Merge),
+    None,
+    None,
+    None,
+    Some("develop"),
+    None,
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_rebase_branch,
+    Some(RepositoryOperation::Rebase),
+    Some("feature"),
+    None,
+    None,
+    Some("develop"),
+    Some("Rebasing feature"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::RebaseInProgress
+);
+presentation_case!(
+    presentation_rebase_uses_rebased_branch,
+    Some(RepositoryOperation::Rebase),
+    None,
+    Some("abc12345"),
+    None,
+    Some("develop"),
+    Some("Rebasing develop"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::RebaseInProgress
+);
+presentation_case!(
+    presentation_rebase_uses_sha_without_rebased,
+    Some(RepositoryOperation::Rebase),
+    None,
+    Some("abc12345"),
+    None,
+    None,
+    Some("Rebasing abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::RebaseInProgress
+);
+presentation_case!(
+    presentation_rebase_without_name,
+    Some(RepositoryOperation::Rebase),
+    None,
+    None,
+    Some("v1"),
+    None,
+    None,
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::RebaseInProgress
+);
+presentation_case!(
+    presentation_rebase_branch_wins_over_rebased,
+    Some(RepositoryOperation::Rebase),
+    Some("main"),
+    None,
+    None,
+    Some("develop"),
+    Some("Rebasing main"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::RebaseInProgress
+);
+presentation_case!(
+    presentation_cherry_pick_branch,
+    Some(RepositoryOperation::CherryPick),
+    Some("main"),
+    None,
+    None,
+    None,
+    Some("Cherry-picking in main"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_cherry_pick_sha_detached,
+    Some(RepositoryOperation::CherryPick),
+    None,
+    Some("abc12345"),
+    None,
+    None,
+    Some("Cherry-picking in abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_cherry_pick_ignores_rebased,
+    Some(RepositoryOperation::CherryPick),
+    None,
+    Some("abc12345"),
+    None,
+    Some("develop"),
+    Some("Cherry-picking in abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_cherry_pick_without_name,
+    Some(RepositoryOperation::CherryPick),
+    None,
+    None,
+    Some("v1"),
+    Some("develop"),
+    None,
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_revert_branch,
+    Some(RepositoryOperation::Revert),
+    Some("main"),
+    None,
+    None,
+    None,
+    Some("Reverting in main"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_revert_sha_detached,
+    Some(RepositoryOperation::Revert),
+    None,
+    Some("abc12345"),
+    None,
+    None,
+    Some("Reverting in abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_revert_without_name,
+    Some(RepositoryOperation::Revert),
+    None,
+    None,
+    Some("v1"),
+    Some("develop"),
+    None,
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_operation_ignores_head_tag,
+    Some(RepositoryOperation::Merge),
+    None,
+    Some("abc12345"),
+    Some("v1"),
+    None,
+    Some("Merging abc12345"),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::DetachedHead
+);
+presentation_case!(
+    presentation_branch_empty_with_operation,
+    Some(RepositoryOperation::Merge),
+    Some(""),
+    None,
+    None,
+    None,
+    Some("Merging "),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::Branch
+);
+presentation_case!(
+    presentation_rebase_empty_branch_keeps_rebase_tooltip,
+    Some(RepositoryOperation::Rebase),
+    Some(""),
+    None,
+    None,
+    Some("develop"),
+    Some("Rebasing "),
+    BranchWidgetIcon::Warning,
+    BranchWidgetTooltip::RebaseInProgress
+);
+presentation_case!(
+    presentation_clean_empty_tag,
+    None,
+    None,
+    None,
+    Some(""),
+    None,
+    Some(""),
+    BranchWidgetIcon::Tag,
+    BranchWidgetTooltip::DetachedHead
+);
 
 #[test]
 fn presentation_truncates_long_branch_names_through_the_git_utility() {
@@ -259,13 +751,49 @@ macro_rules! worktree_label_case {
 }
 
 worktree_label_case!(worktree_label_plain, "main", None, false, "main");
-worktree_label_case!(worktree_label_plain_switch_flag_ignored, "main", None, true, "main");
-worktree_label_case!(worktree_label_creating, "main", Some("feature"), false, "Creating feature…");
-worktree_label_case!(worktree_label_switching, "main", Some("feature"), true, "Loading feature…");
-worktree_label_case!(worktree_label_creating_empty_name, "main", Some(""), false, "Creating …");
-worktree_label_case!(worktree_label_switching_empty_name, "main", Some(""), true, "Loading …");
+worktree_label_case!(
+    worktree_label_plain_switch_flag_ignored,
+    "main",
+    None,
+    true,
+    "main"
+);
+worktree_label_case!(
+    worktree_label_creating,
+    "main",
+    Some("feature"),
+    false,
+    "Creating feature…"
+);
+worktree_label_case!(
+    worktree_label_switching,
+    "main",
+    Some("feature"),
+    true,
+    "Loading feature…"
+);
+worktree_label_case!(
+    worktree_label_creating_empty_name,
+    "main",
+    Some(""),
+    false,
+    "Creating …"
+);
+worktree_label_case!(
+    worktree_label_switching_empty_name,
+    "main",
+    Some(""),
+    true,
+    "Loading …"
+);
 worktree_label_case!(worktree_label_empty_plain, "", None, false, "");
-worktree_label_case!(worktree_label_unicode_creating, "main", Some("новая"), false, "Creating новая…");
+worktree_label_case!(
+    worktree_label_unicode_creating,
+    "main",
+    Some("новая"),
+    false,
+    "Creating новая…"
+);
 
 macro_rules! tooltip_title_case {
     ($name:ident, $branch:expr, $expected:expr) => {
@@ -277,7 +805,11 @@ macro_rules! tooltip_title_case {
 }
 
 tooltip_title_case!(tooltip_title_main, "main", "Git Branch: main");
-tooltip_title_case!(tooltip_title_feature_slash, "feature/login", "Git Branch: feature/login");
+tooltip_title_case!(
+    tooltip_title_feature_slash,
+    "feature/login",
+    "Git Branch: feature/login"
+);
 tooltip_title_case!(tooltip_title_empty, "", "Git Branch: ");
 tooltip_title_case!(tooltip_title_spaces, "my branch", "Git Branch: my branch");
 tooltip_title_case!(tooltip_title_unicode, "ветка", "Git Branch: ветка");
@@ -292,13 +824,48 @@ macro_rules! tooltip_meta_case {
 }
 
 tooltip_meta_case!(tooltip_meta_empty, None, None, None);
-tooltip_meta_case!(tooltip_meta_root, Some("repo"), None, Some("Root: repo".to_string()));
-tooltip_meta_case!(tooltip_meta_incoming, None, Some("1 incoming commit"), Some("1 incoming commit".to_string()));
-tooltip_meta_case!(tooltip_meta_both, Some("repo"), Some("2 incoming and 3 outgoing commits"), Some("Root: repo\n2 incoming and 3 outgoing commits".to_string()));
-tooltip_meta_case!(tooltip_meta_empty_root, Some(""), None, Some("Root: ".to_string()));
-tooltip_meta_case!(tooltip_meta_empty_incoming, None, Some(""), Some("".to_string()));
-tooltip_meta_case!(tooltip_meta_incoming_after_empty_root, Some(""), Some("1 outgoing commit"), Some("Root: \n1 outgoing commit".to_string()));
-tooltip_meta_case!(tooltip_meta_unicode_root, Some("проект"), None, Some("Root: проект".to_string()));
+tooltip_meta_case!(
+    tooltip_meta_root,
+    Some("repo"),
+    None,
+    Some("Root: repo".to_string())
+);
+tooltip_meta_case!(
+    tooltip_meta_incoming,
+    None,
+    Some("1 incoming commit"),
+    Some("1 incoming commit".to_string())
+);
+tooltip_meta_case!(
+    tooltip_meta_both,
+    Some("repo"),
+    Some("2 incoming and 3 outgoing commits"),
+    Some("Root: repo\n2 incoming and 3 outgoing commits".to_string())
+);
+tooltip_meta_case!(
+    tooltip_meta_empty_root,
+    Some(""),
+    None,
+    Some("Root: ".to_string())
+);
+tooltip_meta_case!(
+    tooltip_meta_empty_incoming,
+    None,
+    Some(""),
+    Some("".to_string())
+);
+tooltip_meta_case!(
+    tooltip_meta_incoming_after_empty_root,
+    Some(""),
+    Some("1 outgoing commit"),
+    Some("Root: \n1 outgoing commit".to_string())
+);
+tooltip_meta_case!(
+    tooltip_meta_unicode_root,
+    Some("проект"),
+    None,
+    Some("Root: проект".to_string())
+);
 
 macro_rules! tooltip_text_case {
     ($name:ident, $tooltip:expr, $branch:expr, $root:expr, $incoming:expr, $expected_title:expr, $expected_meta:expr) => {
@@ -311,16 +878,96 @@ macro_rules! tooltip_text_case {
     };
 }
 
-tooltip_text_case!(tooltip_text_branch, BranchWidgetTooltip::Branch, Some("main"), None, None, "Git Branch: main", None);
-tooltip_text_case!(tooltip_text_branch_with_root, BranchWidgetTooltip::Branch, Some("main"), Some("repo"), None, "Git Branch: main", Some("Root: repo".to_string()));
-tooltip_text_case!(tooltip_text_branch_with_incoming, BranchWidgetTooltip::Branch, Some("main"), None, Some("1 incoming commit"), "Git Branch: main", Some("1 incoming commit".to_string()));
-tooltip_text_case!(tooltip_text_branch_with_both_meta, BranchWidgetTooltip::Branch, Some("main"), Some("repo"), Some("1 incoming commit"), "Git Branch: main", Some("Root: repo\n1 incoming commit".to_string()));
-tooltip_text_case!(tooltip_text_branch_without_name, BranchWidgetTooltip::Branch, None, Some("repo"), Some("1 incoming commit"), DETACHED_HEAD_TOOLTIP, None);
-tooltip_text_case!(tooltip_text_detached_head, BranchWidgetTooltip::DetachedHead, Some("main"), Some("repo"), Some("1 incoming commit"), DETACHED_HEAD_TOOLTIP, None);
-tooltip_text_case!(tooltip_text_detached_head_no_name, BranchWidgetTooltip::DetachedHead, None, None, None, DETACHED_HEAD_TOOLTIP, None);
-tooltip_text_case!(tooltip_text_rebase, BranchWidgetTooltip::RebaseInProgress, Some("main"), Some("repo"), Some("1 incoming commit"), REBASE_IN_PROGRESS_TOOLTIP, None);
-tooltip_text_case!(tooltip_text_rebase_without_name, BranchWidgetTooltip::RebaseInProgress, None, Some("repo"), None, REBASE_IN_PROGRESS_TOOLTIP, None);
-tooltip_text_case!(tooltip_text_empty_branch, BranchWidgetTooltip::Branch, Some(""), None, None, "Git Branch: ", None);
+tooltip_text_case!(
+    tooltip_text_branch,
+    BranchWidgetTooltip::Branch,
+    Some("main"),
+    None,
+    None,
+    "Git Branch: main",
+    None
+);
+tooltip_text_case!(
+    tooltip_text_branch_with_root,
+    BranchWidgetTooltip::Branch,
+    Some("main"),
+    Some("repo"),
+    None,
+    "Git Branch: main",
+    Some("Root: repo".to_string())
+);
+tooltip_text_case!(
+    tooltip_text_branch_with_incoming,
+    BranchWidgetTooltip::Branch,
+    Some("main"),
+    None,
+    Some("1 incoming commit"),
+    "Git Branch: main",
+    Some("1 incoming commit".to_string())
+);
+tooltip_text_case!(
+    tooltip_text_branch_with_both_meta,
+    BranchWidgetTooltip::Branch,
+    Some("main"),
+    Some("repo"),
+    Some("1 incoming commit"),
+    "Git Branch: main",
+    Some("Root: repo\n1 incoming commit".to_string())
+);
+tooltip_text_case!(
+    tooltip_text_branch_without_name,
+    BranchWidgetTooltip::Branch,
+    None,
+    Some("repo"),
+    Some("1 incoming commit"),
+    DETACHED_HEAD_TOOLTIP,
+    None
+);
+tooltip_text_case!(
+    tooltip_text_detached_head,
+    BranchWidgetTooltip::DetachedHead,
+    Some("main"),
+    Some("repo"),
+    Some("1 incoming commit"),
+    DETACHED_HEAD_TOOLTIP,
+    None
+);
+tooltip_text_case!(
+    tooltip_text_detached_head_no_name,
+    BranchWidgetTooltip::DetachedHead,
+    None,
+    None,
+    None,
+    DETACHED_HEAD_TOOLTIP,
+    None
+);
+tooltip_text_case!(
+    tooltip_text_rebase,
+    BranchWidgetTooltip::RebaseInProgress,
+    Some("main"),
+    Some("repo"),
+    Some("1 incoming commit"),
+    REBASE_IN_PROGRESS_TOOLTIP,
+    None
+);
+tooltip_text_case!(
+    tooltip_text_rebase_without_name,
+    BranchWidgetTooltip::RebaseInProgress,
+    None,
+    Some("repo"),
+    None,
+    REBASE_IN_PROGRESS_TOOLTIP,
+    None
+);
+tooltip_text_case!(
+    tooltip_text_empty_branch,
+    BranchWidgetTooltip::Branch,
+    Some(""),
+    None,
+    None,
+    "Git Branch: ",
+    None
+);
 
 macro_rules! in_out_case {
     ($name:ident, $incoming:expr, $outgoing:expr, $expected:expr) => {
@@ -332,16 +979,66 @@ macro_rules! in_out_case {
 }
 
 in_out_case!(in_out_zero_zero, 0, 0, None);
-in_out_case!(in_out_one_incoming, 1, 0, Some("1 incoming commit".to_string()));
-in_out_case!(in_out_two_incoming, 2, 0, Some("2 incoming commits".to_string()));
-in_out_case!(in_out_zero_one_outgoing, 0, 1, Some("1 outgoing commit".to_string()));
-in_out_case!(in_out_zero_two_outgoing, 0, 2, Some("2 outgoing commits".to_string()));
-in_out_case!(in_out_one_each, 1, 1, Some("1 incoming and 1 outgoing commits".to_string()));
-in_out_case!(in_out_two_one, 2, 1, Some("2 incoming and 1 outgoing commits".to_string()));
-in_out_case!(in_out_one_three, 1, 3, Some("1 incoming and 3 outgoing commits".to_string()));
-in_out_case!(in_out_large_counts, 1000, 2500, Some("1000 incoming and 2500 outgoing commits".to_string()));
-in_out_case!(in_out_large_incoming_only, 1000, 0, Some("1000 incoming commits".to_string()));
-in_out_case!(in_out_large_outgoing_only, 0, 2500, Some("2500 outgoing commits".to_string()));
+in_out_case!(
+    in_out_one_incoming,
+    1,
+    0,
+    Some("1 incoming commit".to_string())
+);
+in_out_case!(
+    in_out_two_incoming,
+    2,
+    0,
+    Some("2 incoming commits".to_string())
+);
+in_out_case!(
+    in_out_zero_one_outgoing,
+    0,
+    1,
+    Some("1 outgoing commit".to_string())
+);
+in_out_case!(
+    in_out_zero_two_outgoing,
+    0,
+    2,
+    Some("2 outgoing commits".to_string())
+);
+in_out_case!(
+    in_out_one_each,
+    1,
+    1,
+    Some("1 incoming and 1 outgoing commits".to_string())
+);
+in_out_case!(
+    in_out_two_one,
+    2,
+    1,
+    Some("2 incoming and 1 outgoing commits".to_string())
+);
+in_out_case!(
+    in_out_one_three,
+    1,
+    3,
+    Some("1 incoming and 3 outgoing commits".to_string())
+);
+in_out_case!(
+    in_out_large_counts,
+    1000,
+    2500,
+    Some("1000 incoming and 2500 outgoing commits".to_string())
+);
+in_out_case!(
+    in_out_large_incoming_only,
+    1000,
+    0,
+    Some("1000 incoming commits".to_string())
+);
+in_out_case!(
+    in_out_large_outgoing_only,
+    0,
+    2500,
+    Some("2500 outgoing commits".to_string())
+);
 
 macro_rules! anchor_case {
     ($name:ident, $main:expr, $identity:expr, $is_linked:expr, $expected:expr) => {
@@ -358,14 +1055,56 @@ macro_rules! anchor_case {
     };
 }
 
-anchor_case!(anchor_main_path_wins, Some("/main"), Some("/repo"), true, Some("/main"));
-anchor_case!(anchor_main_path_wins_when_not_linked, Some("/main"), Some("/repo"), false, Some("/main"));
-anchor_case!(anchor_identity_used_for_linked_worktree, None, Some("/repo"), true, Some("/repo"));
-anchor_case!(anchor_linked_without_identity_is_none, None, None, true, None);
-anchor_case!(anchor_identity_ignored_when_not_linked, None, Some("/repo"), false, None);
+anchor_case!(
+    anchor_main_path_wins,
+    Some("/main"),
+    Some("/repo"),
+    true,
+    Some("/main")
+);
+anchor_case!(
+    anchor_main_path_wins_when_not_linked,
+    Some("/main"),
+    Some("/repo"),
+    false,
+    Some("/main")
+);
+anchor_case!(
+    anchor_identity_used_for_linked_worktree,
+    None,
+    Some("/repo"),
+    true,
+    Some("/repo")
+);
+anchor_case!(
+    anchor_linked_without_identity_is_none,
+    None,
+    None,
+    true,
+    None
+);
+anchor_case!(
+    anchor_identity_ignored_when_not_linked,
+    None,
+    Some("/repo"),
+    false,
+    None
+);
 anchor_case!(anchor_nothing_is_none, None, None, false, None);
-anchor_case!(anchor_root_main_path, Some("/"), Some("/repo"), true, Some("/"));
-anchor_case!(anchor_relative_identity, None, Some("repo/.git"), true, Some("repo/.git"));
+anchor_case!(
+    anchor_root_main_path,
+    Some("/"),
+    Some("/repo"),
+    true,
+    Some("/")
+);
+anchor_case!(
+    anchor_relative_identity,
+    None,
+    Some("repo/.git"),
+    true,
+    Some("repo/.git")
+);
 
 #[test]
 fn project_gradient_colour_is_intellij_violet() {

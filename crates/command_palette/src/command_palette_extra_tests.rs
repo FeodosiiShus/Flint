@@ -449,7 +449,7 @@ fn command_usage_same_timestamp_orders_by_invocations() {
 
 #[test]
 fn command_usage_reverse_sorts_recent_first() {
-    let mut usages = vec![
+    let mut usages = [
         CommandUsage {
             last_invoked: 10,
             invocations: 1,

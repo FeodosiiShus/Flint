@@ -4,7 +4,7 @@ mod control_metrics;
 mod dropdown;
 mod font_picker;
 mod icon_theme_picker;
-mod input_field;
+pub mod input_field;
 mod number_field;
 mod section_items;
 mod theme_picker;

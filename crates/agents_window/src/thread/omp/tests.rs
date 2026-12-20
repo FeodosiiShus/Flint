@@ -3895,7 +3895,7 @@ mt_label_case!(
     json!({"query": "x"}),
     Some(json!({"details": {"error": null, "response": {"provider": "p"}}})),
     "Searched the web for “x”",
-    Some("failed")
+    Some("0 sources · p")
 );
 mt_label_case!(
     fetch_matrix_pending,
@@ -8318,6 +8318,58 @@ async fn omp_matrix_pick_up_from_terminal_replays_session(cx: &mut TestAppContex
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
             ThreadEntry::Assistant { text, .. } if text == "Welcome back"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_pick_up_from_terminal_keeps_state_when_resume_unavailable(
+    cx: &mut TestAppContext,
+) {
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "omp", "title": "omp", "version": "19.8.4"},
+                    "agentCapabilities": {"loadSession": false, "sessionCapabilities": {}}
+                }),
+            ),
+            Some("session/new") => agent.respond(id, fixture(fixtures::SESSION_NEW)),
+            _ => {}
+        }
+    }));
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| {
+        thread.omp.in_terminal = true;
+        thread.entries.push(ThreadEntry::User {
+            text: "before".into(),
+        });
+        thread.cost = Some(crate::thread::SessionCost {
+            amount: 1.23,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(4.5);
+    });
+    thread.update(cx, |thread, cx| thread.pick_up_from_terminal(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 0);
+    assert_eq!(count_requests(&launcher, "session/resume"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.in_terminal);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(1.23));
+        assert_eq!(thread.credits, Some(4.5));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "before"
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.contains("cannot resume sessions")
         )));
     });
 }
