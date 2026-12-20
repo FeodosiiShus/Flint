@@ -986,13 +986,13 @@ fn git_status_indicator_worktree_modified_beats_index_added() {
 
 #[test]
 fn git_status_indicator_index_deleted_beats_index_modified() {
-    let mut status = index_summary(1, 1, 1);
+    let status = index_summary(1, 1, 1);
     assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
 }
 
 #[test]
 fn git_status_indicator_index_modified_beats_index_added() {
-    let mut status = index_summary(1, 1, 0);
+    let status = index_summary(1, 1, 0);
     assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
 }
 
@@ -1701,7 +1701,7 @@ async fn project_panel_entry_details_report_depth_and_relative_path(cx: &mut Tes
 async fn project_panel_context_menu_places_downwards_above_the_window_center(
     cx: &mut TestAppContext,
 ) {
-    let (panel, workspace, cx) = panel_workspace(cx).await;
+    let (_panel, workspace, cx) = panel_workspace(cx).await;
     cx.update_global::<SettingsStore, _>(|store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.project_panel.get_or_insert_default().dock = Some(DockSide::Left);
@@ -1723,7 +1723,7 @@ async fn project_panel_context_menu_places_downwards_above_the_window_center(
 async fn project_panel_context_menu_places_upwards_below_the_window_center(
     cx: &mut TestAppContext,
 ) {
-    let (panel, workspace, cx) = panel_workspace(cx).await;
+    let (_panel, workspace, cx) = panel_workspace(cx).await;
     cx.update_global::<SettingsStore, _>(|store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.project_panel.get_or_insert_default().dock = Some(DockSide::Left);
@@ -1748,7 +1748,7 @@ async fn project_panel_context_menu_places_upwards_below_the_window_center(
 async fn project_panel_context_menu_on_right_dock_opens_towards_the_center(
     cx: &mut TestAppContext,
 ) {
-    let (panel, workspace, cx) = panel_workspace(cx).await;
+    let (_panel, workspace, cx) = panel_workspace(cx).await;
     cx.update_global::<SettingsStore, _>(|store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.project_panel.get_or_insert_default().dock = Some(DockSide::Right);

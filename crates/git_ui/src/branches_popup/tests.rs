@@ -3050,7 +3050,7 @@ fn rows_position_of_local_branch_finds_row() {
 
 #[test]
 fn rows_position_of_current_branch_ignores_tag() {
-    let rows = vec![
+    let rows = [
         popup_tag_row("v1.0", true),
         popup_ref_row(tree::SectionKind::Local, "main", 1, 0),
     ];
