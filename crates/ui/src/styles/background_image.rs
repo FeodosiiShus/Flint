@@ -258,8 +258,20 @@ pub fn paint_background_image(
     window.with_content_mask(Some(surface_mask), |window| {
         for rect in rects {
             let image = layer.image.clone();
+            let (painted_bounds, image_bounds) = if layer.mode == BackgroundImageMode::Scale {
+                (rect, rect)
+            } else {
+                (bounds, rect)
+            };
             window
-                .paint_image(bounds, rect, Corners::default(), image, 0, false)
+                .paint_image(
+                    painted_bounds,
+                    image_bounds,
+                    Corners::default(),
+                    image,
+                    0,
+                    false,
+                )
                 .log_err();
         }
     });

@@ -3,7 +3,7 @@ use crate::dock::{DockPosition, Panel, PanelEvent, test::TestPanel};
 use crate::tests::init_test;
 use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
-use gpui::{EventEmitter, TestAppContext, VisualTestContext, actions, div, point};
+use gpui::{EventEmitter, TestAppContext, UpdateGlobal, VisualTestContext, actions, div, point};
 use project::Project;
 use settings::SettingsStore;
 
@@ -649,6 +649,61 @@ fn make_bar(
     cx.new(|cx| ToolWindowBar::new(side, left, bottom, right, cx))
 }
 
+fn test_background_image() -> std::sync::Arc<gpui::RenderImage> {
+    let mut pixels = image::RgbaImage::new(4, 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            pixels.put_pixel(
+                x,
+                y,
+                image::Rgba([
+                    0x20 + x as u8 * 0x30,
+                    0x30 + y as u8 * 0x30,
+                    0xf0 - x as u8 * 0x20 - y as u8 * 0x10,
+                    0xff,
+                ]),
+            );
+        }
+    }
+    std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+fn set_editor_and_tools_background_image(cx: &mut VisualTestContext, enabled: bool) {
+    cx.update(|window, cx| {
+        let editor_and_tools = enabled.then(|| ui::BackgroundImagePaintLayer {
+            image: test_background_image(),
+            mode: ui::BackgroundImageMode::Scale,
+            alignment: ui::BackgroundImageAlignment::Center,
+        });
+        ui::BackgroundImageLayers::set_window(
+            window.window_handle().window_id(),
+            ui::WindowBackgroundImages {
+                editor_and_tools,
+                empty_frame: None,
+            },
+            cx,
+        );
+        window.refresh();
+    });
+    cx.run_until_parked();
+}
+
+fn expected_background_image_bounds(
+    viewport: gpui::Size<Pixels>,
+    scale: f32,
+) -> gpui::Bounds<gpui::ScaledPixels> {
+    let area = gpui::Bounds::new(gpui::point(px(0.), px(0.)), viewport);
+    let rects = ui::background_image_rects(
+        area,
+        area,
+        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
+        scale,
+        ui::BackgroundImageMode::Scale,
+        ui::BackgroundImageAlignment::Center,
+    );
+    rects[0].scale(scale)
+}
+
 fn open_dock(workspace: &Entity<Workspace>, position: DockPosition, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         let dock = workspace.dock_at_position(position).clone();
@@ -1104,7 +1159,7 @@ async fn hidden_panel_with_badge_renders_count_badge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn bar_renders_glass_surface_selector_for_tool_window_bar(cx: &mut TestAppContext) {
+async fn bar_renders_surface_selectors_for_tool_window_bar(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
     add_panel(&workspace, panel, cx);
@@ -1114,51 +1169,245 @@ async fn bar_renders_glass_surface_selector_for_tool_window_bar(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn left_bar_glass_is_rounded_to_the_island_radius(cx: &mut TestAppContext) {
+async fn tool_window_bars_paint_the_background_image_on_rounded_opaque_surfaces(
+    cx: &mut TestAppContext,
+) {
     let (workspace, cx) = bars_workspace(cx).await;
-    let panel = badge_panel(cx, DockPosition::Left, 100);
-    add_panel(&workspace, panel, cx);
-    let bar = cx
-        .debug_bounds("tool_window_bar_left")
-        .expect("left bar is painted");
-    let (scale, backdrops, radius) = cx.update(|window, cx| {
-        (
-            window.scale_factor(),
-            window.painted_backdrops(),
-            WorkspaceSettings::get_global(cx).islands.corner_radius,
-        )
-    });
-    let bar = bar.scale(scale);
-    let backdrop = backdrops
-        .into_iter()
-        .find(|backdrop| backdrop.bounds.contains(&bar.center()))
-        .expect("left bar blurs the frame behind it");
+    let left_panel = badge_panel(cx, DockPosition::Left, 100);
+    let right_panel = badge_panel(cx, DockPosition::Right, 100);
+    add_panel(&workspace, left_panel, cx);
+    add_panel(&workspace, right_panel, cx);
+    set_editor_and_tools_background_image(cx, true);
+
+    let (scale, viewport, backdrops, quads, sprites, radius, background) =
+        cx.update(|window, cx| {
+            let colors = cx.theme().colors();
+            (
+                window.scale_factor(),
+                window.viewport_size(),
+                window.painted_backdrops(),
+                window.painted_quads(),
+                window.painted_polychrome_sprites(),
+                WorkspaceSettings::get_global(cx).islands.corner_radius,
+                gpui::Background::from(colors.background),
+            )
+        });
+    let radius = radius.as_f32() * scale;
+    let expected_image_bounds = expected_background_image_bounds(viewport, scale);
+    let mut image_key = None;
+    let mut full_tile = None;
+    for (side, bar_selector) in [
+        ("left", "tool_window_bar_left"),
+        ("right", "tool_window_bar_right"),
+    ] {
+        let bar = cx
+            .debug_bounds(bar_selector)
+            .unwrap_or_else(|| panic!("the {side} bar is painted"));
+        for point in [bar.left_center(), bar.center(), bar.right_center()] {
+            assert!(
+                !backdrops
+                    .iter()
+                    .any(|backdrop| backdrop.bounds.contains(&point.scale(scale))),
+                "the {side} bar is opaque, not glass"
+            );
+        }
+        let bar = bar.scale(scale);
+        let fill = quads
+            .iter()
+            .find(|quad| quad.bounds == bar && quad.background == background)
+            .unwrap_or_else(|| panic!("the {side} bar paints the theme background"));
+        assert!(
+            fill.background
+                .as_solid()
+                .is_some_and(|color| color.a >= 0.9),
+            "the {side} bar fill must be opaque"
+        );
+        for corner in [
+            fill.corner_radii.top_left.0,
+            fill.corner_radii.top_right.0,
+            fill.corner_radii.bottom_left.0,
+            fill.corner_radii.bottom_right.0,
+        ] {
+            assert!(
+                (corner - radius).abs() <= 1.,
+                "the {side} bar fill is rounded to {radius}: {:?}",
+                fill.corner_radii
+            );
+        }
+        let image = sprites
+            .iter()
+            .find(|sprite| sprite.content_mask.bounds == bar)
+            .unwrap_or_else(|| panic!("the {side} bar repaints the background image"));
+        assert_eq!(
+            image.bounds, expected_image_bounds,
+            "the {side} bar paints the whole scaled image under its clip"
+        );
+        assert!(
+            expected_image_bounds.left() <= bar.left()
+                && expected_image_bounds.top() <= bar.top()
+                && expected_image_bounds.right() >= bar.right()
+                && expected_image_bounds.bottom() >= bar.bottom(),
+            "the scaled image covers the {side} bar: image {:?}, bar {bar:?}",
+            expected_image_bounds
+        );
+        assert!(
+            image.order > fill.order,
+            "the {side} bar image is painted over its fill"
+        );
+        let bar_center = bar.center();
+        let source_column = ((bar_center.x.0 - image.bounds.origin.x.0) / image.bounds.size.width.0
+            * 4.)
+            .floor() as i32;
+        let expected_column = match side {
+            "left" => 0,
+            "right" => 3,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            source_column, expected_column,
+            "the {side} bar samples the {expected_column} column of the multicolor 4x4 image"
+        );
+        for corner in [
+            image.content_mask.corner_radii.top_left.0,
+            image.content_mask.corner_radii.top_right.0,
+            image.content_mask.corner_radii.bottom_left.0,
+            image.content_mask.corner_radii.bottom_right.0,
+        ] {
+            assert!(
+                (corner - radius).abs() <= 1.,
+                "the {side} bar image is clipped to its rounded bounds: {:?}",
+                image.content_mask.corner_radii
+            );
+        }
+        let tile = image.tile.bounds;
+        assert_eq!(
+            tile.size,
+            gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
+            "the {side} bar samples all 4x4 opaque source pixels for Scale"
+        );
+        if let Some(expected) = full_tile {
+            assert_eq!(
+                tile, expected,
+                "the {side} bar samples the same full source tile as the other layers"
+            );
+        } else {
+            full_tile = Some(tile);
+        }
+        let key = (image.tile.texture_id, image.tile.tile_id);
+        if let Some(expected) = image_key {
+            assert_eq!(key, expected, "both bars paint the same background image");
+        } else {
+            image_key = Some(key);
+        }
+    }
+    let full_tile = full_tile.expect("the bars paint the background image");
+    let (texture_id, tile_id) = image_key.expect("the bars paint the background image");
+    let mut image_layers = 0;
+    for sprite in sprites
+        .iter()
+        .filter(|sprite| sprite.tile.texture_id == texture_id && sprite.tile.tile_id == tile_id)
+    {
+        image_layers += 1;
+        assert_eq!(
+            sprite.bounds, expected_image_bounds,
+            "Project, the editor and the bars paint one full Scale image rect"
+        );
+        assert_eq!(
+            sprite.tile.bounds, full_tile,
+            "Project, the editor and the bars sample the complete 4x4 source tile"
+        );
+        assert!(
+            sprite
+                .content_mask
+                .bounds
+                .intersects(&expected_image_bounds),
+            "a background image layer stays clipped inside its element bounds"
+        );
+    }
     assert!(
-        (backdrop.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
-        "left bar glass must be rounded to {:?}: {:?}",
-        radius,
-        backdrop.corner_radii
+        image_layers >= 2,
+        "the background image is painted by more than one layer"
     );
 }
 
 #[gpui::test]
-async fn reduced_transparency_leaves_the_bar_a_rounded_opaque_surface(cx: &mut TestAppContext) {
+async fn bar_without_background_image_keeps_its_opaque_rounded_fill(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
     add_panel(&workspace, panel, cx);
-    cx.set_reduce_transparency(true);
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let bar = cx
-        .debug_bounds("tool_window_bar_left")
-        .expect("left bar is painted");
-    let (scale, backdrops, quads) = cx.update(|window, _| {
+
+    let (scale, backdrops, quads, sprites, radius, background) = cx.update(|window, cx| {
+        let colors = cx.theme().colors();
         (
             window.scale_factor(),
             window.painted_backdrops(),
             window.painted_quads(),
+            window.painted_polychrome_sprites(),
+            WorkspaceSettings::get_global(cx).islands.corner_radius,
+            gpui::Background::from(colors.background),
         )
     });
+    let bar = cx
+        .debug_bounds("tool_window_bar_left")
+        .expect("left bar is painted")
+        .scale(scale);
+    assert!(
+        !backdrops
+            .iter()
+            .any(|backdrop| backdrop.bounds.contains(&bar.center())),
+        "without a background image the bar is opaque, not glass"
+    );
+    let fill = quads
+        .iter()
+        .find(|quad| quad.bounds == bar && quad.background == background)
+        .expect("without an image the bar paints the theme background");
+    assert!(
+        fill.background
+            .as_solid()
+            .is_some_and(|color| color.a >= 0.9),
+        "the no-image bar fill must be opaque"
+    );
+    assert!(
+        (fill.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
+        "the no-image bar keeps its rounded shape"
+    );
+    assert!(
+        !sprites
+            .iter()
+            .any(|sprite| sprite.content_mask.bounds == bar),
+        "without an image the bar paints no image over its fill"
+    );
+}
+
+#[gpui::test]
+async fn reduced_transparency_keeps_the_bar_background_image_on_its_opaque_surface(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = bars_workspace(cx).await;
+    let panel = badge_panel(cx, DockPosition::Left, 100);
+    add_panel(&workspace, panel, cx);
+    set_editor_and_tools_background_image(cx, true);
+    cx.set_reduce_transparency(true);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let bar = cx
+        .debug_bounds("tool_window_bar_left")
+        .expect("left bar is painted");
+    let (scale, viewport, backdrops, quads, sprites, radius, background) =
+        cx.update(|window, cx| {
+            let colors = cx.theme().colors();
+            (
+                window.scale_factor(),
+                window.viewport_size(),
+                window.painted_backdrops(),
+                window.painted_quads(),
+                window.painted_polychrome_sprites(),
+                WorkspaceSettings::get_global(cx).islands.corner_radius,
+                gpui::Background::from(colors.background),
+            )
+        });
+    let expected_image_bounds = expected_background_image_bounds(viewport, scale);
     let bar = bar.scale(scale);
     assert!(
         !backdrops
@@ -1168,14 +1417,143 @@ async fn reduced_transparency_leaves_the_bar_a_rounded_opaque_surface(cx: &mut T
     );
     let fill = quads
         .iter()
-        .find(|quad| quad.bounds == bar && quad.corner_radii.top_left.0 > 0.)
-        .expect("the fallback bar keeps its rounded shape");
+        .find(|quad| quad.bounds == bar && quad.background == background)
+        .expect("the bar paints its opaque theme background");
     assert!(
         fill.background
             .as_solid()
             .is_some_and(|color| color.a >= 0.9),
-        "reduce transparency must paint an opaque bar"
+        "reduce transparency keeps the bar opaque"
     );
+    assert!(
+        (fill.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
+        "the reduced-transparency bar keeps its rounded shape"
+    );
+    let image = sprites
+        .iter()
+        .find(|sprite| sprite.content_mask.bounds == bar)
+        .expect("reduce transparency still paints the background image on the bar");
+    assert!(
+        image.order > fill.order,
+        "the background image sits over the opaque fill"
+    );
+    assert!(
+        (image.content_mask.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
+        "the reduced-transparency bar image keeps the rounded mask"
+    );
+    assert_eq!(
+        image.bounds, expected_image_bounds,
+        "reduce transparency paints the full scaled image under the bar clip"
+    );
+    assert_eq!(
+        image.tile.bounds.size,
+        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
+        "reduce transparency keeps all opaque source pixels visible for Scale"
+    );
+}
+
+#[gpui::test]
+async fn tool_window_bars_use_the_project_editor_divider_on_both_sides_and_layouts(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = bars_workspace(cx).await;
+    let left_panel = badge_panel(cx, DockPosition::Left, 100);
+    let right_panel = badge_panel(cx, DockPosition::Right, 100);
+    add_panel(&workspace, left_panel, cx);
+    add_panel(&workspace, right_panel, cx);
+
+    for islands_enabled in [true, false] {
+        cx.update(|window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.islands.get_or_insert_default().enabled =
+                        Some(islands_enabled);
+                });
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+
+        let (scale, quads, border_variant, border) = cx.update(|window, cx| {
+            let colors = cx.theme().colors();
+            (
+                window.scale_factor(),
+                window.painted_quads(),
+                colors.border_variant,
+                colors.border,
+            )
+        });
+        let expected_color = if islands_enabled {
+            border_variant
+        } else {
+            border
+        };
+        for (side, bar_selector, button_selector, divider_selector) in [
+            (
+                "left",
+                "tool_window_bar_left",
+                "tool_window_button_left_0",
+                "tool_window_bar_divider_left",
+            ),
+            (
+                "right",
+                "tool_window_bar_right",
+                "tool_window_button_right_0",
+                "tool_window_bar_divider_right",
+            ),
+        ] {
+            let bar = cx
+                .debug_bounds(bar_selector)
+                .unwrap_or_else(|| panic!("the {side} bar is painted"));
+            let button = cx
+                .debug_bounds(button_selector)
+                .unwrap_or_else(|| panic!("the {side} bar button is painted"));
+            let divider = cx
+                .debug_bounds(divider_selector)
+                .unwrap_or_else(|| panic!("the {side} bar divider is painted"));
+            match side {
+                "left" => {
+                    assert_eq!(button.left(), bar.left());
+                    assert_eq!(bar.right() - button.right(), px(1.));
+                }
+                "right" => {
+                    assert_eq!(button.right(), bar.right());
+                    assert_eq!(button.left() - bar.left(), px(1.));
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(divider.size.width, crate::dock::DOCK_DIVIDER_WIDTH);
+            assert_eq!(divider.top() - bar.top(), px(12.));
+            assert_eq!(bar.bottom() - divider.bottom(), px(12.));
+            match side {
+                "left" => assert_eq!(divider.right(), bar.right()),
+                "right" => assert_eq!(divider.left(), bar.left()),
+                _ => unreachable!(),
+            }
+            let divider = divider.scale(scale);
+            let quad = quads
+                .iter()
+                .find(|quad| quad.bounds == divider)
+                .unwrap_or_else(|| panic!("the {side} bar divider paints a quad"));
+            assert_eq!(
+                quad.background.as_solid(),
+                Some(expected_color),
+                "the {side} bar divider matches the project/editor divider colour"
+            );
+            assert!(
+                quad.corner_radii.top_left.0 > 0.5 && quad.corner_radii.bottom_right.0 > 0.5,
+                "the {side} bar divider is a rounded capsule"
+            );
+            let bar = bar.scale(scale);
+            assert!(
+                !quads.iter().any(|quad| {
+                    quad.bounds == bar
+                        && (quad.border_widths.right.0 > 0. || quad.border_widths.left.0 > 0.)
+                }),
+                "the {side} bar keeps no full-height hairline border"
+            );
+        }
+    }
 }
 
 #[gpui::test]

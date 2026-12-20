@@ -1,5 +1,8 @@
 use crate::WorkspaceSettings;
-use crate::dock::{Dock, PanelHandle, add_show_tool_window_names_entry, panel_context_menu};
+use crate::dock::{
+    DOCK_DIVIDER_WIDTH, Dock, PanelHandle, add_show_tool_window_names_entry, dock_divider_color,
+    panel_context_menu,
+};
 use crate::tool_window_header::tool_window_title;
 use crate::workspace_settings::ToolWindowBarsSettings;
 use gpui::{
@@ -19,6 +22,7 @@ use ui::{
 
 pub(crate) const ISLANDS_EMPTY_GAP: Pixels = px(4.);
 const BAR_BORDER_WIDTH: Pixels = px(1.);
+const BAR_DIVIDER_END_INSET: Pixels = px(12.);
 const BAR_TOP_PADDING: Pixels = px(1.);
 const BUTTON_GAP: Pixels = px(0.);
 const LIGHT_BACKGROUND_LUMINANCE: f32 = 0.55;
@@ -747,6 +751,16 @@ impl Render for ToolWindowBar {
         let islands = workspace_settings.islands;
         let content_opacity = islands.frame_content_opacity(window.is_window_active());
         let background = cx.theme().colors().background;
+        let background_corners = if islands.enabled {
+            gpui::Corners::all(islands.corner_radius)
+        } else {
+            gpui::Corners::default()
+        };
+        let divider_color = if islands.enabled {
+            cx.theme().colors().border_variant
+        } else {
+            dock_divider_color(cx)
+        };
         let side = self.side;
 
         let top_buttons = Self::dock_buttons(self.top_dock(), window, cx)
@@ -781,30 +795,28 @@ impl Render for ToolWindowBar {
                 ToolWindowBarSide::Left => "Left tool window bar",
                 ToolWindowBarSide::Right => "Right tool window bar",
             })
+            .relative()
             .flex_none()
             .h_full()
             .w(metrics.box_width + BAR_BORDER_WIDTH)
-            .pt(BAR_TOP_PADDING)
             .when(islands.enabled, |this| this.rounded(islands.corner_radius))
-            .border_color(cx.theme().colors().border_variant)
-            .map(|this| match side {
-                ToolWindowBarSide::Left => this.border_r_1(),
-                ToolWindowBarSide::Right => this.border_l_1(),
-            })
-            .sidebar_glass_surface(background, cx)
-            .when(!bar_is_glass(cx), |this| {
-                this.child(background_image_layer(
-                    BackgroundImageTarget::EditorAndTools,
-                    BackgroundImageArea::Window,
-                    background,
-                    false,
-                    gpui::Corners::default(),
-                ))
-            })
+            .bg(background)
+            .child(background_image_layer(
+                BackgroundImageTarget::EditorAndTools,
+                BackgroundImageArea::Window,
+                background,
+                true,
+                background_corners,
+            ))
             .child(
                 v_flex()
                     .flex_1()
                     .w_full()
+                    .pt(BAR_TOP_PADDING)
+                    .map(|this| match side {
+                        ToolWindowBarSide::Left => this.pr(BAR_BORDER_WIDTH),
+                        ToolWindowBarSide::Right => this.pl(BAR_BORDER_WIDTH),
+                    })
                     .gap(BUTTON_GAP)
                     .items_center()
                     .opacity(content_opacity)
@@ -847,6 +859,20 @@ impl Render for ToolWindowBar {
                             ),
                     )
                     .children(bottom_buttons),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("tool_window_bar_divider_{}", side.key()))
+                    .absolute()
+                    .top(BAR_DIVIDER_END_INSET)
+                    .bottom(BAR_DIVIDER_END_INSET)
+                    .w(DOCK_DIVIDER_WIDTH)
+                    .rounded_full()
+                    .map(|this| match side {
+                        ToolWindowBarSide::Left => this.right(px(0.)),
+                        ToolWindowBarSide::Right => this.left(px(0.)),
+                    })
+                    .bg(divider_color),
             )
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(

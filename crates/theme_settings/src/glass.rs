@@ -54,7 +54,7 @@ impl Default for GlassSettings {
             emulated_tint: DEFAULT_EMULATED_GLASS_TINT_PERCENT as f32 / 100.,
             blur_radius: DEFAULT_GLASS_BLUR_RADIUS,
             refraction: DEFAULT_GLASS_REFRACTION,
-            native: true,
+            native: false,
         }
     }
 }
@@ -170,11 +170,17 @@ mod tests {
     }
 
     #[test]
-    fn the_system_glass_is_used_unless_turned_off() {
-        assert!(GlassSettings::default().native);
-        assert!(from_json(r#"{"glass": {"tint": 40}}"#).native);
+    fn the_system_glass_is_opt_in_and_kept_when_requested() {
+        assert!(!GlassSettings::default().native);
+        assert!(!from_json(r#"{"glass": {"tint": 40}}"#).native);
         assert!(!from_json(r#"{"glass": {"native": false}}"#).native);
         assert!(from_json(r#"{"glass": {"native": true}}"#).native);
+    }
+
+    #[test]
+    fn the_default_settings_file_chooses_the_renderer_glass() {
+        let content = settings::parse_json_with_comments(&settings::default_settings()).unwrap();
+        assert!(!GlassSettings::from_settings(&content).native);
     }
 
     #[gpui::test]
@@ -188,7 +194,21 @@ mod tests {
             follow_native_glass_setting(cx);
         });
         cx.update(|cx| {
-            assert!(cx.supports_native_glass(), "on by default on macOS 26");
+            assert!(
+                !cx.supports_native_glass(),
+                "Flint's own glass is the default on macOS 26"
+            );
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.glass.get_or_insert_default().native = Some(true);
+                });
+            });
+        });
+        cx.update(|cx| {
+            assert!(
+                cx.supports_native_glass(),
+                "an explicit native setting turns the system's glass on"
+            );
             cx.update_global(|store: &mut SettingsStore, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.glass.get_or_insert_default().native = Some(false);
@@ -200,14 +220,6 @@ mod tests {
                 !cx.supports_native_glass(),
                 "turning the setting off switches to Flint's own glass"
             );
-            cx.update_global(|store: &mut SettingsStore, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.glass.get_or_insert_default().native = Some(true);
-                });
-            });
-        });
-        cx.update(|cx| {
-            assert!(cx.supports_native_glass());
         });
     }
 
@@ -220,6 +232,7 @@ mod tests {
     #[test]
     fn setting_only_the_blur_keeps_each_materials_tint() {
         let glass = from_json(r#"{"glass": {"blur_radius": 8}}"#);
+        assert!(!glass.native);
         assert_eq!(glass.blur_radius, px(8.));
         assert_eq!(
             (glass.native_tint, glass.emulated_tint),

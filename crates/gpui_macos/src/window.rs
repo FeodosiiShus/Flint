@@ -4210,7 +4210,7 @@ const PREWARMED_GLASS_VIEWS_PER_LEVEL: usize = 4;
 
 /// Whether the app wants the system's glass where the system has it: the `glass.native` setting,
 /// which is on unless the user turned it off.
-static NATIVE_GLASS_ENABLED: AtomicBool = AtomicBool::new(true);
+static NATIVE_GLASS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_native_glass_enabled(enabled: bool) {
     NATIVE_GLASS_ENABLED.store(enabled, Ordering::Relaxed);
@@ -4609,6 +4609,14 @@ fn capture_window_image(window_number: u32) -> anyhow::Result<RgbaImage> {
 #[cfg(test)]
 mod native_glass_tests {
     use super::*;
+
+    #[test]
+    fn native_glass_starts_off_until_the_setting_enables_it() {
+        assert!(
+            !native_glass_in_use(true, NATIVE_GLASS_ENABLED.load(Ordering::Relaxed)),
+            "the renderer's glass is the default on macOS 26"
+        );
+    }
 
     #[test]
     fn the_system_glass_needs_both_macos_26_and_the_setting() {

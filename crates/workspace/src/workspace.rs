@@ -15357,6 +15357,7 @@ mod tests {
 
         cx.set_reduce_transparency(false);
         cx.set_native_glass(true);
+        cx.update(|_, cx| cx.set_native_glass_enabled(true));
         redraw(cx);
         let native_backdrop = backdrop_at(bottom_point, cx)
             .expect("the island still blurs the background when the system draws the glass");
@@ -21196,6 +21197,7 @@ mod tests {
         native_glass: bool,
     ) {
         cx.set_native_glass(native_glass);
+        cx.update(|cx| cx.set_native_glass_enabled(native_glass));
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         for position in [
             DockPosition::Bottom,

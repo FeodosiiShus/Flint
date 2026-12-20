@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AsyncWindowContext, Bounds, Context, Entity, Focusable as _, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, ScrollHandle, Size,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, TaskExt,
-    TextStyleRefinement, Window, canvas, div, px,
+    TextStyleRefinement, WeakEntity, Window, canvas, div, px,
 };
 use language::{DiagnosticEntry, Language, LanguageRegistry};
 use lsp::DiagnosticSeverity;
@@ -28,8 +28,8 @@ use std::{ops::Range, sync::Arc, time::Duration};
 use std::{path::PathBuf, rc::Rc};
 use theme_settings::ThemeSettings;
 use ui::{
-    CopyButton, Scrollbars, SurfaceKind, WithScrollbar, concentric_radius, prelude::*,
-    theme_is_transparent,
+    CopyButton, GatedSurface as _, ReadyGate, Scrollbars, SurfaceKind, SurfaceMotion,
+    WithScrollbar, concentric_radius, prelude::*, theme_is_transparent,
 };
 use url::Url;
 use util::TryFutureExt;
@@ -212,14 +212,7 @@ pub fn hover_at_inlay(
 
                 let scroll_handle = ScrollHandle::new();
 
-                let subscription = this
-                    .update(cx, |_, cx| {
-                        parsed_content.as_ref().map(|parsed_content| {
-                            cx.observe(parsed_content, |_, _, cx| cx.notify())
-                        })
-                    })
-                    .ok()
-                    .flatten();
+                let (gate, subscription) = prepare_hover_content(&this, &parsed_content, cx)?;
 
                 let hover_popover = InfoPopover {
                     symbol_range: RangeInEditor::Inlay(inlay_hover.range.clone()),
@@ -228,6 +221,7 @@ pub fn hover_at_inlay(
                     keyboard_grace: Rc::new(RefCell::new(false)),
                     anchor: None,
                     last_bounds: Rc::new(Cell::new(None)),
+                    gate,
                     _subscription: subscription,
                 };
 
@@ -397,6 +391,7 @@ fn show_hover(
 
                 let subscription =
                     this.update(cx, |_, cx| cx.observe(&markdown, |_, _, cx| cx.notify()))?;
+                let gate = this.update(cx, |_, cx| ReadyGate::new(cx))?;
 
                 let local_diagnostic = DiagnosticEntry::new(
                     snapshot
@@ -418,6 +413,7 @@ fn show_hover(
                     keyboard_grace: Rc::new(RefCell::new(ignore_timeout)),
                     anchor,
                     last_bounds: Rc::new(Cell::new(None)),
+                    gate,
                     _subscription: subscription,
                 })
             } else {
@@ -471,14 +467,7 @@ fn show_hover(
                 }];
                 let parsed_content = parse_blocks(&blocks, language_registry.as_ref(), None, cx);
                 let scroll_handle = ScrollHandle::new();
-                let subscription = this
-                    .update(cx, |_, cx| {
-                        parsed_content.as_ref().map(|parsed_content| {
-                            cx.observe(parsed_content, |_, _, cx| cx.notify())
-                        })
-                    })
-                    .ok()
-                    .flatten();
+                let (gate, subscription) = prepare_hover_content(&this, &parsed_content, cx)?;
                 info_popovers.push(InfoPopover {
                     symbol_range: RangeInEditor::Text(range),
                     parsed_content,
@@ -486,6 +475,7 @@ fn show_hover(
                     keyboard_grace: Rc::new(RefCell::new(ignore_timeout)),
                     anchor: Some(anchor),
                     last_bounds: Rc::new(Cell::new(None)),
+                    gate,
                     _subscription: subscription,
                 })
             }
@@ -534,14 +524,7 @@ fn show_hover(
                     parse_blocks(&blocks, language_registry.as_ref(), language, cx);
                 let scroll_handle = ScrollHandle::new();
                 hover_highlights.push(range.clone());
-                let subscription = this
-                    .update(cx, |_, cx| {
-                        parsed_content.as_ref().map(|parsed_content| {
-                            cx.observe(parsed_content, |_, _, cx| cx.notify())
-                        })
-                    })
-                    .ok()
-                    .flatten();
+                let (gate, subscription) = prepare_hover_content(&this, &parsed_content, cx)?;
                 info_popovers.push(InfoPopover {
                     symbol_range: RangeInEditor::Text(range),
                     parsed_content,
@@ -549,6 +532,7 @@ fn show_hover(
                     keyboard_grace: Rc::new(RefCell::new(ignore_timeout)),
                     anchor: Some(anchor),
                     last_bounds: Rc::new(Cell::new(None)),
+                    gate,
                     _subscription: subscription,
                 });
             }
@@ -560,14 +544,7 @@ fn show_hover(
                 }];
                 let parsed_content = parse_blocks(&blocks, language_registry.as_ref(), None, cx);
                 let scroll_handle = ScrollHandle::new();
-                let subscription = this
-                    .update(cx, |_, cx| {
-                        parsed_content.as_ref().map(|parsed_content| {
-                            cx.observe(parsed_content, |_, _, cx| cx.notify())
-                        })
-                    })
-                    .ok()
-                    .flatten();
+                let (gate, subscription) = prepare_hover_content(&this, &parsed_content, cx)?;
                 info_popovers.push(InfoPopover {
                     symbol_range: RangeInEditor::Text(multi_buffer_range),
                     parsed_content,
@@ -575,11 +552,12 @@ fn show_hover(
                     keyboard_grace: Rc::new(RefCell::new(ignore_timeout)),
                     anchor: Some(anchor),
                     last_bounds: Rc::new(Cell::new(None)),
+                    gate,
                     _subscription: subscription,
                 });
             }
 
-            this.update_in(cx, |editor, window, cx| {
+            this.update_in(cx, |editor, _window, cx| {
                 if hover_highlights.is_empty() {
                     editor.clear_background_highlights(HighlightKey::HoverState, cx);
                 } else {
@@ -594,7 +572,6 @@ fn show_hover(
 
                 editor.hover_state.info_popovers = info_popovers;
                 cx.notify();
-                window.refresh();
             })?;
 
             anyhow::Ok(())
@@ -642,6 +619,19 @@ fn same_diagnostic_hover(editor: &Editor, snapshot: &EditorSnapshot, anchor: Anc
             (hover_range.start..=hover_range.end).contains(&offset)
         })
         .unwrap_or(false)
+}
+
+fn prepare_hover_content(
+    editor: &WeakEntity<Editor>,
+    parsed_content: &Option<Entity<Markdown>>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<(ReadyGate, Option<Subscription>)> {
+    editor.update(cx, |_, cx| {
+        let subscription = parsed_content
+            .as_ref()
+            .map(|parsed_content| cx.observe(parsed_content, |_, _, cx| cx.notify()));
+        (ReadyGate::new(cx), subscription)
+    })
 }
 
 fn parse_blocks(
@@ -1206,7 +1196,7 @@ impl HoverState {
 
         let mut elements = Vec::new();
 
-        if let Some(diagnostic_popover) = self.diagnostic_popover.as_ref() {
+        if let Some(diagnostic_popover) = self.diagnostic_popover.as_mut() {
             elements.push(diagnostic_popover.render(max_size, window, cx));
         }
         for info_popover in &mut self.info_popovers {
@@ -1244,6 +1234,7 @@ pub struct InfoPopover {
     pub keyboard_grace: Rc<RefCell<bool>>,
     pub anchor: Option<Anchor>,
     pub last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    gate: ReadyGate,
     _subscription: Option<Subscription>,
 }
 
@@ -1258,10 +1249,16 @@ impl InfoPopover {
         let this = cx.entity().downgrade();
         let this2 = this.clone();
         let bounds_cell = self.last_bounds.clone();
-        div()
+        let revealed = self.is_revealed(cx);
+        let motion_id = self
+            .parsed_content
+            .as_ref()
+            .map(|parsed_content| parsed_content.entity_id());
+        let popover = div()
             .id("info_popover")
             .occlude()
             .popup_surface(cx)
+            .hidden_until(revealed)
             .child(
                 canvas(
                     {
@@ -1327,8 +1324,27 @@ impl InfoPopover {
                     window,
                     cx,
                 )
-            })
-            .into_any_element()
+            });
+        match motion_id {
+            Some(motion_id) => SurfaceMotion::TOOLTIP.present_when_ready(
+                ("info-popover-motion", motion_id),
+                popover,
+                revealed,
+                None,
+                cx,
+            ),
+            None => popover.into_any_element(),
+        }
+    }
+
+    fn is_revealed(&mut self, cx: &App) -> bool {
+        if let Some(parsed_content) = &self.parsed_content {
+            let ready = !parsed_content.read(cx).is_parsing();
+            self.gate.reveal_when(ready);
+            self.gate.is_revealed()
+        } else {
+            true
+        }
     }
 
     pub fn scroll(&self, amount: ScrollAmount, window: &mut Window, cx: &mut Context<Editor>) {
@@ -1349,13 +1365,14 @@ pub struct DiagnosticPopover {
     pub keyboard_grace: Rc<RefCell<bool>>,
     pub anchor: Anchor,
     pub last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    gate: ReadyGate,
     _subscription: Subscription,
     pub scroll_handle: ScrollHandle,
 }
 
 impl DiagnosticPopover {
     pub fn render(
-        &self,
+        &mut self,
         max_size: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Editor>,
@@ -1364,10 +1381,14 @@ impl DiagnosticPopover {
         let this = cx.entity().downgrade();
         let bounds_cell = self.last_bounds.clone();
         let popup = SurfaceKind::Popup.standard();
-        div()
+        let ready = !self.markdown.read(cx).is_parsing();
+        self.gate.reveal_when(ready);
+        let revealed = self.gate.is_revealed();
+        let popover = div()
             .id("diagnostic")
             .occlude()
             .popup_surface(cx)
+            .hidden_until(revealed)
             .child(
                 canvas(
                     {
@@ -1458,8 +1479,14 @@ impl DiagnosticPopover {
                         window,
                         cx,
                     ),
-            )
-            .into_any_element()
+            );
+        SurfaceMotion::TOOLTIP.present_when_ready(
+            ("diagnostic-popover-motion", self.markdown.entity_id()),
+            popover,
+            revealed,
+            None,
+            cx,
+        )
     }
 }
 
@@ -1474,7 +1501,7 @@ mod tests {
         test::editor_lsp_test_context::EditorLspTestContext,
     };
     use collections::BTreeSet;
-    use futures::stream::StreamExt;
+    use futures::{FutureExt as _, channel::oneshot, stream::StreamExt};
     use gpui::App;
     use indoc::indoc;
     use markdown::parser::MarkdownEvent;
@@ -1734,6 +1761,351 @@ mod tests {
         cx.editor(|editor, _, _| {
             assert!(!editor.hover_state.visible());
         });
+    }
+
+    #[gpui::test]
+    async fn test_lsp_hover_reveals_once_markdown_is_parsed(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.hover_popover_enabled = Some(true);
+        });
+
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                hover_provider: Some(lsp::HoverProviderCapability::Simple(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+
+        fn register_delayed_language(
+            registry: &language::LanguageRegistry,
+            name: &'static str,
+        ) -> oneshot::Sender<()> {
+            let (release_tx, release_rx) = oneshot::channel::<()>();
+            let release_rx = std::sync::Mutex::new(Some(release_rx));
+            let language_name = language::LanguageName::new_static(name);
+            let config = language::LanguageConfig {
+                name: language_name.clone(),
+                ..Default::default()
+            };
+            registry.register_language(
+                language_name,
+                None,
+                Arc::new(language::LanguageMatcher::default()),
+                false,
+                None,
+                Arc::new(move || {
+                    let release_rx = release_rx.lock().unwrap().take();
+                    let config = config.clone();
+                    async move {
+                        if let Some(release_rx) = release_rx {
+                            let _ = release_rx.await;
+                        }
+                        Ok(language::LoadedLanguage {
+                            config,
+                            queries: language::LanguageQueries::default(),
+                            toolchain_provider: None,
+                            manifest_name: None,
+                        })
+                    }
+                    .boxed()
+                }),
+            );
+            release_tx
+        }
+
+        let release_first =
+            register_delayed_language(cx.language_registry().as_ref(), "HoverDelay");
+        let release_cancel =
+            register_delayed_language(cx.language_registry().as_ref(), "HoverCancel");
+
+        cx.set_state(indoc! {"
+            fn ˇtest() { println!(); }
+        "});
+        let hover_point = cx.display_point(indoc! {"
+            fn test() { printˇln!(); }
+        "});
+        let symbol_range = cx.lsp_range(indoc! {"
+            fn test() { «println!»(); }
+        "});
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let handler_request_count = request_count.clone();
+        let mut requests =
+            cx.set_request_handler::<lsp::request::HoverRequest, _, _>(move |_, _, _| {
+                let language = if handler_request_count.fetch_add(1, atomic::Ordering::AcqRel) == 0
+                {
+                    "HoverDelay"
+                } else {
+                    "HoverCancel"
+                };
+                let value = format!("Ready **docs**\n\n```{language}\nlet value = 1;\n```");
+                async move {
+                    Ok(Some(lsp::Hover {
+                        contents: lsp::HoverContents::Markup(lsp::MarkupContent {
+                            kind: lsp::MarkupKind::Markdown,
+                            value,
+                        }),
+                        range: Some(symbol_range),
+                    }))
+                }
+            });
+
+        fn draw_window(cx: &mut EditorLspTestContext) {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn visible_popover_chrome_quads(
+            cx: &mut EditorLspTestContext,
+            popover_bounds: Bounds<Pixels>,
+        ) -> usize {
+            cx.update(|window, cx| {
+                let border = px(1.);
+                let popover_bounds = Bounds::new(
+                    popover_bounds.origin - gpui::point(border, border),
+                    popover_bounds.size + gpui::size(px(2.), px(2.)),
+                )
+                .scale(window.scale_factor());
+                let colors = cx.theme().colors();
+                let glass = theme_settings::GlassSettings::get_global(cx);
+                let popup_fill = if cx.should_reduce_transparency() {
+                    colors.elevated_surface_background
+                } else {
+                    colors
+                        .elevated_surface_background
+                        .opacity(glass.tint(cx.supports_native_glass()))
+                };
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| {
+                        let visible_bounds = quad.bounds.intersect(&quad.content_mask.bounds);
+                        !visible_bounds.is_empty()
+                            && visible_bounds.left() >= popover_bounds.left()
+                            && visible_bounds.top() >= popover_bounds.top()
+                            && visible_bounds.right() <= popover_bounds.right()
+                            && visible_bounds.bottom() <= popover_bounds.bottom()
+                            && (quad.border_color == colors.border_variant
+                                || quad.background.as_solid() == Some(popup_fill))
+                    })
+                    .count()
+            })
+        }
+
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_before(hover_point.to_offset(&snapshot, Bias::Left));
+            hover_at(editor, Some(anchor), None, window, cx)
+        });
+        cx.background_executor
+            .advance_clock(Duration::from_millis(get_hover_popover_delay(&cx) + 100));
+        requests.next().await;
+        cx.condition(|editor, _| editor.hover_state.visible()).await;
+
+        cx.update_editor(|editor, _window, cx| {
+            let popover = editor
+                .hover_state
+                .info_popovers
+                .first_mut()
+                .expect("LSP hover popover should be present");
+            assert!(
+                popover
+                    .parsed_content
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .is_parsing()
+            );
+            assert!(
+                !popover.is_revealed(cx),
+                "The hover surface must stay hidden while its Markdown is parsed"
+            );
+            assert_eq!(popover.get_rendered_text(cx), "");
+        });
+
+        draw_window(&mut cx);
+        let hidden_bounds = cx.editor(|editor, _, _| {
+            editor
+                .hover_state
+                .info_popovers
+                .first()
+                .expect("LSP hover popover should be present")
+                .last_bounds
+                .get()
+                .expect("the hidden hover surface should still be laid out")
+        });
+        assert_eq!(
+            visible_popover_chrome_quads(&mut cx, hidden_bounds),
+            0,
+            "the hidden hover surface must paint no chrome while its Markdown is parsed"
+        );
+
+        let first_content = cx.editor(|editor, _, _| {
+            editor
+                .hover_state
+                .info_popovers
+                .first()
+                .expect("LSP hover popover should be present")
+                .parsed_content
+                .as_ref()
+                .expect("LSP hover should have Markdown")
+                .entity_id()
+        });
+        release_first.send(()).unwrap();
+        cx.condition(|editor, cx| {
+            editor.hover_state.info_popovers.iter().any(|popover| {
+                popover
+                    .parsed_content
+                    .as_ref()
+                    .is_some_and(|markdown| !markdown.read(cx).is_parsing())
+            })
+        })
+        .await;
+
+        draw_window(&mut cx);
+        let visible_bounds = cx.update_editor(|editor, _, cx| {
+            let popover = editor
+                .hover_state
+                .info_popovers
+                .first_mut()
+                .expect("LSP hover popover should remain present");
+            assert_eq!(
+                popover
+                    .parsed_content
+                    .as_ref()
+                    .expect("LSP hover should keep its Markdown")
+                    .entity_id(),
+                first_content,
+                "the same hover should be revealed once its Markdown is ready"
+            );
+            assert!(
+                popover.is_revealed(cx),
+                "the same hover surface must be revealed once its Markdown is ready"
+            );
+            assert!(popover.get_rendered_text(cx).contains("Ready docs"));
+            popover
+                .last_bounds
+                .get()
+                .expect("the revealed hover surface should be laid out")
+        });
+        assert!(
+            visible_popover_chrome_quads(&mut cx, visible_bounds) > 0,
+            "the revealed hover surface must paint its visible chrome"
+        );
+
+        cx.update_editor(|editor, _, cx| {
+            assert!(hide_hover(editor, cx));
+        });
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_before(hover_point.to_offset(&snapshot, Bias::Left));
+            hover_at(editor, Some(anchor), None, window, cx)
+        });
+        cx.background_executor
+            .advance_clock(Duration::from_millis(get_hover_popover_delay(&cx) + 100));
+        requests.next().await;
+        cx.condition(|editor, _| editor.hover_state.visible()).await;
+
+        cx.update_editor(|editor, _window, cx| {
+            let popover = editor
+                .hover_state
+                .info_popovers
+                .first_mut()
+                .expect("second LSP hover popover should be present");
+            assert!(
+                popover
+                    .parsed_content
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .is_parsing()
+            );
+            assert!(!popover.is_revealed(cx));
+            assert_eq!(popover.get_rendered_text(cx), "");
+        });
+        draw_window(&mut cx);
+        let cancel_bounds = cx.editor(|editor, _, _| {
+            editor
+                .hover_state
+                .info_popovers
+                .first()
+                .expect("second LSP hover popover should be present")
+                .last_bounds
+                .get()
+                .expect("the hidden second hover surface should still be laid out")
+        });
+        assert_eq!(
+            visible_popover_chrome_quads(&mut cx, cancel_bounds),
+            0,
+            "the second hidden hover surface must paint no chrome"
+        );
+
+        cx.update_editor(|editor, _, cx| {
+            assert!(hide_hover(editor, cx));
+        });
+        cx.editor(|editor, _, _| {
+            assert!(!editor.hover_state.visible());
+            assert!(editor.hover_state.info_popovers.is_empty());
+        });
+
+        release_cancel.send(()).unwrap();
+        cx.run_until_parked();
+        cx.editor(|editor, _, _| {
+            assert!(!editor.hover_state.visible());
+            assert!(
+                editor.hover_state.info_popovers.is_empty(),
+                "completing the canceled hover's parse must not recreate it"
+            );
+        });
+
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_before(hover_point.to_offset(&snapshot, Bias::Left));
+            hover_at(editor, Some(anchor), None, window, cx)
+        });
+        cx.background_executor
+            .advance_clock(Duration::from_millis(get_hover_popover_delay(&cx) + 100));
+        requests.next().await;
+        cx.condition(|editor, cx| {
+            editor.hover_state.info_popovers.iter().any(|popover| {
+                popover
+                    .parsed_content
+                    .as_ref()
+                    .is_some_and(|markdown| !markdown.read(cx).is_parsing())
+            })
+        })
+        .await;
+
+        draw_window(&mut cx);
+        let recreated_bounds = cx.update_editor(|editor, _, cx| {
+            let popover = editor
+                .hover_state
+                .info_popovers
+                .first_mut()
+                .expect("recreated LSP hover popover should be present");
+            assert!(
+                popover.is_revealed(cx),
+                "the recreated hover surface must be revealed once its Markdown is ready"
+            );
+            assert!(popover.get_rendered_text(cx).contains("Ready docs"));
+            popover
+                .last_bounds
+                .get()
+                .expect("the recreated hover surface should be laid out")
+        });
+        assert!(
+            visible_popover_chrome_quads(&mut cx, recreated_bounds) > 0,
+            "the recreated hover surface must paint its visible chrome"
+        );
     }
 
     #[gpui::test]

@@ -42,7 +42,7 @@ macro_rules! tint_case {
             assert!((glass.emulated_tint - expected).abs() < 1e-6);
             assert_eq!(glass.blur_radius, DEFAULT_GLASS_BLUR_RADIUS);
             assert_eq!(glass.refraction, DEFAULT_GLASS_REFRACTION);
-            assert!(glass.native);
+            assert!(!glass.native);
         }
     };
 }
@@ -160,7 +160,7 @@ fn default_tints_are_percent_constants() {
     assert_eq!(glass.tint(false), glass.emulated_tint);
     assert_eq!(glass.blur_radius, gpui::px(20.));
     assert_eq!(glass.refraction, gpui::px(0.));
-    assert!(glass.native);
+    assert!(!glass.native);
 }
 
 macro_rules! tint_clamp_case {
@@ -172,7 +172,7 @@ macro_rules! tint_clamp_case {
             assert_eq!(glass.emulated_tint, 1.);
             assert_eq!(glass.blur_radius, DEFAULT_GLASS_BLUR_RADIUS);
             assert_eq!(glass.refraction, DEFAULT_GLASS_REFRACTION);
-            assert!(glass.native);
+            assert!(!glass.native);
         }
     };
 }
@@ -192,7 +192,7 @@ macro_rules! blur_case {
             assert!((glass.native_tint - 0.3).abs() < 1e-6);
             assert!((glass.emulated_tint - 0.5).abs() < 1e-6);
             assert_eq!(glass.refraction, DEFAULT_GLASS_REFRACTION);
-            assert!(glass.native);
+            assert!(!glass.native);
         }
     };
 }
@@ -217,7 +217,7 @@ macro_rules! refraction_case {
             assert_eq!(glass.blur_radius, DEFAULT_GLASS_BLUR_RADIUS);
             assert!((glass.native_tint - 0.3).abs() < 1e-6);
             assert!((glass.emulated_tint - 0.5).abs() < 1e-6);
-            assert!(glass.native);
+            assert!(!glass.native);
         }
     };
 }
@@ -252,20 +252,20 @@ native_case!(
 native_case!(
     native_defaults_when_only_tint,
     r#"{"glass": {"tint": 80}}"#,
-    true
+    false
 );
 native_case!(
     native_defaults_when_only_blur,
     r#"{"glass": {"blur_radius": 4}}"#,
-    true
+    false
 );
 native_case!(
     native_defaults_when_only_refraction,
     r#"{"glass": {"refraction": 6}}"#,
-    true
+    false
 );
-native_case!(native_defaults_when_empty_glass, r#"{"glass": {}}"#, true);
-native_case!(native_defaults_when_no_glass, r#"{}"#, true);
+native_case!(native_defaults_when_empty_glass, r#"{"glass": {}}"#, false);
+native_case!(native_defaults_when_no_glass, r#"{}"#, false);
 native_case!(
     native_false_with_other_values,
     r#"{"glass": {"native": false, "tint": 100, "blur_radius": 64, "refraction": 40}}"#,

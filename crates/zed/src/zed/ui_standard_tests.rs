@@ -125,6 +125,82 @@ fn close_everything(project: &mut Project) {
     project.cx.run_until_parked();
 }
 
+fn test_background_image() -> std::sync::Arc<gpui::RenderImage> {
+    let mut pixels = image::RgbaImage::new(4, 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            pixels.put_pixel(
+                x,
+                y,
+                image::Rgba([
+                    0x20 + x as u8 * 0x30,
+                    0x30 + y as u8 * 0x30,
+                    0xf0 - x as u8 * 0x20 - y as u8 * 0x10,
+                    0xff,
+                ]),
+            );
+        }
+    }
+    std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+fn expected_background_image_bounds(
+    viewport: gpui::Size<gpui::Pixels>,
+    scale: f32,
+) -> gpui::Bounds<gpui::ScaledPixels> {
+    let area = gpui::Bounds::new(gpui::point(px(0.), px(0.)), viewport);
+    let rects = ui::background_image_rects(
+        area,
+        area,
+        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
+        scale,
+        ui::BackgroundImageMode::Scale,
+        ui::BackgroundImageAlignment::Center,
+    );
+    rects[0].scale(scale)
+}
+
+fn assert_background_image_placement(
+    sprites: &[gpui::PolychromeSprite],
+    layer: &gpui::PolychromeSprite,
+    viewport: gpui::Size<gpui::Pixels>,
+    scale: f32,
+) {
+    let expected_bounds = expected_background_image_bounds(viewport, scale);
+    assert_eq!(
+        layer.bounds, expected_bounds,
+        "the bar paints the whole scaled image under its clip"
+    );
+    assert_eq!(
+        layer.tile.bounds.size,
+        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
+        "the bar samples all 4x4 opaque source pixels for Scale"
+    );
+    let full_tile = layer.tile.bounds;
+    let mut layers = 0;
+    for sprite in sprites.iter().filter(|sprite| {
+        sprite.tile.texture_id == layer.tile.texture_id && sprite.tile.tile_id == layer.tile.tile_id
+    }) {
+        layers += 1;
+        assert_eq!(
+            sprite.bounds, expected_bounds,
+            "Project, the editor and the bars paint one full Scale image rect"
+        );
+        assert_eq!(
+            sprite.tile.bounds, full_tile,
+            "Project, the editor and the bars sample the complete 4x4 source tile"
+        );
+        assert!(
+            sprite.content_mask.bounds.intersects(&expected_bounds),
+            "a background image layer stays clipped inside its element bounds"
+        );
+    }
+    assert!(
+        layers >= 2,
+        "the background image is painted by more than one layer"
+    );
+}
+
 fn repository_context(project: &mut Project) -> BranchContext {
     let repository = project
         .workspace
@@ -572,16 +648,14 @@ async fn the_editor_and_the_project_panel_are_never_glass(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_tool_window_bars_are_glass_over_the_frame_image_and_the_title_bar_is_solid(
+async fn the_tool_window_bars_repaint_the_frame_image_and_the_title_bar_is_solid(
     cx: &mut TestAppContext,
 ) {
     let mut project = open_project(cx).await;
     project.cx.update(|window, cx| {
         let images = ui::WindowBackgroundImages {
             editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                    image::RgbaImage::new(4, 4),
-                )])),
+                image: test_background_image(),
                 mode: ui::BackgroundImageMode::Scale,
                 alignment: ui::BackgroundImageAlignment::Center,
             }),
@@ -598,9 +672,10 @@ async fn the_tool_window_bars_are_glass_over_the_frame_image_and_the_title_bar_i
         title_bar::platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR,
     );
     let tool_window_bar = bounds_of(&mut project, "tool_window_bar_left");
-    let (scale, backdrops, quads, images) = project.cx.update(|window, _| {
+    let (scale, viewport, backdrops, quads, images) = project.cx.update(|window, _| {
         (
             window.scale_factor(),
+            window.viewport_size(),
             window.painted_backdrops(),
             window.painted_quads(),
             window.painted_polychrome_sprites(),
@@ -609,33 +684,29 @@ async fn the_tool_window_bars_are_glass_over_the_frame_image_and_the_title_bar_i
 
     let tool_window_bar = tool_window_bar.scale(scale);
     let name = "left tool window bar";
-    let backdrop = backdrops
+    assert!(
+        !backdrops
+            .iter()
+            .any(|backdrop| backdrop.bounds.contains(&tool_window_bar.center())),
+        "the {name} is opaque, not glass"
+    );
+    let bar_fill_order = quads
         .iter()
-        .find(|backdrop| backdrop.bounds.contains(&tool_window_bar.center()))
-        .unwrap_or_else(|| panic!("the {name} is glass, so it blurs what lies behind it"));
-    assert!(
-        images
-            .iter()
-            .any(|image| image.order < backdrop.order && image.bounds.intersects(&tool_window_bar)),
-        "the {name} blurs the image the window paints behind the whole frame"
-    );
-    assert!(
-        !images
-            .iter()
-            .any(|image| image.order > backdrop.order && image.bounds.intersects(&tool_window_bar)),
-        "a sharp image over the {name} would cover the glass it is made of"
-    );
-    assert!(
-        !quads.iter().any(|quad| {
-            quad.order >= backdrop.order
-                && quad.bounds == tool_window_bar
+        .filter(|quad| {
+            quad.bounds == tool_window_bar
                 && quad
                     .background
                     .as_solid()
                     .is_some_and(|color| color.a >= 0.9)
-        }),
-        "the {name} lays a tint over its glass, not an opaque fill"
-    );
+        })
+        .map(|quad| quad.order)
+        .max()
+        .unwrap_or_else(|| panic!("the {name} paints an opaque theme fill"));
+    let bar_image = images
+        .iter()
+        .find(|image| image.order > bar_fill_order && image.content_mask.bounds == tool_window_bar)
+        .unwrap_or_else(|| panic!("the {name} repaints the frame image over its opaque fill"));
+    assert_background_image_placement(&images, bar_image, viewport, scale);
 
     let title_bar = title_bar.scale(scale);
     let fill_order = quads
@@ -656,9 +727,11 @@ async fn the_tool_window_bars_are_glass_over_the_frame_image_and_the_title_bar_i
         "the title bar is solid, not glass"
     );
     assert!(
-        images
-            .iter()
-            .any(|image| image.order > fill_order && image.bounds.intersects(&title_bar)),
+        images.iter().any(|image| {
+            image.order > fill_order
+                && image.bounds.intersects(&title_bar)
+                && image.content_mask.bounds.intersects(&title_bar)
+        }),
         "the title bar repaints the frame image over its opaque fill"
     );
 }
@@ -706,7 +779,7 @@ async fn the_empty_breadcrumb_strip_is_solid_and_does_not_show_the_wallpaper(
         .expect("the strip fills itself with the editor background");
     let images_over_the_fill = images
         .iter()
-        .filter(|image| image.order > fill_order && image.bounds.intersects(&strip))
+        .filter(|image| image.order > fill_order && image.content_mask.bounds.intersects(&strip))
         .count();
     assert_eq!(
         images_over_the_fill, 0,
@@ -1367,14 +1440,14 @@ fn ui_test_configurations_include_non_retina_and_retina_displays() {
 }
 
 #[gpui::test]
-async fn the_tool_window_bar_has_an_inward_hairline_and_stays_glass(cx: &mut TestAppContext) {
+async fn the_tool_window_bar_has_a_rounded_divider_and_keeps_the_background_image(
+    cx: &mut TestAppContext,
+) {
     let mut project = open_project(cx).await;
     project.cx.update(|window, cx| {
         let images = ui::WindowBackgroundImages {
             editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                    image::RgbaImage::new(4, 4),
-                )])),
+                image: test_background_image(),
                 mode: ui::BackgroundImageMode::Scale,
                 alignment: ui::BackgroundImageAlignment::Center,
             }),
@@ -1403,14 +1476,21 @@ async fn the_tool_window_bar_has_an_inward_hairline_and_stays_glass(cx: &mut Tes
         let scale = project.cx.update(|window, _| window.scale_factor());
         let bar = bounds_of(&mut project, "tool_window_bar_left");
         let button = bounds_of(&mut project, "tool_window_button_left_0");
+        let divider = bounds_of(&mut project, "tool_window_bar_divider_left");
         bar_widths.push(bar.size.width);
         assert_eq!(button.left(), bar.left());
         assert!(within(button.right(), bar.right() - px(1.)));
         assert!(within(bar.size.width, button.size.width + px(1.)));
+        assert_eq!(divider.size.width, px(2.));
+        assert_eq!(divider.top() - bar.top(), px(12.));
+        assert_eq!(bar.bottom() - divider.bottom(), px(12.));
+        assert_eq!(divider.right(), bar.right());
 
         let bar_physical = bar.scale(scale);
-        let (quads, backdrops, images) = project.cx.update(|window, _| {
+        let divider_physical = divider.scale(scale);
+        let (viewport, quads, backdrops, images) = project.cx.update(|window, _| {
             (
+                window.viewport_size(),
                 window.painted_quads(),
                 window.painted_backdrops(),
                 window.painted_polychrome_sprites(),
@@ -1420,47 +1500,99 @@ async fn the_tool_window_bar_has_an_inward_hairline_and_stays_glass(cx: &mut Tes
             .cx
             .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
         assert!(border_variant.a >= 0.9);
-        let border_quad = quads
+        let divider_quad = quads
             .iter()
             .find(|quad| {
-                quad.bounds == bar_physical
-                    && quad.border_color == border_variant
-                    && quad.border_widths.right.0 > 0.
+                quad.bounds == divider_physical
+                    && quad.background.as_solid() == Some(border_variant)
             })
-            .expect("the left tool window bar has a hairline facing the workspace");
-        assert_eq!(border_quad.border_widths.left.0, 0.);
+            .expect("the left tool window bar divider matches the project/editor divider colour");
         assert!(
-            !quads.iter().any(|quad| {
+            divider_quad.corner_radii.top_left.0 > 0.5
+                && divider_quad.corner_radii.bottom_right.0 > 0.5,
+            "the left tool window bar divider is a rounded capsule"
+        );
+        let bar_fill = quads
+            .iter()
+            .filter(|quad| {
                 quad.bounds == bar_physical
                     && quad
                         .background
                         .as_solid()
                         .is_some_and(|color| color.a >= 0.9)
-            }),
-            "the tool window bar stays glass at {density:?}"
-        );
-        let backdrop = backdrops
-            .iter()
-            .find(|backdrop| backdrop.bounds.contains(&bar_physical.center()))
-            .expect("the tool window bar blurs the frame as glass");
+            })
+            .max_by_key(|quad| quad.order)
+            .unwrap_or_else(|| panic!("the bar paints an opaque fill at {density:?}"));
         assert!(
-            images.iter().any(|image| {
-                image.order < backdrop.order && image.bounds.intersects(&bar_physical)
-            }),
-            "the tool window bar blurs the background image"
+            bar_fill.border_widths.left.0 == 0.
+                && bar_fill.border_widths.right.0 == 0.
+                && bar_fill.border_widths.top.0 == 0.
+                && bar_fill.border_widths.bottom.0 == 0.,
+            "the tool window bar has no full-height hairline border at {density:?}"
         );
+        assert!(
+            !backdrops
+                .iter()
+                .any(|backdrop| backdrop.bounds.contains(&bar_physical.center())),
+            "the tool window bar is opaque, not glass at {density:?}"
+        );
+        let bar_image = images
+            .iter()
+            .find(|image| image.content_mask.bounds == bar_physical)
+            .expect("the tool window bar repaints the background image");
+        assert!(
+            bar_image.order > bar_fill.order,
+            "the tool window bar image paints over its opaque fill"
+        );
+        assert_eq!(
+            bar_image.content_mask.corner_radii.top_left, bar_fill.corner_radii.top_left,
+            "the tool window bar image is clipped to the bar's rounded bounds"
+        );
+        assert!(
+            bar_image.content_mask.corner_radii.top_left.0 > 0.5,
+            "the tool window bar image has the island corner radius"
+        );
+        assert_background_image_placement(&images, bar_image, viewport, scale);
 
         if let Some(right_bar) = project.cx.debug_bounds("tool_window_bar_right") {
+            let right_divider = bounds_of(&mut project, "tool_window_bar_divider_right");
+            assert_eq!(right_divider.size.width, px(2.));
+            assert_eq!(right_divider.top() - right_bar.top(), px(12.));
+            assert_eq!(right_bar.bottom() - right_divider.bottom(), px(12.));
+            assert_eq!(right_divider.left(), right_bar.left());
             let right_bar = right_bar.scale(scale);
+            let right_divider = right_divider.scale(scale);
+            let right_divider_quad = quads
+                .iter()
+                .find(|quad| {
+                    quad.bounds == right_divider
+                        && quad.background.as_solid() == Some(border_variant)
+                })
+                .expect(
+                    "the right tool window bar divider matches the project/editor divider colour",
+                );
+            assert!(
+                right_divider_quad.corner_radii.top_left.0 > 0.5
+                    && right_divider_quad.corner_radii.bottom_right.0 > 0.5,
+                "the right tool window bar divider is a rounded capsule"
+            );
             assert!(
                 quads.iter().any(|quad| {
                     quad.bounds == right_bar
-                        && quad.border_color == border_variant
-                        && quad.border_widths.left.0 > 0.
-                        && quad.border_widths.right.0 == 0.
+                        && quad
+                            .background
+                            .as_solid()
+                            .is_some_and(|color| color.a >= 0.9)
                 }),
-                "the right tool window bar has its hairline facing the workspace"
+                "the right tool window bar paints its opaque fill"
             );
+            let right_image = images
+                .iter()
+                .find(|image| image.content_mask.bounds == right_bar)
+                .unwrap_or_else(|| {
+                    panic!("the right tool window bar repaints the background image")
+                });
+            assert_background_image_placement(&images, right_image, viewport, scale);
         }
     }
     assert!(
