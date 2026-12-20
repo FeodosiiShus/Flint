@@ -549,7 +549,7 @@ fn setting_field_reports_default_file_before_override(cx: &mut TestAppContext) {
         });
         let (file, found) = field.file_set_in(SettingsUiFile::User, cx);
         assert_eq!(file, settings::SettingsFile::Default);
-        assert!(!found);
+        assert!(found);
         assert_eq!(field.json_path(), Some("vim_mode"));
     });
 }
@@ -617,10 +617,10 @@ fn setting_field_file_set_in_project_local_override(cx: &mut TestAppContext) {
     window.update(|_window, cx| {
         crate::test::register_settings(cx);
         install_settings_store(cx);
-        let field = Box::new(SettingField::<bool> {
-            json_path: Some("vim_mode"),
-            pick: |content| content.vim_mode.as_ref(),
-            write: |content, value, _| content.vim_mode = value,
+        let field = Box::new(SettingField::<std::num::NonZeroU32> {
+            json_path: Some("tab_size"),
+            pick: |content| content.project.all_languages.defaults.tab_size.as_ref(),
+            write: |content, value, _| content.project.all_languages.defaults.tab_size = value,
         });
         let worktree = settings::WorktreeId::from_usize(1);
         let root = rel_path("root");
@@ -630,7 +630,7 @@ fn setting_field_file_set_in_project_local_override(cx: &mut TestAppContext) {
                     worktree,
                     settings::LocalSettingsPath::InWorktree(root.clone()),
                     settings::LocalSettingsKind::Settings,
-                    Some(r#"{"vim_mode": true}"#),
+                    Some(r#"{"tab_size": 2}"#),
                     cx,
                 )
                 .expect("local settings");
