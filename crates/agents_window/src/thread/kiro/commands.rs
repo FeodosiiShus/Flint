@@ -2143,26 +2143,32 @@ impl AgentThread {
                         Err(error) => this.push_notice(format!("{error:#}"), true),
                     },
                 ),
-                Some(ASK_FOR_APPROVAL) => self.change_kiro_preset(
-                    "_kiro/permissions/presets/remove",
-                    "workspace",
-                    APPROVE_FOR_ME.into(),
-                    (
-                        "Permission policy changed to ask for approval".into(),
-                        "Ask for approval is already on".into(),
-                    ),
-                    cx,
-                ),
-                Some(APPROVE_FOR_ME) => self.change_kiro_preset(
-                    "_kiro/permissions/presets/add",
-                    "workspace",
-                    APPROVE_FOR_ME.into(),
-                    (
-                        "Permission policy changed to approve for me".into(),
-                        "Approve for me is already on".into(),
-                    ),
-                    cx,
-                ),
+                Some(ASK_FOR_APPROVAL) => {
+                    self.set_kiro_auto_approval(false, cx);
+                    self.change_kiro_preset(
+                        "_kiro/permissions/presets/remove",
+                        "workspace",
+                        APPROVE_FOR_ME.into(),
+                        (
+                            "Permission policy changed to ask for approval".into(),
+                            "Ask for approval is already on".into(),
+                        ),
+                        cx,
+                    );
+                }
+                Some(APPROVE_FOR_ME) => {
+                    self.set_kiro_auto_approval(true, cx);
+                    self.change_kiro_preset(
+                        "_kiro/permissions/presets/add",
+                        "workspace",
+                        APPROVE_FOR_ME.into(),
+                        (
+                            "Permission policy changed to approve for me".into(),
+                            "Approve for me is already on".into(),
+                        ),
+                        cx,
+                    );
+                }
                 Some(other) => self.push_notice(format!("Unknown policy: {other}"), true),
             },
             "add" | "remove" => {

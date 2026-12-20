@@ -36,7 +36,7 @@ const CONTROL_HAIRLINE_WIDTH: Pixels = px(1.);
 
 /// The size and line height of the text people read and write in the agents window: the
 /// composers and the timeline.
-pub const GLASS_TEXT_SIZE: Pixels = px(14.);
+pub const GLASS_TEXT_SIZE: Pixels = px(15.);
 pub const GLASS_LINE_HEIGHT: f32 = 1.5;
 
 /// The two durations of glass motion: a control's state changing, and a surface or row coming
@@ -266,9 +266,9 @@ mod tests {
     }
 
     #[test]
-    fn text_reads_at_fourteen_with_room_between_lines() {
-        assert_eq!(GLASS_TEXT_SIZE, px(14.));
-        assert_eq!(GLASS_TEXT_SIZE * GLASS_LINE_HEIGHT, px(21.));
+    fn text_reads_at_fifteen_with_room_between_lines() {
+        assert_eq!(GLASS_TEXT_SIZE, px(15.));
+        assert_eq!(GLASS_TEXT_SIZE * GLASS_LINE_HEIGHT, px(22.5));
     }
 
     #[test]

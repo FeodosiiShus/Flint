@@ -5117,6 +5117,7 @@ mod tests {
                 "encoding_selector",
                 "file_finder",
                 "git",
+                "git_changes_panel",
                 "git_graph",
                 "git_log",
                 "git_log_branches",

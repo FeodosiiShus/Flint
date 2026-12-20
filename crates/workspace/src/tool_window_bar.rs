@@ -785,9 +785,10 @@ impl Render for ToolWindowBar {
             .h_full()
             .w(metrics.box_width + BAR_BORDER_WIDTH)
             .pt(BAR_TOP_PADDING)
+            .border_color(cx.theme().colors().border_variant)
             .map(|this| match side {
-                ToolWindowBarSide::Left => this.pr(BAR_BORDER_WIDTH),
-                ToolWindowBarSide::Right => this.pl(BAR_BORDER_WIDTH),
+                ToolWindowBarSide::Left => this.border_r_1(),
+                ToolWindowBarSide::Right => this.border_l_1(),
             })
             .bar_surface(background, cx)
             .child(background_image_layer(

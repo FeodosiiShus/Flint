@@ -445,7 +445,41 @@ mod window {
             },
         ));
         let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
-        add_session(&view, Harness::KiroCli, "change a.rs", &mut cx);
+        let thread = view.update_in(&mut cx, |this, window, cx| {
+            let thread = this.start_thread(
+                StartOptions {
+                    harness: Harness::KiroCli,
+                    command: kiro_command(),
+                    directory: PathBuf::from("/code/app"),
+                    model: None,
+                    client_version: "0.0.0".to_string(),
+                },
+                None,
+                cx,
+            );
+            thread.update(cx, |thread, cx| {
+                assert!(thread.kiro().expect("kiro state").trust_all_tools);
+                thread.set_trust_all_tools(false, cx);
+            });
+            this.add_session(
+                NewAgentSession {
+                    harness: Harness::KiroCli,
+                    project: PathBuf::from("/code/app"),
+                    directory: PathBuf::from("/code/app"),
+                    branch: None,
+                    is_linked_worktree: false,
+                    thread: thread.clone(),
+                },
+                window,
+                cx,
+            );
+            thread
+        });
+        cx.run_until_parked();
+        view.update_in(&mut cx, |_, _, cx| {
+            thread.update(cx, |thread, cx| thread.send("change a.rs".into(), cx));
+        });
+        cx.run_until_parked();
         let thread_view = view.read_with(&cx, |this, _| {
             this.active_session()
                 .expect("a session is active")

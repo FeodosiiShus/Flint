@@ -659,6 +659,36 @@ const TREE_SELECTION_INSET: Pixels = px(12.);
 const TREE_SELECTION_RADIUS: Pixels = px(4.);
 const TREE_END_SLOT_PADDING: Pixels = px(4.);
 const TREE_STANDARD_SPACING_REDUCTION: Pixels = px(2.);
+const PROJECT_PANEL_CONTENT_INSET: Pixels = px(6.);
+const PROJECT_PANEL_CONTENT_INSET_COMPACT: Pixels = px(4.);
+const PROJECT_PANEL_CONTENT_TOP_INSET: Pixels = px(6.);
+const PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT: Pixels = px(4.);
+const PROJECT_PANEL_CONTENT_BOTTOM_INSET: Pixels = px(4.);
+const PROJECT_PANEL_CONTENT_BOTTOM_INSET_COMPACT: Pixels = px(2.);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ProjectPanelContentMetrics {
+    inset_x: Pixels,
+    inset_top: Pixels,
+    inset_bottom: Pixels,
+}
+
+impl ProjectPanelContentMetrics {
+    fn for_density(density: UiDensity) -> Self {
+        match density {
+            UiDensity::Compact => Self {
+                inset_x: PROJECT_PANEL_CONTENT_INSET_COMPACT,
+                inset_top: PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT,
+                inset_bottom: PROJECT_PANEL_CONTENT_BOTTOM_INSET_COMPACT,
+            },
+            UiDensity::Default | UiDensity::Comfortable => Self {
+                inset_x: PROJECT_PANEL_CONTENT_INSET,
+                inset_top: PROJECT_PANEL_CONTENT_TOP_INSET,
+                inset_bottom: PROJECT_PANEL_CONTENT_BOTTOM_INSET,
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TreeRowMetrics {
@@ -6202,6 +6232,7 @@ impl ProjectPanel {
 
         div()
             .id(id.clone())
+            .debug_selector(move || format!("project_panel_row_{}", entry_id.to_usize()))
             .relative()
             .group(GROUP_NAME)
             .when_some(
@@ -6765,44 +6796,54 @@ impl ProjectPanel {
                             (None, None) => TREE_RENDERER_INSET,
                         };
 
-                        let label = if show_editor {
-                            h_flex().w_full().child(self.filename_editor.clone())
+                        let label = (if show_editor {
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .child(self.filename_editor.clone())
                         } else {
-                            h_flex().map(|this| match self.state.ancestors.get(&entry_id) {
-                                Some(folded_ancestors) => {
-                                    this.children(self.render_folder_elements(
-                                        folded_ancestors,
-                                        entry_id,
-                                        file_name,
-                                        path_style,
-                                        is_sticky,
-                                        kind.is_file(),
-                                        is_active || is_marked,
-                                        settings.drag_and_drop,
-                                        settings.bold_folder_labels,
-                                        item_colors.drag_over,
-                                        folded_directory_drag_target,
-                                        filename_text_color,
-                                        cx,
-                                    ))
-                                }
+                            h_flex().min_w_0().map(|this| {
+                                match self.state.ancestors.get(&entry_id) {
+                                    Some(folded_ancestors) => {
+                                        this.children(self.render_folder_elements(
+                                            folded_ancestors,
+                                            entry_id,
+                                            file_name,
+                                            path_style,
+                                            is_sticky,
+                                            kind.is_file(),
+                                            is_active || is_marked,
+                                            settings.drag_and_drop,
+                                            settings.bold_folder_labels,
+                                            item_colors.drag_over,
+                                            folded_directory_drag_target,
+                                            filename_text_color,
+                                            cx,
+                                        ))
+                                    }
 
-                                None => this.child(
-                                    Label::new(file_name)
-                                        .single_line()
-                                        .color(filename_text_color)
-                                        .when(
-                                            settings.bold_folder_labels && kind.is_dir(),
-                                            |this| this.weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .into_any_element(),
-                                ),
+                                    None => this.child(
+                                        Label::new(file_name)
+                                            .single_line()
+                                            .truncate()
+                                            .color(filename_text_color)
+                                            .when(
+                                                settings.bold_folder_labels && kind.is_dir(),
+                                                |this| this.weight(FontWeight::SEMIBOLD),
+                                            )
+                                            .into_any_element(),
+                                    ),
+                                }
                             })
-                        };
+                        })
+                        .debug_selector(move || {
+                            format!("project_panel_entry_label_{}", entry_id.to_usize())
+                        });
 
                         this.child(
                             h_flex()
                                 .w_full()
+                                .min_w_0()
                                 .children(row_slots)
                                 .child(label.ml(label_gap)),
                         )
@@ -7505,6 +7546,7 @@ impl Render for ProjectPanel {
         let panel_settings = ProjectPanelSettings::get_global(cx);
         let indent_size = panel_settings.indent_size;
         let metrics = TreeRowMetrics::for_density(tree_density(cx));
+        let content_metrics = ProjectPanelContentMetrics::for_density(tree_density(cx));
         let guide_left = metrics.guide_left();
         let show_indent_guides = panel_settings.indent_guides.show == ShowIndentGuides::Always;
         let horizontal_scroll = panel_settings.scrollbar.horizontal_scroll;
@@ -7606,6 +7648,7 @@ impl Render for ProjectPanel {
             }
             h_flex()
                 .id("project-panel")
+                .debug_selector(|| "project_panel_root".into())
                 .group("project-panel")
                 .when(panel_settings.drag_and_drop, |this| {
                     this.on_drag_move(cx.listener(handle_drag_move::<ExternalPaths>))
@@ -7692,6 +7735,7 @@ impl Render for ProjectPanel {
                 .track_focus(&self.focus_handle(cx))
                 .child(
                     v_flex()
+                        .debug_selector(|| "project_panel_content".into())
                         .child(
                             uniform_list("entries", item_count, {
                                 cx.processor(|this, range: Range<usize>, window, cx| {
@@ -7716,6 +7760,7 @@ impl Render for ProjectPanel {
                                     items
                                 })
                             })
+                            .debug_selector(|| "project_panel_list".into())
                             .when(show_indent_guides, |list| {
                                 list.with_decoration(
                                     ui::indent_guides(
@@ -7918,6 +7963,7 @@ impl Render for ProjectPanel {
                         .child(
                             div()
                                 .id("project-panel-blank-area")
+                                .debug_selector(|| "project_panel_blank_area".into())
                                 .block_mouse_except_scroll()
                                 // `block_mouse_except_scroll` prevents the dock's own
                                 // focus-follows-mouse hover handler from seeing this area,
@@ -8076,8 +8122,19 @@ impl Render for ProjectPanel {
                                 }),
                         )
                         .size_full()
-                        .pt(metrics.inset_vertical)
-                        .pb(metrics.inset_vertical),
+                        .px(content_metrics.inset_x)
+                        .pt(content_metrics.inset_top)
+                        .pb(content_metrics.inset_bottom),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "project_panel_header_hairline".into())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(cx.theme().colors().border_variant),
                 )
                 .custom_scrollbars(
                     {
@@ -8413,3 +8470,61 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;
+
+#[cfg(test)]
+mod panel_chrome_tests {
+    use super::*;
+
+    #[test]
+    fn project_panel_content_has_breathing_room_around_the_tree() {
+        let compact = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
+        assert_eq!(
+            compact,
+            ProjectPanelContentMetrics {
+                inset_x: px(4.),
+                inset_top: px(4.),
+                inset_bottom: px(2.),
+            }
+        );
+        let comfortable = ProjectPanelContentMetrics::for_density(UiDensity::Comfortable);
+        let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
+        assert_eq!(
+            comfortable,
+            ProjectPanelContentMetrics {
+                inset_x: px(6.),
+                inset_top: px(6.),
+                inset_bottom: px(4.),
+            }
+        );
+        assert_eq!(default, comfortable);
+        for metrics in [compact, comfortable] {
+            assert!(metrics.inset_x >= px(4.) && metrics.inset_x <= px(8.));
+            assert!(metrics.inset_top >= px(4.) && metrics.inset_top <= px(8.));
+            assert!(metrics.inset_bottom > px(0.));
+        }
+    }
+
+    #[test]
+    fn project_panel_rows_keep_right_inset_at_every_density() {
+        for density in [
+            UiDensity::Compact,
+            UiDensity::Default,
+            UiDensity::Comfortable,
+        ] {
+            let metrics = TreeRowMetrics::for_density(density);
+            let content = ProjectPanelContentMetrics::for_density(density);
+            assert!(
+                metrics.inset_left >= px(8.),
+                "a row keeps its right inset at {density:?}"
+            );
+            assert!(
+                metrics.end_slot_padding() >= px(4.),
+                "an end slot keeps padding away from the divider at {density:?}"
+            );
+            assert!(
+                metrics.inset_left + content.inset_x >= px(12.),
+                "rows and the content inset keep the text off the divider at {density:?}"
+            );
+        }
+    }
+}

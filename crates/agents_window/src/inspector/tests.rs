@@ -5,10 +5,10 @@ use crate::{
         tests::{FakeAgentHandle, FakeLauncher, method},
     },
     harness::Harness,
-    thread::StartOptions,
+    thread::{ComputedDiff, DiffState, StartOptions},
 };
 use fs::FakeFs;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 use workspace::AppState;
 
@@ -652,7 +652,7 @@ fn an_empty_query_matches_every_name() {
 }
 
 #[test]
-fn matching_ignores_the_paths_case_but_not_the_querys() {
+fn matching_ignores_the_paths_case_but_not_the_queries() {
     assert_eq!(match_score("Src/Widget.RS", "widget"), Some(0));
     assert_eq!(
         match_score("src/widget.rs", "Widget"),
@@ -734,4 +734,309 @@ fn ghostty_on_the_path_is_not_used_on_macos() {
         .0,
         "x-terminal-emulator"
     );
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn bounds_for(cx: &mut VisualTestContext, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds_with_prefix(selector)
+        .into_iter()
+        .find(|(name, _)| name.as_str() == selector)
+        .map(|(_, bounds)| bounds)
+}
+
+fn has_bounds(cx: &mut VisualTestContext, selector: &str) -> bool {
+    bounds_for(cx, selector).is_some()
+}
+
+fn assert_bounds(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<gpui::Pixels> {
+    assert!(
+        has_bounds(cx, selector),
+        "expected rendered bounds for selector {selector}"
+    );
+    bounds_for(cx, selector).unwrap_or_default()
+}
+
+fn scroll_wheel(
+    cx: &mut VisualTestContext,
+    position: gpui::Point<gpui::Pixels>,
+    delta_x: f32,
+    delta_y: f32,
+) {
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(delta_x), px(delta_y))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+}
+
+fn changed_file(relative: &str, old_text: Option<&str>, new_text: &str) -> ChangedFile {
+    let computed = ComputedDiff::new(FileDiff {
+        path: path(relative),
+        old_text: old_text.map(str::to_string),
+        new_text: new_text.to_string(),
+    });
+    ChangedFile {
+        diff: computed.file,
+        lines: computed.lines,
+        added: computed.added,
+        removed: computed.removed,
+    }
+}
+
+fn open_inspector_with_thread(
+    fs: Arc<FakeFs>,
+    thread: Entity<AgentThread>,
+    cx: &mut TestAppContext,
+) -> (Entity<Inspector>, &mut VisualTestContext) {
+    cx.add_window_view(move |window, cx| Inspector::new(root(), thread, fs, None, window, cx))
+}
+
+#[gpui::test]
+async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    let long_line = format!("let value = {};", "x".repeat(300));
+    let mut main_text = String::from("fn main() {\n");
+    for index in 0..60 {
+        if index == 5 {
+            main_text.push_str(&format!("    {long_line}\n"));
+        } else {
+            main_text.push_str(&format!("    let line_{index} = {index};\n"));
+        }
+    }
+    main_text.push_str("}\n");
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![
+            changed_file("src/main.rs", Some("fn main() {}\n"), &main_text),
+            changed_file("notes.md", None, "# Notes\n\nBody\n"),
+        ];
+        inspector.ensure_diff_scrolls();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    let inspector_bounds = assert_bounds(cx, "agents-inspector");
+    assert!(inspector_bounds.size.width.as_f32() >= 560.);
+    assert!(inspector_bounds.size.width.as_f32() <= INSPECTOR_WIDTH);
+    let card0 = assert_bounds(cx, "inspector-change-card-0");
+    let card1 = assert_bounds(cx, "inspector-change-card-1");
+    assert!(card0.size.width.as_f32() > 380.);
+    assert!(card0.right() <= inspector_bounds.right());
+    assert!(card1.right() <= inspector_bounds.right());
+    assert_bounds(cx, "inspector-changes-header");
+    assert_bounds(cx, "inspector-change-0");
+    assert_bounds(cx, "inspector-change-1");
+    assert_bounds(cx, "inspector-change-diff-0");
+    let tree = assert_bounds(cx, "inspector-tree");
+    assert!(tree.right() <= inspector_bounds.right());
+    let diff_scroll = assert_bounds(cx, "diff-scroll");
+    assert!(diff_scroll.size.width <= card0.size.width + px(2.));
+    let scroll_position = gpui::point(diff_scroll.center().x, diff_scroll.top() + px(40.));
+
+    let before_x = inspector.read_with(cx, |inspector, _| {
+        inspector
+            .diff_scrolls
+            .get(&path("src/main.rs"))
+            .map(|handle| handle.offset().x)
+            .unwrap_or(px(0.))
+    });
+    scroll_wheel(cx, scroll_position, -240., 0.);
+    let after_x = inspector.read_with(cx, |inspector, _| {
+        inspector
+            .diff_scrolls
+            .get(&path("src/main.rs"))
+            .map(|handle| handle.offset().x)
+            .unwrap_or(px(0.))
+    });
+    assert!(
+        after_x < before_x,
+        "long diff lines should scroll horizontally: {before_x:?} -> {after_x:?}"
+    );
+
+    let before_changes_y =
+        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    scroll_wheel(cx, scroll_position, 0., -180.);
+    let after_changes_y =
+        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_x2 = inspector.read_with(cx, |inspector, _| {
+        inspector
+            .diff_scrolls
+            .get(&path("src/main.rs"))
+            .map(|handle| handle.offset().x)
+            .unwrap_or(px(0.))
+    });
+    assert!(
+        after_changes_y < before_changes_y,
+        "vertical wheel over a diff should scroll the changes list: {before_changes_y:?} -> {after_changes_y:?}"
+    );
+    assert_eq!(
+        after_x2, after_x,
+        "vertical wheel over a diff must not scroll it sideways"
+    );
+}
+
+#[gpui::test]
+async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    for index in 0..80 {
+        fs.insert_file(
+            path(&format!("extra-{index:03}.txt")),
+            format!("file {index}").into_bytes(),
+        )
+        .await;
+    }
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(600.)));
+    cx.run_until_parked();
+    let changes = (0..24)
+        .map(|index| {
+            let mut text = String::new();
+            for line in 0..30 {
+                text.push_str(&format!("line {line} of file {index}\n"));
+            }
+            changed_file(&format!("src/file_{index}.rs"), None, &text)
+        })
+        .collect::<Vec<_>>();
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = changes;
+        inspector.ensure_diff_scrolls();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let inspector_bounds = assert_bounds(cx, "agents-inspector");
+    assert!(inspector_bounds.right() <= viewport.width);
+    let changes_bounds = assert_bounds(cx, "inspector-changes");
+    let tree_bounds = assert_bounds(cx, "inspector-tree");
+    assert!(changes_bounds.size.height < viewport.height);
+    assert!(tree_bounds.size.height < viewport.height);
+    assert_bounds(cx, "inspector-tree-row");
+
+    let before_changes =
+        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    scroll_wheel(cx, changes_bounds.center(), 0., -300.);
+    let after_changes = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    assert!(
+        after_changes < before_changes,
+        "changes scroll handle should move: {before_changes:?} -> {after_changes:?}"
+    );
+
+    let before_tree = inspector.read_with(cx, |inspector, _| inspector.tree_scroll.offset().y);
+    scroll_wheel(cx, tree_bounds.center(), 0., -300.);
+    let after_tree = inspector.read_with(cx, |inspector, _| inspector.tree_scroll.offset().y);
+    assert!(
+        after_tree < before_tree,
+        "tree scroll handle should move: {before_tree:?} -> {after_tree:?}"
+    );
+
+    cx.simulate_resize(gpui::size(px(800.), px(600.)));
+    cx.run_until_parked();
+    draw(cx);
+    let narrow_inspector = assert_bounds(cx, "agents-inspector");
+    assert!(narrow_inspector.size.width.as_f32() <= 380.);
+    assert!(!has_bounds(cx, "inspector-tree"));
+    let narrow_changes = assert_bounds(cx, "inspector-changes");
+    let before_narrow = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    scroll_wheel(cx, narrow_changes.center(), 0., 120.);
+    let after_narrow = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    assert!(after_narrow != before_narrow);
+}
+
+#[gpui::test]
+async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    draw(cx);
+
+    let inspector_bounds = assert_bounds(cx, "agents-inspector");
+    assert!(inspector_bounds.size.width.as_f32() >= 560.);
+    assert_bounds(cx, "inspector-changes-empty");
+    assert_bounds(cx, "inspector-filter");
+
+    let too_large = ComputedDiff::deferred(FileDiff {
+        path: path("huge.bin"),
+        old_text: Some("a".repeat(crate::thread::MAX_DIFF_BYTES + 1)),
+        new_text: String::new(),
+    });
+    assert_eq!(too_large.state, DiffState::TooLarge);
+    assert!(matches!(
+        too_large.lines.first(),
+        Some(DiffLine::Hunk(note)) if note.contains("Too large")
+    ));
+    let pending = ComputedDiff::deferred(FileDiff {
+        path: path("pending.bin"),
+        old_text: Some("a".repeat(80 * 1024)),
+        new_text: "b".repeat(80 * 1024),
+    });
+    assert_eq!(pending.state, DiffState::Pending);
+    assert!(matches!(
+        pending.lines.first(),
+        Some(DiffLine::Hunk(note)) if note.contains("Comparing")
+    ));
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![
+            ChangedFile {
+                diff: too_large.file,
+                lines: too_large.lines,
+                added: too_large.added,
+                removed: too_large.removed,
+            },
+            ChangedFile {
+                diff: pending.file,
+                lines: pending.lines,
+                added: pending.added,
+                removed: pending.removed,
+            },
+        ];
+        inspector.ensure_diff_scrolls();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-change-card-0");
+    assert_bounds(cx, "inspector-change-card-1");
+    let card = assert_bounds(cx, "inspector-change-card-0");
+    assert!(card.right() <= inspector_bounds.right());
+    assert!(card.size.width.as_f32() > 380.);
+
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("src/main.rs"), window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-file-header");
+    let body = assert_bounds(cx, "inspector-file-body");
+    assert!(body.size.height.as_f32() > 200.);
+    assert!(body.size.width.as_f32() > 300.);
+    assert!(body.right() <= inspector_bounds.right());
+
+    inspector.update_in(cx, |inspector, _window, cx| {
+        inspector.close_file(&path("src/main.rs"), cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-changes");
+    assert_bounds(cx, "inspector-change-card-0");
 }

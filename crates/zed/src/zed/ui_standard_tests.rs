@@ -828,3 +828,379 @@ async fn surfaces_come_in_and_leave_with_their_motion(cx: &mut TestAppContext) {
         "with Reduce Motion the popup appears settled"
     );
 }
+
+fn focus_project_panel(project: &mut Project) {
+    project
+        .workspace
+        .update_in(&mut project.cx, |workspace, window, cx| {
+            workspace.focus_panel::<project_panel::ProjectPanel>(window, cx);
+        });
+    project.cx.run_until_parked();
+}
+
+fn redraw(project: &mut Project) {
+    project.cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn painted_quad_at(project: &mut Project, position: gpui::Point<gpui::Pixels>) -> gpui::Quad {
+    let (scale, quads) = project
+        .cx
+        .update(|window, _| (window.scale_factor(), window.painted_quads()));
+    let position = position.scale(scale);
+    quads
+        .into_iter()
+        .filter(|quad| {
+            quad.bounds.contains(&position)
+                && quad.content_mask.bounds.contains(&position)
+                && quad.background.as_solid().is_some_and(|color| color.a > 0.)
+        })
+        .max_by_key(|quad| quad.order)
+        .expect("a solid quad is painted at the position")
+}
+
+fn within(actual: gpui::Pixels, expected: gpui::Pixels) -> bool {
+    f32::from(actual - expected).abs() <= 0.5
+}
+
+#[gpui::test]
+async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut TestAppContext) {
+    let mut project = open_project(cx).await;
+    configure(&mut project, 15., 2., UiDensity::Default);
+    focus_project_panel(&mut project);
+    redraw(&mut project);
+
+    let left_island = bounds_of(&mut project, "tool_window_left");
+    let center_island = bounds_of(&mut project, "center_island");
+    let divider = bounds_of(&mut project, "dock_divider_left");
+    let handle = bounds_of(&mut project, "dock_resize_handle_left");
+    let content = bounds_of(&mut project, "tool_window_content_left");
+    let list = bounds_of(&mut project, "project_panel_list");
+
+    assert_eq!(divider.size.width, px(2.));
+    assert!(divider.size.height >= left_island.size.height - px(2.));
+    let gutter_center = (left_island.right() + center_island.left()) / 2.;
+    assert!(within(divider.center().x, gutter_center));
+    assert!(left_island.right() < divider.left());
+    assert!(divider.right() < center_island.left());
+    assert!(list.right() < divider.left());
+    assert!(content.right() < divider.left());
+
+    assert_eq!(handle.size.width, px(6.));
+    assert!(handle.contains(&divider.center()));
+    assert!(handle.size.width > divider.size.width);
+
+    let divider_color = project
+        .cx
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border);
+    assert!(divider_color.a >= 0.9);
+    assert_ne!(divider_color, workspace::stripe_separator_color(false));
+    assert_ne!(divider_color, workspace::stripe_separator_color(true));
+    let scale = project.cx.update(|window, _| window.scale_factor());
+    let divider_quad = painted_quad_at(&mut project, divider.center());
+    assert_eq!(divider_quad.background.as_solid(), Some(divider_color));
+    assert!(divider_quad.bounds.size.width.0 >= 2. * scale - 0.5);
+
+    let hover_color = project
+        .cx
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_focused);
+    assert_ne!(hover_color, divider_color);
+    project
+        .cx
+        .simulate_mouse_move(divider.center(), None, Modifiers::none());
+    redraw(&mut project);
+    let hovered_quad = painted_quad_at(&mut project, divider.center());
+    assert_eq!(
+        hovered_quad.background.as_solid(),
+        Some(hover_color),
+        "hovering the gutter highlights its divider"
+    );
+    project
+        .cx
+        .simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::none());
+    redraw(&mut project);
+
+    project.cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.islands.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    project.cx.run_until_parked();
+    redraw(&mut project);
+
+    let panel = bounds_of(&mut project, "tool_window_left");
+    let divider = bounds_of(&mut project, "dock_divider_left");
+    let handle = bounds_of(&mut project, "dock_resize_handle_left");
+    let content = bounds_of(&mut project, "tool_window_content_left");
+    assert_eq!(divider.size.width, px(2.));
+    assert!(within(divider.right(), panel.right()));
+    assert!(within(divider.left(), panel.right() - px(2.)));
+    assert!(content.right() <= divider.left());
+    assert_eq!(handle.size.width, px(6.));
+    assert!(handle.contains(&divider.center()));
+    let classic_quad = painted_quad_at(&mut project, divider.center());
+    assert_eq!(classic_quad.background.as_solid(), Some(divider_color));
+    let editor = project
+        .workspace
+        .read_with(&project.cx, |workspace, cx| {
+            workspace
+                .active_item_as::<editor::Editor>(cx)
+                .and_then(|editor| editor.read(cx).last_bounds().copied())
+        })
+        .expect("the open editor was painted");
+    assert!(divider.right() <= editor.left() + px(0.5));
+}
+
+#[gpui::test]
+async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestAppContext) {
+    let mut project = open_project(cx).await;
+    configure(&mut project, 15., 2., UiDensity::Default);
+    focus_project_panel(&mut project);
+    redraw(&mut project);
+
+    let initial_width = bounds_of(&mut project, "tool_window_left").size.width;
+    let dock = project
+        .workspace
+        .read_with(&project.cx, |workspace, _| workspace.left_dock().clone());
+    let panel = dock
+        .read_with(&project.cx, |dock, _| dock.active_panel().cloned())
+        .expect("the Project panel is active in the left dock");
+    dock.update_in(&mut project.cx, |dock, _window, cx| {
+        dock.set_panel_size_state(
+            panel.as_ref(),
+            workspace::dock::PanelSizeState {
+                size: Some(px(420.)),
+                flex: None,
+            },
+            cx,
+        );
+    });
+    project.cx.run_until_parked();
+    redraw(&mut project);
+    let resized_state = dock
+        .read_with(&project.cx, |dock, _| {
+            dock.stored_panel_size_state(panel.as_ref())
+        })
+        .expect("the dock stores the panel size state");
+    assert_eq!(resized_state.size, Some(px(420.)));
+    let default_size = project
+        .cx
+        .update(|window, cx| panel.default_size(window, cx));
+
+    let handle = bounds_of(&mut project, "dock_resize_handle_left");
+    assert_eq!(handle.size.width, px(6.));
+    project.cx.simulate_event(gpui::MouseDownEvent {
+        position: handle.center(),
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    project.cx.simulate_event(gpui::MouseUpEvent {
+        position: handle.center(),
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+    project.cx.run_until_parked();
+
+    let reset_state = dock
+        .read_with(&project.cx, |dock, _| {
+            dock.stored_panel_size_state(panel.as_ref())
+        })
+        .expect("the dock keeps the panel size state");
+    assert_eq!(
+        reset_state.size,
+        Some(default_size),
+        "double-clicking the divider resets the panel to its default size"
+    );
+    assert_ne!(reset_state.size, Some(px(420.)));
+    redraw(&mut project);
+    assert!(within(
+        bounds_of(&mut project, "tool_window_left").size.width,
+        initial_width
+    ));
+}
+
+#[gpui::test]
+async fn project_panel_tree_is_inset_below_a_header_hairline(cx: &mut TestAppContext) {
+    let mut project = open_project(cx).await;
+    let project_panel = project
+        .workspace
+        .read_with(&project.cx, |workspace, cx| {
+            workspace.panel::<project_panel::ProjectPanel>(cx)
+        })
+        .expect("the Project panel is part of the workspace");
+    assert!(
+        !project_panel.read_with(&project.cx, |panel, cx| panel.glass_background(cx)),
+        "the Project panel stays opaque"
+    );
+
+    for (density, inset_x, inset_top, inset_bottom, row_inset) in [
+        (UiDensity::Comfortable, px(6.), px(6.), px(4.), px(12.)),
+        (UiDensity::Default, px(6.), px(6.), px(4.), px(12.)),
+        (UiDensity::Compact, px(4.), px(4.), px(2.), px(8.)),
+    ] {
+        configure(&mut project, 15., 2., density);
+        focus_project_panel(&mut project);
+        redraw(&mut project);
+
+        let root = bounds_of(&mut project, "project_panel_root");
+        let content = bounds_of(&mut project, "project_panel_content");
+        let list = bounds_of(&mut project, "project_panel_list");
+        let blank = bounds_of(&mut project, "project_panel_blank_area");
+        let hairline = bounds_of(&mut project, "project_panel_header_hairline");
+        let divider = bounds_of(&mut project, "dock_divider_left");
+
+        assert_eq!(hairline.top(), root.top());
+        assert_eq!(hairline.left(), root.left());
+        assert_eq!(hairline.size.width, root.size.width);
+        assert_eq!(hairline.size.height, px(1.));
+        let hairline_color = project
+            .cx
+            .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
+        let hairline_quad = painted_quad_at(&mut project, hairline.center());
+        assert_eq!(
+            hairline_quad.background.as_solid(),
+            Some(hairline_color),
+            "the panel header has a hairline above the tree at {density:?}"
+        );
+
+        assert_eq!(content.top(), root.top());
+        assert_eq!(content.left(), root.left());
+        assert_eq!(content.right(), root.right());
+        assert_eq!(list.left() - content.left(), inset_x);
+        assert_eq!(content.right() - list.right(), inset_x);
+        assert_eq!(list.top() - content.top(), inset_top);
+        assert!(within(content.bottom() - blank.bottom(), inset_bottom));
+        assert!(list.right() < divider.left());
+        assert!(content.right() < divider.left());
+
+        let labels = project
+            .cx
+            .debug_bounds_with_prefix("project_panel_entry_label_");
+        assert!(
+            !labels.is_empty(),
+            "the Project tree renders row labels at {density:?}"
+        );
+        for (_, label) in labels {
+            assert!(
+                label.right() <= list.right() - row_inset + px(0.5),
+                "a row label keeps its right padding at {density:?}: label {label:?}, list {list:?}"
+            );
+        }
+        let rows = project.cx.debug_bounds_with_prefix("project_panel_row_");
+        assert!(
+            !rows.is_empty(),
+            "the Project tree renders rows at {density:?}"
+        );
+        for (_, row) in rows {
+            assert!(row.left() + px(0.5) >= list.left());
+            assert!(row.right() <= list.right() + px(0.5));
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_tool_window_bar_has_an_inward_hairline_and_stays_glass(cx: &mut TestAppContext) {
+    let mut project = open_project(cx).await;
+    project.cx.update(|window, cx| {
+        let images = ui::WindowBackgroundImages {
+            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
+                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(4, 4),
+                )])),
+                mode: ui::BackgroundImageMode::Scale,
+                alignment: ui::BackgroundImageAlignment::Center,
+            }),
+            empty_frame: None,
+        };
+        ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
+        window.refresh();
+    });
+    project.cx.run_until_parked();
+    let mut bar_widths = Vec::new();
+
+    for density in [UiDensity::Default, UiDensity::Compact] {
+        configure(
+            &mut project,
+            if density == UiDensity::Compact {
+                20.
+            } else {
+                15.
+            },
+            2.,
+            density,
+        );
+        focus_project_panel(&mut project);
+        redraw(&mut project);
+
+        let scale = project.cx.update(|window, _| window.scale_factor());
+        let bar = bounds_of(&mut project, "tool_window_bar_left");
+        let button = bounds_of(&mut project, "tool_window_button_left_0");
+        bar_widths.push(bar.size.width);
+        assert_eq!(button.left(), bar.left());
+        assert!(within(button.right(), bar.right() - px(1.)));
+        assert!(within(bar.size.width, button.size.width + px(1.)));
+
+        let bar_physical = bar.scale(scale);
+        let (quads, backdrops, images) = project.cx.update(|window, _| {
+            (
+                window.painted_quads(),
+                window.painted_backdrops(),
+                window.painted_polychrome_sprites(),
+            )
+        });
+        let border_variant = project
+            .cx
+            .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
+        assert!(border_variant.a >= 0.9);
+        let border_quad = quads
+            .iter()
+            .find(|quad| {
+                quad.bounds == bar_physical
+                    && quad.border_color == border_variant
+                    && quad.border_widths.right.0 > 0.
+            })
+            .expect("the left tool window bar has a hairline facing the workspace");
+        assert_eq!(border_quad.border_widths.left.0, 0.);
+        assert!(
+            !quads.iter().any(|quad| {
+                quad.bounds == bar_physical
+                    && quad
+                        .background
+                        .as_solid()
+                        .is_some_and(|color| color.a >= 0.9)
+            }),
+            "the tool window bar stays glass at {density:?}"
+        );
+        let backdrop = backdrops
+            .iter()
+            .find(|backdrop| backdrop.bounds.contains(&bar_physical.center()))
+            .expect("the tool window bar blurs the frame as glass");
+        assert!(
+            images.iter().any(|image| {
+                image.order < backdrop.order && image.bounds.intersects(&bar_physical)
+            }),
+            "the tool window bar blurs the background image"
+        );
+
+        if let Some(right_bar) = project.cx.debug_bounds("tool_window_bar_right") {
+            let right_bar = right_bar.scale(scale);
+            assert!(
+                quads.iter().any(|quad| {
+                    quad.bounds == right_bar
+                        && quad.border_color == border_variant
+                        && quad.border_widths.left.0 > 0.
+                        && quad.border_widths.right.0 == 0.
+                }),
+                "the right tool window bar has its hairline facing the workspace"
+            );
+        }
+    }
+    assert!(
+        bar_widths[0] > bar_widths[1],
+        "compact density keeps the narrower tool window stripe"
+    );
+}

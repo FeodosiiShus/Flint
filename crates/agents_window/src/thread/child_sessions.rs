@@ -209,6 +209,75 @@ impl ChildSessions {
         self.sessions.iter().any(ChildSession::is_running)
     }
 
+    pub fn session_of_tool(&self, tool_id: &str) -> Option<SharedString> {
+        self.sessions
+            .iter()
+            .find(|session| session.tools().any(|tool| tool.id == tool_id))
+            .map(|session| session.id.clone())
+    }
+
+    pub fn upsert_kiro_child(
+        &mut self,
+        parent: &str,
+        id: SharedString,
+        name: Option<SharedString>,
+        task: Option<String>,
+        now: Instant,
+    ) -> bool {
+        let is_new = !self.contains(&id);
+        if is_new {
+            let mut child = ChildSession::new(id.clone(), parent.to_string().into(), now);
+            child.description = Some("Subagent".into());
+            child.can_cancel = false;
+            self.sessions.push(child);
+            if parent != id.as_ref()
+                && let Some(parent) = self.get_mut(parent)
+            {
+                parent.entries.push(ChildEntry::Child(id.clone()));
+            }
+        }
+        if let Some(child) = self.get_mut(&id) {
+            if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+                child.title = Some(name);
+            }
+            if child.description.is_none() {
+                child.description = Some("Subagent".into());
+            }
+            if let Some(task) = task.filter(|task| !task.trim().is_empty())
+                && child.task.is_none()
+            {
+                child.task = Some(task);
+            }
+            child.can_cancel = false;
+        }
+        is_new
+    }
+
+    pub fn finish_kiro_child(
+        &mut self,
+        id: &str,
+        answer: Option<String>,
+        error: Option<String>,
+        stop_reason: &str,
+        now: Instant,
+    ) -> bool {
+        let Some(child) = self.get_mut(id) else {
+            return false;
+        };
+        let was_running = child.is_running();
+        child.state = ChildState::Idle;
+        child.stop_reason = Some(stop_reason.into());
+        child.error = error.map(Into::into);
+        if let Some(answer) = answer {
+            child.answer = Some(answer);
+        }
+        if was_running {
+            child.duration = Some(now.saturating_duration_since(child.started));
+        }
+        child.can_cancel = false;
+        true
+    }
+
     /// Takes a `subagent_update` that `parent` sent. Returns whether it named
     /// a child that was not known yet.
     pub fn announce(&mut self, parent: &str, update: schema::SubagentUpdate, now: Instant) -> bool {
@@ -428,14 +497,22 @@ fn apply_tool_update(child: &mut ChildSession, update: &schema::ToolCallUpdate) 
 impl AgentThread {
     /// The tool a permission is asked for, in the session that asks.
     pub fn permission_tool(&self, permission: &PendingPermission) -> Option<&ToolEntry> {
-        match &permission.child_session {
-            Some(child) => self
-                .children
-                .get(child)?
-                .tools()
-                .find(|tool| tool.id == permission.tool_call_id),
-            None => self.tool(&permission.tool_call_id),
+        if let Some(child) = &permission.child_session
+            && let Some(tool) = self.children.get(child.as_ref()).and_then(|child| {
+                child
+                    .tools()
+                    .find(|tool| tool.id == permission.tool_call_id)
+            })
+        {
+            return Some(tool);
         }
+        self.tool(&permission.tool_call_id).or_else(|| {
+            self.children.iter().find_map(|child| {
+                child
+                    .tools()
+                    .find(|tool| tool.id == permission.tool_call_id)
+            })
+        })
     }
 
     /// Stops one subagent and leaves the rest of the turn running, as the

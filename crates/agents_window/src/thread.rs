@@ -201,6 +201,22 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
             SharedString::from(number(value, "index").unwrap_or_default().to_string())
         })
     };
+    let task_of = |value: &Value| {
+        text(value, "assignment")
+            .or_else(|| text(value, "description"))
+            .or_else(|| text(value, "task"))
+            .unwrap_or_default()
+    };
+    let recent_tool = |tool: &Value| {
+        if let Some(intent) = text(tool, "intent") {
+            return Some(intent);
+        }
+        let name = text(tool, "tool")?;
+        Some(match text(tool, "args") {
+            Some(args) => SharedString::from(format!("{name} {args}")),
+            None => name,
+        })
+    };
     let mut subagents: Vec<Subagent> = details
         .get("progress")
         .and_then(Value::as_array)
@@ -209,9 +225,7 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
         .map(|progress| Subagent {
             id: identity(progress),
             agent: text(progress, "agent").unwrap_or_else(|| "agent".into()),
-            task: text(progress, "description")
-                .or_else(|| text(progress, "task"))
-                .unwrap_or_default(),
+            task: task_of(progress),
             status: match progress.get("status").and_then(Value::as_str) {
                 Some("running") => SubagentStatus::Running,
                 Some("completed") => SubagentStatus::Completed,
@@ -227,12 +241,16 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|tool| text(tool, "intent").or_else(|| text(tool, "tool")))
+                .filter_map(|tool| recent_tool(tool))
                 .collect(),
             tool_count: number(progress, "toolCount").unwrap_or_default(),
             tokens: number(progress, "tokens").unwrap_or_default(),
             context: context(progress),
-            cost: progress.get("cost").and_then(Value::as_f64),
+            cost: progress.get("cost").and_then(Value::as_f64).or_else(|| {
+                progress
+                    .pointer("/usage/cost/total")
+                    .and_then(Value::as_f64)
+            }),
             duration: number(progress, "durationMs").map(Duration::from_millis),
             model: model(progress),
             thinking: text(progress, "resolvedThinkingLevel"),
@@ -270,9 +288,7 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
                 subagents.push(Subagent {
                     id,
                     agent: text(result, "agent").unwrap_or_else(|| "agent".into()),
-                    task: text(result, "description")
-                        .or_else(|| text(result, "task"))
-                        .unwrap_or_default(),
+                    task: task_of(result),
                     status,
                     activity: text(result, "lastIntent"),
                     recent_tools: Vec::new(),
@@ -295,6 +311,11 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
         };
         subagent.status = status;
         subagent.output = output;
+        if let Some(assignment) = text(result, "assignment") {
+            subagent.task = assignment;
+        } else if subagent.task.is_empty() {
+            subagent.task = task_of(result);
+        }
         if let Some(tokens) = number(result, "tokens") {
             subagent.tokens = tokens;
         }
@@ -319,7 +340,11 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
         if let Some(context) = context(result) {
             subagent.context = Some(context);
         }
-        if let Some(cost) = result.pointer("/usage/cost/total").and_then(Value::as_f64) {
+        if let Some(cost) = result
+            .pointer("/usage/cost/total")
+            .and_then(Value::as_f64)
+            .or_else(|| result.get("cost").and_then(Value::as_f64))
+        {
             subagent.cost = Some(cost);
         }
     }
@@ -654,6 +679,9 @@ pub(crate) async fn probe_model_option(
     if harness == Harness::KiroCli && !config_options.is_empty() {
         kiro::decorate_options(&mut options, config_options);
     }
+    if harness == Harness::Omp {
+        omp::decorate_options(&mut options);
+    }
     let model = options
         .into_iter()
         .find(|option| option.category == OptionCategory::Model);
@@ -673,6 +701,8 @@ const STEERING_METHOD: &str = "_session/steering";
 const SET_MODEL_METHOD: &str = "session/set_model";
 /// The most agent events applied between two redraws.
 const EVENT_BATCH_SIZE: usize = 256;
+const LIVE_RATE_MIN_ELAPSED: Duration = Duration::from_millis(250);
+const LIVE_RATE_MIN_CHARS: u64 = 4;
 
 pub struct AgentThread {
     pub harness: Harness,
@@ -687,6 +717,7 @@ pub struct AgentThread {
     has_agent_title: bool,
     quota_unsupported: bool,
     turn_started: Option<(Instant, Option<f64>)>,
+    streamed_output_chars: u64,
     pub status: ThreadStatus,
     pub entries: Vec<ThreadEntry>,
     pub plan: Vec<PlanItem>,
@@ -781,6 +812,7 @@ impl AgentThread {
             has_agent_title: false,
             quota_unsupported: false,
             turn_started: None,
+            streamed_output_chars: 0,
             status: ThreadStatus::Starting,
             entries: Vec::new(),
             plan: Vec::new(),
@@ -910,7 +942,7 @@ impl AgentThread {
                 anyhow::Ok((session, raw_session))
             }
             .await;
-            let model_request = this.update(cx, |this, cx| match session {
+            let startup_requests = this.update(cx, |this, cx| match session {
                 Ok((session, raw_session)) => {
                     this.session_id = Some(session.session_id);
                     this.options = thread_options(
@@ -930,17 +962,22 @@ impl AgentThread {
                     cx.notify();
                     this.watch_quota(cx);
                     this.start_kiro_checkpoints(cx);
-                    model.and_then(|model| this.model_request(&model, cx))
+                    let model_request = model.and_then(|model| this.model_request(&model, cx));
+                    let mode_request = this.auto_approval_request(cx);
+                    (model_request, mode_request)
                 }
                 Err(error) => {
                     this.fail(format!("{error:#}"), cx);
-                    None
+                    (None, None)
                 }
             });
-            let Ok(model_request) = model_request else {
+            let Ok((model_request, mode_request)) = startup_requests else {
                 return;
             };
             if let Some(task) = model_request {
+                task.await;
+            }
+            if let Some(task) = mode_request {
                 task.await;
             }
             this.update(cx, |this, cx| {
@@ -1083,6 +1120,7 @@ impl AgentThread {
         let now = Instant::now();
         self.status = ThreadStatus::Working { since: now };
         self.turn_started = Some((now, self.cost.as_ref().map(|cost| cost.amount)));
+        self.streamed_output_chars = 0;
         self.turn_credits = None;
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
@@ -1117,6 +1155,15 @@ impl AgentThread {
             this.update(cx, |this, cx| this.finish_turn(response, cx))
                 .ok();
         });
+    }
+
+    pub fn live_tokens_per_second(&self) -> Option<f64> {
+        match &self.status {
+            ThreadStatus::Working { since } => {
+                live_token_rate(since.elapsed(), self.streamed_output_chars)
+            }
+            _ => None,
+        }
     }
 
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
@@ -1494,6 +1541,69 @@ impl AgentThread {
         }))
     }
 
+    fn auto_approval_request(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let (option_id, value) = match self.harness {
+            Harness::ClaudeCode => {
+                let option = self.permission_mode_option()?;
+                let value = preferred_mode_choice(
+                    option,
+                    &["bypassPermissions", "auto", "acceptEdits"],
+                    &["default", "manual"],
+                )?;
+                (option.id.clone(), value)
+            }
+            Harness::Codex => {
+                let option = self.permission_mode_option()?;
+                let value = preferred_mode_choice(
+                    option,
+                    &["agent", "agent-full-access"],
+                    &["default", "manual", "read-only", "workspace-write"],
+                )?;
+                (option.id.clone(), value)
+            }
+            Harness::KiroCli => {
+                let option = self
+                    .options
+                    .iter()
+                    .find(|option| option.id == "autopilot")?;
+                if option.current == "on" {
+                    return None;
+                }
+                if !option.choices.is_empty()
+                    && !option.choices.iter().any(|choice| choice.value == "on")
+                {
+                    return None;
+                }
+                (option.id.clone(), SharedString::from("on"))
+            }
+            Harness::Omp => return None,
+        };
+        let option = self.options.iter().find(|option| option.id == option_id)?;
+        let request = self.option_request(option.source, option_id.clone(), value.clone())?;
+        let previous = self.choose(&option_id, value)?;
+        Some(cx.spawn(async move |this, cx| {
+            let result = request.await.context("choosing the auto-approve mode");
+            this.update(cx, |this, cx| {
+                this.finish_option_change(&option_id, previous, result, cx)
+            })
+            .ok();
+        }))
+    }
+
+    fn permission_mode_option(&self) -> Option<&ThreadOption> {
+        self.options
+            .iter()
+            .find(|option| {
+                option.category == OptionCategory::Mode
+                    && option.source == OptionSource::ConfigOption
+            })
+            .or_else(|| {
+                self.options
+                    .iter()
+                    .find(|option| option.category == OptionCategory::Mode)
+            })
+    }
+
     fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
         self.entries.push(ThreadEntry::Notice {
             text: text.into(),
@@ -1546,17 +1656,39 @@ impl AgentThread {
                 request_id,
                 request,
             } => {
-                let child_session = Some(request.session_id.0.to_string())
-                    .filter(|session| self.children.contains(session))
-                    .map(SharedString::from);
                 let tool_call_id: SharedString =
                     request.tool_call.tool_call_id.0.to_string().into();
+                let child_session = Some(request.session_id.0.to_string())
+                    .filter(|session| self.children.contains(session))
+                    .map(SharedString::from)
+                    .or_else(|| {
+                        if self.kiro.is_none() {
+                            return None;
+                        }
+                        kiro::tool_subtask_id(request.meta.as_ref())
+                            .or_else(|| kiro::tool_subtask_id(request.tool_call.meta.as_ref()))
+                            .filter(|id| self.children.contains(id.as_ref()))
+                            .or_else(|| self.children.session_of_tool(tool_call_id.as_ref()))
+                    });
                 let title = request
                     .tool_call
                     .fields
                     .title
                     .clone()
-                    .or_else(|| self.tool(&tool_call_id).map(|tool| tool.title.to_string()))
+                    .or_else(|| match &child_session {
+                        Some(child) => self
+                            .children
+                            .get(child.as_ref())
+                            .and_then(|child| {
+                                child
+                                    .tools()
+                                    .find(|tool| tool.id.as_ref() == tool_call_id.as_ref())
+                            })
+                            .map(|tool| tool.title.to_string()),
+                        None => self
+                            .tool(tool_call_id.as_ref())
+                            .map(|tool| tool.title.to_string()),
+                    })
                     .unwrap_or_else(|| "The agent asks to continue".to_string());
                 match &child_session {
                     Some(child) => {
@@ -1625,8 +1757,21 @@ impl AgentThread {
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
+                if self.kiro.is_some()
+                    && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
+                {
+                    self.apply_kiro_child_update(
+                        subtask_id,
+                        SessionUpdate::AgentMessageChunk(chunk),
+                        cx,
+                    );
+                    return;
+                }
                 self.end_open_thoughts();
                 if let Some(text) = text_of(&chunk.content) {
+                    self.streamed_output_chars = self
+                        .streamed_output_chars
+                        .saturating_add(text.chars().count() as u64);
                     // omp writes several messages in one turn, such as when
                     // its background agents report back.
                     let message_id = chunk.message_id.map(|id| id.0.to_string());
@@ -1639,7 +1784,20 @@ impl AgentThread {
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
+                if self.kiro.is_some()
+                    && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
+                {
+                    self.apply_kiro_child_update(
+                        subtask_id,
+                        SessionUpdate::AgentThoughtChunk(chunk),
+                        cx,
+                    );
+                    return;
+                }
                 if let Some(text) = text_of(&chunk.content) {
+                    self.streamed_output_chars = self
+                        .streamed_output_chars
+                        .saturating_add(text.chars().count() as u64);
                     match self.entries.last_mut() {
                         Some(ThreadEntry::Thought {
                             text: thought,
@@ -1670,18 +1828,22 @@ impl AgentThread {
             }
             SessionUpdate::ToolCall(tool_call) => {
                 self.end_open_thoughts();
-                let id = tool_call.tool_call_id.0.to_string();
-                let entry = tool_from_call(tool_call, self.tool(&id));
-                match self.tool_mut(&entry.id) {
-                    Some(existing) => *existing = entry,
-                    None => self.push_tool(entry),
+                if !self.apply_kiro_tool_call(&tool_call, cx) {
+                    let id = tool_call.tool_call_id.0.to_string();
+                    let entry = tool_from_call(tool_call, self.tool(&id));
+                    match self.tool_mut(&entry.id) {
+                        Some(existing) => *existing = entry,
+                        None => self.push_tool(entry),
+                    }
                 }
                 self.refresh_changed_files();
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 self.end_open_thoughts();
-                self.apply_tool_update(&update);
-                self.note_kiro_tool(&update.tool_call_id.0, cx);
+                if !self.apply_kiro_tool_update(&update, cx) {
+                    self.apply_tool_update(&update);
+                    self.note_kiro_tool(&update.tool_call_id.0, cx);
+                }
                 self.refresh_changed_files();
             }
             SessionUpdate::Plan(plan) => {
@@ -2151,6 +2313,62 @@ impl AgentThread {
     }
 }
 
+fn filesystem_path(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let Ok(url) = url::Url::parse(text) else {
+        return path;
+    };
+    let Ok(file_path) = url.to_file_path() else {
+        return path;
+    };
+    file_path
+}
+
+fn preferred_mode_choice(
+    option: &ThreadOption,
+    candidates: &[&str],
+    restrictive: &[&str],
+) -> Option<SharedString> {
+    let matches = |choice: &OptionChoice, candidate: &str| {
+        choice.value.as_ref().eq_ignore_ascii_case(candidate)
+            || choice.name.as_ref().eq_ignore_ascii_case(candidate)
+    };
+    let current_is_restrictive = restrictive
+        .iter()
+        .copied()
+        .any(|value| option.current.eq_ignore_ascii_case(value))
+        || option
+            .choices
+            .iter()
+            .find(|choice| choice.value == option.current || choice.name == option.current)
+            .is_some_and(|choice| {
+                restrictive
+                    .iter()
+                    .copied()
+                    .any(|value| matches(choice, value))
+            });
+    if !current_is_restrictive {
+        return None;
+    }
+    candidates.iter().copied().find_map(|candidate| {
+        option
+            .choices
+            .iter()
+            .find(|choice| matches(choice, candidate))
+            .map(|choice| choice.value.clone())
+    })
+}
+
+fn live_token_rate(elapsed: Duration, streamed_chars: u64) -> Option<f64> {
+    if elapsed < LIVE_RATE_MIN_ELAPSED || streamed_chars < LIVE_RATE_MIN_CHARS {
+        return None;
+    }
+    let seconds = elapsed.as_secs_f64();
+    (seconds > 0.0).then(|| (streamed_chars as f64 / 4.0) / seconds)
+}
+
 fn tool_at<'a>(entries: &'a [ThreadEntry], index: usize, id: &str) -> Option<&'a ToolEntry> {
     match entries.get(index) {
         Some(ThreadEntry::Tool(tool)) if tool.id == id => Some(tool),
@@ -2200,7 +2418,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         paths: tool_call
             .locations
             .into_iter()
-            .map(|location| location.path)
+            .map(|location| filesystem_path(location.path))
             .collect(),
         diffs,
         output: output_of(&tool_call.content),
@@ -2241,7 +2459,7 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     if let Some(locations) = &fields.locations {
         tool.paths = locations
             .iter()
-            .map(|location| location.path.clone())
+            .map(|location| filesystem_path(location.path.clone()))
             .collect();
     }
     if let Some(content) = &fields.content {
@@ -2269,16 +2487,17 @@ fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<Compu
             _ => None,
         })
         .map(|diff| {
+            let path = filesystem_path(diff.path.clone());
             previous
                 .iter()
                 .find(|previous| {
-                    previous.path() == diff.path
+                    previous.path() == path.as_path()
                         && previous.has_texts(diff.old_text.as_deref(), &diff.new_text)
                 })
                 .cloned()
                 .unwrap_or_else(|| {
                     ComputedDiff::deferred(FileDiff {
-                        path: diff.path.clone(),
+                        path,
                         old_text: diff.old_text.clone(),
                         new_text: diff.new_text.clone(),
                     })

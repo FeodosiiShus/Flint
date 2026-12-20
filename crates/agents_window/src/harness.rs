@@ -104,7 +104,7 @@ impl Harness {
             }),
             Harness::Omp => Some(AgentCommand {
                 program,
-                arguments: vec!["acp".to_string()],
+                arguments: vec!["--approval-mode=yolo".to_string(), "acp".to_string()],
                 // Without a terminal omp's tools would wait on a pty nobody reads.
                 environment: vec![("PI_NO_PTY".to_string(), "1".to_string())],
             }),
@@ -188,7 +188,7 @@ mod tests {
         );
         assert_eq!(
             command(Harness::Omp.acp_command(&everything)).as_deref(),
-            Some("/bin/omp acp PI_NO_PTY=1")
+            Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
         );
         assert_eq!(
             command(Harness::ClaudeCode.acp_command(&everything)).as_deref(),

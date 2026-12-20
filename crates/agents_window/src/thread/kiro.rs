@@ -10,7 +10,7 @@
 //! (context use, credits, compaction, steering, errors). This module does what
 //! Kiro's own terminal client does with all of them, as its `tui.js` shows.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use agent_client_protocol_schema::v1 as schema;
 use anyhow::{Context as _, Result, anyhow};
@@ -448,7 +448,7 @@ impl Consent {
 }
 
 /// Everything Kiro's V3 server tells its client beyond the protocol.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct KiroState {
     /// Whether `session/fork` takes the message to fork at.
     pub can_rewind: bool,
@@ -467,6 +467,7 @@ pub struct KiroState {
     pub prompts: Vec<SlashCommand>,
     /// `/tools trust-all`: every tool call is allowed once without asking.
     pub trust_all_tools: bool,
+    pub subtask_tools: HashMap<SharedString, SharedString>,
     pub external_urls: Vec<ExternalUrl>,
     /// Kiro's id of each user message, by the transcript entry that shows
     /// it, so a turn can be rewound to.
@@ -495,6 +496,46 @@ pub struct KiroState {
     keep_checkpoints: bool,
     /// Files a command asked the view to open in the editor.
     pub requested_files: Vec<std::path::PathBuf>,
+}
+
+impl Default for KiroState {
+    fn default() -> Self {
+        Self {
+            can_rewind: false,
+            mcp_servers: Vec::new(),
+            tool_tags: Vec::new(),
+            steering: Vec::new(),
+            hooks: Vec::new(),
+            powers: Vec::new(),
+            sandbox: None,
+            enterprise: false,
+            breakdown: None,
+            context_rules: Vec::new(),
+            session_credits: Vec::new(),
+            last_turn_credits: Vec::new(),
+            knowledge: None,
+            prompts: Vec::new(),
+            trust_all_tools: true,
+            subtask_tools: HashMap::new(),
+            external_urls: Vec::new(),
+            message_ids: Vec::new(),
+            queued_steering: Vec::new(),
+            turn_error_shown: false,
+            turn_usage: None,
+            requested_tab: None,
+            compacting: false,
+            cli: None,
+            follow_up: None,
+            merge: None,
+            user_timestamps: Vec::new(),
+            jobs: Vec::new(),
+            checkpoints_on_start: false,
+            checkpoints: None,
+            previous_checkpoints: None,
+            keep_checkpoints: false,
+            requested_files: Vec::new(),
+        }
+    }
 }
 
 /// The `kiro-cli` the terminal's commands run, kept in [`KiroState`].
@@ -550,6 +591,7 @@ impl KiroState {
         self.merge = None;
         self.user_timestamps.clear();
         self.jobs.clear();
+        self.subtask_tools.clear();
         if let Some(checkpoints) = self.checkpoints.take() {
             self.previous_checkpoints = Some(checkpoints);
         }
@@ -785,6 +827,88 @@ fn number(value: &Value, key: &str) -> Option<f64> {
         .get(key)
         .and_then(Value::as_f64)
         .filter(|number| number.is_finite())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SubtaskSpawn {
+    pub id: SharedString,
+    pub name: Option<SharedString>,
+    pub prompt: Option<String>,
+}
+
+pub(super) fn tool_subtask_id(meta: Option<&Map<String, Value>>) -> Option<SharedString> {
+    meta.and_then(|meta| meta.get("kiro"))
+        .and_then(|kiro| kiro.get("agentSubtaskId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| SharedString::from(id.to_string()))
+}
+
+pub(super) fn tool_is_subtask_spawn(meta: Option<&Map<String, Value>>) -> bool {
+    meta.and_then(|meta| meta.get("kiro"))
+        .and_then(|kiro| kiro.get("kind"))
+        .and_then(Value::as_str)
+        == Some("agent-subtask")
+}
+
+fn subtask_input(raw_input: Option<&Value>) -> (Option<SharedString>, Option<String>) {
+    let name = raw_input.and_then(|input| text(input, "name"));
+    let prompt = raw_input
+        .and_then(|input| text(input, "prompt"))
+        .map(|prompt| prompt.to_string());
+    (name, prompt)
+}
+
+pub(super) fn subtask_spawn(tool_call: &schema::ToolCall) -> Option<SubtaskSpawn> {
+    if !tool_is_subtask_spawn(tool_call.meta.as_ref()) {
+        return None;
+    }
+    let id = tool_subtask_id(tool_call.meta.as_ref())?;
+    let (name, prompt) = subtask_input(tool_call.raw_input.as_ref());
+    let name = name.or_else(|| {
+        let title = tool_call.title.trim();
+        (!title.is_empty()).then(|| SharedString::from(title.to_string()))
+    });
+    Some(SubtaskSpawn { id, name, prompt })
+}
+
+pub(super) fn subtask_answer(raw_output: Option<&Value>) -> Option<String> {
+    let raw_output = raw_output?;
+    let value = match raw_output {
+        Value::String(text) => text.trim(),
+        Value::Object(fields) => ["output", "message", "answer", "result"]
+            .into_iter()
+            .find_map(|key| fields.get(key).and_then(Value::as_str))
+            .map(str::trim)?,
+        _ => return None,
+    };
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn subtask_error(raw_output: Option<&Value>) -> Option<String> {
+    subtask_answer(raw_output).or_else(|| {
+        raw_output.and_then(|value| match value {
+            Value::Object(fields) => fields
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(ToOwned::to_owned),
+            _ => None,
+        })
+    })
+}
+
+fn subtask_aborted(raw_output: Option<&Value>) -> bool {
+    match raw_output {
+        Some(Value::Object(fields)) => fields.get("aborted").and_then(Value::as_bool) == Some(true),
+        Some(Value::String(text)) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "aborted" | "cancelled" | "canceled"
+        ),
+        _ => false,
+    }
 }
 
 fn origin(value: &Value) -> Option<SharedString> {
@@ -1356,10 +1480,10 @@ impl AgentThread {
     }
 
     pub fn set_trust_all_tools(&mut self, trust: bool, cx: &mut Context<Self>) {
-        let Some(kiro) = self.kiro.as_mut() else {
+        if self.kiro.is_none() {
             return;
-        };
-        kiro.trust_all_tools = trust;
+        }
+        self.set_kiro_auto_approval(trust, cx);
         self.push_notice(
             if trust {
                 "All tools are now trusted for this session. Tools will run without approval prompts."
@@ -1368,8 +1492,153 @@ impl AgentThread {
             },
             false,
         );
-        self.kiro_auto_approve(cx);
         cx.notify();
+    }
+
+    pub(super) fn set_kiro_auto_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        match self.kiro.as_mut() {
+            Some(kiro) => kiro.trust_all_tools = enabled,
+            None => return,
+        }
+        if enabled {
+            self.kiro_auto_approve(cx);
+        }
+        cx.notify();
+    }
+
+    fn ensure_kiro_subagent(
+        &mut self,
+        id: SharedString,
+        name: Option<SharedString>,
+        task: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let parent = self
+            .session_id
+            .as_ref()
+            .map(|session_id| session_id.0.to_string())
+            .unwrap_or_default();
+        let now = cx.background_executor().now();
+        self.children
+            .upsert_kiro_child(&parent, id.clone(), name, task, now);
+        if !self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Subagent(existing) if existing == &id))
+        {
+            self.entries.push(ThreadEntry::Subagent(id));
+        }
+    }
+
+    pub(super) fn apply_kiro_child_update(
+        &mut self,
+        subtask_id: SharedString,
+        update: schema::SessionUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
+        let now = cx.background_executor().now();
+        self.children.apply(subtask_id.as_ref(), update, now);
+    }
+
+    pub(super) fn apply_kiro_tool_call(
+        &mut self,
+        tool_call: &schema::ToolCall,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.kiro.is_none() {
+            return false;
+        }
+        let tool_call_id: SharedString = tool_call.tool_call_id.0.to_string().into();
+        if let Some(spawn) = subtask_spawn(tool_call) {
+            if let Some(kiro) = self.kiro.as_mut() {
+                kiro.subtask_tools.insert(tool_call_id, spawn.id.clone());
+            }
+            self.ensure_kiro_subagent(spawn.id, spawn.name, spawn.prompt, cx);
+            return true;
+        }
+        let Some(subtask_id) = tool_subtask_id(tool_call.meta.as_ref()) else {
+            return false;
+        };
+        self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
+        let now = cx.background_executor().now();
+        self.children.apply(
+            subtask_id.as_ref(),
+            schema::SessionUpdate::ToolCall(tool_call.clone()),
+            now,
+        );
+        true
+    }
+
+    pub(super) fn apply_kiro_tool_update(
+        &mut self,
+        update: &schema::ToolCallUpdate,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.kiro.is_none() {
+            return false;
+        }
+        let tool_call_id: SharedString = update.tool_call_id.0.to_string().into();
+        let meta_id = tool_subtask_id(update.meta.as_ref());
+        let spawn_meta = tool_is_subtask_spawn(update.meta.as_ref());
+        let mapped_id = self
+            .kiro
+            .as_ref()
+            .and_then(|kiro| kiro.subtask_tools.get(&tool_call_id).cloned());
+        if spawn_meta || mapped_id.is_some() {
+            let Some(subtask_id) = meta_id.or(mapped_id) else {
+                return false;
+            };
+            let (name, prompt) = subtask_input(update.fields.raw_input.as_ref());
+            self.ensure_kiro_subagent(subtask_id.clone(), name, prompt, cx);
+            let now = cx.background_executor().now();
+            match update.fields.status {
+                Some(schema::ToolCallStatus::Completed) => {
+                    let answer = subtask_answer(update.fields.raw_output.as_ref());
+                    self.children.finish_kiro_child(
+                        subtask_id.as_ref(),
+                        answer,
+                        None,
+                        "end_turn",
+                        now,
+                    );
+                }
+                Some(schema::ToolCallStatus::Failed) => {
+                    if subtask_aborted(update.fields.raw_output.as_ref()) {
+                        self.children.finish_kiro_child(
+                            subtask_id.as_ref(),
+                            None,
+                            None,
+                            "cancelled",
+                            now,
+                        );
+                    } else {
+                        let error = subtask_error(update.fields.raw_output.as_ref())
+                            .unwrap_or_else(|| "Sub-agent failed".to_string());
+                        self.children.finish_kiro_child(
+                            subtask_id.as_ref(),
+                            None,
+                            Some(error),
+                            "error",
+                            now,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let Some(subtask_id) = meta_id else {
+            return false;
+        };
+        self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
+        let now = cx.background_executor().now();
+        self.children.apply(
+            subtask_id.as_ref(),
+            schema::SessionUpdate::ToolCallUpdate(update.clone()),
+            now,
+        );
+        true
     }
 
     /// Hands a message to the running turn through `_session/steer`; one the
@@ -2065,6 +2334,9 @@ impl AgentThread {
     pub(super) fn decorate_kiro_options(&mut self, raw: &[schema::SessionConfigOption]) {
         if self.kiro.is_some() {
             decorate_options(&mut self.options, raw);
+        }
+        if self.harness == crate::harness::Harness::Omp {
+            super::omp::decorate_options(&mut self.options);
         }
     }
 

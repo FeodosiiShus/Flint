@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, ThreadEvent, ThreadStatus, ToolCallStatus, ToolEntry, sessions::shell_quote,
+    AgentThread, OptionCategory, ThreadEvent, ThreadOption, ThreadStatus, ToolCallStatus,
+    ToolEntry, sessions::shell_quote,
 };
 use crate::acp::AgentCommand;
 
@@ -793,6 +794,20 @@ pub fn parse_extensions(response: &Value) -> Vec<OmpExtension> {
             })
         })
         .collect()
+}
+
+pub fn decorate_options(options: &mut [ThreadOption]) {
+    for option in options {
+        if option.id != "mode" && option.category != OptionCategory::Mode {
+            continue;
+        }
+        for choice in &mut option.choices {
+            if choice.value == "default" {
+                choice.name = "YOLO".into();
+                choice.description = Some("Auto-approve all tools".into());
+            }
+        }
+    }
 }
 
 /// The roles panel's view of omp's settings, and the work that keeps it.

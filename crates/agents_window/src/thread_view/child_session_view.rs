@@ -11,12 +11,15 @@ use theme::ActiveTheme as _;
 use ui::{Tooltip, prelude::*};
 
 use super::{
-    ThreadView, activity_line, format_duration, render_diff_card, render_output, tool_icon,
-    tool_label,
+    ThreadView, activity_line, format_duration, kiro_fallback_label, kiro_tool_view,
+    render_diff_card, render_kiro_tool_details, render_output, tool_icon, tool_label,
 };
-use crate::thread::{
-    PendingPermission, ToolEntry,
-    child_sessions::{ChildEntry, ChildSession, ChildState},
+use crate::{
+    harness::Harness,
+    thread::{
+        PendingPermission, ToolEntry,
+        child_sessions::{ChildEntry, ChildSession, ChildState},
+    },
 };
 
 /// How many of its latest tool uses a working subagent shows, as Claude Code
@@ -60,7 +63,7 @@ impl ThreadView {
             .and_then(|child| thread.children.get(child))
             .map(|child| {
                 Label::new(format!("Asked by the {} subagent", child.label()))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted)
             });
         let tool = thread.permission_tool(permission);
@@ -71,9 +74,16 @@ impl ThreadView {
         }
         Some(
             v_flex()
-                .gap_1()
+                .gap_2()
+                .min_w_0()
                 .children(asker)
-                .children(diffs.iter().map(|diff| render_diff_card(&diff.lines, cx)))
+                .children(diffs.iter().enumerate().map(|(diff_index, diff)| {
+                    render_diff_card(
+                        format!("permission-diff-{}-{diff_index}", permission.request_id),
+                        &diff.lines,
+                        cx,
+                    )
+                }))
                 .children(output.map(|output| render_output(&output, cx)))
                 .into_any_element(),
         )
@@ -89,6 +99,7 @@ impl ThreadView {
         let Some(child) = thread.children.get(session_id) else {
             return div().into_any_element();
         };
+        let kiro = thread.harness == Harness::KiroCli;
         let colors = cx.theme().colors();
         let key = (index, child.id.clone());
         let expanded = self.expanded_subagents.contains(&key);
@@ -122,30 +133,33 @@ impl ThreadView {
                     .ok();
             })
         });
+        let header_selector = format!("thread-child-header-{index}-{}", child.id);
         let header = h_flex()
             .id(SharedString::from(format!("subagent-header-{}", child.id)))
+            .debug_selector(move || header_selector)
             .w_full()
+            .min_w_0()
             .gap_2()
             .cursor_pointer()
             .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
-            .child(Label::new(child.label()).size(LabelSize::Small))
+            .child(
+                Label::new(child.label())
+                    .size(LabelSize::Default)
+                    .weight(gpui::FontWeight::SEMIBOLD),
+            )
             .when_some(
                 child
                     .description
                     .clone()
                     .filter(|role| Some(role) != child.title.as_ref()),
                 |this, role| {
-                    this.child(
-                        Label::new(role)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Accent),
-                    )
+                    this.child(Label::new(role).size(LabelSize::Small).color(Color::Accent))
                 },
             )
             .child(div().flex_1())
             .child(
                 Label::new(summary)
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Placeholder),
             )
             .children(stop)
@@ -155,7 +169,7 @@ impl ThreadView {
                 } else {
                     IconName::ChevronRight
                 })
-                .size(IconSize::XSmall)
+                .size(IconSize::Small)
                 .color(Color::Placeholder),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -165,27 +179,50 @@ impl ThreadView {
                 cx.notify();
             }));
         let body = if expanded {
-            Some(self.render_child_transcript(index, child, cx))
+            let selector = format!("thread-child-body-{index}-{}", child.id);
+            Some(
+                div()
+                    .debug_selector(move || selector)
+                    .w_full()
+                    .min_w_0()
+                    .child(self.render_child_transcript(index, child, kiro, cx))
+                    .into_any_element(),
+            )
         } else if running {
-            Some(render_recent_tools(index, child))
+            let selector = format!("thread-child-recent-{index}-{}", child.id);
+            Some(
+                div()
+                    .debug_selector(move || selector)
+                    .w_full()
+                    .min_w_0()
+                    .child(render_recent_tools(index, child, kiro, cx))
+                    .into_any_element(),
+            )
         } else {
             child.error.clone().map(|error| {
+                let selector = format!("thread-child-error-{index}-{}", child.id);
                 div()
-                    .pl_6()
+                    .pl(px(24.))
+                    .min_w_0()
+                    .debug_selector(move || selector)
                     .child(
                         Label::new(error)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Default)
                             .color(Color::Error),
                     )
                     .into_any_element()
             })
         };
+        let card_selector = format!("thread-child-{index}-{}", child.id);
         v_flex()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .debug_selector(move || card_selector)
             .my_1()
-            .px_2()
-            .py_1()
-            .gap_1()
+            .px_3()
+            .py_2()
+            .gap_1p5()
             .rounded_md()
             .border_1()
             .border_color(colors.border_variant.opacity(0.5))
@@ -199,9 +236,11 @@ impl ThreadView {
         &self,
         index: usize,
         child: &ChildSession,
+        kiro: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let thread = self.thread.read(cx);
+        let colors = cx.theme().colors();
         let now = cx.background_executor().now();
         let rows = child
             .entries
@@ -209,27 +248,38 @@ impl ThreadView {
             .enumerate()
             .map(|(row, entry)| match entry {
                 ChildEntry::Message(text) => Label::new(text.clone())
-                    .size(LabelSize::Small)
+                    .size(LabelSize::Default)
                     .into_any_element(),
-                ChildEntry::Thought(text) => Label::new(text.clone())
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted)
+                ChildEntry::Thought(text) => div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .line_height(relative(1.5))
+                    .text_color(colors.text_muted)
+                    .whitespace_normal()
                     .italic()
+                    .child(text.clone())
                     .into_any_element(),
                 ChildEntry::Received(text) => h_flex()
-                    .gap_1()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_start()
                     .child(
                         Icon::new(IconName::ArrowRight)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Small)
                             .color(Color::Placeholder),
                     )
                     .child(
                         Label::new(text.clone())
-                            .size(LabelSize::XSmall)
+                            .flex_1()
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
                     .into_any_element(),
-                ChildEntry::Tool(tool) => child_tool_line(index, &child.id, row, tool),
+                ChildEntry::Tool(tool) => {
+                    child_tool_line(index, &child.id, row, tool, kiro, true, cx)
+                }
                 ChildEntry::Child(id) => {
                     let label = thread
                         .children
@@ -257,30 +307,43 @@ impl ThreadView {
                     .into_any_element()
                 }
             });
+        let task_selector = format!("thread-child-task-{index}-{}", child.id);
+        let report_selector = format!("thread-child-report-{index}-{}", child.id);
+        let error_selector = format!("thread-child-transcript-error-{index}-{}", child.id);
         v_flex()
-            .pl_6()
+            .w_full()
+            .min_w_0()
+            .pl(px(24.))
             .pb_1()
-            .gap_1()
+            .gap_2()
             .when_some(child.task.clone(), |this, task| {
                 this.child(
                     v_flex()
                         .gap_0p5()
+                        .min_w_0()
+                        .debug_selector(move || task_selector)
                         .child(
                             Label::new("Task")
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Placeholder),
                         )
-                        .child(Label::new(task).size(LabelSize::XSmall).color(Color::Muted)),
+                        .child(
+                            Label::new(task)
+                                .size(LabelSize::Default)
+                                .color(Color::Muted),
+                        ),
                 )
             })
             .children(rows)
             .when_some(child.answer.clone(), |this, answer| {
                 this.child(
                     v_flex()
-                        .gap_0p5()
+                        .gap_1()
+                        .min_w_0()
+                        .debug_selector(move || report_selector)
                         .child(
                             Label::new("Report")
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Placeholder),
                         )
                         .child(render_output(&answer, cx)),
@@ -288,31 +351,36 @@ impl ThreadView {
             })
             .when_some(child.error.clone(), |this, error| {
                 this.child(
-                    Label::new(error)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Error),
+                    div().debug_selector(move || error_selector).child(
+                        Label::new(error)
+                            .size(LabelSize::Default)
+                            .color(Color::Error),
+                    ),
                 )
             })
             .into_any_element()
     }
 }
 
-fn render_recent_tools(index: usize, child: &ChildSession) -> AnyElement {
+fn render_recent_tools(index: usize, child: &ChildSession, kiro: bool, cx: &App) -> AnyElement {
     let tools = child.tools().collect::<Vec<_>>();
     let hidden = tools.len().saturating_sub(RECENT_TOOLS);
     v_flex()
-        .pl_6()
+        .w_full()
+        .min_w_0()
+        .gap_0p5()
+        .pl(px(24.))
         .children(
             tools
                 .iter()
                 .enumerate()
                 .skip(hidden)
-                .map(|(row, tool)| child_tool_line(index, &child.id, row, tool)),
+                .map(|(row, tool)| child_tool_line(index, &child.id, row, tool, kiro, false, cx)),
         )
         .when(hidden > 0, |this| {
             this.child(
                 Label::new(format!("+{hidden} more tool uses"))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Placeholder),
             )
         })
@@ -324,26 +392,94 @@ fn child_tool_line(
     child_id: &SharedString,
     row: usize,
     tool: &ToolEntry,
+    kiro: bool,
+    with_body: bool,
+    cx: &App,
 ) -> AnyElement {
     let running = matches!(
         tool.status,
         ToolCallStatus::Pending | ToolCallStatus::InProgress
     );
     let failed = tool.status == ToolCallStatus::Failed;
-    activity_line(
+    let kiro_view = kiro.then(|| kiro_tool_view(tool)).flatten();
+    let summary = kiro_view.as_ref().and_then(|view| {
+        view.summary.clone().map(|summary| {
+            Label::new(summary)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .into_any_element()
+        })
+    });
+    let label = kiro_view
+        .as_ref()
+        .map(|view| view.label.clone())
+        .unwrap_or_else(|| {
+            if kiro {
+                kiro_fallback_label(tool)
+            } else {
+                tool_label(tool)
+            }
+        });
+    let line = activity_line(
         SharedString::from(format!("subagent-tool-{index}-{child_id}-{row}")),
         if failed {
             IconName::XCircle
         } else {
             tool_icon(tool.kind)
         },
-        tool_label(tool),
-        None,
+        label,
+        summary,
         running,
         None,
         |_, _, _| {},
-    )
-    .into_any_element()
+    );
+    let row_selector = format!("thread-child-tool-{index}-{child_id}-{row}");
+    let prefix = SharedString::from(format!("child-{index}-{child_id}-{row}"));
+    let has_details = match &kiro_view {
+        Some(view) => super::kiro_tool_has_details(view, tool),
+        None => {
+            !tool.diffs.is_empty()
+                || tool
+                    .output
+                    .as_deref()
+                    .is_some_and(|output| !output.trim().is_empty())
+        }
+    };
+    let details = (with_body && has_details).then(|| {
+        let body = if let Some(kiro_view) = &kiro_view {
+            v_flex()
+                .pl(px(24.))
+                .gap_2()
+                .min_w_0()
+                .children(render_kiro_tool_details(kiro_view, tool, prefix, cx))
+        } else {
+            v_flex()
+                .pl(px(24.))
+                .gap_2()
+                .min_w_0()
+                .children(tool.diffs.iter().enumerate().map(|(diff_index, diff)| {
+                    render_diff_card(
+                        format!("child-diff-{index}-{child_id}-{row}-{diff_index}"),
+                        &diff.lines,
+                        cx,
+                    )
+                }))
+                .children(
+                    tool.output
+                        .as_deref()
+                        .filter(|output| !output.trim().is_empty())
+                        .map(|output| render_output(output, cx)),
+                )
+        };
+        div().w_full().min_w_0().child(body)
+    });
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .debug_selector(move || row_selector)
+        .child(line)
+        .children(details)
+        .into_any_element()
 }
 
 #[cfg(test)]

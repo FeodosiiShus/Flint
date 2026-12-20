@@ -17,14 +17,15 @@ use agent_client_protocol_schema::v1::{
 };
 use editor::{Editor, EditorElement, EditorEvent, EditorStyle, HighlightKey, MultiBufferOffset};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, EntityId,
-    FocusHandle, Focusable, FollowMode, HighlightStyle, Hsla, ListAlignment, ListState, Pixels,
-    ScrollStrategy, SharedString, StyledText, Subscription, Task, TextStyle,
-    UniformListScrollHandle, Window, canvas, linear_color_stop, linear_gradient, list,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, ElementId, Entity,
+    EntityId, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle, Hsla, ListAlignment,
+    ListState, Pixels, ScrollHandle, ScrollStrategy, SharedString, StyledText, Subscription, Task,
+    TextStyle, UniformListScrollHandle, Window, canvas, linear_color_stop, linear_gradient, list,
     pulsating_between, px, uniform_list,
 };
 use markdown::{MarkdownElement, MarkdownFont, MarkdownStyle};
 use picker::Picker;
+use serde_json::Value;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
@@ -63,7 +64,7 @@ mod session_controls;
 use model_picker::ModelPickerDelegate;
 use session_controls::SessionPickerDelegate;
 
-const TIMELINE_WIDTH: f32 = 760.;
+const TIMELINE_WIDTH: f32 = 1240.;
 /// Wide enough for a five-digit line number in the diffs' small text.
 const DIFF_GUTTER_WIDTH: f32 = 44.;
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
@@ -136,6 +137,7 @@ pub struct ThreadView {
     /// timeline's end, so the last row scrolls clear of them.
     composer_height: Rc<Cell<Pixels>>,
     pub(crate) expanded_entries: HashSet<usize>,
+    collapsed_thoughts: HashSet<usize>,
     expanded_subagents: HashSet<(usize, SharedString)>,
     history_menu: ui::PopoverMenuHandle<Picker<SessionPickerDelegate>>,
     pasted_images: Vec<image_paste::PastedImage>,
@@ -229,6 +231,7 @@ impl ThreadView {
             timeline,
             composer_height: Rc::new(Cell::new(px(0.))),
             expanded_entries: HashSet::default(),
+            collapsed_thoughts: HashSet::default(),
             expanded_subagents: HashSet::default(),
             history_menu: ui::PopoverMenuHandle::default(),
             pasted_images: Vec::new(),
@@ -266,6 +269,7 @@ impl ThreadView {
         if row_count < previous_row_count {
             // A cleared or resumed session: rows are other entries now.
             self.expanded_entries.clear();
+            self.collapsed_thoughts.clear();
             self.expanded_subagents.clear();
             self.timeline.reset(row_count);
         } else if row_count > previous_row_count {
@@ -643,13 +647,17 @@ impl ThreadView {
         };
         div()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .debug_selector(|| format!("timeline-row-{index}"))
             .child(
                 v_flex()
                     .mx_auto()
                     .w_full()
+                    .min_w_0()
                     .max_w(px(TIMELINE_WIDTH))
                     .px_6()
+                    .debug_selector(|| format!("timeline-row-content-{index}"))
                     .map(|this| if index == 0 { this.pt_2() } else { this.pt_1() })
                     .child(row),
             )
@@ -670,6 +678,8 @@ impl ThreadView {
                 let letters = keywords::keyword_letters(self.thread.read(cx).harness, text);
                 div()
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .mt_3()
                     .px_3()
                     .py_2()
@@ -708,6 +718,8 @@ impl ThreadView {
                 style.base_text_style.line_height = relative(GLASS_LINE_HEIGHT);
                 div()
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .py_1()
                     .child(MarkdownElement::new(markdown.clone(), style))
                     .into_any_element()
@@ -717,52 +729,114 @@ impl ThreadView {
                 started,
                 duration,
             } => {
+                let expanded = !self.collapsed_thoughts.contains(&index);
+                let running = duration.is_none();
                 let label: SharedString = match duration {
-                    Some(duration) => format!("Thought {}", format_duration(*duration)).into(),
-                    None => format!("Thinking {}", format_duration(started.elapsed())).into(),
+                    Some(duration) => format!("Thought · {}", format_duration(*duration)).into(),
+                    None => format!("Thinking… · {}", format_duration(started.elapsed())).into(),
                 };
-                let body = expanded.then(|| {
-                    div().pl_6().pb_1().child(
-                        Label::new(text.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                let icon = Icon::new(IconName::ToolThink)
+                    .size(IconSize::Small)
+                    .color(Color::Muted);
+                let icon = if running {
+                    div()
+                        .flex_none()
+                        .child(icon)
+                        .with_animation(
+                            SharedString::from(format!("thought-icon-{index}")),
+                            Animation::new(Duration::from_millis(1200))
+                                .repeat()
+                                .with_max_fps(30.)
+                                .with_easing(pulsating_between(0.35, 1.)),
+                            |icon, delta| icon.opacity(delta),
+                        )
+                        .into_any_element()
+                } else {
+                    div().flex_none().child(icon).into_any_element()
+                };
+                let header = h_flex()
+                    .id(SharedString::from(format!("thread-thought-{index}")))
+                    .debug_selector(move || format!("thread-thought-{index}"))
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.ghost_element_hover))
+                    .child(icon)
+                    .child(
+                        Label::new(label)
+                            .size(LabelSize::Default)
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Default),
                     )
-                });
+                    .child(div().flex_1())
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::Small)
+                        .color(Color::Placeholder),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed_thoughts.remove(&index) {
+                            this.collapsed_thoughts.insert(index);
+                        }
+                        cx.notify();
+                    }));
                 v_flex()
                     .w_full()
-                    .child(hoverable(
-                        activity_line(
-                            ("thought", index),
-                            IconName::ToolThink,
-                            label,
-                            None,
-                            duration.is_none(),
-                            Some(expanded),
-                            cx.listener(move |this, _, _, cx| this.toggle_entry(index, cx)),
-                        ),
-                        cx,
-                    ))
-                    .children(body)
+                    .min_w_0()
+                    .my_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.border_variant.opacity(0.35))
+                    .bg(colors.element_background.opacity(0.25))
+                    .overflow_hidden()
+                    .child(header)
+                    .when(expanded, |this| {
+                        this.child(
+                            div()
+                                .debug_selector(move || format!("thread-thought-body-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .pl(px(24.))
+                                .pr_3()
+                                .pb_2()
+                                .pt_0p5()
+                                .text_size(px(14.))
+                                .line_height(relative(1.5))
+                                .text_color(colors.text_muted)
+                                .whitespace_normal()
+                                .child(text.clone()),
+                        )
+                    })
                     .into_any_element()
             }
             ThreadEntry::Tool(tool) => self.render_tool(index, tool, expanded, cx),
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => h_flex()
                 .py_1()
-                .gap_1()
+                .gap_2()
                 .child(
                     Icon::new(IconName::Clock)
-                        .size(IconSize::XSmall)
+                        .size(IconSize::Small)
                         .color(Color::Placeholder),
                 )
                 .child(
                     Label::new(turn_summary(stats))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Placeholder),
                 )
                 .into_any_element(),
             ThreadEntry::Notice { text, is_error } => h_flex()
                 .group(SharedString::from(format!("notice-{index}")))
+                .w_full()
+                .min_w_0()
                 .gap_2()
                 .py_1()
                 .child(
@@ -780,6 +854,7 @@ impl ThreadView {
                 )
                 .child(
                     Label::new(text.clone())
+                        .flex_1()
                         .size(LabelSize::Small)
                         .color(if *is_error {
                             Color::Error
@@ -809,25 +884,47 @@ impl ThreadView {
             ToolCallStatus::Pending | ToolCallStatus::InProgress
         );
         let failed = tool.status == ToolCallStatus::Failed;
+        let harness = self.thread.read(cx).harness;
         let (added, removed) = total_counts(&tool.diffs);
-        let omp_view = (self.thread.read(cx).harness == Harness::Omp)
+        let omp_view = (harness == Harness::Omp)
             .then(|| crate::thread::omp::tool_view(tool))
             .flatten();
         let omp_body = omp_view
             .as_ref()
             .and_then(|view| omp_tools::render_body(&view.body, cx));
+        let kiro_view = (harness == Harness::KiroCli)
+            .then(|| kiro_tool_view(tool))
+            .flatten();
+        let kiro_details = kiro_view
+            .as_ref()
+            .is_some_and(|view| kiro_tool_has_details(view, tool));
         let counts = (!tool.diffs.is_empty())
             .then(|| line_counts(added, removed))
             .or_else(|| {
-                let summary = omp_view.as_ref()?.summary.clone()?;
+                let summary = omp_view
+                    .as_ref()
+                    .and_then(|view| view.summary.clone())
+                    .or_else(|| kiro_view.as_ref().and_then(|view| view.summary.clone()))?;
                 Some(
                     Label::new(summary)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted)
                         .into_any_element(),
                 )
             });
-        let expandable = !tool.diffs.is_empty() || tool.output.is_some() || omp_body.is_some();
+        let expandable =
+            !tool.diffs.is_empty() || tool.output.is_some() || omp_body.is_some() || kiro_details;
+        let label = omp_view
+            .as_ref()
+            .map(|view| view.label.clone())
+            .or_else(|| kiro_view.as_ref().map(|view| view.label.clone()))
+            .unwrap_or_else(|| {
+                if harness == Harness::KiroCli {
+                    kiro_fallback_label(tool)
+                } else {
+                    tool_label(tool)
+                }
+            });
         let mut line = activity_line(
             ("tool", index),
             if failed {
@@ -835,10 +932,7 @@ impl ThreadView {
             } else {
                 tool_icon(tool.kind)
             },
-            omp_view
-                .as_ref()
-                .map(|view| view.label.clone())
-                .unwrap_or_else(|| tool_label(tool)),
+            label,
             counts,
             running,
             expandable.then_some(expanded),
@@ -851,21 +945,36 @@ impl ThreadView {
             line = hoverable(line, cx);
         }
         let subagents = tool.subagents();
-        let details = (expanded && expandable && subagents.is_empty()).then(|| match omp_body {
-            Some(body) => v_flex().pl_6().pb_2().child(body),
-            None => v_flex()
-                .pl_6()
-                .pb_2()
-                .gap_2()
-                .children(
-                    tool.diffs
-                        .iter()
-                        .map(|diff| render_diff_card(&diff.lines, cx)),
-                )
-                .children(tool.output.clone().map(|output| render_output(&output, cx))),
+        let details = (expanded && expandable && subagents.is_empty()).then(|| {
+            let body = if let Some(body) = omp_body {
+                v_flex().pl_6().pb_2().min_w_0().child(body)
+            } else if let Some(kiro) = &kiro_view {
+                let prefix = SharedString::from(format!("tool-{index}-{}", tool.id));
+                v_flex()
+                    .pl_6()
+                    .pb_2()
+                    .gap_2()
+                    .min_w_0()
+                    .children(render_kiro_tool_details(kiro, tool, prefix, cx))
+            } else {
+                v_flex()
+                    .pl_6()
+                    .pb_2()
+                    .gap_2()
+                    .min_w_0()
+                    .children(tool.diffs.iter().enumerate().map(|(diff_index, diff)| {
+                        render_diff_card(("tool-diff", index * 1000 + diff_index), &diff.lines, cx)
+                    }))
+                    .children(tool.output.clone().map(|output| render_output(&output, cx)))
+            };
+            div()
+                .debug_selector(move || format!("thread-tool-body-{index}"))
+                .w_full()
+                .min_w_0()
+                .child(body)
         });
         let subagent_cards = (!subagents.is_empty()).then(|| {
-            v_flex().pl_6().pb_2().gap_1().children(
+            v_flex().pl_6().pb_2().gap_1().min_w_0().children(
                 subagents
                     .into_iter()
                     .map(|subagent| self.render_subagent(index, subagent, cx)),
@@ -873,6 +982,8 @@ impl ThreadView {
         });
         v_flex()
             .w_full()
+            .min_w_0()
+            .debug_selector(move || format!("thread-tool-{index}"))
             .child(line)
             .children(details)
             .children(subagent_cards)
@@ -895,9 +1006,10 @@ impl ThreadView {
             SubagentStatus::Aborted => (IconName::Dash, Color::Muted),
         };
         let element_id = SharedString::from(format!("subagent-{index}-{}", subagent.id));
-        let icon = Icon::new(icon).size(IconSize::XSmall).color(icon_color);
+        let icon = Icon::new(icon).size(IconSize::Small).color(icon_color);
         let icon = if running {
             div()
+                .flex_none()
                 .child(icon)
                 .with_animation(
                     element_id.clone(),
@@ -909,7 +1021,7 @@ impl ThreadView {
                 )
                 .into_any_element()
         } else {
-            icon.into_any_element()
+            div().flex_none().child(icon).into_any_element()
         };
         let stats = subagent_stats(&subagent);
         // The model id without its provider, as omp's badge shows it.
@@ -922,25 +1034,57 @@ impl ThreadView {
                     .to_string(),
             )
         });
-        let headline = subagent
-            .activity
-            .clone()
-            .filter(|_| running)
-            .unwrap_or_else(|| subagent.task.clone());
+        let primary_name = if subagent.id.trim().is_empty() {
+            subagent.agent.clone()
+        } else {
+            subagent.id.clone()
+        };
+        let role_badge = (!subagent.agent.trim().is_empty()
+            && !primary_name.eq_ignore_ascii_case(&subagent.agent))
+        .then(|| subagent.agent.clone());
+        let task = subagent.task.clone();
+        let task_selector = format!("thread-subagent-task-{index}-{}", subagent.id);
+        let output_selector = format!("thread-subagent-output-{index}-{}", subagent.id);
+        let activity = subagent.activity.clone();
         let body = expanded.then(|| {
             v_flex()
-                .pl_5()
-                .pt_1()
-                .gap_1()
-                .when(running || headline != subagent.task, |this| {
+                .pl(px(24.))
+                .pb_1()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .when(!task.trim().is_empty(), |this| {
                     this.child(
-                        Label::new(subagent.task.clone())
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
+                        v_flex()
+                            .gap_0p5()
+                            .min_w_0()
+                            .debug_selector(move || task_selector)
+                            .child(
+                                Label::new("Task")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                            .child(
+                                Label::new(subagent.task.clone())
+                                    .size(LabelSize::Default)
+                                    .color(Color::Muted),
+                            ),
                     )
                 })
+                .when_some(
+                    activity
+                        .clone()
+                        .filter(|activity| !activity.trim().is_empty()),
+                    |this, activity| {
+                        this.child(
+                            Label::new(activity)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    },
+                )
                 .when_some(subagent_model_line(&subagent), |this, model| {
-                    this.child(Label::new(model).size(LabelSize::XSmall).color(
+                    this.child(Label::new(model).size(LabelSize::Small).color(
                         if subagent.model_is_fallback {
                             Color::Warning
                         } else {
@@ -948,32 +1092,67 @@ impl ThreadView {
                         },
                     ))
                 })
-                .children(subagent.recent_tools.iter().map(|tool| {
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Icon::new(IconName::ToolHammer)
-                                .size(IconSize::XSmall)
-                                .color(Color::Placeholder),
-                        )
-                        .child(
-                            Label::new(tool.clone())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted)
-                                .truncate(),
-                        )
-                }))
-                .children(
+                .when(!subagent.recent_tools.is_empty(), |this| {
+                    this.child(v_flex().gap_0p5().w_full().min_w_0().children(
+                        render_subagent_tool_rows(index, &subagent.id, &subagent.recent_tools),
+                    ))
+                })
+                .when_some(
                     subagent
                         .output
                         .as_deref()
-                        .map(|output| render_output(output, cx)),
+                        .filter(|output| !output.trim().is_empty()),
+                    |this, output| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || output_selector)
+                                .child(render_output(output, cx)),
+                        )
+                    },
                 )
         });
+        let collapsed_recent =
+            (!expanded && running && !subagent.recent_tools.is_empty()).then(|| {
+                v_flex()
+                    .pl(px(24.))
+                    .pb_1()
+                    .gap_0p5()
+                    .w_full()
+                    .min_w_0()
+                    .children(render_subagent_tool_rows(
+                        index,
+                        &subagent.id,
+                        &subagent.recent_tools,
+                    ))
+            });
+        let collapsed_output = (!expanded
+            && !running
+            && subagent.status == SubagentStatus::Failed
+            && subagent
+                .output
+                .as_deref()
+                .is_some_and(|output| !output.trim().is_empty()))
+        .then(|| {
+            subagent
+                .output
+                .as_deref()
+                .map(|output| render_output(output, cx))
+        })
+        .flatten();
+        let name_selector = format!("thread-subagent-name-{index}-{}", subagent.id);
+        let role_selector = format!("thread-subagent-role-{index}-{}", subagent.id);
+        let model_selector = format!("thread-subagent-model-{index}-{}", subagent.id);
+        let stats_selector = format!("thread-subagent-stats-{index}-{}", subagent.id);
+        let header_selector = format!("thread-subagent-header-{index}-{}", subagent.id);
+        let card_selector = format!("thread-subagent-{index}-{}", subagent.id);
         v_flex()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .debug_selector(move || card_selector)
             .px_2()
-            .py_1()
+            .py_1p5()
             .rounded_md()
             .border_1()
             .border_color(colors.border_variant.opacity(0.5))
@@ -981,40 +1160,78 @@ impl ThreadView {
             .child(
                 h_flex()
                     .id(element_id)
+                    .debug_selector(move || header_selector)
                     .w_full()
+                    .min_w_0()
                     .gap_2()
                     .cursor_pointer()
                     .child(icon)
-                    .child(Label::new(subagent.agent.clone()).size(LabelSize::Small))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || name_selector)
+                            .child(
+                                Label::new(primary_name)
+                                    .size(LabelSize::Default)
+                                    .weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .when_some(role_badge, |this, role| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || role_selector)
+                                .child(
+                                    Label::new(role).size(LabelSize::Small).color(Color::Accent),
+                                ),
+                        )
+                    })
                     .when_some(model_badge, |this, badge| {
-                        this.child(Label::new(badge).size(LabelSize::XSmall).color(
-                            if subagent.model_is_fallback {
-                                Color::Warning
-                            } else {
-                                Color::Accent
-                            },
-                        ))
+                        this.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || model_selector)
+                                .child(Label::new(badge).size(LabelSize::Small).color(
+                                    if subagent.model_is_fallback {
+                                        Color::Warning
+                                    } else {
+                                        Color::Accent
+                                    },
+                                )),
+                        )
                     })
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(headline)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!task.trim().is_empty(), |this| {
+                                this.child(
+                                    Label::new(task.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                )
+                            }),
                     )
-                    .child(
-                        Label::new(stats)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Placeholder),
-                    )
+                    .when(!stats.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || stats_selector)
+                                .child(
+                                    Label::new(stats)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder),
+                                ),
+                        )
+                    })
                     .child(
                         Icon::new(if expanded {
                             IconName::ChevronDown
                         } else {
                             IconName::ChevronRight
                         })
-                        .size(IconSize::XSmall)
+                        .size(IconSize::Small)
                         .color(Color::Placeholder),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1025,6 +1242,8 @@ impl ThreadView {
                     })),
             )
             .children(body)
+            .children(collapsed_recent)
+            .children(collapsed_output)
             .into_any_element()
     }
 
@@ -1136,14 +1355,25 @@ impl ThreadView {
             return None;
         }
         let colors = cx.theme().colors();
+        let success = cx.theme().status().success;
         let done = thread
             .plan
             .iter()
             .filter(|item| item.status == PlanEntryStatus::Completed)
             .count();
+        let total = thread.plan.len();
+        let progress = if total == 0 {
+            0.
+        } else {
+            done as f32 / total as f32
+        };
         Some(
             v_flex()
-                .gap_1()
+                .debug_selector(|| "thread-plan".into())
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .gap_2()
                 .px_3()
                 .py_2()
                 .rounded_lg()
@@ -1151,22 +1381,69 @@ impl ThreadView {
                 .border_color(colors.border_variant.opacity(0.7))
                 .bg(colors.element_background.opacity(0.5))
                 .child(
-                    Label::new(format!("Todos · {done} of {}", thread.plan.len()))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    h_flex()
+                        .debug_selector(|| "thread-plan-header".into())
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::ListTodo)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Label::new("Plan")
+                                .size(LabelSize::Default)
+                                .weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            Label::new(format!("{done} of {total} done"))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Label::new(format!("{done}/{total}"))
+                                .size(LabelSize::Small)
+                                .color(if done == total {
+                                    Color::Success
+                                } else {
+                                    Color::Accent
+                                }),
+                        ),
                 )
-                .children(thread.plan.iter().map(|item| {
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(colors.element_background)
+                        .child(div().w(relative(progress)).h_full().rounded_full().bg(
+                            if done == total {
+                                success
+                            } else {
+                                colors.text_accent
+                            },
+                        )),
+                )
+                .children(thread.plan.iter().enumerate().map(|(index, item)| {
                     let (icon, color) = match item.status {
                         PlanEntryStatus::Completed => (IconName::Check, Color::Success),
                         PlanEntryStatus::InProgress => (IconName::ArrowRight, Color::Accent),
                         _ => (IconName::Circle, Color::Muted),
                     };
                     h_flex()
+                        .debug_selector(move || format!("thread-plan-item-{index}"))
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap_2()
-                        .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+                        .items_start()
+                        .child(Icon::new(icon).size(IconSize::Small).color(color))
                         .child(
                             Label::new(item.content.clone())
-                                .size(LabelSize::Small)
+                                .flex_1()
+                                .size(LabelSize::Default)
                                 .color(if item.status == PlanEntryStatus::Completed {
                                     Color::Muted
                                 } else {
@@ -1481,7 +1758,7 @@ impl ThreadView {
                 )
                 .child(
                     Label::new(thread.harness.name())
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .into_any_element(),
@@ -1528,7 +1805,7 @@ impl ThreadView {
                 )
                 .child(
                     Label::new(branch_label)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .into_any_element(),
@@ -1546,7 +1823,7 @@ impl ThreadView {
                             format_tokens(context.used),
                             format_tokens(context.size)
                         ))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(if context.percent() >= 85 {
                             Color::Warning
                         } else {
@@ -1570,7 +1847,7 @@ impl ThreadView {
                     .id("context-usage")
                     .child(
                         Label::new(format!("{percent:.0}% ctx"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(if percent >= 85. {
                                 Color::Warning
                             } else {
@@ -1581,15 +1858,32 @@ impl ThreadView {
                     .into_any_element(),
             );
         }
-        if let Some(rate) = thread
+        if matches!(thread.status, ThreadStatus::Working { .. }) {
+            if let Some(rate) = thread.live_tokens_per_second() {
+                right.push(
+                    div()
+                        .debug_selector(|| "footer-live-rate".into())
+                        .child(footer_label(
+                            format!("~{rate:.1} tok/s").into(),
+                            Color::Muted,
+                        ))
+                        .into_any_element(),
+                );
+            }
+        } else if let Some(rate) = thread
             .last_turn
             .as_ref()
             .and_then(TurnStats::tokens_per_second)
         {
-            right.push(footer_label(
-                format!("{rate:.1} tok/s").into(),
-                Color::Muted,
-            ));
+            right.push(
+                div()
+                    .debug_selector(|| "footer-turn-rate".into())
+                    .child(footer_label(
+                        format!("{rate:.1} tok/s").into(),
+                        Color::Muted,
+                    ))
+                    .into_any_element(),
+            );
         }
         if let Some(cost) = &thread.cost {
             right.push(footer_label(
@@ -1770,24 +2064,39 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::toggle_review))
             .size_full()
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .overflow_hidden()
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
                     .h_full()
+                    .overflow_hidden()
                     .child(
-                        div().id("thread-timeline").size_full().child(
-                            list(
-                                self.timeline.clone(),
-                                cx.processor(|this, index, window, cx| {
-                                    this.render_timeline_row(index, window, cx)
-                                }),
-                            )
+                        div()
+                            .id("thread-timeline")
+                            .debug_selector(|| "thread-timeline".into())
                             .size_full()
-                            .pt(px(SESSION_HEADER_HEIGHT))
-                            .pb(self.composer_height.get()),
-                        ),
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(
+                                list(
+                                    self.timeline.clone(),
+                                    cx.processor(|this, index, window, cx| {
+                                        this.render_timeline_row(index, window, cx)
+                                    }),
+                                )
+                                .size_full()
+                                .min_w_0()
+                                .min_h_0()
+                                .pt(px(SESSION_HEADER_HEIGHT))
+                                .pb(self.composer_height.get()),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -1795,17 +2104,22 @@ impl Render for ThreadView {
                             .left_0()
                             .right_0()
                             .bottom_0()
+                            .min_w_0()
+                            .items_stretch()
+                            .block_mouse_except_scroll()
                             .bg(scroll_edge(content_background))
                             .child(height_probe(self.composer_height.clone(), cx.entity_id()))
                             .child(
                                 v_flex()
                                     .mx_auto()
                                     .w_full()
+                                    .min_w_0()
                                     .max_w(px(TIMELINE_WIDTH))
                                     .px_6()
                                     .pt_2()
                                     .pb_3()
                                     .gap_2()
+                                    .debug_selector(|| "thread-composer-column".into())
                                     .children(jump_to_latest)
                                     .children(sign_in)
                                     .children(permissions)
@@ -1823,12 +2137,22 @@ impl Render for ThreadView {
             )
             .children(review.map(|inspector| {
                 div()
-                    .h_full()
+                    .min_h_0()
                     .flex_none()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
                     .pt(px(SESSION_HEADER_HEIGHT))
                     .pr(GLASS_ISLAND_INSET)
                     .pb(GLASS_ISLAND_INSET)
-                    .child(inspector)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(inspector),
+                    )
             }))
     }
 }
@@ -2036,7 +2360,8 @@ fn activity_line(
     h_flex()
         .id(id)
         .w_full()
-        .py_0p5()
+        .min_w_0()
+        .py_1()
         .gap_2()
         .rounded_md()
         .when(expanded.is_some(), |this| {
@@ -2045,8 +2370,9 @@ fn activity_line(
         .child(icon)
         .child(
             Label::new(label)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
+                .size(LabelSize::Default)
+                .color(Color::Default)
+                .flex_1()
                 .truncate(),
         )
         .children(trailing)
@@ -2086,16 +2412,22 @@ pub(crate) fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoEle
 }
 
 /// A diff in the timeline: a card of its own, since it sits between lines of text.
-pub(crate) fn render_diff_card(lines: &[DiffLine], cx: &App) -> AnyElement {
+pub(crate) fn render_diff_card(
+    id: impl Into<ElementId>,
+    lines: &[DiffLine],
+    cx: &App,
+) -> AnyElement {
     let colors = cx.theme().colors();
     div()
         .w_full()
+        .min_w_0()
         .overflow_hidden()
+        .debug_selector(|| "diff-card".into())
         .rounded(GLASS_RADIUS_MEDIUM)
         .border_1()
         .border_color(colors.border_variant)
         .bg(colors.editor_background)
-        .child(render_diff(lines, cx))
+        .child(render_diff(id, lines, cx))
         .into_any_element()
 }
 
@@ -2144,7 +2476,33 @@ fn hunk_starts(header: &str) -> Option<(usize, usize)> {
     Some((old_start, new_start))
 }
 
-pub(crate) fn render_diff(lines: &[DiffLine], cx: &App) -> AnyElement {
+pub(crate) fn render_diff(id: impl Into<ElementId>, lines: &[DiffLine], cx: &App) -> AnyElement {
+    render_diff_element(id.into(), lines, None, None, cx)
+}
+
+pub(crate) fn render_diff_tracked(
+    id: impl Into<ElementId>,
+    lines: &[DiffLine],
+    scroll_handle: &ScrollHandle,
+    parent_vertical_scroll: Option<&ScrollHandle>,
+    cx: &App,
+) -> AnyElement {
+    render_diff_element(
+        id.into(),
+        lines,
+        Some(scroll_handle),
+        parent_vertical_scroll,
+        cx,
+    )
+}
+
+fn render_diff_element(
+    id: ElementId,
+    lines: &[DiffLine],
+    scroll_handle: Option<&ScrollHandle>,
+    parent_vertical_scroll: Option<&ScrollHandle>,
+    cx: &App,
+) -> AnyElement {
     let colors = cx.theme().colors();
     let status = cx.theme().status();
     let font = theme_settings::ThemeSettings::get_global(cx)
@@ -2153,56 +2511,105 @@ pub(crate) fn render_diff(lines: &[DiffLine], cx: &App) -> AnyElement {
         .clone();
     let hidden = lines.len().saturating_sub(MAX_SHOWN_LINES);
     let line_numbers = diff_line_numbers(lines);
+    let longest_line = lines
+        .iter()
+        .take(MAX_SHOWN_LINES)
+        .map(|line| match line {
+            DiffLine::Hunk(text) => text.chars().count(),
+            DiffLine::Context(text) | DiffLine::Added(text) | DiffLine::Removed(text) => {
+                text.chars().count() + 2
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let content_width = DIFF_GUTTER_WIDTH + longest_line as f32 * 9.5 + 56.;
+    let rows = lines
+        .iter()
+        .zip(line_numbers)
+        .take(MAX_SHOWN_LINES)
+        .map(|(line, number)| {
+            let (prefix, text, background, color) = match line {
+                DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
+                DiffLine::Context(text) => (" ", text, None, colors.text),
+                DiffLine::Added(text) => (
+                    "+",
+                    text,
+                    Some(status.created_background.opacity(0.6)),
+                    colors.text,
+                ),
+                DiffLine::Removed(text) => (
+                    "−",
+                    text,
+                    Some(status.deleted_background.opacity(0.6)),
+                    colors.text,
+                ),
+            };
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .text_color(color)
+                .when_some(background, |this, background| this.bg(background))
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .w(px(DIFF_GUTTER_WIDTH))
+                        .flex_none()
+                        .pr_2()
+                        .text_right()
+                        .text_color(colors.editor_line_number)
+                        .children(number.map(|number| number.to_string())),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .pl_1()
+                        .pr_2()
+                        .child(format!("{prefix} {text}")),
+                )
+        });
+    let mut scroll = div()
+        .id(id)
+        .debug_selector(|| "diff-scroll".into())
+        .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis();
+    if let Some(scroll_handle) = scroll_handle {
+        scroll = scroll.track_scroll(scroll_handle);
+    }
+    if let Some(parent_scroll) = parent_vertical_scroll {
+        let parent_scroll = parent_scroll.clone();
+        scroll = scroll.on_scroll_wheel(move |event, _, cx| {
+            let delta = event.delta.pixel_delta(px(20.));
+            if delta.y != px(0.) && delta.y.abs() >= delta.x.abs() {
+                let mut offset = parent_scroll.offset();
+                let next = offset.y + delta.y;
+                let max_y = parent_scroll.max_offset().y;
+                offset.y = if max_y > px(0.) {
+                    next.clamp(-max_y, px(0.))
+                } else {
+                    next.min(px(0.))
+                };
+                parent_scroll.set_offset(offset);
+                cx.refresh_windows();
+            }
+            cx.stop_propagation();
+        });
+    }
     v_flex()
         .w_full()
+        .min_w_0()
         .overflow_hidden()
         .rounded_b_md()
         .font_family(font)
-        .text_xs()
-        .children(
-            lines
-                .iter()
-                .zip(line_numbers)
-                .take(MAX_SHOWN_LINES)
-                .map(|(line, number)| {
-                    let (prefix, text, background, color) = match line {
-                        DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
-                        DiffLine::Context(text) => (" ", text, None, colors.text),
-                        DiffLine::Added(text) => (
-                            "+",
-                            text,
-                            Some(status.created_background.opacity(0.6)),
-                            colors.text,
-                        ),
-                        DiffLine::Removed(text) => (
-                            "−",
-                            text,
-                            Some(status.deleted_background.opacity(0.6)),
-                            colors.text,
-                        ),
-                    };
-                    h_flex()
-                        .w_full()
-                        .text_color(color)
-                        .when_some(background, |this, background| this.bg(background))
-                        .whitespace_nowrap()
-                        .child(
-                            div()
-                                .w(px(DIFF_GUTTER_WIDTH))
-                                .flex_none()
-                                .pr_2()
-                                .text_right()
-                                .text_color(colors.editor_line_number)
-                                .children(number.map(|number| number.to_string())),
-                        )
-                        .child(div().pl_1().child(format!("{prefix} {text}")))
-                }),
-        )
+        .text_size(px(13.))
+        .line_height(relative(1.45))
+        .child(scroll.child(v_flex().min_w(px(content_width)).children(rows)))
         .when(hidden > 0, |this| {
             this.child(
                 div()
-                    .px_2()
-                    .py_0p5()
+                    .px_3()
+                    .py_1()
                     .text_color(colors.text_muted)
                     .child(format!("… {hidden} more lines")),
             )
@@ -2221,14 +2628,19 @@ fn render_output(output: &str, cx: &App) -> AnyElement {
     let skipped = lines.len().saturating_sub(MAX_SHOWN_LINES);
     let shown = lines.get(skipped..).unwrap_or_default().join("\n");
     v_flex()
+        .debug_selector(|| "thread-output".into())
         .w_full()
-        .max_h(px(320.))
-        .p_2()
+        .min_w_0()
+        .overflow_hidden()
+        .max_h(px(360.))
+        .p_3()
         .rounded_md()
         .bg(colors.editor_background.opacity(0.7))
         .font_family(font)
-        .text_xs()
+        .text_size(px(13.))
+        .line_height(relative(1.45))
         .text_color(colors.text_muted)
+        .whitespace_normal()
         .when(skipped > 0, |this| {
             this.child(format!("… {skipped} earlier lines"))
         })
@@ -2238,7 +2650,7 @@ fn render_output(output: &str, cx: &App) -> AnyElement {
 
 fn footer_label(text: SharedString, color: Color) -> AnyElement {
     Label::new(text)
-        .size(LabelSize::XSmall)
+        .size(LabelSize::Small)
         .color(color)
         .into_any_element()
 }
@@ -2356,6 +2768,596 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
     }
 }
 
+fn kiro_fallback_label(tool: &ToolEntry) -> SharedString {
+    let label = tool_label(tool);
+    let lower = label.to_lowercase();
+    let done = !matches!(
+        tool.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    );
+    match lower.as_str() {
+        "ran run command" | "run command" => {
+            if done {
+                "Ran command".into()
+            } else {
+                "Running command".into()
+            }
+        }
+        "read file" => {
+            if done {
+                "Read file".into()
+            } else {
+                "Reading file".into()
+            }
+        }
+        "write file" => {
+            if done {
+                "Wrote file".into()
+            } else {
+                "Writing file".into()
+            }
+        }
+        "edit file" => {
+            if done {
+                "Edited file".into()
+            } else {
+                "Editing file".into()
+            }
+        }
+        _ => label,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KiroToolKind {
+    Command,
+    Read,
+    Write,
+    Edit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KiroToolView {
+    pub(crate) kind: KiroToolKind,
+    pub(crate) label: SharedString,
+    pub(crate) summary: Option<SharedString>,
+    pub(crate) command: Option<String>,
+    pub(crate) output: Option<String>,
+    pub(crate) lines: Vec<String>,
+    pub(crate) line_start: usize,
+    pub(crate) text: Option<String>,
+}
+
+fn kiro_parsed(value: Option<&Value>) -> Option<Value> {
+    let value = value?;
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                serde_json::from_str::<Value>(trimmed)
+                    .ok()
+                    .or_else(|| Some(value.clone()))
+            } else {
+                Some(value.clone())
+            }
+        }
+        Value::Null => None,
+        other => Some(other.clone()),
+    }
+}
+
+fn kiro_value_text(value: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        let Some(field) = value.get(*key) else {
+            continue;
+        };
+        match field {
+            Value::String(text) if !text.trim().is_empty() => return Some(text.clone()),
+            Value::Null | Value::String(_) => {}
+            Value::Object(map) => {
+                let nested = ["text", "output", "content"]
+                    .into_iter()
+                    .filter_map(|key| map.get(key).and_then(Value::as_str))
+                    .find(|text| !text.trim().is_empty());
+                if let Some(nested) = nested {
+                    return Some(nested.to_string());
+                }
+                return Some(field.to_string());
+            }
+            other => return Some(other.to_string()),
+        }
+    }
+    None
+}
+
+fn kiro_number(value: &Value, keys: &[&str]) -> Option<u64> {
+    for key in keys {
+        let Some(field) = value.get(*key) else {
+            continue;
+        };
+        if let Some(number) = field.as_u64() {
+            return Some(number);
+        }
+        if let Some(number) = field.as_i64() {
+            return u64::try_from(number).ok();
+        }
+        if let Some(number) = field.as_f64().filter(|number| *number >= 0.) {
+            return Some(number.round() as u64);
+        }
+    }
+    None
+}
+
+fn clean_kiro_command_output(output: &str) -> String {
+    let lines = output
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.eq_ignore_ascii_case("output:")
+                && !trimmed.eq_ignore_ascii_case("output")
+                && !trimmed.starts_with("Exit Code:")
+                && !trimmed.starts_with("Exit code:")
+        })
+        .collect::<Vec<_>>();
+    let mut cleaned = lines
+        .into_iter()
+        .skip_while(|line| line.trim().is_empty())
+        .collect::<Vec<_>>();
+    while cleaned.last().is_some_and(|line| line.trim().is_empty()) {
+        cleaned.pop();
+    }
+    cleaned.join("\n")
+}
+
+fn kiro_command_output(tool: &ToolEntry) -> Option<String> {
+    if let Some(parsed) = kiro_parsed(tool.raw_output.as_ref()) {
+        match &parsed {
+            Value::Object(_) => {
+                if let Some(text) = kiro_value_text(&parsed, &["output"]) {
+                    let cleaned = clean_kiro_command_output(&text);
+                    if !cleaned.trim().is_empty() {
+                        return Some(cleaned);
+                    }
+                }
+            }
+            Value::String(text) => {
+                let cleaned = clean_kiro_command_output(text);
+                if !cleaned.trim().is_empty() {
+                    return Some(cleaned);
+                }
+            }
+            _ => {}
+        }
+    }
+    tool.output
+        .as_deref()
+        .map(clean_kiro_command_output)
+        .filter(|output| !output.trim().is_empty())
+}
+
+fn kiro_exit_code(tool: &ToolEntry) -> Option<u64> {
+    let parsed = kiro_parsed(tool.raw_output.as_ref())?;
+    let object = parsed.as_object()?;
+    let value = object.get("exitCode").or_else(|| object.get("exit_code"))?;
+    if let Some(code) = value.as_i64() {
+        return u64::try_from(code).ok();
+    }
+    value.as_u64()
+}
+
+fn extract_kiro_file_content(text: &str) -> Option<String> {
+    let open = "<content>";
+    let close = "</content>";
+    let start = text.find(open)? + open.len();
+    let rest = text.get(start..)?;
+    let end = rest.find(close).unwrap_or(rest.len());
+    let inner = rest.get(..end)?;
+    Some(
+        inner
+            .trim_matches(|character| character == '\n' || character == '\r')
+            .to_string(),
+    )
+}
+
+fn kiro_read_lines(tool: &ToolEntry) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(parsed) = kiro_parsed(tool.raw_output.as_ref()) {
+        match &parsed {
+            Value::Object(_) => {
+                for key in ["message", "output", "content"] {
+                    if let Some(text) = kiro_value_text(&parsed, &[key]) {
+                        candidates.push(text);
+                    }
+                }
+            }
+            Value::String(text) => candidates.push(text.clone()),
+            _ => {}
+        }
+    }
+    if let Some(output) = tool.output.as_ref() {
+        candidates.push(output.to_string());
+    }
+    for candidate in &candidates {
+        if let Some(content) = extract_kiro_file_content(candidate) {
+            return content.lines().map(str::to_string).collect();
+        }
+    }
+    for candidate in candidates {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('{') {
+            return trimmed.lines().map(str::to_string).collect();
+        }
+    }
+    Vec::new()
+}
+
+fn kiro_file_name(path: &str) -> String {
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn kiro_truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut truncated = text
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect::<String>();
+    truncated.push('…');
+    truncated
+}
+
+fn kiro_range_summary(input: &Value) -> Option<SharedString> {
+    let offset = kiro_number(input, &["offset"]);
+    let limit = kiro_number(input, &["limit"]);
+    match (offset, limit) {
+        (Some(offset), Some(limit)) if limit > 0 => Some(
+            format!(
+                "lines {offset}-{}",
+                offset.saturating_add(limit).saturating_sub(1)
+            )
+            .into(),
+        ),
+        (Some(offset), _) => Some(format!("from line {offset}").into()),
+        (None, Some(limit)) => Some(
+            if limit == 1 {
+                "1 line".to_string()
+            } else {
+                format!("{limit} lines")
+            }
+            .into(),
+        ),
+        _ => None,
+    }
+}
+
+fn kiro_line_count_summary(count: usize) -> SharedString {
+    if count == 1 {
+        "1 line".into()
+    } else {
+        format!("{count} lines").into()
+    }
+}
+
+pub(crate) fn kiro_tool_view(tool: &ToolEntry) -> Option<KiroToolView> {
+    let input = kiro_parsed(tool.raw_input.as_ref())?;
+    let object = input.as_object()?;
+    let done = !matches!(
+        tool.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    );
+    if let Some(command) = object
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+    {
+        let first_line = command.lines().next().unwrap_or(command);
+        let label = format!("$ {}", kiro_truncate(first_line, 96)).into();
+        let summary = kiro_exit_code(tool)
+            .filter(|code| *code != 0)
+            .map(|code| format!("exit {code}").into());
+        let output = kiro_command_output(tool);
+        return Some(KiroToolView {
+            kind: KiroToolKind::Command,
+            label,
+            summary,
+            command: Some(command.to_string()),
+            output,
+            lines: Vec::new(),
+            line_start: 1,
+            text: None,
+        });
+    }
+    let path = object
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+    let tool_name = tool.tool_name.as_deref().unwrap_or_default().to_lowercase();
+    let title = tool.title.to_lowercase();
+    let is_read =
+        tool.kind == ToolKind::Read || tool_name.contains("read") || title.contains("read");
+    let is_write = tool_name.contains("write")
+        || title.contains("write")
+        || tool_name.contains("create")
+        || title.contains("create");
+    let is_edit =
+        tool.kind == ToolKind::Edit || tool_name.contains("edit") || title.contains("edit");
+    let file_name = kiro_file_name(path);
+    if is_read && !is_write && !is_edit {
+        let verb = if done { "Read" } else { "Reading" };
+        let lines = kiro_read_lines(tool);
+        let line_start = kiro_number(&input, &["offset"])
+            .map(|offset| usize::try_from(offset).unwrap_or(1).max(1))
+            .unwrap_or(1);
+        return Some(KiroToolView {
+            kind: KiroToolKind::Read,
+            label: format!("{verb} {file_name}").into(),
+            summary: kiro_range_summary(&input),
+            command: None,
+            output: None,
+            lines,
+            line_start,
+            text: None,
+        });
+    }
+    if is_write || is_edit || object.contains_key("text") || !tool.diffs.is_empty() {
+        let write = is_write
+            || (!is_edit
+                && tool
+                    .diffs
+                    .first()
+                    .is_some_and(|diff| diff.file.old_text.is_none()));
+        let kind = if write {
+            KiroToolKind::Write
+        } else {
+            KiroToolKind::Edit
+        };
+        let verb = match (kind, done) {
+            (KiroToolKind::Write, true) => "Wrote",
+            (KiroToolKind::Write, false) => "Writing",
+            (KiroToolKind::Edit, true) => "Edited",
+            _ => "Editing",
+        };
+        let text = object
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                object
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        let summary = text
+            .as_ref()
+            .map(|text| kiro_line_count_summary(text.lines().count()));
+        return Some(KiroToolView {
+            kind,
+            label: format!("{verb} {file_name}").into(),
+            summary,
+            command: None,
+            output: None,
+            lines: Vec::new(),
+            line_start: 1,
+            text,
+        });
+    }
+    None
+}
+
+fn kiro_tool_has_details(view: &KiroToolView, tool: &ToolEntry) -> bool {
+    match view.kind {
+        KiroToolKind::Command => view.command.is_some() || view.output.is_some(),
+        KiroToolKind::Read => !view.lines.is_empty(),
+        KiroToolKind::Write | KiroToolKind::Edit => {
+            !tool.diffs.is_empty() || view.text.is_some() || tool.output.is_some()
+        }
+    }
+}
+
+fn code_panel(cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .max_h(px(360.))
+        .p_3()
+        .gap_1()
+        .rounded_md()
+        .bg(colors.editor_background.opacity(0.7))
+        .font_buffer(cx)
+        .text_size(px(13.))
+        .line_height(relative(1.45))
+        .overflow_hidden()
+}
+
+fn render_numbered_code(lines: &[String], start_line: usize, cx: &App) -> AnyElement {
+    let colors = cx.theme().colors();
+    let hidden = lines.len().saturating_sub(MAX_SHOWN_LINES);
+    let shown_count = lines.len().saturating_sub(hidden);
+    let last_number = start_line.saturating_add(shown_count.saturating_sub(1));
+    let gutter = last_number.to_string().len();
+    code_panel(cx)
+        .children(
+            lines
+                .iter()
+                .take(MAX_SHOWN_LINES)
+                .enumerate()
+                .map(|(offset, line)| {
+                    let number = start_line.saturating_add(offset);
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(colors.text_placeholder)
+                                .child(format!("{number:>gutter$}")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(colors.text_muted)
+                                .child(line.clone()),
+                        )
+                }),
+        )
+        .when(hidden > 0, |this| {
+            this.child(
+                div()
+                    .text_color(colors.text_placeholder)
+                    .child(format!("… {hidden} more lines")),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_kiro_tool_body(view: &KiroToolView, cx: &App) -> Option<AnyElement> {
+    let colors = cx.theme().colors();
+    match view.kind {
+        KiroToolKind::Command => {
+            let command = view.command.clone()?;
+            let mut panel = code_panel(cx)
+                .debug_selector(|| "kiro-command-body".into())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
+                        .gap_1()
+                        .child(div().flex_none().text_color(colors.text_accent).child("$"))
+                        .child(div().flex_1().min_w_0().child(command)),
+                );
+            if let Some(output) = view.output.clone() {
+                panel = panel.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(colors.text_muted)
+                        .child(output),
+                );
+            }
+            Some(panel.into_any_element())
+        }
+        KiroToolKind::Read => {
+            if view.lines.is_empty() {
+                return None;
+            }
+            Some(
+                div()
+                    .debug_selector(|| "kiro-read-body".into())
+                    .w_full()
+                    .min_w_0()
+                    .child(render_numbered_code(&view.lines, view.line_start, cx))
+                    .into_any_element(),
+            )
+        }
+        KiroToolKind::Write | KiroToolKind::Edit => None,
+    }
+}
+
+pub(crate) fn render_kiro_tool_details(
+    view: &KiroToolView,
+    tool: &ToolEntry,
+    prefix: SharedString,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut elements = Vec::new();
+    if let Some(body) = render_kiro_tool_body(view, cx) {
+        elements.push(body);
+    }
+    for (diff_index, diff) in tool.diffs.iter().enumerate() {
+        elements.push(render_diff_card(
+            format!("{prefix}-diff-{diff_index}"),
+            &diff.lines,
+            cx,
+        ));
+    }
+    if matches!(view.kind, KiroToolKind::Write | KiroToolKind::Edit) {
+        if tool.diffs.is_empty()
+            && let Some(text) = view.text.as_deref()
+        {
+            let lines = text.lines().map(str::to_string).collect::<Vec<_>>();
+            elements.push(
+                div()
+                    .debug_selector(|| "kiro-write-body".into())
+                    .w_full()
+                    .min_w_0()
+                    .child(render_numbered_code(&lines, 1, cx))
+                    .into_any_element(),
+            );
+        }
+        if let Some(output) = tool
+            .output
+            .as_deref()
+            .filter(|output| !output.trim().is_empty())
+        {
+            elements.push(render_output(output, cx));
+        }
+    }
+    elements
+}
+
+fn render_subagent_tool_rows(
+    index: usize,
+    id: &SharedString,
+    tools: &[SharedString],
+) -> Vec<AnyElement> {
+    tools
+        .iter()
+        .enumerate()
+        .map(|(tool_index, tool)| {
+            let selector = format!("thread-subagent-tool-{index}-{id}-{tool_index}");
+            h_flex()
+                .debug_selector(move || selector)
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::ToolHammer)
+                        .size(IconSize::Small)
+                        .color(Color::Placeholder),
+                )
+                .child(
+                    Label::new(tool.clone())
+                        .flex_1()
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
+pub(crate) fn format_rate(rate: f64) -> String {
+    if !rate.is_finite() || rate <= 0. {
+        return "0 tok/s".to_string();
+    }
+    if rate >= 999.5 {
+        format!("{} tok/s", format_tokens(rate.round() as u64))
+    } else if rate >= 100. {
+        format!("{rate:.0} tok/s")
+    } else {
+        format!("{rate:.1} tok/s")
+    }
+}
+
 /// Token counts the way omp prints them: `70`, `3.1K`, `18K`, `1.2M`.
 pub(crate) fn format_tokens(tokens: u64) -> String {
     let scaled = |value: f64, suffix: &str| {
@@ -2395,6 +3397,12 @@ pub(crate) fn subagent_stats(subagent: &Subagent) -> String {
     }
     if subagent.tokens > 0 {
         parts.push(format!("{} tok", format_tokens(subagent.tokens)));
+        if let Some(duration) = subagent.duration {
+            let seconds = duration.as_secs_f64();
+            if seconds > 0. {
+                parts.push(format_rate(subagent.tokens as f64 / seconds));
+            }
+        }
     }
     if let Some(context) = &subagent.context {
         parts.push(format!("{}% ctx", context.percent()));
@@ -2782,7 +3790,7 @@ mod tests {
         };
         assert_eq!(
             subagent_stats(&subagent),
-            "12 tools · 18K tok · 41% ctx · $0.03 · 45s"
+            "12 tools · 18K tok · 400 tok/s · 41% ctx · $0.03 · 45s"
         );
         assert_eq!(subagent_model_line(&subagent), None, "no model, no line");
 

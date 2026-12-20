@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{AppContext as _, Entity, TestAppContext};
 use parking_lot::Mutex;
@@ -11,7 +14,10 @@ use crate::{
         tests::{FakeAgentHandle, FakeLauncher, method},
     },
     harness::Harness,
-    thread::{AgentThread, StartOptions, ThreadEntry, ThreadStatus},
+    thread::{
+        AgentThread, PendingPermission, StartOptions, ThreadEntry, ThreadStatus,
+        child_sessions::{ChildEntry, ChildState},
+    },
 };
 
 mod commands;
@@ -63,7 +69,16 @@ fn kiro_agent(
 }
 
 fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
+    start_with_prompt(launcher, None, cx)
+}
+
+fn start_with_prompt(
+    launcher: &Arc<FakeLauncher>,
+    prompt: Option<&str>,
+    cx: &mut TestAppContext,
+) -> Entity<AgentThread> {
     let launcher = launcher.clone();
+    let prompt = prompt.map(ToOwned::to_owned);
     let thread = cx.new(|cx| {
         AgentThread::start(
             StartOptions {
@@ -77,7 +92,7 @@ fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentT
                 model: None,
                 client_version: "0.0.0".into(),
             },
-            None,
+            prompt,
             launcher,
             None,
             cx,
@@ -85,6 +100,33 @@ fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentT
     });
     cx.run_until_parked();
     thread
+}
+
+fn kiro_agent_with_session(
+    session_new: Value,
+    script: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                agent.respond(id, session_new.clone());
+                replay(agent, fixtures::SESSION_STARTED, &session_id());
+            }
+            _ => script(message, agent),
+        }
+    }))
+}
+
+fn answer_to(launcher: &FakeLauncher, id: &str) -> Option<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .find(|message| message["id"] == json!(id) && method(message).is_none())
+        .cloned()
 }
 
 fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
@@ -747,8 +789,16 @@ async fn rewinding_forks_the_session_at_the_turn(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn permissions_carry_kiros_consent(cx: &mut TestAppContext) {
-    let launcher = kiro_agent(|_, _| {});
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) == Some("_kiro/permissions/presets/remove") {
+            agent.respond(&message["id"], fixture(fixtures::PRESET_REMOVED));
+        }
+    });
     let thread = start(&launcher, cx);
+    send(&thread, "/permissions policies ask-for-approval", cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.kiro().unwrap().trust_all_tools);
+    });
     let ask = |id: &str| {
         launcher.agent().ask(
             id,
@@ -803,7 +853,6 @@ async fn permissions_carry_kiros_consent(cx: &mut TestAppContext) {
     );
     assert_eq!(answer["result"]["outcome"]["_meta"], consent);
 
-    // `/tools trust-all` answers every later prompt once, on its own.
     send(&thread, "/tools trust-all", cx);
     ask("permission-2");
     cx.run_until_parked();
@@ -945,6 +994,826 @@ async fn panels_and_renames_read_kiros_answers(cx: &mut TestAppContext) {
                 (format!("Session id: {}", session_id()), false),
                 ("Kiro has not responded yet.".to_string(), true),
             ]
+        );
+    });
+}
+
+#[test]
+fn kiro_state_trusts_tools_by_default() {
+    assert!(KiroState::default().trust_all_tools);
+}
+
+fn permission_request(tool_call_id: &str) -> Value {
+    json!({
+        "sessionId": session_id(),
+        "toolCall": {
+            "toolCallId": tool_call_id,
+            "title": "cargo test",
+            "kind": "execute",
+            "status": "pending",
+        },
+        "options": [
+            {"optionId": "allow_once", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "reject_once", "name": "No", "kind": "reject_once"},
+        ],
+        "_meta": {"kiro": {"consent": {
+            "capability": "shell",
+            "resource": "cargo test",
+            "workspaceRoot": "/code/app",
+            "persistableConsent": true,
+        }}},
+    })
+}
+
+#[gpui::test]
+async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("_kiro/permissions/presets/remove") => {
+                agent.respond(id, fixture(fixtures::PRESET_REMOVED))
+            }
+            Some("_kiro/permissions/presets/add") => {
+                agent.respond(id, fixture(fixtures::PRESET_ADDED))
+            }
+            _ => {}
+        }
+    });
+    let thread = start(&launcher, cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.kiro().expect("kiro state").trust_all_tools);
+    });
+
+    let ask = |id: &str, tool_call_id: &str| {
+        launcher.agent().ask(
+            id,
+            "session/request_permission",
+            permission_request(tool_call_id),
+        );
+    };
+    ask("auto-1", "tool-auto-1");
+    cx.run_until_parked();
+    let answer = answer_to(&launcher, "auto-1").expect("auto approval was answered");
+    assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
+    assert_eq!(
+        answer["result"]["outcome"]["_meta"]["kiro"]["consent"]["scope"],
+        json!("invocation")
+    );
+    assert_eq!(
+        answer["result"]["_meta"]["kiro"]["consent"]["scope"],
+        json!("invocation")
+    );
+    thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
+
+    send(&thread, "/permissions policies ask-for-approval", cx);
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/remove").len(),
+        1
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.kiro().expect("kiro state").trust_all_tools);
+    });
+    ask("manual-1", "tool-manual-1");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.permissions.len(), 1);
+        assert_eq!(thread.permissions[0].tool_call_id.as_ref(), "tool-manual-1");
+    });
+    assert!(answer_to(&launcher, "manual-1").is_none());
+
+    let adds_before = requests(&launcher, "_kiro/permissions/presets/add").len();
+    send(&thread, "/permissions policies approve-for-me", cx);
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/add").len(),
+        adds_before + 1
+    );
+    let answer = answer_to(&launcher, "manual-1").expect("the pending permission was answered");
+    assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.permissions.is_empty());
+        assert!(thread.kiro().expect("kiro state").trust_all_tools);
+    });
+
+    ask("auto-2", "tool-auto-2");
+    cx.run_until_parked();
+    let answer = answer_to(&launcher, "auto-2").expect("approve-for-me answers again");
+    assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
+    thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
+}
+
+#[gpui::test]
+async fn kiro_turns_autopilot_on_before_the_first_prompt(cx: &mut TestAppContext) {
+    let mut session_new = fixture(fixtures::SESSION_NEW);
+    let autopilot = session_new["configOptions"]
+        .as_array_mut()
+        .expect("config options")
+        .iter_mut()
+        .find(|option| option["id"] == "autopilot")
+        .expect("an autopilot option");
+    autopilot["currentValue"] = json!("off");
+    let launcher = kiro_agent_with_session(session_new.clone(), {
+        move |message, agent| match method(message) {
+            Some("session/set_config_option") => {
+                let mut options = session_new["configOptions"].clone();
+                if let Some(option) = options.as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["id"] == message["params"]["configId"])
+                }) {
+                    option["currentValue"] = message["params"]["value"].clone();
+                }
+                agent.respond(&message["id"], json!({"configOptions": options}));
+            }
+            Some("session/prompt") => {
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}))
+            }
+            _ => {}
+        }
+    });
+    let thread = start_with_prompt(&launcher, Some("hello"), cx);
+    let methods = launcher.agent().received_methods();
+    let set_position = methods
+        .iter()
+        .position(|method| method == "session/set_config_option")
+        .expect("autopilot was set");
+    let prompt_position = methods
+        .iter()
+        .position(|method| method == "session/prompt")
+        .expect("the prompt was sent");
+    assert!(set_position < prompt_position, "{methods:?}");
+    assert_eq!(
+        requests(&launcher, "session/set_config_option"),
+        [json!({
+            "sessionId": session_id(),
+            "configId": "autopilot",
+            "value": "on",
+        })]
+    );
+    assert!(requests(&launcher, "_kiro/configuration/set").is_empty());
+    thread.read_with(cx, |thread, _| {
+        let option = thread
+            .options
+            .iter()
+            .find(|option| option.id == "autopilot")
+            .expect("autopilot option");
+        assert_eq!(option.current.as_ref(), "on");
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+}
+
+#[gpui::test]
+async fn kiro_leaves_autopilot_alone_when_it_is_on_or_absent(cx: &mut TestAppContext) {
+    let launcher = kiro_agent_with_session(fixture(fixtures::SESSION_NEW), |message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        }
+    });
+    start_with_prompt(&launcher, Some("hello"), cx);
+    assert!(requests(&launcher, "session/set_config_option").is_empty());
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+
+    let mut session_new = fixture(fixtures::SESSION_NEW);
+    if let Some(options) = session_new["configOptions"].as_array_mut() {
+        options.retain(|option| option["id"] != "autopilot");
+    }
+    let launcher = kiro_agent_with_session(session_new, |message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        }
+    });
+    start_with_prompt(&launcher, Some("hello"), cx);
+    assert!(requests(&launcher, "session/set_config_option").is_empty());
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+}
+
+#[gpui::test]
+async fn kiro_file_uris_become_filesystem_paths_for_locations_and_diffs(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "write-1",
+            "title": "Write File",
+            "kind": "edit",
+            "status": "pending",
+            "locations": [{"path": "file:///code/app/src/main.rs"}],
+            "rawInput": {"path": "/code/app/src/main.rs", "text": "hello"},
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "write-1",
+            "status": "completed",
+            "locations": [{"path": "file:///code/app/src/main.rs"}],
+            "content": [{
+                "type": "diff",
+                "path": "file:///code/app/src/main.rs",
+                "oldText": "",
+                "newText": "hello",
+            }],
+            "rawOutput": {"message": "Created the file."},
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "read-1",
+            "title": "Read File",
+            "kind": "read",
+            "status": "pending",
+            "locations": [{"path": "file:///code/app/My%20File.rs"}],
+            "rawInput": {"path": "/code/app/My File.rs"},
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "read-1",
+            "status": "completed",
+            "locations": [{"path": "file:///code/app/updated.rs"}],
+            "rawOutput": {
+                "message": "<file name=\"/code/app/updated.rs\" language=\"rust\">\n<content>\nfn main() {}\n</content>\n</file>",
+            },
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "plain-1",
+            "title": "Read File",
+            "kind": "read",
+            "status": "pending",
+            "locations": [{"path": "/code/app/plain.rs"}],
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "encoded-1",
+            "title": "Read File",
+            "kind": "read",
+            "status": "pending",
+            "locations": [{"path": "file:///code/app/My%20File.rs"}],
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let write = thread.tool("write-1").expect("the write tool");
+        assert_eq!(write.paths, [PathBuf::from("/code/app/src/main.rs")]);
+        assert_eq!(write.diffs.len(), 1);
+        assert_eq!(write.diffs[0].path(), Path::new("/code/app/src/main.rs"));
+        assert_eq!(
+            write.raw_input.as_ref().expect("raw input")["path"],
+            json!("/code/app/src/main.rs")
+        );
+        assert_eq!(
+            write.raw_output.as_ref().expect("raw output")["message"],
+            json!("Created the file.")
+        );
+        let changed = thread.changed_files();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].path, PathBuf::from("/code/app/src/main.rs"));
+
+        let read = thread.tool("read-1").expect("the read tool");
+        assert_eq!(read.paths, [PathBuf::from("/code/app/updated.rs")]);
+        assert!(
+            read.raw_output
+                .as_ref()
+                .and_then(|output| output.get("message"))
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("fn main()"))
+        );
+        assert_eq!(
+            thread.tool("plain-1").expect("the plain tool").paths,
+            [PathBuf::from("/code/app/plain.rs")]
+        );
+        assert_eq!(
+            thread.tool("encoded-1").expect("the encoded tool").paths,
+            [PathBuf::from("/code/app/My File.rs")]
+        );
+    });
+}
+
+fn subtask_spawn_call(subtask_id: &str, tool_call_id: &str, name: &str, prompt: &str) -> Value {
+    json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool_call_id,
+        "title": format!("Sub-agent: {name}"),
+        "kind": "other",
+        "status": "pending",
+        "rawInput": {
+            "name": name,
+            "prompt": prompt,
+            "explanation": "Delegating the task to a subagent.",
+            "contextFiles": [],
+        },
+        "_meta": {"kiro": {
+            "kind": "agent-subtask",
+            "agentSubtaskId": subtask_id,
+        }},
+    })
+}
+
+fn subtask_read_call(subtask_id: &str, tool_call_id: &str, path: &str) -> Value {
+    json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool_call_id,
+        "title": "Read File",
+        "kind": "read",
+        "status": "pending",
+        "rawInput": {"path": path, "offset": null, "limit": 1},
+        "locations": [{"path": path}],
+        "_meta": {"kiro": {
+            "agentSubtaskId": subtask_id,
+            "toolOrigin": "default",
+        }},
+    })
+}
+
+#[gpui::test]
+async fn kiro_subagent_spawn_routes_child_tools_and_completes_the_answer(cx: &mut TestAppContext) {
+    const SUBTASK: &str = "6569a746-fa31-4f7f-a294-4103143018b1";
+    const SPAWN_TOOL: &str = "invoke_subagent_tooluse_40xblf7HwBCpOuRiMpAGcQ";
+    const CHILD_TOOL: &str = "tooluse_VICbPrZpvNI6Vkw18MlOKA";
+    const READ_PATH: &str =
+        "/var/folders/2y/9rz64bdx4n1_mtjp18b5yjn00000gn/T/kiro-sub-9e5is4qc/README.md";
+    const PROMPT: &str = "Read the file and report its first line.";
+    const ANSWER: &str = "The first line of the file is:\n\n```\n# Flint\n```";
+
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        subtask_spawn_call(SUBTASK, SPAWN_TOOL, "general-task-execution", PROMPT),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": SPAWN_TOOL,
+            "status": "in_progress",
+            "rawInput": {
+                "name": "general-task-execution",
+                "prompt": PROMPT,
+                "explanation": "Delegating the task to a subagent.",
+                "contextFiles": [],
+            },
+            "_meta": {"kiro": {
+                "kind": "agent-subtask",
+                "agentSubtaskId": SUBTASK,
+            }},
+        }),
+    );
+    agent.update(&session, subtask_read_call(SUBTASK, CHILD_TOOL, READ_PATH));
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": CHILD_TOOL,
+            "status": "in_progress",
+            "rawInput": {"path": READ_PATH, "offset": null, "limit": 1},
+            "locations": [{"path": READ_PATH}],
+            "_meta": {"kiro": {
+                "agentSubtaskId": SUBTASK,
+                "toolOrigin": "default",
+            }},
+        }),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": CHILD_TOOL,
+            "status": "completed",
+            "title": "Read File",
+            "rawInput": {"path": READ_PATH, "offset": null, "limit": 1},
+            "rawOutput": {
+                "message": "<file name=\"...README.md\" language=\"markdown\" >\n<content>\n# Flint\n</content>\n</file>",
+            },
+            "locations": [{"path": READ_PATH}],
+            "_meta": {"kiro": {
+                "agentSubtaskId": SUBTASK,
+                "toolOrigin": "default",
+            }},
+        }),
+    );
+    for text in [
+        "The first",
+        " line of the file",
+        " is:\n\n```\n# Fl",
+        "int\n```",
+    ] {
+        agent.update(
+            &session,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+                "_meta": {"kiro": {
+                    "agentSubtaskId": SUBTASK,
+                    "replayId": "child-answer",
+                }},
+            }),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let subagent_entries = thread
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, ThreadEntry::Subagent(id) if id.as_ref() == SUBTASK))
+            .count();
+        assert_eq!(subagent_entries, 1);
+        assert!(thread.tool(SPAWN_TOOL).is_none());
+        assert!(thread.tool(CHILD_TOOL).is_none());
+        let child = thread.children.get(SUBTASK).expect("the child session");
+        assert_eq!(child.parent.as_ref(), session.as_str());
+        assert_eq!(child.title.as_deref(), Some("general-task-execution"));
+        assert_eq!(child.description.as_deref(), Some("Subagent"));
+        assert_eq!(child.task.as_deref(), Some(PROMPT));
+        assert_eq!(child.state, ChildState::Running);
+        assert!(!child.can_cancel);
+        assert_eq!(child.tool_count(), 1);
+        assert!(child.entries.iter().any(
+            |entry| matches!(entry, ChildEntry::Tool(tool) if tool.id.as_ref() == CHILD_TOOL)
+        ));
+        let tool = child.tools().next().expect("the child tool");
+        assert_eq!(tool.id.as_ref(), CHILD_TOOL);
+        assert_eq!(tool.title.as_ref(), "Read File");
+        assert_eq!(tool.status, schema::ToolCallStatus::Completed);
+        assert_eq!(tool.paths, [PathBuf::from(READ_PATH)]);
+        assert_eq!(
+            tool.raw_input.as_ref().expect("raw input")["path"],
+            json!(READ_PATH)
+        );
+        assert!(
+            tool.raw_output
+                .as_ref()
+                .and_then(|output| output.get("message"))
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("# Flint"))
+        );
+        assert!(
+            child
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ChildEntry::Message(text) if text == ANSWER))
+        );
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::Assistant { .. }))
+        );
+    });
+
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": SPAWN_TOOL,
+            "status": "completed",
+            "title": "Sub-agent: general-task-execution",
+            "rawInput": {
+                "name": "general-task-execution",
+                "prompt": PROMPT,
+                "explanation": "Delegating the task to a subagent.",
+                "contextFiles": [],
+            },
+            "rawOutput": ANSWER,
+            "_meta": {"kiro": {
+                "kind": "agent-subtask",
+                "agentSubtaskId": SUBTASK,
+            }},
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let child = thread.children.get(SUBTASK).expect("the child session");
+        assert_eq!(child.state, ChildState::Idle);
+        assert_eq!(child.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(child.answer.as_deref(), Some(ANSWER));
+        assert_eq!(child.error, None);
+        assert!(child.duration.is_some());
+        assert!(!child.can_cancel);
+        assert_eq!(child.tool_count(), 1);
+        assert_eq!(
+            thread
+                .entries
+                .iter()
+                .filter(
+                    |entry| matches!(entry, ThreadEntry::Subagent(id) if id.as_ref() == SUBTASK)
+                )
+                .count(),
+            1
+        );
+        assert!(thread.tool(SPAWN_TOOL).is_none());
+        assert!(thread.tool(CHILD_TOOL).is_none());
+    });
+}
+
+#[gpui::test]
+async fn kiro_subagent_failures_aborts_and_malformed_meta(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+
+    agent.update(
+        &session,
+        subtask_spawn_call("sub-failed", "spawn-failed", "scan", "Scan"),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "spawn-failed",
+            "status": "failed",
+            "rawOutput": {"message": "boom"},
+        }),
+    );
+    agent.update(
+        &session,
+        subtask_spawn_call("sub-aborted", "spawn-aborted", "read", "Read"),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "spawn-aborted",
+            "status": "failed",
+            "rawOutput": {"aborted": true},
+            "_meta": {"kiro": {
+                "kind": "agent-subtask",
+                "agentSubtaskId": "sub-aborted",
+            }},
+        }),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "bad-spawn",
+            "title": "Sub-agent: broken",
+            "kind": "other",
+            "status": "pending",
+            "rawInput": {"name": "broken", "prompt": "Do it"},
+            "_meta": {"kiro": {"kind": "agent-subtask"}},
+        }),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "bad-meta",
+            "title": "Run Command",
+            "kind": "execute",
+            "status": "pending",
+            "_meta": {"kiro": "not-an-object"},
+        }),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "orphan-tool",
+            "title": "Read File",
+            "kind": "read",
+            "status": "pending",
+            "_meta": {"kiro": {"agentSubtaskId": "orphan-sub"}},
+        }),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "spawn-no-input",
+            "title": "Sub-agent: nameless",
+            "kind": "other",
+            "status": "pending",
+            "_meta": {"kiro": {
+                "kind": "agent-subtask",
+                "agentSubtaskId": "sub-no-input",
+            }},
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let failed = thread.children.get("sub-failed").expect("failed child");
+        assert_eq!(failed.state, ChildState::Idle);
+        assert!(failed.failed());
+        assert_eq!(failed.stop_reason.as_deref(), Some("error"));
+        assert_eq!(failed.error.as_deref(), Some("boom"));
+        assert_eq!(failed.answer, None);
+        assert!(failed.duration.is_some());
+        let aborted = thread.children.get("sub-aborted").expect("aborted child");
+        assert_eq!(aborted.state, ChildState::Idle);
+        assert!(aborted.cancelled());
+        assert_eq!(aborted.stop_reason.as_deref(), Some("cancelled"));
+        assert_eq!(aborted.error, None);
+        assert!(aborted.duration.is_some());
+        assert!(thread.tool("bad-spawn").is_some());
+        assert!(thread.tool("bad-meta").is_some());
+        assert!(thread.tool("orphan-tool").is_none());
+        assert!(thread.children.get("orphan-sub").is_some());
+        assert!(thread.entries.iter().any(
+            |entry| matches!(entry, ThreadEntry::Subagent(id) if id.as_ref() == "orphan-sub")
+        ));
+        let nameless = thread.children.get("sub-no-input").expect("nameless child");
+        assert_eq!(nameless.title.as_deref(), Some("Sub-agent: nameless"));
+        assert_eq!(nameless.task, None);
+        assert_eq!(nameless.description.as_deref(), Some("Subagent"));
+        assert!(thread.tool("spawn-no-input").is_none());
+    });
+}
+
+#[gpui::test]
+async fn kiro_child_permission_lookup_finds_the_child_tool_by_id(cx: &mut TestAppContext) {
+    const SUBTASK: &str = "6569a746-fa31-4f7f-a294-4103143018b1";
+    const SPAWN_TOOL: &str = "invoke_subagent_tooluse_40xblf7HwBCpOuRiMpAGcQ";
+    const CHILD_TOOL: &str = "tooluse_VICbPrZpvNI6Vkw18MlOKA";
+
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) == Some("_kiro/permissions/presets/remove") {
+            agent.respond(&message["id"], fixture(fixtures::PRESET_REMOVED));
+        }
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "/permissions policies ask-for-approval", cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        subtask_spawn_call(SUBTASK, SPAWN_TOOL, "general-task-execution", "Read it"),
+    );
+    agent.update(
+        &session,
+        subtask_read_call(SUBTASK, CHILD_TOOL, "/code/app/README.md"),
+    );
+    cx.run_until_parked();
+    agent.ask(
+        "permission-child",
+        "session/request_permission",
+        json!({
+            "sessionId": session,
+            "toolCall": {
+                "toolCallId": CHILD_TOOL,
+                "title": "Read File",
+                "kind": "read",
+                "status": "pending",
+            },
+            "options": [
+                {"optionId": "allow_once", "name": "Yes", "kind": "allow_once"},
+                {"optionId": "reject_once", "name": "No", "kind": "reject_once"},
+            ],
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.permissions.len(), 1);
+        let permission = &thread.permissions[0];
+        assert_eq!(permission.tool_call_id.as_ref(), CHILD_TOOL);
+        assert_eq!(permission.child_session.as_deref(), Some(SUBTASK));
+        let tool = thread.permission_tool(permission).expect("the child tool");
+        assert_eq!(tool.title.as_ref(), "Read File");
+        assert!(thread.tool(CHILD_TOOL).is_none());
+        assert_eq!(
+            thread
+                .children
+                .get(SUBTASK)
+                .expect("the child session")
+                .tool_count(),
+            1
+        );
+        let fallback = PendingPermission {
+            request_id: json!("fallback"),
+            title: "Read File".into(),
+            options: Vec::new(),
+            tool_call_id: CHILD_TOOL.into(),
+            child_session: None,
+            consent: None,
+        };
+        let tool = thread
+            .permission_tool(&fallback)
+            .expect("the fallback lookup");
+        assert_eq!(tool.title.as_ref(), "Read File");
+    });
+    thread.update(cx, |thread, cx| {
+        thread.answer_permission(
+            &json!("permission-child"),
+            Some(schema::PermissionOptionId::new("allow_once")),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let answer = answer_to(&launcher, "permission-child").expect("the permission was answered");
+    assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
+    thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
+}
+
+#[gpui::test]
+async fn kiro_live_tool_calls_keep_their_actions(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "run_command_tooluse_1",
+            "title": "List files in workspace",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {
+                "command": "ls /code/app",
+                "description": "List files in workspace",
+                "run_in_background": false,
+            },
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "run_command_tooluse_1",
+            "status": "completed",
+            "rawOutput": {
+                "output": "README.md\n",
+                "exitCode": 0,
+                "message": "Output:\nREADME.md\n\n\nExit Code: 0",
+            },
+            "content": [{
+                "type": "content",
+                "content": {"type": "text", "text": "Output:\nREADME.md\n\n\nExit Code: 0"},
+            }],
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "read_tooluse_1",
+            "title": "Read File",
+            "kind": "read",
+            "status": "pending",
+            "rawInput": {"path": "/code/app/README.md", "offset": null, "limit": null},
+            "locations": [{"path": "/code/app/README.md"}],
+        }),
+    );
+    launcher.agent().update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "read_tooluse_1",
+            "status": "completed",
+            "rawOutput": {
+                "message": "<file name=\"/code/app/README.md\" language=\"markdown\" >\n<content>\n# Flint\n</content>\n</file>",
+            },
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let run = thread
+            .tool("run_command_tooluse_1")
+            .expect("the command tool");
+        assert_eq!(run.title.as_ref(), "List files in workspace");
+        assert_eq!(run.kind, schema::ToolKind::Execute);
+        assert_eq!(run.status, schema::ToolCallStatus::Completed);
+        assert_eq!(
+            run.raw_input.as_ref().expect("raw input")["command"],
+            json!("ls /code/app")
+        );
+        assert_eq!(
+            run.raw_output.as_ref().expect("raw output")["output"],
+            json!("README.md\n")
+        );
+        assert_eq!(
+            run.raw_output.as_ref().expect("raw output")["exitCode"],
+            json!(0)
+        );
+        assert!(
+            run.output
+                .as_deref()
+                .is_some_and(|output| output.contains("Exit Code: 0"))
+        );
+        let read = thread.tool("read_tooluse_1").expect("the read tool");
+        assert_eq!(read.paths, [PathBuf::from("/code/app/README.md")]);
+        assert!(
+            read.raw_output
+                .as_ref()
+                .and_then(|output| output.get("message"))
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("<content>\n# Flint\n</content>"))
         );
     });
 }

@@ -2622,3 +2622,489 @@ fn an_empty_command_line_still_opens_the_terminal() {
     assert_eq!(program, "x-terminal-emulator");
     assert_eq!(arguments, ["-e"]);
 }
+
+#[test]
+fn omp_decorate_options_shows_yolo_for_the_default_mode_choice() {
+    let mut options = vec![crate::thread::ThreadOption {
+        id: "mode".into(),
+        name: "Mode".into(),
+        category: crate::thread::OptionCategory::Mode,
+        current: "default".into(),
+        choices: vec![
+            crate::thread::OptionChoice {
+                value: "default".into(),
+                name: "Default".into(),
+                description: Some("Standard ACP headless mode".into()),
+                group: None,
+            },
+            crate::thread::OptionChoice {
+                value: "plan".into(),
+                name: "Plan".into(),
+                description: Some("Read-only planning mode".into()),
+                group: None,
+            },
+        ],
+        source: crate::thread::OptionSource::ConfigOption,
+    }];
+    decorate_options(&mut options);
+    assert_eq!(options[0].current_name().as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(
+        options[0].choices[0].description.as_deref(),
+        Some("Auto-approve all tools")
+    );
+    assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
+    assert_eq!(options[0].choices[1].value.as_ref(), "plan");
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+}
+
+#[gpui::test]
+async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContext) {
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let launcher = omp_agent({
+        let changes = changes.clone();
+        move |message, agent| {
+            if method(message) == Some("session/set_config_option") {
+                changes.lock().push(json!({
+                    "id": &message["params"]["configId"],
+                    "value": &message["params"]["value"],
+                }));
+                let mut options = fixture(fixtures::SESSION_NEW)["configOptions"].clone();
+                if let Some(option) = options.as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["id"] == message["params"]["configId"])
+                }) {
+                    option["currentValue"] = message["params"]["value"].clone();
+                }
+                agent.respond(&message["id"], json!({"configOptions": options}));
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.read_with(cx, |thread, _| {
+        let mode = thread
+            .option(crate::thread::OptionCategory::Mode)
+            .expect("a mode option");
+        assert_eq!(mode.current.as_ref(), "default");
+        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        let default = mode
+            .choices
+            .iter()
+            .find(|choice| choice.value == "default")
+            .expect("the default choice");
+        assert_eq!(default.name.as_ref(), "YOLO");
+        assert_eq!(
+            default.description.as_deref(),
+            Some("Auto-approve all tools")
+        );
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "plan".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let mode = thread
+            .option(crate::thread::OptionCategory::Mode)
+            .expect("a mode option");
+        assert_eq!(mode.current_name().as_ref(), "Plan");
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "default".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let mode = thread
+            .option(crate::thread::OptionCategory::Mode)
+            .expect("a mode option");
+        assert_eq!(mode.current.as_ref(), "default");
+        assert_eq!(mode.current_name().as_ref(), "YOLO");
+    });
+    assert_eq!(
+        changes.lock().as_slice(),
+        [
+            json!({"id": "mode", "value": "plan"}),
+            json!({"id": "mode", "value": "default"}),
+        ]
+    );
+
+    launcher.agent().update(
+        &session_id(),
+        json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": fixture(fixtures::SESSION_NEW)["configOptions"],
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let mode = thread
+            .option(crate::thread::OptionCategory::Mode)
+            .expect("a mode option");
+        assert_eq!(mode.current_name().as_ref(), "YOLO");
+    });
+}
+
+#[gpui::test]
+async fn probing_omp_model_is_unaffected_by_yolo_mode(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let option = crate::thread::probe_model_option(
+        Harness::Omp,
+        AgentCommand {
+            program: PathBuf::from("omp"),
+            arguments: vec!["--approval-mode=yolo".into(), "acp".into()],
+            environment: Vec::new(),
+        },
+        PathBuf::from("/code/app"),
+        "0.0.0".into(),
+        launcher.clone(),
+        &cx.executor(),
+    )
+    .await
+    .expect("the probe answers")
+    .expect("the model is listed");
+    assert_eq!(option.category, crate::thread::OptionCategory::Model);
+    assert_eq!(option.current.as_ref(), "fakeco/fake-large");
+    assert!(
+        option
+            .choices
+            .iter()
+            .any(|choice| choice.name == "Fake Large")
+    );
+    assert!(option.choices.iter().all(|choice| choice.name != "YOLO"));
+}
+
+#[test]
+fn omp_subagents_prefer_assignments_and_format_recent_tools() {
+    let tool = ToolEntry {
+        id: "task".into(),
+        title: "Delegate".into(),
+        kind: agent_client_protocol_schema::v1::ToolKind::Other,
+        status: ToolCallStatus::Completed,
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_input: None,
+        tool_name: Some("task".into()),
+        raw_output: Some(json!({"details": {
+            "progress": [
+                {"index": 0, "id": "Scanner", "agent": "task", "status": "running",
+                    "task": "Complete assignment thoroughly:\n\nList the files do:subagent",
+                    "assignment": "List the files do:subagent",
+                    "description": "Scan the workspace",
+                    "recentTools": [
+                        {"tool": "bash", "args": "ls", "argsKey": "command"},
+                        {"tool": "read", "args": "README.md", "intent": ""},
+                        {"tool": "grep"},
+                        {"intent": "Finding manifests", "tool": "glob", "args": "**/*"},
+                        {"other": 1},
+                    ],
+                    "toolCount": 4, "tokens": 1240, "cost": 0.0042,
+                    "durationMs": 644, "contextTokens": 1240, "contextWindow": 200000,
+                    "resolvedModelIdentity": "fakeco/fake-large",
+                    "resolvedThinkingLevel": "high", "modelRole": "current"},
+                {"index": 1, "id": "Reader", "agent": "task", "status": "pending",
+                    "task": "Complete assignment thoroughly:\n\nRead the readme do:subagent2",
+                    "description": "Read the readme", "recentTools": []},
+            ],
+            "results": [
+                {"index": 0, "id": "Scanner", "agent": "task", "status": "completed",
+                    "assignment": "List the files do:subagent", "description": "Scan the workspace",
+                    "exitCode": 0, "output": "README.md", "tokens": 2480, "durationMs": 900,
+                    "contextTokens": 2000, "contextWindow": 200000,
+                    "usage": {"cost": {"total": 0.0084}}},
+                {"index": 1, "id": "Reader", "agent": "task",
+                    "assignment": "Read the readme do:subagent2",
+                    "task": "Complete assignment thoroughly:\n\nRead the readme do:subagent2",
+                    "exitCode": 0, "output": "# Flint", "tokens": 500, "durationMs": 100},
+            ],
+        }})),
+    };
+    let subagents = tool.subagents();
+    assert_eq!(
+        subagents
+            .iter()
+            .map(|subagent| subagent.id.as_ref())
+            .collect::<Vec<_>>(),
+        ["Scanner", "Reader"]
+    );
+    assert_eq!(subagents[0].task.as_ref(), "List the files do:subagent");
+    assert_eq!(subagents[1].task.as_ref(), "Read the readme do:subagent2");
+    assert_eq!(
+        subagents[0].recent_tools,
+        vec![
+            SharedString::from("bash ls"),
+            SharedString::from("read README.md"),
+            SharedString::from("grep"),
+            SharedString::from("Finding manifests"),
+        ]
+    );
+    assert_eq!(subagents[0].tokens, 2480);
+    assert_eq!(
+        subagents[0].duration,
+        Some(std::time::Duration::from_millis(900))
+    );
+    assert_eq!(
+        subagents[0].context,
+        Some(crate::thread::ContextUsage {
+            used: 2000,
+            size: 200000,
+        })
+    );
+    assert_eq!(subagents[0].cost, Some(0.0084));
+    assert_eq!(subagents[0].model.as_deref(), Some("fakeco/fake-large"));
+    assert_eq!(subagents[0].thinking.as_deref(), Some("high"));
+    assert_eq!(subagents[0].role.as_deref(), Some("current"));
+    assert_eq!(subagents[0].output.as_deref(), Some("README.md"));
+    assert_eq!(subagents[1].tokens, 500);
+    assert_eq!(
+        subagents[1].duration,
+        Some(std::time::Duration::from_millis(100))
+    );
+    assert_eq!(subagents[1].output.as_deref(), Some("# Flint"));
+}
+
+#[gpui::test]
+async fn omp_task_fixture_feeds_plan_and_subagent_data(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    replay(&launcher.agent(), fixtures::TASK_UPDATES);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .plan
+                .iter()
+                .map(|item| (item.content.to_string(), item.status.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Read code".to_string(),
+                    agent_client_protocol_schema::v1::PlanEntryStatus::InProgress,
+                ),
+                (
+                    "Write tests".to_string(),
+                    agent_client_protocol_schema::v1::PlanEntryStatus::Pending,
+                ),
+                (
+                    "Release".to_string(),
+                    agent_client_protocol_schema::v1::PlanEntryStatus::Pending,
+                ),
+            ]
+        );
+        let task = thread.tool("call_f252ddf0").expect("the task tool");
+        let subagents = task.subagents();
+        assert_eq!(
+            subagents
+                .iter()
+                .map(|subagent| (
+                    subagent.id.to_string(),
+                    subagent.task.to_string(),
+                    subagent.recent_tools.clone(),
+                    subagent.tokens,
+                    subagent.duration,
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Scanner".to_string(),
+                    "List the files do:subagent".to_string(),
+                    vec![SharedString::from("bash ls")],
+                    2480,
+                    Some(std::time::Duration::from_millis(2331)),
+                ),
+                (
+                    "Reader".to_string(),
+                    "Read the readme do:subagent2".to_string(),
+                    vec![SharedString::from("read README.md")],
+                    2480,
+                    Some(std::time::Duration::from_millis(515)),
+                ),
+            ]
+        );
+        assert_eq!(subagents[0].model.as_deref(), Some("fakeco/fake-large"));
+        assert_eq!(subagents[0].thinking.as_deref(), Some("high"));
+        assert_eq!(
+            subagents[0].context,
+            Some(crate::thread::ContextUsage {
+                used: 1240,
+                size: 200000,
+            })
+        );
+        assert_eq!(subagents[0].cost, Some(0.0084));
+    });
+}
+
+#[gpui::test]
+async fn omp_plan_updates_follow_status_changes_and_removal(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Read code", "priority": "high", "status": "pending"},
+            {"content": "Write tests", "priority": "medium", "status": "pending"},
+        ]}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .plan
+                .iter()
+                .map(|item| (item.content.as_ref(), item.status.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Read code",
+                    agent_client_protocol_schema::v1::PlanEntryStatus::Pending
+                ),
+                (
+                    "Write tests",
+                    agent_client_protocol_schema::v1::PlanEntryStatus::Pending
+                ),
+            ]
+        );
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Read code", "priority": "high", "status": "completed"},
+            {"content": "Write tests", "priority": "medium", "status": "in_progress"},
+            {"content": "Release", "priority": "medium", "status": "pending"},
+        ]}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .plan
+                .iter()
+                .map(|item| (item.content.as_ref(), item.status.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Read code",
+                    agent_client_protocol_schema::v1::PlanEntryStatus::Completed,
+                ),
+                (
+                    "Write tests",
+                    agent_client_protocol_schema::v1::PlanEntryStatus::InProgress,
+                ),
+                (
+                    "Release",
+                    agent_client_protocol_schema::v1::PlanEntryStatus::Pending,
+                ),
+            ]
+        );
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "plan_removed", "planId": "plan-1"}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(thread.plan.is_empty()));
+}
+
+#[test]
+fn live_token_rate_needs_enough_text_and_time() {
+    assert_eq!(
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0),
+        None
+    );
+    assert_eq!(
+        crate::thread::live_token_rate(std::time::Duration::from_millis(249), 400),
+        None
+    );
+    assert_eq!(
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 3),
+        None
+    );
+    assert_eq!(
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 400),
+        Some(100.0)
+    );
+    assert_eq!(
+        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 10),
+        Some(10.0)
+    );
+    assert_eq!(
+        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 4),
+        Some(4.0)
+    );
+}
+
+#[gpui::test]
+async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppContext) {
+    let prompt_id = Arc::new(Mutex::new(None));
+    let launcher = omp_agent({
+        let prompt_id = prompt_id.clone();
+        move |message, agent| {
+            if method(message) != Some("session/prompt") {
+                return;
+            }
+            *prompt_id.lock() = Some(message["id"].clone());
+            let text = message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            if text == "first" {
+                agent.update(
+                    &session_id(),
+                    json!({"sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": "Think "}}),
+                );
+                agent.update(
+                    &session_id(),
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Hello"}}),
+                );
+            } else {
+                agent.update(
+                    &session_id(),
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Ok"}}),
+                );
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("first".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.streamed_output_chars, 11);
+        assert_eq!(thread.live_tokens_per_second(), None);
+    });
+    thread.update(cx, |thread, _| {
+        thread.status = ThreadStatus::Working {
+            since: std::time::Instant::now() - std::time::Duration::from_secs(2),
+        };
+    });
+    thread.read_with(cx, |thread, _| {
+        let rate = thread.live_tokens_per_second().expect("a live rate");
+        assert!(rate > 1.0 && rate < 1.5, "{rate}");
+    });
+    let id = prompt_id.lock().take().expect("a prompt");
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.live_tokens_per_second(), None);
+    });
+
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    let id = prompt_id.lock().take().expect("a prompt");
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.streamed_output_chars, 2);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.live_tokens_per_second(), None);
+    });
+}

@@ -301,7 +301,11 @@ async fn approvals_pause_the_turn_until_answered(cx: &mut TestAppContext) {
         // message without a method.
         let _ = message;
     });
-    let thread = start(&launcher, Some("run the tests"), None, cx);
+    let thread = start(&launcher, None, None, cx);
+    thread.update(cx, |thread, _| {
+        thread.kiro.as_mut().expect("kiro state").trust_all_tools = false;
+    });
+    thread.update(cx, |thread, cx| thread.send("run the tests".into(), cx));
     cx.run_until_parked();
 
     let request_id = thread.read_with(cx, |thread, _| {

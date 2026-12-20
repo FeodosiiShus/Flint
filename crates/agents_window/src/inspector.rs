@@ -11,7 +11,7 @@ use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    SharedString, Stateful, Subscription, Task, TextStyle, Window, px,
+    ScrollHandle, SharedString, Stateful, Subscription, Task, TextStyle, Window, px,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use settings::Settings as _;
@@ -21,14 +21,17 @@ use util::ResultExt as _;
 
 use crate::{
     thread::{AgentThread, DiffLine, FileDiff},
-    thread_view::{files_changed_label, line_counts, relative_path, render_diff},
+    thread_view::{files_changed_label, line_counts, relative_path, render_diff_tracked},
 };
 
 #[cfg(test)]
 mod tests;
 
-pub const INSPECTOR_WIDTH: f32 = 520.;
-const TREE_WIDTH: f32 = 190.;
+pub const INSPECTOR_WIDTH: f32 = 640.;
+const INSPECTOR_MIN_WIDTH: f32 = 360.;
+const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
+const TREE_WIDTH: f32 = 180.;
+const TREE_VISIBLE_MIN_WIDTH: f32 = 560.;
 /// Files larger than this are not shown; they are rarely source code.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// How many bytes are checked for a NUL byte to tell binary files apart.
@@ -101,6 +104,9 @@ pub struct Inspector {
     filter_searching: bool,
     filter_walk: Task<()>,
     focus_handle: FocusHandle,
+    changes_scroll: ScrollHandle,
+    tree_scroll: ScrollHandle,
+    diff_scrolls: HashMap<PathBuf, ScrollHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -149,11 +155,27 @@ impl Inspector {
             filter_searching: false,
             filter_walk: Task::ready(()),
             focus_handle: cx.focus_handle(),
+            changes_scroll: ScrollHandle::new(),
+            tree_scroll: ScrollHandle::new(),
+            diff_scrolls: HashMap::default(),
             _subscriptions: subscriptions,
         };
         this.changes = this.read_changes(cx);
+        this.ensure_diff_scrolls();
         this.load_directory(directory, cx);
         this
+    }
+
+    fn ensure_diff_scrolls(&mut self) {
+        let paths = self
+            .changes
+            .iter()
+            .map(|change| change.diff.path.clone())
+            .collect::<HashSet<_>>();
+        self.diff_scrolls.retain(|path, _| paths.contains(path));
+        for path in paths {
+            self.diff_scrolls.entry(path).or_default();
+        }
     }
 
     /// Opens a file in a tab, or shows its tab if it is open already.
@@ -288,6 +310,7 @@ impl Inspector {
             }
         }
         self.changes = changes;
+        self.ensure_diff_scrolls();
 
         let new_parents = new_files
             .iter()
@@ -437,11 +460,11 @@ impl Inspector {
                     .size(IconSize::XSmall)
                     .color(Color::Muted),
             )
-            .child(Label::new("Changes").size(LabelSize::Small))
+            .child(Label::new("Changes").size(LabelSize::Default))
             .when(!self.changes.is_empty(), |this| {
                 this.child(
                     Label::new(self.changes.len().to_string())
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
             })
@@ -460,7 +483,7 @@ impl Inspector {
                 .child(file_icon(&tab.path, cx))
                 .child(
                     Label::new(name)
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Default)
                         .when_some(self.change_status(&tab.path), |this, color| {
                             this.color(color)
                         }),
@@ -480,6 +503,9 @@ impl Inspector {
         });
 
         h_flex()
+            .flex_none()
+            .w_full()
+            .min_w_0()
             .px_2()
             .py_1p5()
             .gap_1()
@@ -519,95 +545,159 @@ impl Inspector {
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         let (added, removed) = self.total_line_counts();
+        let diff_scrolls = self
+            .changes
+            .iter()
+            .map(|change| {
+                self.diff_scrolls
+                    .get(&change.diff.path)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
         let header = h_flex()
+            .debug_selector(|| "inspector-changes-header".into())
+            .w_full()
+            .min_w_0()
+            .flex_none()
             .px_3()
-            .py_1p5()
+            .py_2()
             .gap_2()
             .border_b_1()
             .border_color(colors.border_variant.opacity(0.6))
-            .child(Label::new(files_changed_label(self.changes.len())).size(LabelSize::Small))
+            .child(
+                Icon::new(IconName::FileDiff)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(Label::new(files_changed_label(self.changes.len())).size(LabelSize::Default))
             .child(line_counts(added, removed));
 
-        let files = self.changes.iter().enumerate().map(|(index, change)| {
-            let collapsed = self.collapsed_changes.contains(&change.diff.path);
-            let toggle_path = change.diff.path.clone();
-            let open_path = change.diff.path.clone();
-            v_flex()
-                .rounded_lg()
-                .overflow_hidden()
-                .border_1()
-                .border_color(colors.border_variant.opacity(0.6))
-                .bg(colors.editor_background.opacity(0.35))
-                .child(
-                    h_flex()
-                        .id(("inspector-change", index))
-                        .px_2()
-                        .py_1()
-                        .gap_1p5()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
-                        .child(
-                            Icon::new(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                        )
-                        .child(file_icon(&change.diff.path, cx))
-                        .child(
-                            div()
-                                .id(("inspector-change-name", index))
-                                .min_w_0()
-                                .cursor_pointer()
-                                .hover(|style| style.underline())
-                                .child(
-                                    Label::new(relative_path(&change.diff.path, &self.directory))
-                                        .size(LabelSize::Small)
+        let files = self.changes.iter().enumerate().zip(diff_scrolls).map(
+            |((index, change), diff_scroll)| {
+                let collapsed = self.collapsed_changes.contains(&change.diff.path);
+                let toggle_path = change.diff.path.clone();
+                let open_path = change.diff.path.clone();
+                let card_selector = format!("inspector-change-card-{index}");
+                let header_selector = format!("inspector-change-{index}");
+                let diff_selector = format!("inspector-change-diff-{index}");
+                v_flex()
+                    .debug_selector(move || card_selector)
+                    .w_full()
+                    .min_w_0()
+                    .flex_none()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(colors.border_variant.opacity(0.6))
+                    .bg(colors.editor_background.opacity(0.35))
+                    .child(
+                        h_flex()
+                            .id(("inspector-change", index))
+                            .debug_selector(move || header_selector)
+                            .w_full()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                            )
+                            .child(file_icon(&change.diff.path, cx))
+                            .child(
+                                div()
+                                    .id(("inspector-change-name", index))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .hover(|style| style.underline())
+                                    .child(
+                                        Label::new(relative_path(
+                                            &change.diff.path,
+                                            &self.directory,
+                                        ))
+                                        .size(LabelSize::Default)
                                         .truncate(),
-                                )
-                                .tooltip(Tooltip::text("Open File"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_file(open_path.clone(), window, cx);
-                                })),
-                        )
-                        .child(div().flex_1())
-                        .child(line_counts(change.added, change.removed))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.collapsed_changes.remove(&toggle_path) {
-                                this.collapsed_changes.insert(toggle_path.clone());
-                            }
-                            cx.notify();
-                        })),
-                )
-                .when(!collapsed, |this| {
-                    this.child(
-                        div()
-                            .border_t_1()
-                            .border_color(colors.border_variant.opacity(0.4))
-                            .child(render_diff(&change.lines, cx)),
+                                    )
+                                    .tooltip(Tooltip::text("Open File"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_file(open_path.clone(), window, cx);
+                                    })),
+                            )
+                            .child(line_counts(change.added, change.removed))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.collapsed_changes.remove(&toggle_path) {
+                                    this.collapsed_changes.insert(toggle_path.clone());
+                                }
+                                cx.notify();
+                            })),
                     )
-                })
-        });
+                    .when(!collapsed, |this| {
+                        this.child(
+                            div()
+                                .debug_selector(move || diff_selector)
+                                .w_full()
+                                .min_w_0()
+                                .border_t_1()
+                                .border_color(colors.border_variant.opacity(0.4))
+                                .child(render_diff_tracked(
+                                    format!("inspector-diff-{index}"),
+                                    &change.lines,
+                                    &diff_scroll,
+                                    Some(&self.changes_scroll),
+                                    cx,
+                                )),
+                        )
+                    })
+            },
+        );
 
         v_flex()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
             .size_full()
+            .overflow_hidden()
             .child(header)
             .child(
                 v_flex()
                     .id("inspector-changes")
+                    .debug_selector(|| "inspector-changes".into())
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_2()
-                    .gap_2()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.changes_scroll)
+                    .p_3()
+                    .gap_3()
                     .when(self.changes.is_empty(), |this| {
                         this.child(
-                            Label::new("The agent has not changed any files yet.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            v_flex()
+                                .debug_selector(|| "inspector-changes-empty".into())
+                                .w_full()
+                                .p_4()
+                                .gap_1()
+                                .child(
+                                    Label::new("No changes yet")
+                                        .size(LabelSize::Default)
+                                        .color(Color::Default),
+                                )
+                                .child(
+                                    Label::new("The agent has not changed any files yet.")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
                         )
                     })
                     .children(files),
@@ -620,18 +710,22 @@ impl Inspector {
         let copy_path = tab.path.clone();
         let flint_path = tab.path.clone();
         let header = h_flex()
+            .debug_selector(|| "inspector-file-header".into())
+            .w_full()
+            .min_w_0()
+            .flex_none()
             .px_3()
-            .py_1()
-            .gap_1p5()
+            .py_2()
+            .gap_2()
             .border_b_1()
             .border_color(colors.border_variant.opacity(0.6))
             .child(file_icon(&tab.path, cx))
             .child(
                 Label::new(relative_path(&tab.path, &self.directory))
-                    .size(LabelSize::Small)
+                    .flex_1()
+                    .size(LabelSize::Default)
                     .truncate(),
             )
-            .child(div().flex_1())
             .child(
                 IconButton::new("inspector-copy-path", IconName::Copy)
                     .shape(IconButtonShape::Square)
@@ -663,9 +757,21 @@ impl Inspector {
                 .into_any_element(),
         };
         v_flex()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
             .size_full()
+            .overflow_hidden()
             .child(header)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .debug_selector(|| "inspector-file-body".into())
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -701,17 +807,30 @@ impl Inspector {
 
         v_flex()
             .w(px(TREE_WIDTH))
+            .min_w_0()
             .h_full()
+            .min_h_0()
             .flex_none()
+            .overflow_hidden()
             .border_l_1()
             .border_color(colors.border_variant.opacity(0.6))
-            .child(filter)
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "inspector-filter".into())
+                    .child(filter),
+            )
             .child(
                 v_flex()
                     .id("inspector-tree")
+                    .debug_selector(|| "inspector-tree".into())
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.tree_scroll)
                     .px_1()
                     .pb_2()
                     .children(rows),
@@ -766,7 +885,8 @@ impl Inspector {
                         .child(folder_icon(&entry.path, expanded, cx))
                         .child(
                             Label::new(name)
-                                .size(LabelSize::Small)
+                                .flex_1()
+                                .size(LabelSize::Default)
                                 .color(color)
                                 .truncate(),
                         )
@@ -792,11 +912,11 @@ impl Inspector {
                         .child(file_icon(&entry.path, cx))
                         .child(
                             Label::new(name)
-                                .size(LabelSize::Small)
+                                .flex_1()
+                                .size(LabelSize::Default)
                                 .when_some(status, |this, color| this.color(color))
                                 .truncate(),
                         )
-                        .child(div().flex_1())
                         .when_some(status, |this, color| this.child(status_letter(color)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_file(path.clone(), window, cx)
@@ -837,12 +957,12 @@ impl Inspector {
                 .child(file_icon(path, cx))
                 .child(
                     Label::new(name)
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Default)
                         .when_some(status, |this, color| this.color(color)),
                 )
                 .child(
                     Label::new(parent)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted)
                         .truncate(),
                 )
@@ -863,7 +983,11 @@ impl Focusable for Inspector {
 }
 
 impl Render for Inspector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_width = window.viewport_size().width.as_f32();
+        let width =
+            (viewport_width * INSPECTOR_WIDTH_FRACTION).clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH);
+        let show_tree = width >= TREE_VISIBLE_MIN_WIDTH;
         let content = match self
             .active_file
             .as_ref()
@@ -873,14 +997,16 @@ impl Render for Inspector {
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(cx);
-        let tree = self.render_tree(cx);
+        let tree = show_tree.then(|| self.render_tree(cx));
         let colors = cx.theme().colors();
         v_flex()
             .key_context("Inspector")
             .track_focus(&self.focus_handle)
             .debug_selector(|| "agents-inspector".into())
-            .w(px(INSPECTOR_WIDTH))
+            .w(px(width))
+            .min_w_0()
             .h_full()
+            .min_h_0()
             .flex_none()
             .overflow_hidden()
             .rounded(GLASS_ISLAND_RADIUS)
@@ -888,11 +1014,22 @@ impl Render for Inspector {
             .child(tab_strip)
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().h_full().child(content))
-                    .child(tree),
+                    .items_stretch()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(content),
+                    )
+                    .children(tree),
             )
     }
 }
@@ -927,7 +1064,7 @@ fn file_editor(editor: &Entity<Editor>, cx: &App) -> EditorElement {
         font_family: settings.buffer_font.family.clone(),
         font_features: settings.buffer_font.features.clone(),
         font_fallbacks: settings.buffer_font.fallbacks.clone(),
-        font_size: rems(0.75).into(),
+        font_size: px(13.).into(),
         font_weight: settings.buffer_font.weight,
         line_height: relative(settings.buffer_line_height.value()),
         ..Default::default()
@@ -955,9 +1092,9 @@ fn filter_editor_element(editor: &Entity<Editor>, cx: &App) -> EditorElement {
         font_family: settings.ui_font.family.clone(),
         font_features: settings.ui_font.features.clone(),
         font_fallbacks: settings.ui_font.fallbacks.clone(),
-        font_size: rems(0.75).into(),
+        font_size: px(13.).into(),
         font_weight: settings.ui_font.weight,
-        line_height: relative(1.3),
+        line_height: relative(1.4),
         ..Default::default()
     };
     EditorElement::new(
@@ -976,7 +1113,7 @@ fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div
     h_flex()
         .id(id)
         .flex_none()
-        .h_6()
+        .h_7()
         .pl_2()
         .pr_1()
         .gap_1()
@@ -998,9 +1135,11 @@ fn tree_row(id: SharedString, depth: usize, cx: &App) -> Stateful<Div> {
     let colors = cx.theme().colors();
     h_flex()
         .id(ElementId::Name(id))
+        .debug_selector(|| "inspector-tree-row".into())
+        .flex_none()
         .w_full()
         .min_w_0()
-        .h_6()
+        .h_7()
         .pl(px(6. + depth as f32 * 12.))
         .pr_1p5()
         .gap_1()
@@ -1010,24 +1149,28 @@ fn tree_row(id: SharedString, depth: usize, cx: &App) -> Stateful<Div> {
 }
 
 fn tree_message(text: impl Into<SharedString>, depth: usize) -> impl IntoElement {
-    div().pl(px(6. + depth as f32 * 12.)).py_0p5().child(
-        Label::new(text.into())
-            .size(LabelSize::XSmall)
-            .color(Color::Muted),
-    )
+    div()
+        .flex_none()
+        .pl(px(6. + depth as f32 * 12.))
+        .py_0p5()
+        .child(
+            Label::new(text.into())
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
 }
 
 fn message(text: impl Into<SharedString>) -> impl IntoElement {
-    div().p_3().child(
+    div().p_4().child(
         Label::new(text.into())
-            .size(LabelSize::Small)
+            .size(LabelSize::Default)
             .color(Color::Muted),
     )
 }
 
 fn status_letter(color: Color) -> impl IntoElement {
     let letter = if color == Color::Created { "A" } else { "M" };
-    Label::new(letter).size(LabelSize::XSmall).color(color)
+    Label::new(letter).size(LabelSize::Small).color(color)
 }
 
 fn file_icon(path: &Path, cx: &App) -> Icon {

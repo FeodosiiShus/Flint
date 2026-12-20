@@ -179,30 +179,34 @@ mod tests {
 
     #[gpui::test]
     fn windows_follow_the_native_glass_setting(cx: &mut gpui::TestAppContext) {
-        use gpui::UpdateGlobal as _;
+        use gpui::BorrowAppContext as _;
 
         cx.set_native_glass(true);
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
             follow_native_glass_setting(cx);
+        });
+        cx.update(|cx| {
             assert!(cx.supports_native_glass(), "on by default on macOS 26");
-
-            SettingsStore::update_global(cx, |store, cx| {
+            cx.update_global(|store: &mut SettingsStore, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.glass.get_or_insert_default().native = Some(false);
                 });
             });
+        });
+        cx.update(|cx| {
             assert!(
                 !cx.supports_native_glass(),
                 "turning the setting off switches to Flint's own glass"
             );
-
-            SettingsStore::update_global(cx, |store, cx| {
+            cx.update_global(|store: &mut SettingsStore, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.glass.get_or_insert_default().native = Some(true);
                 });
             });
+        });
+        cx.update(|cx| {
             assert!(cx.supports_native_glass());
         });
     }

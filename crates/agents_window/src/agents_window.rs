@@ -2051,7 +2051,7 @@ impl AgentsWindow {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(720.))
+                    .max_w(px(1040.))
                     .px_6()
                     .pb(px(TITLEBAR_HEIGHT * 2.))
                     .gap_3()
