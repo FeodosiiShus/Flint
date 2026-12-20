@@ -567,6 +567,66 @@ async fn a_session_that_fails_to_load_leaves_the_current_one(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn resume_session_clears_cost_and_credits(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        agent.update(
+            "old-1",
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Fixed."}}),
+        );
+        agent.respond(&message["id"], json!({}));
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(SessionCost {
+            amount: 2.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(7.0);
+    });
+    let sessions = thread
+        .update(cx, |thread, cx| thread.list_sessions(cx))
+        .await
+        .unwrap();
+    let first = sessions[0].clone();
+    thread.update(cx, |thread, cx| thread.resume_session(first, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.cost, None);
+        assert_eq!(thread.credits, None);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+}
+
+#[gpui::test]
+async fn a_session_that_fails_to_load_restores_cost_and_credits(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        agent.fail(&message["id"], "Session not found");
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(SessionCost {
+            amount: 2.0,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(7.0);
+    });
+    let sessions = thread
+        .update(cx, |thread, cx| thread.list_sessions(cx))
+        .await
+        .unwrap();
+    let first = sessions[0].clone();
+    thread.update(cx, |thread, cx| thread.resume_session(first, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(2.0));
+        assert_eq!(thread.credits, Some(7.0));
+        assert_eq!(thread.session_id(), Some("session-1"));
+    });
+}
+
+#[gpui::test]
 async fn clear_starts_a_new_conversation_on_the_same_agent(cx: &mut TestAppContext) {
     let sessions_started = Mutex::new(0);
     let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), {
@@ -628,6 +688,59 @@ async fn clear_starts_a_new_conversation_on_the_same_agent(cx: &mut TestAppConte
         requests(&launcher, "session/close"),
         [json!({"sessionId": "session-1"})]
     );
+}
+
+#[gpui::test]
+async fn new_conversation_clears_cost_and_credits(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(SessionCost {
+            amount: 1.5,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(3.0);
+    });
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.cost, None);
+        assert_eq!(thread.credits, None);
+    });
+}
+
+#[gpui::test]
+async fn new_conversation_restores_cost_and_credits_on_failure(cx: &mut TestAppContext) {
+    let session_count = Arc::new(Mutex::new(0u32));
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), move |message, agent| {
+        let id = &message["id"];
+        if method(message) == Some("session/new") {
+            let mut count = session_count.lock();
+            *count += 1;
+            if *count > 1 {
+                agent.fail(id, "nope");
+                return true;
+            }
+        }
+        false
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| {
+        thread.cost = Some(SessionCost {
+            amount: 1.5,
+            currency: "USD".into(),
+        });
+        thread.credits = Some(3.0);
+    });
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.cost.as_ref().map(|cost| cost.amount), Some(1.5));
+        assert_eq!(thread.credits, Some(3.0));
+        assert_eq!(thread.session_id(), Some("session-1"));
+    });
 }
 
 #[gpui::test]
@@ -752,6 +865,76 @@ async fn signing_in_starts_the_session_and_sends_the_waiting_prompt(cx: &mut Tes
             Some(("model", "gpt-6.3-astra"))
         );
     });
+}
+
+#[gpui::test]
+async fn signing_in_applies_startup_model_and_auto_approval_before_prompt(cx: &mut TestAppContext) {
+    let signed_in = Arc::new(Mutex::new(false));
+    let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/new") if !*signed_in.lock() => {
+                agent.fail(id, "Authentication required");
+                true
+            }
+            Some("authenticate") => {
+                *signed_in.lock() = true;
+                agent.respond(id, json!({}));
+                true
+            }
+            _ => false,
+        }
+    });
+    let launcher_clone = launcher.clone();
+    let thread = cx.new(|cx| {
+        AgentThread::start(
+            StartOptions {
+                harness: Harness::ClaudeCode,
+                command: AgentCommand {
+                    program: PathBuf::from("claude-agent-acp"),
+                    arguments: Vec::new(),
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: Some("sonnet".into()),
+                client_version: "0.0.0".into(),
+            },
+            Some("Hello".to_string()),
+            launcher_clone,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.session_id().is_none());
+        assert!(matches!(thread.status, ThreadStatus::Failed(_)));
+    });
+    thread.update(cx, |thread, cx| {
+        thread.sign_in("claude-ai-login".into(), cx)
+    });
+    cx.run_until_parked();
+
+    let received = launcher.agent().received.lock().clone();
+    let prompt_index = received
+        .iter()
+        .position(|message| method(message) == Some("session/prompt"));
+    let model_index = received.iter().position(|message| {
+        method(message) == Some("session/set_config_option")
+            && message["params"]["configId"] == "model"
+            && message["params"]["value"] == "sonnet"
+    });
+    let mode_index = received.iter().position(|message| {
+        method(message) == Some("session/set_config_option")
+            && message["params"]["configId"] == "mode"
+    });
+
+    assert!(prompt_index.is_some());
+    assert!(model_index.is_some());
+    assert!(model_index.unwrap() < prompt_index.unwrap());
+    if let Some(mode_index) = mode_index {
+        assert!(mode_index < prompt_index.unwrap());
+    }
 }
 
 #[gpui::test]

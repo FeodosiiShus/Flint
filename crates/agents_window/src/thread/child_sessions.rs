@@ -200,6 +200,7 @@ impl ChildSessions {
             })
     }
 
+    #[cfg(test)]
     pub(in crate::thread) fn clear(&mut self) {
         self.sessions.clear();
         self.seen_messages.clear();

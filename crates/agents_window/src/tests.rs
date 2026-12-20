@@ -396,6 +396,56 @@ mod window {
     }
 
     #[gpui::test]
+    async fn send_path_accepts_open_command_suggestion_instead_of_sending_partial_text(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
+            .await;
+        let launcher = echo_agent();
+        let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        cx.run_until_parked();
+
+        view.update_in(&mut cx, |this, window, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.selected_harness = Harness::KiroCli;
+            this.prompt_editor.update(cx, |editor, cx| {
+                editor.set_text("fix the build", window, cx)
+            });
+        });
+        cx.dispatch_action(StartSession);
+        cx.run_until_parked();
+
+        let thread_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        thread_view.update_in(&mut cx, |thread_view, window, cx| {
+            thread_view
+                .composer()
+                .update(cx, |editor, cx| editor.set_text("/co", window, cx));
+            thread_view.update_suggestions(cx);
+            assert!(thread_view.has_open_suggestions(cx));
+            thread_view.send_or_accept_suggestion(window, cx);
+        });
+
+        thread_view.read_with(&cx, |thread_view, cx| {
+            assert!(!thread_view.has_open_suggestions(cx));
+            let text = thread_view.composer().read(cx).text(cx);
+            assert_eq!(text, "/compact ");
+        });
+        assert_eq!(
+            transcript(&view, &mut cx),
+            ["user: fix the build", "agent: echo: fix the build"]
+        );
+    }
+
+    #[gpui::test]
     async fn every_kind_of_step_renders(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let launcher = Arc::new(FakeLauncher::new(
@@ -2375,20 +2425,19 @@ mod window {
         );
         assert!(inspector.top() + px(1.) >= header.bottom());
         assert!(timeline.right() <= inspector.left() + px(2.));
-        let (expected_fill, native_glass, reduce_transparency, scale) =
-            cx.update(|window, cx| {
-                use settings::Settings as _;
-                use theme::ActiveTheme as _;
-                let glass = theme_settings::GlassSettings::get_global(cx);
-                let native = cx.supports_native_glass();
-                let reduce = cx.should_reduce_transparency();
-                let fill = cx
-                    .theme()
-                    .colors()
-                    .panel_background
-                    .opacity(glass.tint(native));
-                (fill, native, reduce, window.scale_factor())
-            });
+        let (expected_fill, native_glass, reduce_transparency, scale) = cx.update(|window, cx| {
+            use settings::Settings as _;
+            use theme::ActiveTheme as _;
+            let glass = theme_settings::GlassSettings::get_global(cx);
+            let native = cx.supports_native_glass();
+            let reduce = cx.should_reduce_transparency();
+            let fill = cx
+                .theme()
+                .colors()
+                .panel_background
+                .opacity(glass.tint(native));
+            (fill, native, reduce, window.scale_factor())
+        });
         if !reduce_transparency {
             assert!(
                 !expected_fill.is_opaque(),

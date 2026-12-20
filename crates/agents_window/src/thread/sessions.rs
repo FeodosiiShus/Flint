@@ -319,6 +319,23 @@ impl AgentThread {
     /// Shows `session` instead of the current one: the agent replays its
     /// history into the transcript, the way `/resume` does in the terminal.
     pub fn resume_session(&mut self, session: PastSession, cx: &mut Context<Self>) {
+        self.resume_session_inner(session, false, cx);
+    }
+
+    pub(in crate::thread) fn resume_session_picking_up_terminal(
+        &mut self,
+        session: PastSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.resume_session_inner(session, true, cx);
+    }
+
+    fn resume_session_inner(
+        &mut self,
+        session: PastSession,
+        picking_up_terminal: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.status.is_running() || !self.can_resume() {
             return;
         }
@@ -326,6 +343,8 @@ impl AgentThread {
             return;
         };
         let previous_id = self.session_id.clone();
+        let previous_cost = self.cost.take();
+        let previous_credits = self.credits.take();
         let previous = self.reset_transcript();
         let previous_title = (self.title.clone(), self.has_agent_title);
         let session_id = schema::SessionId::new(session.id.to_string());
@@ -375,6 +394,9 @@ impl AgentThread {
                     Ok((config_options, modes, raw)) => {
                         resumed = true;
                         this.adopt_options(config_options.as_deref(), modes.as_ref(), &raw);
+                        if picking_up_terminal {
+                            this.omp.in_terminal = false;
+                        }
                         if close
                             && let Some(previous_id) = previous_id
                             && previous_id != session_id
@@ -385,6 +407,8 @@ impl AgentThread {
                     Err(error) => {
                         this.session_id = previous_id;
                         this.restore_transcript(previous);
+                        this.cost = previous_cost;
+                        this.credits = previous_credits;
                         (this.title, this.has_agent_title) = previous_title;
                         cx.emit(ThreadEvent::TitleChanged);
                         this.push_notice(format!("Could not resume the session: {error:#}"), true);
@@ -418,6 +442,8 @@ impl AgentThread {
         // Kiro starts the new session with the agent, model and effort the old one ran.
         let new_session_meta = self.kiro_new_session_meta();
         let previous_id = self.session_id.take();
+        let previous_cost = self.cost.take();
+        let previous_credits = self.credits.take();
         let previous = self.reset_transcript();
         let previous_title = (self.title.clone(), self.has_agent_title);
         self.title = UNTITLED.into();
@@ -461,6 +487,8 @@ impl AgentThread {
                         // transcript shows it again.
                         this.session_id = previous_id;
                         this.restore_transcript(previous);
+                        this.cost = previous_cost;
+                        this.credits = previous_credits;
                         (this.title, this.has_agent_title) = previous_title;
                         cx.emit(ThreadEvent::TitleChanged);
                         this.push_notice(
@@ -519,30 +547,49 @@ impl AgentThread {
                 anyhow::Ok((session, raw))
             }
             .await;
-            this.update(cx, |this, cx| {
-                match response {
-                    Ok((session, raw)) => {
-                        this.session_id = Some(session.session_id);
-                        this.adopt_options(
-                            session.config_options.as_deref(),
-                            session.modes.as_ref(),
-                            &raw,
-                        );
-                        this.status = ThreadStatus::Idle;
-                        cx.emit(ThreadEvent::StatusChanged);
-                        this.watch_quota(cx);
-                        this.start_kiro_checkpoints(cx);
-                        if let Some(prompt) = this.queued_prompt.take() {
-                            this.run_turn(prompt, cx);
-                        }
-                    }
-                    Err(error) => {
-                        this.status =
-                            ThreadStatus::Failed(format!("{SIGN_IN_FAILED}: {error:#}").into());
-                        cx.emit(ThreadEvent::StatusChanged);
-                    }
+            let startup_requests = this.update(cx, |this, cx| match response {
+                Ok((session, raw)) => {
+                    this.session_id = Some(session.session_id);
+                    this.adopt_options(
+                        session.config_options.as_deref(),
+                        session.modes.as_ref(),
+                        &raw,
+                    );
+                    this.status = ThreadStatus::Idle;
+                    cx.emit(ThreadEvent::StatusChanged);
+                    this.watch_quota(cx);
+                    this.start_kiro_checkpoints(cx);
+                    let model_request = this
+                        .startup_model
+                        .clone()
+                        .and_then(|model| this.model_request(&model, cx));
+                    let mode_request = this.auto_approval_request(cx);
+                    cx.notify();
+                    (model_request, mode_request)
                 }
-                cx.notify();
+                Err(error) => {
+                    this.status =
+                        ThreadStatus::Failed(format!("{SIGN_IN_FAILED}: {error:#}").into());
+                    cx.emit(ThreadEvent::StatusChanged);
+                    cx.notify();
+                    (None, None)
+                }
+            });
+            let Ok((model_request, mode_request)) = startup_requests else {
+                return;
+            };
+            if let Some(task) = model_request {
+                task.await;
+            }
+            if let Some(task) = mode_request {
+                task.await;
+            }
+            this.update(cx, |this, cx| {
+                if this.session_id.is_some()
+                    && let Some(prompt) = this.queued_prompt.take()
+                {
+                    this.run_turn(prompt, cx);
+                }
             })
             .log_err();
         });

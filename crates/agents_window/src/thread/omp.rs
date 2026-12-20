@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, ThreadEvent, ThreadOption, ThreadStatus, ToolCallStatus,
-    ToolEntry, sessions::shell_quote,
+    AgentThread, OptionCategory, ThreadEvent, ThreadOption, ToolCallStatus, ToolEntry,
+    sessions::shell_quote,
 };
 use crate::acp::AgentCommand;
 
@@ -1771,9 +1771,15 @@ impl AgentThread {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        self.omp.in_terminal = false;
-        self.status = ThreadStatus::Idle;
-        self.resume_session(
+        if self.status.is_running() || !self.can_resume() || self.connection.is_none() {
+            self.push_notice(
+                "Could not pick up the session because this agent cannot resume sessions.",
+                true,
+            );
+            cx.notify();
+            return;
+        }
+        self.resume_session_picking_up_terminal(
             super::sessions::PastSession {
                 id: session_id.0.to_string().into(),
                 cwd: self.directory.clone(),

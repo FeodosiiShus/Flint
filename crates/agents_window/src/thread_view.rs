@@ -281,6 +281,14 @@ impl ThreadView {
     }
 
     pub fn send_message(&mut self, _: &SendMessage, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_or_accept_suggestion(window, cx);
+    }
+
+    pub(crate) fn send_or_accept_suggestion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.has_open_suggestions(cx) {
             self.accept_selected_suggestion(window, cx);
             return;
@@ -1704,7 +1712,9 @@ impl ThreadView {
                 .style(ButtonStyle::Filled)
                 .disabled(!can_send)
                 .tooltip(Tooltip::for_action_title("Send", &SendMessage))
-                .on_click(cx.listener(|this, _, window, cx| this.send_composer_text(window, cx)))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.send_or_accept_suggestion(window, cx)),
+                )
         };
         composer_card(cx)
             .debug_selector(|| "thread-composer".into())

@@ -765,6 +765,7 @@ pub struct AgentThread {
     /// The command the agent was started with, which omp's command line and
     /// terminal run as well.
     agent_command: AgentCommand,
+    startup_model: Option<SharedString>,
     pub accepts_images: bool,
     /// Whether mentioned files can travel inside the prompt.
     accepts_embedded_context: bool,
@@ -859,6 +860,7 @@ impl AgentThread {
                 )) as Arc<dyn omp::OmpCli>
             })),
             agent_command: command.clone(),
+            startup_model: model.clone(),
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
