@@ -228,6 +228,24 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
                 .backdrop_lens(glass.refraction)
         }
     }
+
+    fn sidebar_glass_surface(self, fill: Hsla, cx: &App) -> Self {
+        if !bar_is_glass(cx) {
+            return self.bg(fill);
+        }
+        let glass = GlassSettings::get_global(cx);
+        let tint = fill.opacity(glass.tint(cx.supports_native_glass()));
+        if cx.supports_native_glass() {
+            self.backdrop_glass(glass.blur_radius, tint)
+        } else {
+            self.bg(tint)
+                .backdrop_blur(glass.blur_radius)
+                .backdrop_lens(glass.refraction)
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), crate::glass_highlight()).inset(),
+                ])
+        }
+    }
 }
 
 #[cfg(test)]

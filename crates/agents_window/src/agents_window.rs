@@ -1635,25 +1635,11 @@ impl AgentsWindow {
             .flex_none()
             .h_full()
             .debug_selector(|| "agents-window-sidebar".into());
-        let island = if cx.should_reduce_transparency() {
-            island.bg(sidebar_surface(cx))
+        let island = island.sidebar_glass_surface(sidebar_surface(cx), cx);
+        let island = if ui::bar_is_glass(cx) {
+            island.glass_fills(sidebar_glass_fills(cx))
         } else {
-            let glass = theme_settings::GlassSettings::get_global(cx);
-            let fill = sidebar_surface(cx);
-            let native = cx.supports_native_glass();
-            let tint = fill.opacity(glass.tint(native));
-            let surface = if native {
-                island.backdrop_glass(glass.blur_radius, tint)
-            } else {
-                island
-                    .bg(tint)
-                    .backdrop_blur(glass.blur_radius)
-                    .backdrop_lens(glass.refraction)
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(1.), ui::glass_highlight()).inset(),
-                    ])
-            };
-            surface.glass_fills(sidebar_glass_fills(cx))
+            island
         };
         let island = island
             .border_r_1()
