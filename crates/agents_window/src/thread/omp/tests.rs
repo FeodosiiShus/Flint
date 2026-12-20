@@ -6380,8 +6380,8 @@ fn mention_allows_markup_opening_characters() {
 #[test]
 fn mention_query_reads_the_word_before_the_cursor() {
     assert_eq!(
-        crate::thread::mentions::query_at("@fo", 3, '@'),
-        Some((0..3, "fo".to_string()))
+        crate::thread::mentions::query_at("@fx", 3, '@'),
+        Some((0..3, "fx".to_string()))
     );
     assert_eq!(
         crate::thread::mentions::query_at("hello @src/ma", 13, '@'),

@@ -795,6 +795,9 @@ pub fn __fs_embed_get(
     rust_embed::utils::read_file_from_fs(&root.join(file_path)).ok()
 }
 
+#[cfg(test)]
+mod tests_extra;
+
 #[cfg(feature = "debug-embed")]
 #[doc(hidden)]
 #[macro_export]

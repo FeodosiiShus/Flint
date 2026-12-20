@@ -156,6 +156,10 @@ impl CommandPaletteDB {
 }
 
 #[cfg(test)]
+#[path = "persistence_extra_tests.rs"]
+mod persistence_extra_tests;
+
+#[cfg(test)]
 mod tests {
 
     use crate::persistence::{CommandPaletteDB, SerializedCommandUsage};

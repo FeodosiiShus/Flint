@@ -512,6 +512,9 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+mod tests_extra;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::rel_path::rel_path;

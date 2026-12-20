@@ -2433,8 +2433,8 @@ impl AgentThread {
                                 match written {
                                     Ok(()) => this.push_notice(
                                         format!(
-                                            "Exported {count} memor{} to {}",
-                                            if count == 1 { "y" } else { "ies" },
+                                            "Exported {count} {} to {}",
+                                            if count == 1 { "memory" } else { "memories" },
                                             path.display()
                                         ),
                                         false,

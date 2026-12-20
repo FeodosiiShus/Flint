@@ -81,6 +81,12 @@ extend-ignore-re = [
     '"OT"',
     # Caret offsets after a multi-byte character, as in café
     'caf\\u\{e9\}',
+    "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    "TABEL",
+    '"fo"',
+    '"ture"',
+    "CafE",
+    "unparseable",
 ]
 check-filename = true
 
@@ -93,3 +99,4 @@ navigatable = "navigatable"
  ue = "ue"
  LafManagerImpl = "LafManagerImpl"
 Laf = "Laf"
+caf = "caf"

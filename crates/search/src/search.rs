@@ -239,3 +239,6 @@ pub(crate) fn show_no_more_matches(window: &mut Window, cx: &mut App) {
         })
     });
 }
+
+#[cfg(test)]
+mod extra_tests;

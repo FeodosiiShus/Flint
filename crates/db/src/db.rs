@@ -297,6 +297,8 @@ where
 }
 
 #[cfg(test)]
+mod db_tests;
+#[cfg(test)]
 mod tests {
     use std::thread;
 

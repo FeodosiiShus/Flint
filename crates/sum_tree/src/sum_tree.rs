@@ -1901,3 +1901,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_extra;

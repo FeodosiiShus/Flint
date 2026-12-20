@@ -1072,3 +1072,6 @@ mod tests {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod extra_tests;

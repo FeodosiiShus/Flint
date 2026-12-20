@@ -625,6 +625,8 @@ impl ProtoClient for Client {
 pub const ZED_URL_SCHEME: &str = "flint";
 
 #[cfg(test)]
+mod client_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

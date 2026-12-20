@@ -9750,3 +9750,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "page_data_extra_tests.rs"]
+mod page_data_extra_tests;

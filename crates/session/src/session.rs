@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod session_tests;
+
 use db::kvp::KeyValueStore;
 use gpui::{App, AppContext as _, Context, Subscription, Task, WindowId};
 use util::ResultExt;

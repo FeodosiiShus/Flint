@@ -432,3 +432,6 @@ impl Panel for SearchPanel {
         }))
     }
 }
+
+#[cfg(test)]
+mod extra_tests;

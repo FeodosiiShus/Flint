@@ -44,7 +44,7 @@ pub(crate) fn prepare_pending_bindings(
     rows.into_iter().map(|(row, _)| row).collect()
 }
 
-fn group_bindings(bindings: Vec<PendingBinding>) -> Vec<PendingBindingRow> {
+pub(crate) fn group_bindings(bindings: Vec<PendingBinding>) -> Vec<PendingBindingRow> {
     let mut groups: HashMap<Option<KeybindingKeystroke>, Vec<PendingBinding>> = HashMap::new();
     // Group bindings by their first keystroke
     for binding in bindings {

@@ -656,3 +656,6 @@ mod next_schema_version_tests {
         assert!(!entry.is_opt_in_for(&markdown));
     }
 }
+
+#[cfg(test)]
+mod manifest_extra_tests;

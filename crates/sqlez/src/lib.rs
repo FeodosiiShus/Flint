@@ -8,4 +8,7 @@ pub mod thread_safe_connection;
 pub mod typed_statements;
 mod util;
 
+#[cfg(test)]
+mod sqlez_tests;
+
 pub use anyhow;

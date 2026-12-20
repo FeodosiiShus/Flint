@@ -1169,3 +1169,6 @@ mod tests {
         date.to_offset(test_timezone())
     }
 }
+
+#[cfg(test)]
+mod tests_extra;

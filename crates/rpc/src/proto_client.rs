@@ -12,6 +12,10 @@ use proto::{
     AnyTypedEnvelope, EntityMessage, Envelope, EnvelopedMessage, LspRequestId, LspRequestMessage,
     RequestMessage, TypedEnvelope, error::ErrorExt as _,
 };
+#[cfg(test)]
+#[path = "proto_client_tests.rs"]
+mod tests;
+
 use std::{
     any::{Any, TypeId},
     sync::{

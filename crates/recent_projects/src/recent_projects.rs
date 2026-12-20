@@ -1869,6 +1869,9 @@ impl RecentProjectsDelegate {
 }
 
 #[cfg(test)]
+mod recent_projects_extra_tests;
+
+#[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, UpdateGlobal, VisualTestContext};
 

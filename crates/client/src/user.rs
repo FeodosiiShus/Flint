@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "user_tests.rs"]
+mod user_tests;
+
 use super::{Client, proto};
 use anyhow::{Context as _, Result};
 use collections::HashMap;

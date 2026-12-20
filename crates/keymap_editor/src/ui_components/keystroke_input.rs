@@ -668,6 +668,8 @@ impl Render for KeystrokeInput {
 
 #[cfg(test)]
 mod tests {
+    include!("keystroke_input_extra_tests.rs");
+
     use super::*;
     use fs::FakeFs;
     use gpui::{Entity, TestAppContext, VisualTestContext};

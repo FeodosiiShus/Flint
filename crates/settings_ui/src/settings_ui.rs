@@ -4705,6 +4705,9 @@ fn render_icon_theme_picker(
 }
 
 #[cfg(test)]
+mod settings_ui_extra_tests;
+
+#[cfg(test)]
 pub mod test {
 
     use super::*;

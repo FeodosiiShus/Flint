@@ -2981,7 +2981,6 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
- "fs",
  "fuzzy",
  "git",
  "gpui",

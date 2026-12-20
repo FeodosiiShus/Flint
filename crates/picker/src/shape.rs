@@ -676,3 +676,6 @@ impl Default for Shape {
         Self::HorizontallyCentered(Centered::default())
     }
 }
+
+#[cfg(test)]
+mod extra_tests;

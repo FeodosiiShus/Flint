@@ -18,6 +18,8 @@ pub use std::os::unix::net::{UnixListener, UnixStream};
 pub use stream::*;
 
 #[cfg(test)]
+mod net_tests;
+#[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
 

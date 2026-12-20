@@ -3950,6 +3950,9 @@ mod persistence {
 }
 
 #[cfg(test)]
+mod keymap_editor_extra_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fs::FakeFs;

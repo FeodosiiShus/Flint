@@ -1,4 +1,7 @@
 use crate::{AsyncBody, HttpClient, HttpRequestExt};
+#[cfg(test)]
+#[path = "github_tests.rs"]
+mod extra_tests;
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::AsyncReadExt;
 use http::Request;

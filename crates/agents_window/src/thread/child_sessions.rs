@@ -966,8 +966,8 @@ mod tests {
     fn message_and_thought_chunks_join_their_previous_chunk() {
         let mut children = with_child("c");
         for chunk in [
-            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hel"}}),
-            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "lo"}}),
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "H"}}),
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ello"}}),
             json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
             json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "m"}}),
             json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "!"}}),
@@ -1077,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn a_childs_duration_runs_from_its_start_to_going_idle() {
+    fn a_child_duration_runs_from_its_start_to_going_idle() {
         let mut children = ChildSessions::default();
         children.announce(
             "parent",

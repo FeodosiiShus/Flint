@@ -1395,3 +1395,6 @@ impl PickerDelegate for SearchEverywhereDelegate {
         Some(row)
     }
 }
+
+#[cfg(test)]
+mod extra_tests;

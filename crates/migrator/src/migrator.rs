@@ -5073,3 +5073,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod extra_tests;

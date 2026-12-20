@@ -283,3 +283,6 @@ impl fmt::Debug for Global {
         write!(f, "}}")
     }
 }
+
+#[cfg(test)]
+mod tests_extra;

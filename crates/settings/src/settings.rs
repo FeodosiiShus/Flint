@@ -159,3 +159,6 @@ pub fn initial_project_settings_content() -> Cow<'static, str> {
 pub fn initial_keymap_content() -> Cow<'static, str> {
     asset_str::<SettingsAssets>("keymaps/initial.json")
 }
+
+#[cfg(test)]
+mod settings_extra_tests;
