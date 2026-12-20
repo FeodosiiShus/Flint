@@ -1774,3 +1774,576 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use crate::language as load_test_language;
+    use language::{ManifestProvider as _, Symbol, SymbolKind};
+    use lsp::CompletionItemKind;
+    use serde_json::json;
+    use settings::WorktreeId;
+    use std::collections::HashSet;
+    use util::rel_path::RelPath;
+
+    fn completion(
+        label: &str,
+        kind: Option<CompletionItemKind>,
+        detail: Option<&str>,
+    ) -> lsp::CompletionItem {
+        lsp::CompletionItem {
+            label: label.to_string(),
+            kind,
+            detail: detail.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn sorted(item: &mut lsp::CompletionItem) -> String {
+        process_pyright_completions(std::slice::from_mut(item));
+        item.sort_text.clone().expect("sort text")
+    }
+
+    #[test]
+    fn public_variable_sort_text_prioritizes_public_visibility() {
+        let mut item = completion("foo", Some(CompletionItemKind::VARIABLE), None);
+        assert_eq!(sorted(&mut item), "1004foo");
+    }
+
+    #[test]
+    fn named_argument_sort_text_prioritizes_arguments() {
+        let mut item = completion("foo=", Some(CompletionItemKind::VARIABLE), None);
+        assert_eq!(sorted(&mut item), "0004foo=");
+    }
+
+    #[test]
+    fn protected_variable_sort_text_uses_protected_visibility() {
+        let mut item = completion("_foo", Some(CompletionItemKind::VARIABLE), None);
+        assert_eq!(sorted(&mut item), "1014_foo");
+    }
+
+    #[test]
+    fn private_dunder_sort_text_uses_dunder_visibility() {
+        let mut item = completion("__init__", Some(CompletionItemKind::METHOD), None);
+        assert_eq!(sorted(&mut item), "1036__init__");
+    }
+
+    #[test]
+    fn private_nondunder_sort_text_uses_private_visibility() {
+        let mut item = completion("__hidden", Some(CompletionItemKind::METHOD), None);
+        assert_eq!(sorted(&mut item), "1026__hidden");
+    }
+
+    #[test]
+    fn auto_import_detail_lowers_sort_text_priority() {
+        let mut item = completion(
+            "bar",
+            Some(CompletionItemKind::FUNCTION),
+            Some("Auto-import"),
+        );
+        assert_eq!(sorted(&mut item), "1106bar");
+    }
+
+    #[test]
+    fn other_detail_does_not_deprioritize_sort_text() {
+        let mut item = completion("bar", Some(CompletionItemKind::FUNCTION), Some("def bar()"));
+        assert_eq!(sorted(&mut item), "1006bar");
+    }
+
+    #[test]
+    fn unknown_kind_gets_lowest_kind_priority() {
+        let mut item = completion("thing", None, None);
+        assert_eq!(sorted(&mut item), "100zthing");
+    }
+
+    #[test]
+    fn keyword_kind_sorts_before_members_and_functions() {
+        let mut item = completion("def", Some(CompletionItemKind::KEYWORD), None);
+        assert_eq!(sorted(&mut item), "1000def");
+    }
+
+    #[test]
+    fn enum_member_kind_sorts_after_keyword() {
+        let mut item = completion("RED", Some(CompletionItemKind::ENUM_MEMBER), None);
+        assert_eq!(sorted(&mut item), "1001RED");
+    }
+
+    #[test]
+    fn field_and_property_kinds_have_distinct_priorities() {
+        let mut field = completion("field", Some(CompletionItemKind::FIELD), None);
+        let mut property = completion("prop", Some(CompletionItemKind::PROPERTY), None);
+        assert_eq!(sorted(&mut field), "1002field");
+        assert_eq!(sorted(&mut property), "1003prop");
+    }
+
+    #[test]
+    fn constant_and_class_and_module_kinds_map_to_priorities() {
+        let mut constant = completion("C", Some(CompletionItemKind::CONSTANT), None);
+        let mut class = completion("C", Some(CompletionItemKind::CLASS), None);
+        let mut module = completion("m", Some(CompletionItemKind::MODULE), None);
+        assert_eq!(sorted(&mut constant), "1005C");
+        assert_eq!(sorted(&mut class), "1007C");
+        assert_eq!(sorted(&mut module), "1008m");
+    }
+
+    #[test]
+    fn process_pyright_completions_overwrites_existing_sort_text() {
+        let mut item = lsp::CompletionItem {
+            label: "x".to_string(),
+            kind: Some(CompletionItemKind::VARIABLE),
+            sort_text: Some("pyright-sort".to_string()),
+            ..Default::default()
+        };
+        process_pyright_completions(std::slice::from_mut(&mut item));
+        assert_eq!(item.sort_text.as_deref(), Some("1004x"));
+    }
+
+    #[test]
+    fn process_pyright_completions_handles_empty_slice() {
+        let mut items: Vec<lsp::CompletionItem> = Vec::new();
+        process_pyright_completions(&mut items);
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn completion_label_includes_description_and_highlight() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let theme = theme::SyntaxTheme::new_test([("function.call", gpui::Hsla::blue())]);
+        language.set_theme(&theme);
+        let item = lsp::CompletionItem {
+            label: "print".to_string(),
+            kind: Some(CompletionItemKind::FUNCTION),
+            label_details: Some(lsp::CompletionItemLabelDetails {
+                detail: None,
+                description: Some("builtin".to_string()),
+            }),
+            ..Default::default()
+        };
+        let label = label_for_pyright_completion(&item, &language).expect("label");
+        assert_eq!(label.text(), "print builtin");
+        assert_eq!(label.filter_range, 0..5);
+        assert_eq!(label.runs.len(), 1);
+        assert_eq!(label.runs[0].0, 0..5);
+    }
+
+    #[test]
+    fn completion_label_without_description_is_just_label() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let item = completion("len", Some(CompletionItemKind::FUNCTION), Some("builtins"));
+        let label = label_for_pyright_completion(&item, &language).expect("label");
+        assert_eq!(label.text(), "len");
+        assert_eq!(label.filter_range, 0..3);
+    }
+
+    #[test]
+    fn completion_label_uses_filter_text_when_present() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let item = lsp::CompletionItem {
+            label: "print".to_string(),
+            kind: Some(CompletionItemKind::FUNCTION),
+            filter_text: Some("pr".to_string()),
+            ..Default::default()
+        };
+        let label = label_for_pyright_completion(&item, &language).expect("label");
+        assert_eq!(label.filter_range, 0..2);
+    }
+
+    #[test]
+    fn completion_label_returns_none_for_unsupported_kind() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let item = completion("if", Some(CompletionItemKind::KEYWORD), None);
+        assert!(label_for_pyright_completion(&item, &language).is_none());
+    }
+
+    #[test]
+    fn completion_label_returns_none_without_grammar() {
+        let language = Arc::new(language::Language::new(
+            language::LanguageConfig::default(),
+            None,
+        ));
+        let item = completion("print", Some(CompletionItemKind::FUNCTION), None);
+        assert!(label_for_pyright_completion(&item, &language).is_none());
+    }
+
+    #[test]
+    fn python_symbol_method_label_shows_def_signature() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let symbol = Symbol {
+            name: "run".to_string(),
+            kind: SymbolKind::Method,
+            container_name: None,
+        };
+        let label = label_for_python_symbol(&symbol, &language).expect("label");
+        assert_eq!(label.text(), "def run");
+        assert_eq!(label.filter_range, 4..7);
+        assert_eq!(label.filter_text(), "run");
+    }
+
+    #[test]
+    fn python_symbol_function_label_shows_def_signature() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let symbol = Symbol {
+            name: "main".to_string(),
+            kind: SymbolKind::Function,
+            container_name: None,
+        };
+        let label = label_for_python_symbol(&symbol, &language).expect("label");
+        assert_eq!(label.text(), "def main");
+        assert_eq!(label.filter_range, 4..8);
+    }
+
+    #[test]
+    fn python_symbol_class_label_shows_class_signature() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let symbol = Symbol {
+            name: "Widget".to_string(),
+            kind: SymbolKind::Class,
+            container_name: None,
+        };
+        let label = label_for_python_symbol(&symbol, &language).expect("label");
+        assert_eq!(label.text(), "class Widget");
+        assert_eq!(label.filter_range, 6..12);
+    }
+
+    #[test]
+    fn python_symbol_constant_label_shows_assignment() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let symbol = Symbol {
+            name: "MAX".to_string(),
+            kind: SymbolKind::Constant,
+            container_name: None,
+        };
+        let label = label_for_python_symbol(&symbol, &language).expect("label");
+        assert_eq!(label.text(), "MAX");
+        assert_eq!(label.filter_range, 0..3);
+        assert_eq!(label.filter_text(), "MAX");
+    }
+
+    #[test]
+    fn python_symbol_unsupported_kind_returns_none() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let symbol = Symbol {
+            name: "x".to_string(),
+            kind: SymbolKind::Variable,
+            container_name: None,
+        };
+        assert!(label_for_python_symbol(&symbol, &language).is_none());
+    }
+
+    #[test]
+    fn highlight_id_is_absent_for_unsupported_completion_kind() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let grammar = language.grammar().expect("grammar");
+        assert!(highlight_id_for_completion(CompletionItemKind::KEYWORD, &grammar).is_none());
+        assert!(highlight_id_for_completion(CompletionItemKind::MODULE, &grammar).is_none());
+    }
+
+    #[test]
+    fn highlight_id_is_computed_for_supported_completion_kinds() {
+        let language = load_test_language("python", tree_sitter_python::LANGUAGE.into());
+        let grammar = language.grammar().expect("grammar");
+        for kind in [
+            CompletionItemKind::METHOD,
+            CompletionItemKind::FUNCTION,
+            CompletionItemKind::CLASS,
+            CompletionItemKind::CONSTANT,
+            CompletionItemKind::VARIABLE,
+        ] {
+            assert!(
+                highlight_id_for_completion(kind, &grammar).is_some(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_ignores_non_object_workspace() {
+        let mut configuration = json!("not an object");
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(configuration, json!("not an object"));
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_ignores_object_without_analysis_sections() {
+        let mut configuration = json!({"python": {"venvPath": "/venvs"}});
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(configuration, json!({"python": {"venvPath": "/venvs"}}));
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_ignores_non_object_flat_analysis() {
+        let mut configuration = json!({"python.analysis": ["not", "object"]});
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(configuration, json!({"python.analysis": ["not", "object"]}));
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_creates_missing_section_from_flat() {
+        let mut configuration = json!({"python.analysis": {"strictListInference": true}});
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(
+            configuration,
+            json!({
+                "python": {"analysis": {"strictListInference": true}},
+                "python.analysis": {"strictListInference": true}
+            })
+        );
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_preserves_extra_section_fields() {
+        let mut configuration = json!({
+            "python": {"venvPath": "/venvs", "analysis": {"typeCheckingMode": "strict"}}
+        });
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(configuration["python"]["venvPath"], "/venvs");
+        assert_eq!(
+            configuration["python"]["analysis"]["typeCheckingMode"],
+            "strict"
+        );
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_does_not_override_non_object_section() {
+        let mut configuration = json!({
+            "python": "custom",
+            "python.analysis": {"typeCheckingMode": "strict"}
+        });
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(
+            configuration,
+            json!({
+                "python": "custom",
+                "python.analysis": {"typeCheckingMode": "strict"}
+            })
+        );
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_copies_nested_only_flat_mirror() {
+        let mut configuration = json!({"python": {"analysis": {"strict": true}}});
+        normalize_pyright_analysis_configuration(&mut configuration, "python");
+        assert_eq!(configuration["python.analysis"], json!({"strict": true}));
+    }
+
+    #[test]
+    fn normalize_analysis_configuration_uses_custom_section_name() {
+        let mut configuration = json!({"custom.analysis": {"strict": true}});
+        normalize_pyright_analysis_configuration(&mut configuration, "custom");
+        assert_eq!(configuration["custom"]["analysis"]["strict"], true);
+    }
+
+    #[test]
+    fn basedpyright_configuration_defaults_without_settings() {
+        let configuration = basedpyright_workspace_configuration(None, None);
+        assert_eq!(
+            configuration["basedpyright"]["analysis"]["typeCheckingMode"],
+            "standard"
+        );
+        assert_eq!(configuration.get("python"), None);
+        assert_eq!(
+            configuration["basedpyright.analysis"]["typeCheckingMode"],
+            "standard"
+        );
+    }
+
+    #[test]
+    fn basedpyright_configuration_replaces_non_object_user_settings() {
+        let configuration =
+            basedpyright_workspace_configuration(Some(json!(["not", "settings"])), None);
+        assert_eq!(
+            configuration["basedpyright"]["analysis"]["typeCheckingMode"],
+            "standard"
+        );
+    }
+
+    #[test]
+    fn basedpyright_configuration_preserves_user_analysis_settings() {
+        let configuration = basedpyright_workspace_configuration(
+            Some(json!({"basedpyright": {"analysis": {"typeCheckingMode": "strict"}}})),
+            None,
+        );
+        assert_eq!(
+            configuration["basedpyright"]["analysis"]["typeCheckingMode"],
+            "strict"
+        );
+    }
+
+    #[test]
+    fn basedpyright_configuration_respects_user_python_path() {
+        let toolchain = language::Toolchain {
+            name: "Venv".into(),
+            path: "/project/.venv/bin/python".into(),
+            language_name: language::LanguageName::new_static("Python"),
+            as_json: json!({
+                "executable": "/project/.venv/bin/python",
+                "kind": "Venv",
+                "prefix": "/project/.venv",
+            }),
+        };
+        let configuration = basedpyright_workspace_configuration(
+            Some(json!({"python": {"pythonPath": "/chosen/python"}})),
+            Some(&toolchain),
+        );
+        assert_eq!(configuration["python"]["pythonPath"], "/chosen/python");
+    }
+
+    #[test]
+    fn basedpyright_configuration_fills_toolchain_when_python_only_has_other_keys() {
+        let toolchain = language::Toolchain {
+            name: "Venv".into(),
+            path: "/project/.venv/bin/python".into(),
+            language_name: language::LanguageName::new_static("Python"),
+            as_json: json!({
+                "executable": "/project/.venv/bin/python",
+                "kind": "Venv",
+                "prefix": "/project/.venv",
+            }),
+        };
+        let configuration = basedpyright_workspace_configuration(
+            Some(json!({"python": {"pythonVersion": "3.12"}})),
+            Some(&toolchain),
+        );
+        assert_eq!(
+            configuration["python"]["pythonPath"],
+            "/project/.venv/bin/python"
+        );
+        assert_eq!(configuration["python"]["pythonVersion"], "3.12");
+    }
+
+    #[test]
+    fn basedpyright_configuration_uses_toolchain_path_for_unrecognized_environment_fields() {
+        let toolchain = language::Toolchain {
+            name: "Broken".into(),
+            path: "/broken/python".into(),
+            language_name: language::LanguageName::new_static("Python"),
+            as_json: json!({"unexpected": true}),
+        };
+        let configuration = basedpyright_workspace_configuration(None, Some(&toolchain));
+        assert_eq!(configuration["python"]["pythonPath"], "/broken/python");
+    }
+
+    struct ExtraManifestDelegate {
+        files: HashSet<&'static str>,
+    }
+
+    impl language::ManifestDelegate for ExtraManifestDelegate {
+        fn worktree_id(&self) -> WorktreeId {
+            WorktreeId::from_usize(0)
+        }
+
+        fn exists(&self, path: &RelPath, _is_dir: Option<bool>) -> bool {
+            self.files.contains(path.as_unix_str())
+        }
+    }
+
+    fn manifest_search(files: &[&'static str], path: &str, depth: usize) -> Option<Arc<RelPath>> {
+        let provider = PyprojectTomlManifestProvider;
+        provider.search(ManifestQuery {
+            path: RelPath::from_unix_str(path).unwrap().into(),
+            depth,
+            delegate: Arc::new(ExtraManifestDelegate {
+                files: files.iter().copied().collect(),
+            }),
+        })
+    }
+
+    #[test]
+    fn pyproject_manifest_provider_name_is_pyproject_toml() {
+        assert_eq!(
+            PyprojectTomlManifestProvider.name(),
+            language::ManifestName::from(gpui::SharedString::new_static("pyproject.toml"))
+        );
+    }
+
+    #[test]
+    fn pipfile_lock_marks_workspace_root() {
+        assert_eq!(
+            manifest_search(
+                &["pyproject.toml", "Pipfile.lock", "sub/pyproject.toml"],
+                "sub/app.py",
+                10
+            )
+            .as_deref(),
+            RelPath::from_unix_str("").ok()
+        );
+    }
+
+    #[test]
+    fn lockfile_without_pyproject_does_not_select_directory() {
+        assert_eq!(
+            manifest_search(&["uv.lock", "sub/pyproject.toml"], "sub/app.py", 10).as_deref(),
+            RelPath::from_unix_str("sub").ok()
+        );
+    }
+
+    #[test]
+    fn innermost_pyproject_is_used_without_workspace_lockfile() {
+        assert_eq!(
+            manifest_search(
+                &["pyproject.toml", "packages/a/pyproject.toml"],
+                "packages/a/src/app.py",
+                10
+            )
+            .as_deref(),
+            RelPath::from_unix_str("packages/a").ok()
+        );
+    }
+
+    #[test]
+    fn outermost_workspace_wins_over_nested_workspaces() {
+        assert_eq!(
+            manifest_search(
+                &[
+                    "pyproject.toml",
+                    "uv.lock",
+                    "packages/a/pyproject.toml",
+                    "packages/a/poetry.lock"
+                ],
+                "packages/a/src/app.py",
+                10
+            )
+            .as_deref(),
+            RelPath::from_unix_str("").ok()
+        );
+    }
+
+    #[test]
+    fn depth_limit_misses_root_lockfile() {
+        assert_eq!(
+            manifest_search(
+                &["pyproject.toml", "uv.lock", "packages/a/pyproject.toml"],
+                "packages/a/src/app.py",
+                3
+            )
+            .as_deref(),
+            RelPath::from_unix_str("packages/a").ok()
+        );
+    }
+
+    #[test]
+    fn depth_limit_stops_before_any_pyproject() {
+        assert_eq!(
+            manifest_search(&["packages/a/pyproject.toml"], "packages/a/src/app.py", 1),
+            None
+        );
+    }
+
+    #[test]
+    fn pyproject_search_without_lockfile_returns_deepest_match() {
+        assert_eq!(
+            manifest_search(
+                &["a/b/pyproject.toml", "a/pyproject.toml"],
+                "a/b/c/app.py",
+                10
+            )
+            .as_deref(),
+            RelPath::from_unix_str("a/b").ok()
+        );
+    }
+
+    #[test]
+    fn pyproject_search_ignores_unrelated_pyproject_names() {
+        assert_eq!(manifest_search(&["pyproject.toml.bak"], "app.py", 10), None);
+    }
+}

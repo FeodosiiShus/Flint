@@ -460,4 +460,192 @@ mod tests {
             Vec::new()
         );
     }
+
+    fn outline_with(items: &[(usize, &str)]) -> Outline<Point> {
+        Outline::new(
+            items
+                .iter()
+                .map(|(depth, text)| OutlineItem {
+                    depth: *depth,
+                    range: Point::new(0, 0)..Point::new(1, 0),
+                    selection_range: Point::new(0, 0)..Point::new(0, text.len() as u32),
+                    source_range_for_text: Point::new(0, 0)..Point::new(0, text.len() as u32),
+                    text: (*text).into(),
+                    highlight_ranges: vec![],
+                    name_ranges: vec![],
+                    body_range: None,
+                    annotation_range: None,
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn outline_search_entry_ancestor_reports_candidate_id_without_match() {
+        let entry = OutlineSearchEntry::Ancestor { candidate_id: 7 };
+        assert_eq!(entry.candidate_id(), 7);
+        assert!(entry.as_match().is_none());
+        assert!(entry.into_match().is_none());
+    }
+
+    #[gpui::test]
+    async fn outline_search_reports_match_candidate_id_and_match_accessors(
+        cx: &mut TestAppContext,
+    ) {
+        let outline = outline_with(&[(0, "class Foo"), (1, "method bar")]);
+        let entries = outline.search("bar", cx.executor()).await;
+        let entry = entries
+            .iter()
+            .find(|entry| matches!(entry, OutlineSearchEntry::Match(_)))
+            .expect("bar should match the method");
+        assert_eq!(entry.candidate_id(), 1);
+        assert!(entry.as_match().is_some());
+        assert_eq!(entry.as_match().unwrap().string.as_ref(), "method bar");
+    }
+
+    #[gpui::test]
+    async fn outline_search_prepends_ancestor_context_for_nested_match(cx: &mut TestAppContext) {
+        let outline = outline_with(&[(0, "class Foo"), (1, "method bar"), (0, "class Baz")]);
+        let entries = outline.search("bar", cx.executor()).await;
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(
+            entries[0],
+            OutlineSearchEntry::Ancestor { candidate_id: 0 }
+        ));
+        assert!(matches!(&entries[1], OutlineSearchEntry::Match(m) if m.candidate_id == 1));
+    }
+
+    #[gpui::test]
+    async fn outline_search_does_not_repeat_ancestor_for_sibling_matches(cx: &mut TestAppContext) {
+        let outline = outline_with(&[(0, "class Foo"), (1, "bar"), (1, "baz")]);
+        let entries = outline.search("ba", cx.executor()).await;
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|entry| matches!(entry, OutlineSearchEntry::Match(_)))
+            .map(OutlineSearchEntry::candidate_id)
+            .collect();
+        assert_eq!(matches, vec![1, 2]);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| matches!(entry, OutlineSearchEntry::Ancestor { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[gpui::test]
+    async fn outline_search_single_atom_excludes_ancestor_only_matches(cx: &mut TestAppContext) {
+        let outline = outline_with(&[(0, "container"), (1, "leaf")]);
+        let entries = outline.search("container", cx.executor()).await;
+        let matches: Vec<_> = entries
+            .iter()
+            .filter_map(OutlineSearchEntry::as_match)
+            .map(|m| m.candidate_id)
+            .collect();
+        assert_eq!(matches, vec![0]);
+    }
+
+    #[gpui::test]
+    async fn outline_search_whitespace_only_query_returns_no_entries(cx: &mut TestAppContext) {
+        let outline = outline_with(&[(0, "class Foo")]);
+        assert!(outline.search("   \t", cx.executor()).await.is_empty());
+    }
+
+    #[gpui::test]
+    async fn outline_search_unmatched_query_returns_no_entries(cx: &mut TestAppContext) {
+        let outline = outline_with(&[(0, "class Foo"), (1, "method bar")]);
+        assert!(outline.search("zzzzz", cx.executor()).await.is_empty());
+    }
+
+    #[gpui::test]
+    async fn outline_search_returns_items_in_tree_order(cx: &mut TestAppContext) {
+        let outline = outline_with(&[(0, "alpha"), (0, "beta"), (0, "gamma"), (1, "delta")]);
+        let entries = outline.search("a", cx.executor()).await;
+        let matched: Vec<_> = entries
+            .iter()
+            .filter_map(OutlineSearchEntry::as_match)
+            .map(|m| m.candidate_id)
+            .collect();
+        let mut sorted = matched.clone();
+        sorted.sort_unstable();
+        assert_eq!(matched, sorted);
+    }
+
+    #[test]
+    fn outline_find_most_similar_returns_full_ancestor_path() {
+        let outline = outline_with(&[(0, "class Foo"), (1, "method bar")]);
+        let (path, item) = outline
+            .find_most_similar("class Foo method bar")
+            .expect("exact full path should match");
+        assert_eq!(path, SymbolPath("class Foo method bar".into()));
+        assert_eq!(item.text.as_ref(), "method bar");
+    }
+
+    #[test]
+    fn outline_find_most_similar_empty_outline_returns_none() {
+        let outline = outline_with(&[]);
+        assert!(outline.find_most_similar("anything").is_none());
+    }
+
+    #[test]
+    fn outline_find_most_similar_short_query_below_threshold_returns_none() {
+        let outline = outline_with(&[(0, "struct DataProcessor")]);
+        assert!(outline.find_most_similar("x").is_none());
+    }
+
+    #[test]
+    fn outline_new_truncates_path_when_depth_decreases() {
+        let outline = outline_with(&[(0, "root"), (1, "child"), (2, "grandchild"), (1, "sibling")]);
+        let (path, item) = outline
+            .find_most_similar("root sibling")
+            .expect("sibling path should not include grandchild");
+        assert_eq!(path, SymbolPath("root sibling".into()));
+        assert_eq!(item.text.as_ref(), "sibling");
+    }
+
+    #[test]
+    fn outline_new_treats_depth_jump_as_nested_with_last_entry() {
+        let outline = outline_with(&[(0, "root"), (2, "deep")]);
+        assert_eq!(
+            outline.find_most_similar("root deep").map(|(path, _)| path),
+            Some(SymbolPath("root deep".into()))
+        );
+    }
+
+    #[gpui::test]
+    fn outline_item_to_point_maps_offsets(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("abc\ndefg", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let item: OutlineItem<usize> = OutlineItem {
+            depth: 0,
+            range: 2..6,
+            selection_range: 4..7,
+            source_range_for_text: 0..7,
+            text: "def".into(),
+            highlight_ranges: vec![],
+            name_ranges: vec![],
+            body_range: Some(1..7),
+            annotation_range: Some(0..2),
+        };
+        let point_item = item.to_point(&snapshot);
+        assert_eq!(point_item.range, Point::new(0, 2)..Point::new(1, 2));
+        assert_eq!(
+            point_item.selection_range,
+            Point::new(1, 0)..Point::new(1, 3)
+        );
+        assert_eq!(
+            point_item.source_range_for_text,
+            Point::new(0, 0)..Point::new(1, 3)
+        );
+        assert_eq!(
+            point_item.body_range,
+            Some(Point::new(0, 1)..Point::new(1, 3))
+        );
+        assert_eq!(
+            point_item.annotation_range,
+            Some(Point::new(0, 0)..Point::new(0, 2))
+        );
+        assert_eq!(point_item.text.as_ref(), "def");
+    }
 }

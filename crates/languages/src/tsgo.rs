@@ -1098,3 +1098,696 @@ mod tests {
         assert_eq!(NativeServer::Tsrs.name().0.as_ref(), "tsrs");
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use ::fs::FakeFs;
+    use gpui::TestAppContext;
+    use language::{ProjectFit, ServerProjectFit as _};
+    use serde_json::json;
+    use util::path;
+    use util::rel_path::RelPath;
+
+    fn typescript_tree(version: &str, has_tsserver: bool) -> serde_json::Value {
+        let lib = if has_tsserver {
+            json!({ "tsserver.js": "" })
+        } else {
+            json!({})
+        };
+        json!({ "package.json": format!(r#"{{ "version": "{version}" }}"#), "lib": lib })
+    }
+
+    #[test]
+    fn native_server_names_match_registry_keys() {
+        assert_eq!(NativeServer::Tsgo.name().0.as_ref(), "tsgo");
+        assert_eq!(NativeServer::Tsrs.name().0.as_ref(), "tsrs");
+    }
+
+    #[test]
+    fn tsgo_binary_uses_platform_package_lib_directory() {
+        let binary = NativeServer::Tsgo.binary(
+            Path::new("/servers/tsgo"),
+            "@typescript/typescript-darwin-arm64",
+        );
+        assert_eq!(
+            binary.path,
+            Path::new("/servers/tsgo/node_modules/@typescript/typescript-darwin-arm64/lib")
+                .join(TSGO_EXECUTABLE_NAME)
+        );
+        assert_eq!(binary.arguments, ["--lsp", "--stdio"]);
+        assert!(binary.env.is_none());
+    }
+
+    #[test]
+    fn tsrs_binary_uses_platform_package_root() {
+        let binary = NativeServer::Tsrs.binary(Path::new("/servers/tsrs"), "@tsrs/linux-x64-gnu");
+        assert_eq!(
+            binary.path,
+            Path::new("/servers/tsrs/node_modules/@tsrs/linux-x64-gnu").join(TSRS_EXECUTABLE_NAME)
+        );
+        assert_eq!(binary.arguments, ["--lsp", "--stdio"]);
+        assert!(binary.env.is_none());
+    }
+
+    #[test]
+    fn tsrs_maps_supported_platforms() {
+        assert_eq!(
+            NativeServer::Tsrs
+                .npm_platform_package_name("macos", "aarch64")
+                .unwrap(),
+            "@tsrs/darwin-arm64"
+        );
+        assert_eq!(
+            NativeServer::Tsrs
+                .npm_platform_package_name("linux", "aarch64")
+                .unwrap(),
+            "@tsrs/linux-arm64-gnu"
+        );
+        assert_eq!(
+            NativeServer::Tsrs
+                .npm_platform_package_name("linux", "x86_64")
+                .unwrap(),
+            "@tsrs/linux-x64-gnu"
+        );
+    }
+
+    #[test]
+    fn tsrs_rejects_unsupported_platforms() {
+        assert!(
+            NativeServer::Tsrs
+                .npm_platform_package_name("macos", "x86_64")
+                .is_err()
+        );
+        assert!(
+            NativeServer::Tsrs
+                .npm_platform_package_name("windows", "x86_64")
+                .is_err()
+        );
+        assert!(
+            NativeServer::Tsrs
+                .npm_platform_package_name("linux", "riscv64")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tsgo_rejects_unknown_platforms() {
+        assert!(
+            NativeServer::Tsgo
+                .npm_platform_package_name("freebsd", "x86_64")
+                .is_err()
+        );
+        assert!(
+            NativeServer::Tsgo
+                .npm_platform_package_name("macos", "ppc64")
+                .is_err()
+        );
+        assert!(
+            NativeServer::Tsgo
+                .npm_platform_package_name("x", "y")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tsgo_default_environment_only_sets_go_memory_limit() {
+        let env = NativeServer::Tsgo.default_env();
+        assert_eq!(env.len(), 1);
+        assert!(env.contains_key(GO_MEMORY_LIMIT_VARIABLE));
+        assert!(env[GO_MEMORY_LIMIT_VARIABLE].ends_with("MiB"));
+    }
+
+    #[test]
+    fn default_go_memory_limit_is_within_bounds() {
+        let value = default_go_memory_limit();
+        let numeric: u64 = value
+            .strip_suffix("MiB")
+            .expect("MiB suffix")
+            .parse()
+            .expect("numeric MiB");
+        assert!((2048..=8192).contains(&numeric), "{value}");
+    }
+
+    #[test]
+    fn go_memory_limit_clamps_at_upper_bound() {
+        assert_eq!(go_memory_limit(32 * GIBIBYTE), "8192MiB");
+        assert_eq!(go_memory_limit(33 * GIBIBYTE), "8192MiB");
+        assert_eq!(go_memory_limit(u64::MAX), "8192MiB");
+    }
+
+    #[test]
+    fn go_memory_limit_clamps_at_lower_bound() {
+        assert_eq!(go_memory_limit(1 * GIBIBYTE), "2048MiB");
+        assert_eq!(go_memory_limit(4 * GIBIBYTE), "2048MiB");
+        assert_eq!(go_memory_limit(7 * GIBIBYTE), "2048MiB");
+    }
+
+    #[test]
+    fn go_memory_limit_tracks_quarter_ram_between_bounds() {
+        assert_eq!(go_memory_limit(20 * GIBIBYTE), "5120MiB");
+        assert_eq!(go_memory_limit(28 * GIBIBYTE), "7168MiB");
+    }
+
+    #[test]
+    fn editor_features_configuration_has_expected_defaults() {
+        let config = editor_features_configuration();
+        assert_eq!(
+            config["inlayHints"]["parameterNames"]["enabled"],
+            "literals"
+        );
+        assert_eq!(
+            config["inlayHints"]["parameterNames"]["suppressWhenArgumentMatchesName"],
+            false
+        );
+        assert_eq!(config["inlayHints"]["variableTypes"]["enabled"], true);
+        assert_eq!(
+            config["implementationsCodeLens"]["showOnInterfaceMethods"],
+            true
+        );
+        assert_eq!(config["referencesCodeLens"]["showOnAllFunctions"], true);
+    }
+
+    #[test]
+    fn workspace_configuration_defaults_share_js_ts_config() {
+        let config = workspace_configuration_with_overrides(None);
+        assert_eq!(config["typescript"], config["javascript"]);
+        assert_eq!(config["js/ts"], json!({}));
+    }
+
+    #[test]
+    fn workspace_configuration_override_replaces_nested_tsgo_settings() {
+        let config = workspace_configuration_with_overrides(Some(json!({
+            "typescript": {
+                "inlayHints": {
+                    "parameterNames": { "enabled": "none" }
+                }
+            }
+        })));
+        assert_eq!(
+            config["typescript"]["inlayHints"]["parameterNames"]["enabled"],
+            "none"
+        );
+        assert_eq!(
+            config["javascript"]["inlayHints"]["parameterNames"]["enabled"],
+            "literals"
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_preserves_unrelated_default_sections() {
+        let config = workspace_configuration_with_overrides(Some(json!({
+            "javascript": {
+                "referencesCodeLens": { "enabled": false }
+            }
+        })));
+        assert_eq!(config["javascript"]["referencesCodeLens"]["enabled"], false);
+        assert_eq!(
+            config["javascript"]["implementationsCodeLens"]["enabled"],
+            true
+        );
+        assert_eq!(config["typescript"]["referencesCodeLens"]["enabled"], true);
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_leaves_unquoted_text_unchanged() {
+        let message = "Type is not assignable";
+        assert_eq!(
+            enhance_diagnostic_message(message),
+            Some(message.to_string())
+        );
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_wraps_single_quoted_word() {
+        assert_eq!(
+            enhance_diagnostic_message("Cannot find name 'foo'."),
+            Some("Cannot find name `foo`.".to_string())
+        );
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_wraps_multi_word_type_in_code_block() {
+        assert_eq!(
+            enhance_diagnostic_message("Property 'baz' is missing in type '{ a: string }'."),
+            Some(
+                "Property `baz` is missing in type \n```typescript\n{ a: string }\n```\n."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_wraps_multiple_single_words() {
+        assert_eq!(
+            enhance_diagnostic_message("Type 'A' is not assignable to 'B'."),
+            Some("Type `A` is not assignable to `B`.".to_string())
+        );
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_preserves_apostrophes_without_pair() {
+        let message = "Value doesn't exist";
+        assert_eq!(
+            enhance_diagnostic_message(message),
+            Some(message.to_string())
+        );
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_handles_empty_quoted_word() {
+        assert_eq!(
+            enhance_diagnostic_message("Found '' in type"),
+            Some("Found `` in type".to_string())
+        );
+    }
+
+    #[test]
+    fn enhance_diagnostic_message_handles_newlines_in_quoted_type() {
+        let message = "Type '{ a: string;\n b: number }' is wrong";
+        assert_eq!(
+            enhance_diagnostic_message(message),
+            Some("Type \n```typescript\n{ a: string;\n b: number }\n```\n is wrong".to_string())
+        );
+    }
+
+    #[test]
+    fn typescript_configuration_predicate_matches_tsconfig_and_jsconfig_files() {
+        for path in [
+            "tsconfig.json",
+            "tsconfig.base.json",
+            "jsconfig.json",
+            "packages/web/tsconfig.app.json",
+            "apps/app/jsconfig.test.json",
+        ] {
+            let path = RelPath::from_unix_str(path).unwrap();
+            assert!(is_typescript_configuration(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn typescript_configuration_predicate_rejects_other_files() {
+        for path in [
+            "package.json",
+            "tsconfig",
+            "tsconfig.ts",
+            "tsconfig.json.bak",
+            ".tsconfig.json",
+            "mytsconfig.json",
+            "src/tsconfig.tsx",
+        ] {
+            let path = RelPath::from_unix_str(path).unwrap();
+            assert!(!is_typescript_configuration(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn typescript_configuration_predicate_rejects_empty_path() {
+        assert!(!is_typescript_configuration(RelPath::empty()));
+    }
+
+    #[test]
+    fn server_fit_reads_only_typescript_configurations() {
+        let tsgo = TypeScriptServerFit::tsgo();
+        let vtsls = TypeScriptServerFit::vtsls();
+        let tsconfig = RelPath::from_unix_str("packages/web/tsconfig.json").unwrap();
+        let other = RelPath::from_unix_str("packages/web/index.ts").unwrap();
+        assert!(tsgo.reads(tsconfig));
+        assert!(vtsls.reads(tsconfig));
+        assert!(!tsgo.reads(other));
+        assert!(!vtsls.reads(other));
+    }
+
+    #[test]
+    fn tsgo_and_vtsls_fit_modes_are_distinct() {
+        let tsgo = TypeScriptServerFit::tsgo();
+        let vtsls = TypeScriptServerFit::vtsls();
+        assert!(!tsgo.serves_tsserver_projects);
+        assert!(vtsls.serves_tsserver_projects);
+    }
+
+    #[gpui::test]
+    async fn project_with_typescript_five_prefers_vtsls(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({"node_modules": {"typescript": typescript_tree("5.9.3", true)}}),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/proj/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@5.9.3"),
+            }
+        );
+        assert_eq!(
+            TypeScriptServerFit::tsgo()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: false,
+                installation: None,
+            }
+        );
+        assert_eq!(
+            TypeScriptServerFit::vtsls()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: true,
+                installation: Some(gpui::SharedString::new_static("typescript@5.9.3")),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn project_with_typescript_six_without_deprecation_options_prefers_tsgo(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({"node_modules": {"typescript": typescript_tree("6.0.2", true)}}),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[]).await,
+            ProjectTypeScript::Native { installation: None }
+        );
+        assert_eq!(
+            TypeScriptServerFit::tsgo()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: true,
+                installation: None,
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn typescript_without_tsserver_falls_back_to_native_installation(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({"node_modules": {"typescript": typescript_tree("5.9.3", false)}}),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[]).await,
+            ProjectTypeScript::Native {
+                installation: Some(gpui::SharedString::new_static("typescript@5.9.3")),
+            }
+        );
+        assert_eq!(
+            TypeScriptServerFit::tsgo()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: true,
+                installation: Some(gpui::SharedString::new_static("typescript@5.9.3")),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn typescript_six_with_relative_extends_silencing_deprecations_uses_tsserver(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                "node_modules": {"typescript": typescript_tree("6.0.2", true)},
+                "base.json": r#"{ "compilerOptions": { "ignoreDeprecations": "6.0" } }"#,
+                "tsconfig.json": r#"{ "extends": "./base" }"#,
+            }),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        let tsconfig = PathBuf::from(path!("/proj/tsconfig.json"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[tsconfig]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/proj/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@6.0.2"),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn typescript_six_with_extending_tsconfig_array_uses_tsserver(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                "node_modules": {"typescript": typescript_tree("6.0.2", true)},
+                "tsconfig.base.json": r#"{ "compilerOptions": { "ignoreDeprecations": "6.0" } }"#,
+                "tsconfig.json": r#"{ "extends": ["./tsconfig.base"] }"#,
+            }),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        let tsconfig = PathBuf::from(path!("/proj/tsconfig.json"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[tsconfig]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/proj/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@6.0.2"),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn typescript_six_with_cyclic_extends_terminates(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                "node_modules": {"typescript": typescript_tree("6.0.2", true)},
+                "a.json": r#"{ "extends": "./b.json" }"#,
+                "b.json": r#"{ "extends": "./a.json" }"#,
+            }),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        let tsconfig = PathBuf::from(path!("/proj/a.json"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[tsconfig]).await,
+            ProjectTypeScript::Native { installation: None }
+        );
+    }
+
+    #[gpui::test]
+    async fn project_without_typescript_uses_flints_tsgo(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/proj"), json!({"index.ts": ""}))
+            .await;
+        let root = Path::new(path!("/proj"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[]).await,
+            ProjectTypeScript::Native { installation: None }
+        );
+        assert_eq!(
+            TypeScriptServerFit::tsgo()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: true,
+                installation: None,
+            }
+        );
+        assert_eq!(
+            TypeScriptServerFit::vtsls()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: false,
+                installation: None,
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn yarn_sdk_typescript_wins_over_node_modules(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                "node_modules": {"typescript": typescript_tree("5.3.3", true)},
+                ".yarn": {
+                    "sdks": {
+                        "typescript": {
+                            "package.json": r#"{ "version": "5.4.5-sdk" }"#,
+                            "lib": { "tsserver.js": "" }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        let package = find_project_typescript(fs.as_ref(), Path::new(path!("/proj")))
+            .await
+            .expect("yarn sdk");
+        assert_eq!(package.name, "typescript");
+        assert_eq!(package.version.as_deref(), Some("5.4.5-sdk"));
+        assert_eq!(
+            package.directory,
+            PathBuf::from(path!("/proj/.yarn/sdks/typescript"))
+        );
+    }
+
+    #[gpui::test]
+    async fn yarn_sdk_with_missing_version_still_returns_installation(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                ".yarn": {
+                    "sdks": {
+                        "typescript": {
+                            "package.json": "{",
+                            "lib": { "tsserver.js": "" }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        let package = find_project_typescript(fs.as_ref(), Path::new(path!("/proj")))
+            .await
+            .expect("yarn sdk");
+        assert_eq!(package.version, None);
+        assert_eq!(
+            package.installation(),
+            gpui::SharedString::new(path!("/proj/.yarn/sdks/typescript").to_string())
+        );
+    }
+
+    #[gpui::test]
+    async fn typescript_with_unparseable_version_uses_tsserver_when_available(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                "node_modules": {
+                    "typescript": {
+                        "package.json": r#"{ "version": "not-semver" }"#,
+                        "lib": { "tsserver.js": "" }
+                    }
+                }
+            }),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[]).await,
+            ProjectTypeScript::Tsserver {
+                tsdk: PathBuf::from(path!("/proj/node_modules/typescript/lib")),
+                installation: gpui::SharedString::new_static("typescript@not-semver"),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn typescript_seven_without_tsserver_is_native_with_installation(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({"node_modules": {"typescript": typescript_tree("7.0.1", false)}}),
+        )
+        .await;
+        let root = Path::new(path!("/proj"));
+        assert_eq!(
+            project_typescript(fs.as_ref(), root, &[]).await,
+            ProjectTypeScript::Native {
+                installation: Some(gpui::SharedString::new_static("typescript@7.0.1")),
+            }
+        );
+        assert_eq!(
+            TypeScriptServerFit::vtsls()
+                .probe(root, &[], fs.as_ref())
+                .await,
+            ProjectFit {
+                serves: false,
+                installation: None,
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn find_project_tsgo_requires_installed_native_package(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({"node_modules": {"typescript": typescript_tree("7.0.1", true)}}),
+        )
+        .await;
+        assert_eq!(
+            find_project_tsgo(
+                fs.as_ref(),
+                Path::new(path!("/proj")),
+                "@typescript/typescript-darwin-arm64"
+            )
+            .await,
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn resolve_extended_configuration_peeks_into_node_modules(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/proj"),
+            json!({
+                "node_modules": {
+                    "shared-config": {
+                        "tsconfig.json": "{}"
+                    }
+                }
+            }),
+        )
+        .await;
+        let config = PathBuf::from(path!("/proj/tsconfig.json"));
+        assert_eq!(
+            resolve_extended_configuration(fs.as_ref(), &config, "shared-config").await,
+            Some(PathBuf::from(path!(
+                "/proj/node_modules/shared-config/tsconfig.json"
+            )))
+        );
+    }
+
+    #[gpui::test]
+    async fn resolve_extended_configuration_supports_absolute_paths(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/shared"), json!({"tsconfig.base.json": "{}"}))
+            .await;
+        let config = PathBuf::from(path!("/proj/tsconfig.json"));
+        assert_eq!(
+            resolve_extended_configuration(fs.as_ref(), &config, path!("/shared/tsconfig.base"))
+                .await,
+            Some(PathBuf::from(path!("/shared/tsconfig.base.json")))
+        );
+    }
+
+    #[gpui::test]
+    async fn resolve_extended_configuration_returns_none_when_missing(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/proj"), json!({})).await;
+        let config = PathBuf::from(path!("/proj/tsconfig.json"));
+        assert_eq!(
+            resolve_extended_configuration(fs.as_ref(), &config, "./missing").await,
+            None
+        );
+    }
+}

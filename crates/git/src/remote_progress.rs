@@ -227,6 +227,9 @@ fn decimal_value(digits: &[u8]) -> f32 {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures::{TryStreamExt as _, channel::mpsc, executor::block_on, stream};

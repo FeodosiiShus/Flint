@@ -6230,3 +6230,218 @@ fn keyword_and_function_theme() -> SyntaxTheme {
 fn theme_highlight_id(theme: &SyntaxTheme, capture_name: &str) -> HighlightId {
     HighlightId::new(theme.highlight_id(capture_name).unwrap())
 }
+
+#[gpui::test]
+async fn test_import_fold_regions_join_type_only_and_value_imports(cx: &mut TestAppContext) {
+    let source = indoc! {r#"
+        import type { A } from "a";
+        import { b } from "b";
+
+        const x = 1;
+    "#};
+    assert_eq!(
+        typescript_fold_regions(source, cx).await,
+        vec![indoc! {r#"
+            import type { A } from "a";
+            import { b } from "b";"#}]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_join_side_effect_imports(cx: &mut TestAppContext) {
+    let source = indoc! {r#"
+        import "./setup";
+        import a from "a";
+    "#};
+    assert_eq!(
+        typescript_fold_regions(source, cx).await,
+        vec![indoc! {r#"
+            import "./setup";
+            import a from "a";"#}]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_join_imports_across_blank_lines(cx: &mut TestAppContext) {
+    let source = "import a from 'a';\n\nimport b from 'b';\n";
+    assert_eq!(
+        typescript_fold_regions(source, cx).await,
+        vec!["import a from 'a';\n\nimport b from 'b';"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_join_imports_across_comments(cx: &mut TestAppContext) {
+    let source = "import a from 'a';\n// between\nimport b from 'b';\n";
+    assert_eq!(
+        typescript_fold_regions(source, cx).await,
+        vec!["import a from 'a';\n// between\nimport b from 'b';"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_split_imports_around_statement(cx: &mut TestAppContext) {
+    let source = indoc! {r#"
+        import a from "a";
+        const x = 1;
+        import b from "b";
+    "#};
+    assert_eq!(
+        typescript_fold_regions(source, cx).await,
+        vec!["import a from \"a\";", "import b from \"b\";"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_keep_each_type_reexport_separate(cx: &mut TestAppContext) {
+    let source = indoc! {r#"
+        export type { X } from "x";
+        export { y } from "y";
+    "#};
+    assert_eq!(
+        typescript_fold_regions(source, cx).await,
+        vec!["export type { X } from \"x\";", "export { y } from \"y\";"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_ignore_imports_in_comments_and_strings(cx: &mut TestAppContext) {
+    let source = indoc! {r#"
+        // import a from "a";
+        const text = "import b from 'b'";
+        /* import c from "c"; */
+    "#};
+    assert!(typescript_fold_regions(source, cx).await.is_empty());
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_include_single_import_without_newline(cx: &mut TestAppContext) {
+    assert_eq!(
+        typescript_fold_regions("import a from 'a';", cx).await,
+        vec!["import a from 'a';"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_include_multiline_import_without_newline(
+    cx: &mut TestAppContext,
+) {
+    let source = indoc! {r#"
+        import {
+          a,
+          b,
+        } from "ab";"#};
+    assert_eq!(
+        import_folds(typescript_lang(), source, cx)
+            .await
+            .into_iter()
+            .map(|(visible, folded)| visible + &folded)
+            .collect::<Vec<_>>(),
+        vec![source]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_join_python_imports_across_comments(cx: &mut TestAppContext) {
+    let python = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Python".into(),
+            ..Default::default()
+        },
+        Some(tree_sitter_python::LANGUAGE.into()),
+    ));
+    let source = "import os\n# system modules\nimport sys\n";
+    assert_eq!(
+        import_fold_texts(python, source, cx).await,
+        vec!["import os\n# system modules\nimport sys"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_split_python_imports_around_statement(cx: &mut TestAppContext) {
+    let python = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Python".into(),
+            ..Default::default()
+        },
+        Some(tree_sitter_python::LANGUAGE.into()),
+    ));
+    let source = "import os\nx = 1\nimport sys\n";
+    assert_eq!(
+        import_fold_texts(python, source, cx).await,
+        vec!["import os", "import sys"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_c_include_groups_ignore_blank_lines(cx: &mut TestAppContext) {
+    let source = "#include <stdio.h>\n\n#include \"local.h\"\n";
+    assert_eq!(
+        import_fold_texts(c_lang(), source, cx).await,
+        vec!["#include <stdio.h>\n\n#include \"local.h\""]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_c_split_around_define(cx: &mut TestAppContext) {
+    let source = "#include <stdio.h>\n#define SIZE 4\n#include \"local.h\"\n";
+    assert_eq!(
+        import_fold_texts(c_lang(), source, cx).await,
+        vec!["#include <stdio.h>", "#include \"local.h\""]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_rust_groups_pub_use_declarations(cx: &mut TestAppContext) {
+    let rust = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Rust".into(),
+            ..Default::default()
+        },
+        Some(tree_sitter_rust::LANGUAGE.into()),
+    ));
+    let source = "pub use foo::Bar;\npub use baz::Qux;\n";
+    assert_eq!(
+        import_fold_texts(rust, source, cx).await,
+        vec!["pub use foo::Bar;\npub use baz::Qux;"]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_rust_groups_extern_crate_declarations(cx: &mut TestAppContext) {
+    let rust = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Rust".into(),
+            ..Default::default()
+        },
+        Some(tree_sitter_rust::LANGUAGE.into()),
+    ));
+    let source = "extern crate foo;\nextern crate bar;\n";
+    assert_eq!(
+        import_folds(rust, source, cx).await,
+        vec![(
+            "extern ".to_string(),
+            "crate foo;\nextern crate bar;".to_string()
+        )]
+    );
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_are_empty_without_a_grammar(cx: &mut TestAppContext) {
+    let language = Arc::new(Language::new(
+        LanguageConfig {
+            name: "Plain".into(),
+            ..Default::default()
+        },
+        None,
+    ));
+    let source = "import a from 'a';\nimport b from 'b';\n";
+    assert!(import_folds(language, source, cx).await.is_empty());
+}
+
+#[gpui::test]
+async fn test_import_fold_regions_without_buffer_language(cx: &mut TestAppContext) {
+    let buffer = cx.new(|cx| Buffer::local("import a from 'a';\n", cx));
+    let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+    assert!(snapshot.import_fold_regions().is_empty());
+}

@@ -369,3 +369,240 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use ::fs::FakeFs;
+    use gpui::TestAppContext;
+    use language::LspAdapter as _;
+    use lsp::CompletionItemKind;
+    use serde_json::json;
+
+    #[test]
+    fn server_binary_arguments_place_script_then_stdio() {
+        let arguments = server_binary_arguments(Path::new("/server/vtsls.js"));
+        assert_eq!(
+            arguments,
+            vec![
+                OsString::from("/server/vtsls.js"),
+                OsString::from("--stdio")
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_without_tsdk_sends_null() {
+        let configuration = workspace_configuration_for(None, json!({}), json!({}), None);
+        assert_eq!(configuration["typescript"]["tsdk"], Value::Null);
+    }
+
+    #[test]
+    fn workspace_configuration_with_tsdk_sends_path() {
+        let configuration = workspace_configuration_for(
+            Some(Path::new("/repo/node_modules/typescript/lib")),
+            json!({}),
+            json!({}),
+            None,
+        );
+        assert_eq!(
+            configuration["typescript"]["tsdk"],
+            "/repo/node_modules/typescript/lib"
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_sets_tsserver_memory_and_type_acquisition() {
+        let configuration = workspace_configuration_for(None, json!({}), json!({}), None);
+        assert_eq!(
+            configuration["typescript"]["tsserver"]["maxTsServerMemory"],
+            8192
+        );
+        assert_eq!(
+            configuration["typescript"]["disableAutomaticTypeAcquisition"],
+            true
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_keeps_format_settings_per_language() {
+        let configuration = workspace_configuration_for(
+            None,
+            json!({"tabSize": 4, "indentSize": 4, "convertTabsToSpaces": true}),
+            json!({"tabSize": 2, "indentSize": 2, "convertTabsToSpaces": false}),
+            None,
+        );
+        assert_eq!(
+            configuration["vtsls"]["typescript"]["format"],
+            json!({"tabSize": 4, "indentSize": 4, "convertTabsToSpaces": true})
+        );
+        assert_eq!(
+            configuration["vtsls"]["javascript"]["format"],
+            json!({"tabSize": 2, "indentSize": 2, "convertTabsToSpaces": false})
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_enables_vtsls_features() {
+        let configuration = workspace_configuration_for(None, json!({}), json!({}), None);
+        assert_eq!(
+            configuration["vtsls"]["experimental"]["completion"]["enableServerSideFuzzyMatch"],
+            true
+        );
+        assert_eq!(
+            configuration["vtsls"]["experimental"]["completion"]["entriesLimit"],
+            5000
+        );
+        assert_eq!(configuration["vtsls"]["autoUseWorkspaceTsdk"], true);
+        assert_eq!(configuration["vtsls"]["typescript"]["format"], json!({}));
+    }
+
+    #[test]
+    fn workspace_configuration_applies_override_options() {
+        let configuration = workspace_configuration_for(
+            None,
+            json!({}),
+            json!({}),
+            Some(json!({"vtsls": {"autoUseWorkspaceTsdk": false}})),
+        );
+        assert_eq!(configuration["vtsls"]["autoUseWorkspaceTsdk"], false);
+        assert_eq!(
+            configuration["vtsls"]["experimental"]["completion"]["entriesLimit"],
+            5000
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_override_keeps_language_defaults() {
+        let configuration = workspace_configuration_for(
+            None,
+            json!({}),
+            json!({}),
+            Some(json!({"javascript": {"referencesCodeLens": {"enabled": false}}})),
+        );
+        assert_eq!(
+            configuration["javascript"]["referencesCodeLens"]["enabled"],
+            false
+        );
+        assert_eq!(
+            configuration["typescript"]["referencesCodeLens"]["enabled"],
+            true
+        );
+    }
+
+    #[gpui::test]
+    fn adapter_reports_name_and_feature_flags(cx: &mut TestAppContext) {
+        let adapter = VtslsLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert_eq!(adapter.name(), LanguageServerName::new_static("vtsls"));
+        assert!(adapter.watches_excluded_directories());
+        assert!(adapter.finds_projects_from_open_files());
+    }
+
+    #[gpui::test]
+    fn adapter_offers_quick_fix_and_refactor_actions(cx: &mut TestAppContext) {
+        let adapter = VtslsLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        let kinds = adapter.code_action_kinds().unwrap_or_default();
+        assert!(kinds.contains(&CodeActionKind::QUICKFIX));
+        assert!(kinds.contains(&CodeActionKind::REFACTOR));
+        assert!(kinds.contains(&CodeActionKind::REFACTOR_EXTRACT));
+        assert!(kinds.contains(&CodeActionKind::SOURCE));
+    }
+
+    #[gpui::test]
+    fn adapter_maps_language_ids(cx: &mut TestAppContext) {
+        let adapter = VtslsLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        let ids = adapter.language_ids();
+        assert_eq!(
+            ids.get(&LanguageName::new_static("TypeScript"))
+                .map(String::as_str),
+            Some("typescript")
+        );
+        assert_eq!(
+            ids.get(&LanguageName::new_static("JavaScript"))
+                .map(String::as_str),
+            Some("javascript")
+        );
+        assert_eq!(
+            ids.get(&LanguageName::new_static("TSX"))
+                .map(String::as_str),
+            Some("typescriptreact")
+        );
+    }
+
+    #[gpui::test]
+    fn adapter_diagnostic_markdown_wraps_quoted_types(cx: &mut TestAppContext) {
+        let adapter = VtslsLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert_eq!(
+            adapter.diagnostic_message_to_markdown("Property 'x' is missing"),
+            Some("Property `x` is missing".to_string())
+        );
+    }
+
+    #[test]
+    fn completion_label_for_class_includes_description() {
+        let language = crate::language(
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        );
+        let theme = theme::SyntaxTheme::new_test([("type", gpui::Hsla::blue())]);
+        language.set_theme(&theme);
+        let item = lsp::CompletionItem {
+            label: "Widget".to_string(),
+            kind: Some(CompletionItemKind::CLASS),
+            label_details: Some(lsp::CompletionItemLabelDetails {
+                detail: None,
+                description: Some("class Widget".to_string()),
+            }),
+            ..Default::default()
+        };
+        let label = completion_label(&item, &language).expect("label");
+        assert_eq!(label.text(), "Widget class Widget");
+        assert_eq!(label.filter_range, 0..6);
+        assert!(!label.runs.is_empty());
+    }
+
+    #[test]
+    fn completion_label_uses_filter_text_range() {
+        let language = crate::language(
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        );
+        let theme = theme::SyntaxTheme::new_test([("type", gpui::Hsla::blue())]);
+        language.set_theme(&theme);
+        let item = lsp::CompletionItem {
+            label: "Widget".to_string(),
+            kind: Some(CompletionItemKind::CLASS),
+            filter_text: Some("Wid".to_string()),
+            ..Default::default()
+        };
+        let label = completion_label(&item, &language).expect("label");
+        assert_eq!(label.filter_range, 0..3);
+    }
+
+    #[test]
+    fn completion_label_returns_none_for_unsupported_kind() {
+        let language = crate::language(
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        );
+        let item = lsp::CompletionItem {
+            label: "foo".to_string(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            ..Default::default()
+        };
+        assert!(completion_label(&item, &language).is_none());
+    }
+
+    #[test]
+    fn completion_label_returns_none_without_kind() {
+        let language = crate::language(
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        );
+        let item = lsp::CompletionItem {
+            label: "foo".to_string(),
+            ..Default::default()
+        };
+        assert!(completion_label(&item, &language).is_none());
+    }
+}

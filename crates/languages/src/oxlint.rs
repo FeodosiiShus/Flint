@@ -261,4 +261,55 @@ mod tests {
         assert!(kinds.contains(&CodeActionKind::QUICKFIX));
         assert!(kinds.contains(&CodeActionKind::new("source.fixAll.oxc")));
     }
+
+    #[test]
+    fn workspace_configuration_with_null_settings_passes_null_section() {
+        assert_eq!(
+            workspace_configuration_for(Some(json!(null))),
+            json!({"oxc_language_server": null})
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_with_array_settings_passes_section_through() {
+        assert_eq!(
+            workspace_configuration_for(Some(json!(["run"]))),
+            json!({"oxc_language_server": ["run"]})
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_keeps_flat_and_section_keys() {
+        assert_eq!(
+            workspace_configuration_for(Some(json!({
+                "run": "onType",
+                "configPath": "oxlint.config.json",
+                "typeAware": false
+            }))),
+            json!({
+                "run": "onType",
+                "configPath": "oxlint.config.json",
+                "typeAware": false,
+                "oxc_language_server": {
+                    "run": "onType",
+                    "configPath": "oxlint.config.json",
+                    "typeAware": false
+                }
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn oxlint_adapter_reports_name(cx: &mut TestAppContext) {
+        let adapter = OxlintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert_eq!(adapter.name(), LanguageServerName::new_static("oxlint"));
+    }
+
+    #[test]
+    fn oxlint_constants_describe_package_and_section() {
+        assert_eq!(PROJECT_PACKAGE, "oxlint");
+        assert_eq!(CONFIGURATION_SECTION, "oxc_language_server");
+        assert!(NOT_INSTALLED.contains("npm install"));
+        assert!(NOT_INSTALLED.contains(PROJECT_PACKAGE));
+    }
 }

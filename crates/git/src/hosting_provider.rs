@@ -11,6 +11,9 @@ use url::Url;
 
 use crate::repository::RepoPath;
 
+#[cfg(test)]
+mod extra_tests;
+
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct PullRequest {
     pub number: u32,

@@ -134,43 +134,66 @@ impl ThreadView {
             })
         });
         let header_selector = format!("thread-child-header-{index}-{}", child.id);
-        let header = h_flex()
+        let header = v_flex()
             .id(SharedString::from(format!("subagent-header-{}", child.id)))
             .debug_selector(move || header_selector)
             .w_full()
             .min_w_0()
-            .gap_2()
+            .gap_1()
             .cursor_pointer()
-            .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
             .child(
-                Label::new(child.label())
-                    .size(LabelSize::Default)
-                    .weight(gpui::FontWeight::SEMIBOLD),
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                Label::new(child.label())
+                                    .size(LabelSize::Default)
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .when_some(
+                                child
+                                    .description
+                                    .clone()
+                                    .filter(|role| Some(role) != child.title.as_ref()),
+                                |this, role| {
+                                    this.child(
+                                        Label::new(role)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Accent)
+                                            .truncate(),
+                                    )
+                                },
+                            ),
+                    )
+                    .children(stop)
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::Small)
+                        .color(Color::Placeholder),
+                    ),
             )
-            .when_some(
-                child
-                    .description
-                    .clone()
-                    .filter(|role| Some(role) != child.title.as_ref()),
-                |this, role| {
-                    this.child(Label::new(role).size(LabelSize::Small).color(Color::Accent))
-                },
-            )
-            .child(div().flex_1())
             .child(
-                Label::new(summary)
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .children(stop)
-            .child(
-                Icon::new(if expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(IconSize::Small)
-                .color(Color::Placeholder),
+                div().w_full().min_w_0().child(
+                    Label::new(summary)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .truncate(),
+                ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.expanded_subagents.remove(&key) {
@@ -594,6 +617,173 @@ mod tests {
         assert_eq!(
             child_summary(&working, Duration::from_secs(3)),
             "Working (2 tool uses · 3s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_uses_elapsed_when_duration_is_unset() {
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 0), Duration::from_secs(5)),
+            "Done (0 tool uses · 5s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_prefers_recorded_duration_over_elapsed() {
+        let mut finished = child(ChildState::Idle, None, 0);
+        finished.duration = Some(Duration::from_secs(2));
+        assert_eq!(
+            child_summary(&finished, Duration::from_secs(999)),
+            "Done (0 tool uses · 2s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_running_ignores_error_stop_reason() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Running, Some("error"), 1),
+                Duration::ZERO
+            ),
+            "Working (1 tool use · 0s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_unknown_ignores_error_stop_reason() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Unknown, Some("error"), 1),
+                Duration::ZERO
+            ),
+            "Interrupted (1 tool use · 0s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_unknown_ignores_cancelled_stop_reason() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Unknown, Some("cancelled"), 2),
+                Duration::from_secs(1)
+            ),
+            "Interrupted (2 tool uses · 1s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_unknown_state_reads_interrupted() {
+        assert_eq!(
+            child_summary(&child(ChildState::Unknown, None, 3), Duration::from_secs(2)),
+            "Interrupted (3 tool uses · 2s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_needs_input_reads_working() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::NeedsInput, None, 1),
+                Duration::from_secs(4)
+            ),
+            "Working (1 tool use · 4s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_running_stop_reason_end_turn_reads_working() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Running, Some("end_turn"), 0),
+                Duration::from_secs(1)
+            ),
+            "Working (0 tool uses · 1s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_idle_with_error_failed() {
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, Some("error"), 0), Duration::ZERO),
+            "Failed (0 tool uses · 0s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_idle_with_cancelled_stopped() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Idle, Some("cancelled"), 0),
+                Duration::ZERO
+            ),
+            "Stopped (0 tool uses · 0s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_idle_without_stop_reason_done() {
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 0), Duration::ZERO),
+            "Done (0 tool uses · 0s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_minutes_duration() {
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 1), Duration::from_secs(90)),
+            "Done (1 tool use · 1m 30s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_hour_duration_stays_minutes() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Idle, None, 1),
+                Duration::from_secs(3_661)
+            ),
+            "Done (1 tool use · 61m 1s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_subsecond_duration_truncates() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Idle, None, 0),
+                Duration::from_millis(999)
+            ),
+            "Done (0 tool uses · 0s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_large_tool_count_is_plural() {
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 150), Duration::from_secs(10)),
+            "Done (150 tool uses · 10s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_stopped_with_tools_and_minutes() {
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Idle, Some("cancelled"), 4),
+                Duration::from_secs(125)
+            ),
+            "Stopped (4 tool uses · 2m 5s)"
+        );
+    }
+
+    #[test]
+    fn child_summary_interrupted_with_recorded_duration() {
+        let mut interrupted = child(ChildState::Unknown, None, 2);
+        interrupted.duration = Some(Duration::from_secs(7));
+        assert_eq!(
+            child_summary(&interrupted, Duration::from_secs(100)),
+            "Interrupted (2 tool uses · 7s)"
         );
     }
 }

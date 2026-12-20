@@ -436,4 +436,457 @@ mod tests {
         attach(&mut command, &blocker.join("extension"));
         assert_eq!(command.arguments, ["acp"]);
     }
+
+    fn extension_command() -> AgentCommand {
+        AgentCommand {
+            program: PathBuf::from("/bin/omp"),
+            arguments: vec!["acp".to_string()],
+            environment: Vec::new(),
+        }
+    }
+
+    macro_rules! tree_kind_case {
+        ($name:ident, $text:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(
+                    serde_json::from_str::<TreeEntryKind>($text).ok(),
+                    Some($expected),
+                    "{:?}",
+                    $text
+                );
+            }
+        };
+    }
+
+    tree_kind_case!(tree_kind_user_reads, "\"user\"", TreeEntryKind::User);
+    tree_kind_case!(
+        tree_kind_assistant_reads,
+        "\"assistant\"",
+        TreeEntryKind::Assistant
+    );
+    tree_kind_case!(
+        tree_kind_branch_summary_reads,
+        "\"branch_summary\"",
+        TreeEntryKind::BranchSummary
+    );
+    tree_kind_case!(
+        tree_kind_compaction_reads,
+        "\"compaction\"",
+        TreeEntryKind::Compaction
+    );
+
+    macro_rules! tree_kind_error {
+        ($name:ident, $text:expr) => {
+            #[test]
+            fn $name() {
+                assert!(
+                    serde_json::from_str::<TreeEntryKind>($text).is_err(),
+                    "{:?}",
+                    $text
+                );
+            }
+        };
+    }
+
+    tree_kind_error!(tree_kind_rejects_unknown_word, "\"unknown\"");
+    tree_kind_error!(tree_kind_rejects_capitalized_user, "\"User\"");
+    tree_kind_error!(tree_kind_rejects_camel_branch_summary, "\"branchSummary\"");
+    tree_kind_error!(tree_kind_rejects_empty_string, "\"\"");
+    tree_kind_error!(tree_kind_rejects_number, "1");
+
+    #[test]
+    fn tree_answer_without_leaf_or_entries() {
+        let tree = parse_answer::<SessionTree>(r#"{"entries": []}"#).unwrap();
+        assert_eq!(tree.leaf_id, None);
+        assert!(tree.entries.is_empty());
+        let tree = parse_answer::<SessionTree>(r#"{"leafId": null, "entries": []}"#).unwrap();
+        assert_eq!(tree.leaf_id, None);
+    }
+
+    #[test]
+    fn tree_answer_requires_entries() {
+        assert!(parse_answer::<SessionTree>(r#"{}"#).is_err());
+        assert!(parse_answer::<SessionTree>(r#"{"leafId": "x"}"#).is_err());
+        assert!(parse_answer::<SessionTree>(r#"{"entries": null}"#).is_err());
+        assert!(parse_answer::<SessionTree>(r#"{"entries": {}}"#).is_err());
+    }
+
+    #[test]
+    fn tree_entry_reads_every_field() {
+        let tree = parse_answer::<SessionTree>(
+            r#"{"leafId": "leaf-1", "entries": [{"id": "e1", "depth": 2, "kind": "assistant",
+                "text": "hello", "label": "checkpoint", "onPath": true, "parentId": "p",
+                "timestamp": "2026-01-01T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(tree.leaf_id.as_deref(), Some("leaf-1"));
+        assert_eq!(
+            tree.entries,
+            [TreeEntry {
+                id: "e1".into(),
+                depth: 2,
+                kind: TreeEntryKind::Assistant,
+                text: "hello".into(),
+                label: Some("checkpoint".into()),
+                on_path: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn tree_entry_label_defaults_to_none() {
+        let tree = parse_answer::<SessionTree>(
+            r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "text": "x", "onPath": false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(tree.entries[0].label, None);
+        assert!(!tree.entries[0].on_path);
+        let tree = parse_answer::<SessionTree>(
+            r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "text": "x", "label": null, "onPath": true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(tree.entries[0].label, None);
+        assert!(tree.entries[0].on_path);
+    }
+
+    #[test]
+    fn tree_entry_requires_depth_id_text_and_on_path() {
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "kind": "user", "text": "x", "onPath": true}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"depth": 0, "kind": "user", "text": "x", "onPath": true}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "onPath": true}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "text": "x"}]}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn tree_entry_reads_camel_case_on_path_only() {
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "text": "x", "on_path": true}]}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn tree_entry_reads_unicode_and_large_depth() {
+        let tree = parse_answer::<SessionTree>(
+            r#"{"entries": [{"id": "идентификатор", "depth": 4096, "kind": "compaction",
+                "text": "сводка 🧭", "label": "ветка", "onPath": true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(tree.entries[0].id.as_ref(), "идентификатор");
+        assert_eq!(tree.entries[0].depth, 4096);
+        assert_eq!(tree.entries[0].text.as_ref(), "сводка 🧭");
+        assert_eq!(tree.entries[0].label.as_deref(), Some("ветка"));
+        assert_eq!(tree.entries[0].kind, TreeEntryKind::Compaction);
+    }
+
+    #[test]
+    fn tree_entries_keep_their_order() {
+        let tree = parse_answer::<SessionTree>(
+            r#"{"entries": [
+                {"id": "a", "depth": 0, "kind": "user", "text": "one", "onPath": true},
+                {"id": "b", "depth": 1, "kind": "branch_summary", "text": "two", "onPath": false},
+                {"id": "c", "depth": 0, "kind": "assistant", "text": "three", "onPath": true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            tree.entries
+                .iter()
+                .map(|entry| (entry.id.as_ref(), entry.depth, entry.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("a", 0, TreeEntryKind::User),
+                ("b", 1, TreeEntryKind::BranchSummary),
+                ("c", 0, TreeEntryKind::Assistant),
+            ]
+        );
+    }
+
+    #[test]
+    fn answer_error_wins_over_the_payload() {
+        let error = parse_answer::<BtwAnswer>(r#"{"error": "failed", "answer": "x"}"#).unwrap_err();
+        assert_eq!(error.to_string(), "failed");
+        let error =
+            parse_answer::<SessionTree>(r#"{"error": "no tree", "entries": []}"#).unwrap_err();
+        assert_eq!(error.to_string(), "no tree");
+    }
+
+    #[test]
+    fn answer_error_must_be_a_string() {
+        let answer = parse_answer::<BtwAnswer>(r#"{"error": null, "answer": "ok"}"#).unwrap();
+        assert_eq!(answer.answer, "ok");
+        let answer = parse_answer::<BtwAnswer>(r#"{"error": 5, "answer": "ok"}"#).unwrap();
+        assert_eq!(answer.answer, "ok");
+    }
+
+    #[test]
+    fn answer_error_reports_invalid_json() {
+        let error = parse_answer::<BtwAnswer>("not json").unwrap_err();
+        assert_eq!(error.to_string(), "reading omp's answer");
+        assert!(parse_answer::<BtwAnswer>("").is_err());
+        assert!(parse_answer::<BtwAnswer>("{} trailing").is_err());
+        assert!(parse_answer::<BtwAnswer>("{").is_err());
+    }
+
+    #[test]
+    fn btw_answer_reads_its_string() {
+        assert_eq!(
+            parse_answer::<BtwAnswer>(r#"{"answer": "side thought"}"#)
+                .unwrap()
+                .answer,
+            "side thought"
+        );
+        assert_eq!(
+            parse_answer::<BtwAnswer>(r#"{"answer": "привет 🧠", "extra": true}"#)
+                .unwrap()
+                .answer,
+            "привет 🧠"
+        );
+        assert!(parse_answer::<BtwAnswer>(r#"{"answer": ""}"#).is_ok());
+    }
+
+    #[test]
+    fn btw_answer_requires_a_string_answer() {
+        assert!(parse_answer::<BtwAnswer>(r#"{}"#).is_err());
+        assert!(parse_answer::<BtwAnswer>(r#"{"answer": null}"#).is_err());
+        assert!(parse_answer::<BtwAnswer>(r#"{"answer": 3}"#).is_err());
+        assert!(parse_answer::<BtwAnswer>(r#"{"answer": ["a"]}"#).is_err());
+    }
+
+    #[test]
+    fn clear_answer_reads_dropped_and_optional_tree() {
+        let answer = parse_answer::<ClearAnswer>(r#"{"dropped": 3}"#).unwrap();
+        assert_eq!(answer.dropped, 3);
+        assert!(answer.tree.is_none());
+        let answer = parse_answer::<ClearAnswer>(r#"{"dropped": 0, "tree": null}"#).unwrap();
+        assert_eq!(answer.dropped, 0);
+        assert!(answer.tree.is_none());
+        let answer = parse_answer::<ClearAnswer>(
+            r#"{"dropped": 1, "tree": {"leafId": "leaf", "entries": []}}"#,
+        )
+        .unwrap();
+        assert_eq!(answer.dropped, 1);
+        assert_eq!(answer.tree.unwrap().leaf_id.as_deref(), Some("leaf"));
+    }
+
+    #[test]
+    fn clear_answer_requires_a_nonnegative_integer_count() {
+        assert!(parse_answer::<ClearAnswer>(r#"{}"#).is_err());
+        assert!(parse_answer::<ClearAnswer>(r#"{"dropped": -1}"#).is_err());
+        assert!(parse_answer::<ClearAnswer>(r#"{"dropped": 1.5}"#).is_err());
+        assert!(parse_answer::<ClearAnswer>(r#"{"dropped": "2"}"#).is_err());
+        assert!(parse_answer::<ClearAnswer>(r#"{"dropped": null}"#).is_err());
+    }
+
+    #[test]
+    fn navigate_answer_defaults_missing_optional_fields() {
+        let answer = parse_answer::<NavigateAnswer>(r#"{"cancelled": true}"#).unwrap();
+        assert!(answer.cancelled);
+        assert_eq!(answer.editor_text, None);
+        assert!(answer.tree.is_none());
+        let answer = parse_answer::<NavigateAnswer>(
+            r#"{"cancelled": false, "editorText": null, "tree": null}"#,
+        )
+        .unwrap();
+        assert!(!answer.cancelled);
+        assert_eq!(answer.editor_text, None);
+        assert!(answer.tree.is_none());
+    }
+
+    #[test]
+    fn navigate_answer_requires_cancelled() {
+        assert!(parse_answer::<NavigateAnswer>(r#"{}"#).is_err());
+        assert!(parse_answer::<NavigateAnswer>(r#"{"cancelled": "no"}"#).is_err());
+        assert!(parse_answer::<NavigateAnswer>(r#"{"cancelled": null}"#).is_err());
+    }
+
+    #[test]
+    fn navigate_answer_keeps_editor_text_and_tree() {
+        let answer = parse_answer::<NavigateAnswer>(
+            r#"{"cancelled": false, "editorText": "typed text",
+                "tree": {"leafId": "l", "entries": [{"id": "i", "depth": 0, "kind": "user",
+                "text": "t", "onPath": true}]}}"#,
+        )
+        .unwrap();
+        assert!(!answer.cancelled);
+        assert_eq!(answer.editor_text.as_deref(), Some("typed text"));
+        let tree = answer.tree.unwrap();
+        assert_eq!(tree.leaf_id.as_deref(), Some("l"));
+        assert_eq!(tree.entries.len(), 1);
+    }
+
+    #[test]
+    fn navigate_answer_reads_an_error() {
+        let error = parse_answer::<NavigateAnswer>(r#"{"error": "Entry missing"}"#).unwrap_err();
+        assert_eq!(error.to_string(), "Entry missing");
+    }
+
+    #[test]
+    fn extension_state_starts_empty() {
+        let state = ExtensionState::default();
+        assert!(state.tree.is_none());
+        assert!(!state.tree_loading);
+        assert_eq!(state.tree_error, None);
+        assert!(!state.open_tree);
+        assert_eq!(state.composer_text, None);
+        assert!(state.deferred.is_empty());
+    }
+
+    #[test]
+    fn install_directory_is_named_for_omps_extension() {
+        let directory = install_directory();
+        assert_eq!(
+            directory.file_name(),
+            Some(std::ffi::OsStr::new("flint-omp-extension"))
+        );
+        assert!(directory.is_absolute());
+    }
+
+    #[test]
+    fn command_prefix_is_flint_dash() {
+        assert_eq!(COMMAND_PREFIX, "flint-");
+        for command in [TREE_COMMAND, NAVIGATE_COMMAND, CLEAR_COMMAND, BTW_COMMAND] {
+            assert!(command.starts_with(COMMAND_PREFIX), "{command}");
+        }
+    }
+
+    #[test]
+    fn attach_creates_nested_directories_and_preserves_arguments() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("one/two/three");
+        let mut command = extension_command();
+        command.arguments.push("--verbose".to_string());
+        command
+            .environment
+            .push(("OMP_KEY".to_string(), "value".to_string()));
+        attach(&mut command, &install);
+        let path = install.join("flint.ts");
+        assert_eq!(
+            command.arguments,
+            [
+                "acp".to_string(),
+                "--verbose".to_string(),
+                "-e".to_string(),
+                path.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            command.environment,
+            [("OMP_KEY".to_string(), "value".to_string())]
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
+    }
+
+    #[test]
+    fn attach_appends_even_when_the_same_file_is_already_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("extension");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("flint.ts"), SOURCE).unwrap();
+        let mut command = extension_command();
+        attach(&mut command, &install);
+        assert_eq!(
+            command.arguments,
+            [
+                "acp".to_string(),
+                "-e".to_string(),
+                install.join("flint.ts").to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(install.join("flint.ts")).unwrap(),
+            SOURCE
+        );
+    }
+
+    #[test]
+    fn attach_overwrites_stale_extension_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("extension");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("flint.ts"), "stale").unwrap();
+        let mut command = extension_command();
+        attach(&mut command, &install);
+        assert_eq!(
+            std::fs::read_to_string(install.join("flint.ts")).unwrap(),
+            SOURCE
+        );
+        assert_eq!(
+            command.arguments.last().unwrap().as_str(),
+            install.join("flint.ts").to_string_lossy().as_ref()
+        );
+    }
+
+    #[test]
+    fn attach_failure_leaves_arguments_and_environment_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let blocker = directory.path().join("blocker");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let mut command = extension_command();
+        command.arguments.push("--flag".to_string());
+        command.environment.push(("K".to_string(), "V".to_string()));
+        attach(&mut command, &blocker.join("extension"));
+        assert_eq!(command.arguments, ["acp", "--flag"]);
+        assert_eq!(command.environment, [("K".to_string(), "V".to_string())]);
+    }
+
+    #[test]
+    fn attach_writes_into_a_directory_with_spaces() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("with spaces").join("ext dir");
+        let mut command = extension_command();
+        attach(&mut command, &install);
+        let expected = install.join("flint.ts");
+        assert_eq!(
+            command.arguments,
+            [
+                "acp".to_string(),
+                "-e".to_string(),
+                expected.to_string_lossy().into_owned(),
+            ]
+        );
+        assert!(expected.exists());
+    }
+
+    #[test]
+    fn attach_keeps_an_existing_extension_argument_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("ext");
+        let mut command = extension_command();
+        command
+            .arguments
+            .extend(["-e".to_string(), "/old/path.ts".to_string()]);
+        attach(&mut command, &install);
+        assert_eq!(command.arguments[0], "acp");
+        assert_eq!(command.arguments[1], "-e");
+        assert_eq!(command.arguments[2], "/old/path.ts");
+        assert_eq!(command.arguments[3], "-e");
+        assert_eq!(
+            command.arguments[4],
+            install.join("flint.ts").to_string_lossy().into_owned()
+        );
+    }
 }

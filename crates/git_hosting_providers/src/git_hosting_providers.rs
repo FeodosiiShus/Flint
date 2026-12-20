@@ -74,6 +74,9 @@ pub fn get_host_from_git_remote_url(remote_url: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use super::get_host_from_git_remote_url;
     use pretty_assertions::assert_eq;

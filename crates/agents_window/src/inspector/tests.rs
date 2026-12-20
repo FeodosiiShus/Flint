@@ -1040,3 +1040,447 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
     assert_bounds(cx, "inspector-changes");
     assert_bounds(cx, "inspector-change-card-0");
 }
+
+#[test]
+fn match_score_file_name_with_extension_scores_best() {
+    assert_eq!(match_score("src/main.rs", "main.rs"), Some(0));
+}
+
+#[test]
+fn match_score_folder_component_scores_one() {
+    assert_eq!(match_score("src/main.rs", "src/"), Some(1));
+}
+
+#[test]
+fn match_score_subsequence_across_slash_scores_two() {
+    assert_eq!(match_score("src/main.rs", "smr"), Some(2));
+}
+
+#[test]
+fn match_score_repeated_query_characters_need_enough_occurrences() {
+    assert_eq!(match_score("abc", "aa"), None);
+    assert_eq!(match_score("aab", "aa"), Some(0));
+}
+
+#[test]
+fn match_score_empty_query_matches_any_path() {
+    assert_eq!(match_score("", ""), Some(0));
+    assert_eq!(match_score("a/b.rs", ""), Some(0));
+}
+
+#[test]
+fn match_score_query_with_space_ignores_space_in_subsequence() {
+    assert_eq!(match_score("src/a.rs", "s a"), Some(2));
+}
+
+#[test]
+fn match_score_case_folds_path_only() {
+    assert_eq!(match_score("A/B.RS", "b.rs"), Some(0));
+    assert_eq!(match_score("A/B.RS", "B"), None);
+}
+
+#[test]
+fn match_score_trailing_slash_has_no_name_component() {
+    assert_eq!(match_score("src/", "src"), Some(1));
+}
+
+#[test]
+fn match_score_unicode_subsequence() {
+    assert_eq!(match_score("доки/файл.md", "дф"), Some(2));
+}
+
+#[test]
+fn sort_entries_groups_folders_before_files_case_insensitively() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/zeta", true),
+            entry("/r/alpha", true),
+            entry("/r/A.txt", false),
+        ]),
+        ["/r/alpha", "/r/zeta", "/r/A.txt"]
+    );
+}
+
+#[test]
+fn sort_entries_orders_mixed_case_names_alphabetically() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/B.txt", false),
+            entry("/r/a.txt", false),
+            entry("/r/C.txt", false),
+        ]),
+        ["/r/a.txt", "/r/B.txt", "/r/C.txt"]
+    );
+}
+
+#[test]
+fn sort_entries_unicode_folders_before_files() {
+    assert_eq!(
+        sorted(vec![entry("/r/файл", false), entry("/r/Папка", true),]),
+        ["/r/Папка", "/r/файл"]
+    );
+}
+
+#[test]
+fn change_status_duplicate_path_uses_first_entry() {
+    let changes = [
+        changed("/a.rs", None, 1, 0),
+        changed("/a.rs", Some("x"), 2, 1),
+    ];
+    assert_eq!(
+        change_status(&changes, Path::new("/a.rs")),
+        Some(Color::Created)
+    );
+}
+
+#[test]
+fn change_status_matches_exact_path_only() {
+    let changes = [changed("/code/app/a.rs", None, 1, 0)];
+    assert_eq!(change_status(&changes, Path::new("/code/app")), None);
+    assert_eq!(change_status(&changes, Path::new("/code/app/b.rs")), None);
+}
+
+#[test]
+fn contains_changes_nested_file_marks_all_ancestor_folders() {
+    let changes = [changed("/code/app/src/deep/x.rs", None, 1, 0)];
+    assert!(contains_changes(&changes, Path::new("/code")));
+    assert!(contains_changes(&changes, Path::new("/code/app/src")));
+    assert!(contains_changes(
+        &changes,
+        Path::new("/code/app/src/deep/x.rs")
+    ));
+}
+
+#[test]
+fn contains_changes_does_not_match_partial_folder_name() {
+    let changes = [changed("/code/app/src/x.rs", None, 1, 0)];
+    assert!(!contains_changes(&changes, Path::new("/code/app/s")));
+}
+
+#[test]
+fn total_line_counts_single_change() {
+    assert_eq!(total_line_counts(&[changed("/a", None, 7, 3)]), (7, 3));
+}
+
+#[test]
+fn total_line_counts_zero_counts() {
+    assert_eq!(
+        total_line_counts(&[changed("/a", None, 0, 0), changed("/b", None, 0, 0)]),
+        (0, 0)
+    );
+}
+
+#[test]
+fn terminal_command_mac_ghostty_app_with_spaces() {
+    assert_eq!(
+        terminal_command(
+            Some(PathBuf::from("/Applications/My Ghostty.app")),
+            None,
+            Path::new("/code"),
+            true
+        ),
+        (
+            "open".to_string(),
+            vec![
+                "-na".to_string(),
+                "/Applications/My Ghostty.app".to_string(),
+                "--args".to_string(),
+                "--working-directory=/code".to_string()
+            ]
+        )
+    );
+}
+
+#[test]
+fn terminal_command_mac_terminal_with_unicode_folder() {
+    assert_eq!(
+        terminal_command(None, None, Path::new("/код/приложение"), true),
+        (
+            "open".to_string(),
+            vec![
+                "-a".to_string(),
+                "Terminal".to_string(),
+                "/код/приложение".to_string()
+            ]
+        )
+    );
+}
+
+#[test]
+fn terminal_command_linux_ghostty_with_spaces() {
+    assert_eq!(
+        terminal_command(
+            None,
+            Some(PathBuf::from("/opt/my ghostty/ghostty")),
+            Path::new("/code/my app"),
+            false
+        ),
+        (
+            "/opt/my ghostty/ghostty".to_string(),
+            vec!["--working-directory=/code/my app".to_string()]
+        )
+    );
+}
+
+#[test]
+fn terminal_command_linux_ignores_mac_ghostty_app() {
+    assert_eq!(
+        terminal_command(
+            Some(PathBuf::from("/Applications/Ghostty.app")),
+            None,
+            Path::new("/code"),
+            false
+        ),
+        ("x-terminal-emulator".to_string(), Vec::new())
+    );
+}
+
+#[test]
+fn terminal_command_mac_ignores_ghostty_on_path() {
+    assert_eq!(
+        terminal_command(
+            None,
+            Some(PathBuf::from("/usr/local/bin/ghostty")),
+            Path::new("/code"),
+            true
+        )
+        .0,
+        "open"
+    );
+}
+
+#[gpui::test]
+async fn filtering_with_no_matches_leaves_results_empty(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    filter_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("zzzz-no-such-file", window, cx)
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, _| {
+        assert!(!inspector.filter_searching);
+        assert!(inspector.filter_results.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn filter_ignores_skipped_directories(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    filter_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("index.js", window, cx)
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, _| {
+        assert!(inspector.filter_results.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn filter_results_are_bounded_and_deduplicated_across_queries(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    filter_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("widget", window, cx)
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.filter_results, [path("src/deep/widget.rs")]);
+    });
+    filter_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("guide", window, cx)
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.filter_results, [path("Docs/guide.md")]);
+    });
+}
+
+#[gpui::test]
+async fn opening_a_folder_as_a_file_reports_that_it_is_a_folder(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("Docs"), window, cx);
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, cx| {
+        assert_eq!(
+            tab_text(inspector, &path("Docs"), cx).as_deref(),
+            Some("<failed: This is a folder.>")
+        );
+    });
+}
+
+#[gpui::test]
+async fn opening_an_oversized_file_reports_its_size(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    fs.insert_file(path("big.txt"), vec![b'a'; 2 * 1024 * 1024 + 1])
+        .await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("big.txt"), window, cx);
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, cx| {
+        let text = tab_text(inspector, &path("big.txt"), cx).unwrap_or_default();
+        assert!(
+            text.starts_with("<failed: This file is too large"),
+            "{text}"
+        );
+    });
+}
+
+#[gpui::test]
+async fn opening_a_file_with_invalid_utf8_reports_binary(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    fs.insert_file(path("broken.bin"), vec![0xff, 0xfe, 0xfd])
+        .await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("broken.bin"), window, cx);
+    });
+    cx.run_until_parked();
+    inspector.read_with(cx, |inspector, cx| {
+        assert_eq!(
+            tab_text(inspector, &path("broken.bin"), cx).as_deref(),
+            Some("<failed: This is a binary file.>")
+        );
+    });
+}
+
+#[gpui::test]
+async fn closing_an_inactive_tab_keeps_the_active_one(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("A.md"), window, cx);
+        inspector.open_file(path("b.txt"), window, cx);
+        inspector.close_file(&path("A.md"), cx);
+    });
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.active_file, Some(path("b.txt")));
+        assert_eq!(tab_paths(inspector), [path("b.txt")]);
+    });
+}
+
+#[gpui::test]
+async fn closing_a_missing_tab_changes_nothing(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("A.md"), window, cx);
+        inspector.close_file(&path("missing.txt"), cx);
+        inspector.show_changes(cx);
+    });
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(tab_paths(inspector), [path("A.md")]);
+        assert_eq!(inspector.active_file, None);
+    });
+}
+
+#[gpui::test]
+async fn show_changes_switches_back_from_a_file_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("A.md"), window, cx);
+        inspector.show_changes(cx);
+    });
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.active_file(), None);
+        assert_eq!(inspector.tabs.len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn diff_scroll_handles_track_current_changes(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread, cx);
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![changed_file("src/a.rs", None, "a\n")];
+        inspector.ensure_diff_scrolls();
+        inspector.changes = vec![changed_file("src/b.rs", None, "b\n")];
+        inspector.ensure_diff_scrolls();
+        cx.notify();
+    });
+    inspector.read_with(cx, |inspector, _| {
+        assert!(!inspector.diff_scrolls.contains_key(&path("src/a.rs")));
+        assert!(inspector.diff_scrolls.contains_key(&path("src/b.rs")));
+        assert_eq!(inspector.diff_scrolls.len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.toggle_directory(path("src"), cx);
+    });
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.toggle_directory(path("src"), cx);
+        assert!(!inspector.expanded.contains(&path("src")));
+        inspector.toggle_directory(path("src"), cx);
+        assert!(inspector.expanded.contains(&path("src")));
+        assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
+    });
+}
+
+#[gpui::test]
+async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread, cx);
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![
+            changed("/code/app/new.rs", None, 2, 0),
+            changed("/code/app/mod.rs", Some("x"), 1, 1),
+        ];
+        cx.notify();
+    });
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(
+            inspector.change_status(Path::new("/code/app/new.rs")),
+            Some(Color::Created)
+        );
+        assert_eq!(
+            inspector.change_status(Path::new("/code/app/mod.rs")),
+            Some(Color::Modified)
+        );
+        assert_eq!(
+            inspector.change_status(Path::new("/code/app/none.rs")),
+            None
+        );
+        assert_eq!(inspector.total_line_counts(), (3, 1));
+    });
+}

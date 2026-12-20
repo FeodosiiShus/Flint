@@ -7185,3 +7185,2539 @@ enum AnchorContractOp {
         right: bool,
     },
 }
+
+macro_rules! extra_offset_sub_case {
+    ($name:ident, $left:expr, $right:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(
+                MultiBufferOffset($left).saturating_sub(MultiBufferOffset($right)),
+                $expected
+            );
+        }
+    };
+}
+
+extra_offset_sub_case!(extra_offset_sub_normal, 10, 4, 6);
+extra_offset_sub_case!(extra_offset_sub_equal, 4, 4, 0);
+extra_offset_sub_case!(extra_offset_sub_underflow, 2, 5, 0);
+extra_offset_sub_case!(extra_offset_sub_zero_left, 0, 5, 0);
+extra_offset_sub_case!(extra_offset_sub_zero_right, 5, 0, 5);
+extra_offset_sub_case!(extra_offset_sub_zero_both, 0, 0, 0);
+
+macro_rules! extra_offset_sub_usize_case {
+    ($name:ident, $left:expr, $right:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(
+                MultiBufferOffset($left).saturating_sub_usize($right),
+                MultiBufferOffset($expected)
+            );
+        }
+    };
+}
+
+extra_offset_sub_usize_case!(extra_offset_sub_usize_normal, 10, 3, 7);
+extra_offset_sub_usize_case!(extra_offset_sub_usize_equal, 3, 3, 0);
+extra_offset_sub_usize_case!(extra_offset_sub_usize_underflow, 3, 10, 0);
+extra_offset_sub_usize_case!(extra_offset_sub_usize_zero_left, 0, 10, 0);
+extra_offset_sub_usize_case!(extra_offset_sub_usize_zero_right, 10, 0, 10);
+
+#[test]
+fn extra_offset_display_positive() {
+    assert_eq!(MultiBufferOffset(42).to_string(), "42");
+}
+
+#[test]
+fn extra_offset_display_zero() {
+    assert_eq!(MultiBufferOffset(0).to_string(), "0");
+}
+
+#[test]
+fn extra_offset_ordering() {
+    assert!(MultiBufferOffset(1) < MultiBufferOffset(2));
+    assert!(MultiBufferOffset(2) > MultiBufferOffset(1));
+    assert_eq!(MultiBufferOffset(3), MultiBufferOffset(3));
+}
+
+#[test]
+fn extra_row_min_is_zero() {
+    assert_eq!(MultiBufferRow::MIN, MultiBufferRow(0));
+}
+
+#[test]
+fn extra_row_max_is_u32_max() {
+    assert_eq!(MultiBufferRow::MAX, MultiBufferRow(u32::MAX));
+}
+
+#[test]
+fn extra_row_adds_usize() {
+    assert_eq!(MultiBufferRow(5) + 3, MultiBufferRow(8));
+}
+
+#[test]
+fn extra_row_default_is_zero() {
+    assert_eq!(MultiBufferRow::default(), MultiBufferRow(0));
+}
+
+#[test]
+fn extra_row_ordering() {
+    assert!(MultiBufferRow::MIN < MultiBufferRow::MAX);
+    assert!(MultiBufferRow(4) < MultiBufferRow(5));
+}
+
+#[test]
+fn extra_expand_direction_up_expands_only_up() {
+    assert!(ExpandExcerptDirection::Up.should_expand_up());
+    assert!(!ExpandExcerptDirection::Up.should_expand_down());
+}
+
+#[test]
+fn extra_expand_direction_down_expands_only_down() {
+    assert!(!ExpandExcerptDirection::Down.should_expand_up());
+    assert!(ExpandExcerptDirection::Down.should_expand_down());
+}
+
+#[test]
+fn extra_expand_direction_up_and_down_expands_both() {
+    assert!(ExpandExcerptDirection::UpAndDown.should_expand_up());
+    assert!(ExpandExcerptDirection::UpAndDown.should_expand_down());
+}
+
+#[test]
+fn extra_expand_direction_equality() {
+    assert_eq!(ExpandExcerptDirection::Up, ExpandExcerptDirection::Up);
+    assert_ne!(ExpandExcerptDirection::Up, ExpandExcerptDirection::Down);
+    assert_ne!(
+        ExpandExcerptDirection::Down,
+        ExpandExcerptDirection::UpAndDown
+    );
+}
+
+#[test]
+fn extra_mb_text_summary_empty() {
+    let summary = MBTextSummary::from("");
+    assert_eq!(summary.len, MultiBufferOffset(0));
+    assert_eq!(summary.chars, 0);
+    assert_eq!(summary.len_utf16, OffsetUtf16(0));
+    assert_eq!(summary.lines, Point::zero());
+    assert_eq!(summary.first_line_chars, 0);
+    assert_eq!(summary.last_line_chars, 0);
+    assert_eq!(summary.last_line_len_utf16, 0);
+}
+
+#[test]
+fn extra_mb_text_summary_single_line() {
+    let summary = MBTextSummary::from("abc");
+    assert_eq!(summary.len, MultiBufferOffset(3));
+    assert_eq!(summary.chars, 3);
+    assert_eq!(summary.lines, Point::new(0, 3));
+    assert_eq!(summary.first_line_chars, 3);
+    assert_eq!(summary.last_line_chars, 3);
+    assert_eq!(summary.last_line_len_utf16, 3);
+    assert_eq!(summary.longest_row, 0);
+    assert_eq!(summary.longest_row_chars, 3);
+}
+
+#[test]
+fn extra_mb_text_summary_two_lines() {
+    let summary = MBTextSummary::from("abc\ndef");
+    assert_eq!(summary.len, MultiBufferOffset(7));
+    assert_eq!(summary.chars, 7);
+    assert_eq!(summary.lines, Point::new(1, 3));
+    assert_eq!(summary.first_line_chars, 3);
+    assert_eq!(summary.last_line_chars, 3);
+    assert_eq!(summary.len_utf16, OffsetUtf16(7));
+}
+
+#[test]
+fn extra_mb_text_summary_trailing_newline() {
+    let summary = MBTextSummary::from("abc\n");
+    assert_eq!(summary.len, MultiBufferOffset(4));
+    assert_eq!(summary.chars, 4);
+    assert_eq!(summary.lines, Point::new(1, 0));
+    assert_eq!(summary.first_line_chars, 3);
+    assert_eq!(summary.last_line_chars, 0);
+    assert_eq!(summary.last_line_len_utf16, 0);
+}
+
+#[test]
+fn extra_mb_text_summary_only_newlines() {
+    let summary = MBTextSummary::from("\n\n");
+    assert_eq!(summary.len, MultiBufferOffset(2));
+    assert_eq!(summary.chars, 2);
+    assert_eq!(summary.lines, Point::new(2, 0));
+    assert_eq!(summary.first_line_chars, 0);
+    assert_eq!(summary.last_line_chars, 0);
+}
+
+#[test]
+fn extra_mb_text_summary_unicode_bytes_and_utf16() {
+    let summary = MBTextSummary::from("aé😀");
+    assert_eq!(summary.len, MultiBufferOffset(7));
+    assert_eq!(summary.chars, 3);
+    assert_eq!(summary.len_utf16, OffsetUtf16(4));
+    assert_eq!(summary.lines, Point::new(0, 7));
+    assert_eq!(summary.last_line_chars, 3);
+    assert_eq!(summary.last_line_len_utf16, 4);
+}
+
+#[test]
+fn extra_mb_text_summary_lines_utf16() {
+    let summary = MBTextSummary::from("aé😀");
+    assert_eq!(summary.lines_utf16(), PointUtf16::new(0, 4));
+}
+
+#[test]
+fn extra_mb_text_summary_add_same_line() {
+    let mut summary = MBTextSummary::from("ab");
+    summary += MBTextSummary::from("cd");
+    assert_eq!(summary.len, MultiBufferOffset(4));
+    assert_eq!(summary.chars, 4);
+    assert_eq!(summary.lines, Point::new(0, 4));
+    assert_eq!(summary.first_line_chars, 4);
+    assert_eq!(summary.last_line_chars, 4);
+    assert_eq!(summary.longest_row_chars, 4);
+}
+
+#[test]
+fn extra_mb_text_summary_add_after_newline() {
+    let mut summary = MBTextSummary::from("ab\n");
+    summary += MBTextSummary::from("cd");
+    assert_eq!(summary.len, MultiBufferOffset(5));
+    assert_eq!(summary.chars, 5);
+    assert_eq!(summary.lines, Point::new(1, 2));
+    assert_eq!(summary.first_line_chars, 2);
+    assert_eq!(summary.last_line_chars, 2);
+}
+
+#[test]
+fn extra_mb_text_summary_add_across_lines() {
+    let mut summary = MBTextSummary::from("ab\ncd");
+    summary += MBTextSummary::from("ef");
+    assert_eq!(summary.len, MultiBufferOffset(7));
+    assert_eq!(summary.chars, 7);
+    assert_eq!(summary.lines, Point::new(1, 4));
+    assert_eq!(summary.first_line_chars, 2);
+    assert_eq!(summary.last_line_chars, 4);
+    assert_eq!(summary.longest_row, 1);
+    assert_eq!(summary.longest_row_chars, 4);
+}
+
+#[test]
+fn extra_mb_text_summary_add_multiple_newlines() {
+    let mut summary = MBTextSummary::from("a\n");
+    summary += MBTextSummary::from("\nb");
+    assert_eq!(summary.lines, Point::new(2, 1));
+    assert_eq!(summary.chars, 4);
+    assert_eq!(summary.len, MultiBufferOffset(4));
+    assert_eq!(summary.first_line_chars, 1);
+    assert_eq!(summary.last_line_chars, 1);
+}
+
+#[test]
+fn extra_mb_text_summary_add_unicode_utf16() {
+    let mut summary = MBTextSummary::from("aé");
+    summary += MBTextSummary::from("😀");
+    assert_eq!(summary.len, MultiBufferOffset(7));
+    assert_eq!(summary.len_utf16, OffsetUtf16(4));
+    assert_eq!(summary.chars, 3);
+    assert_eq!(summary.last_line_len_utf16, 4);
+    assert_eq!(summary.lines_utf16(), PointUtf16::new(0, 4));
+}
+
+#[test]
+fn extra_mb_text_summary_from_text_summary_roundtrip() {
+    let text_summary = TextSummary::from("hello\nworld");
+    let summary = MBTextSummary::from(text_summary);
+    let back = TextSummary::from(summary);
+    assert_eq!(back.len, text_summary.len);
+    assert_eq!(back.lines, text_summary.lines);
+    assert_eq!(back.chars, text_summary.chars);
+    assert_eq!(back.len_utf16, text_summary.len_utf16);
+}
+
+#[test]
+fn extra_mb_text_summary_default_is_zero() {
+    let summary = MBTextSummary::default();
+    assert_eq!(summary.len, MultiBufferOffset(0));
+    assert_eq!(summary.chars, 0);
+    assert_eq!(summary.lines, Point::zero());
+    assert_eq!(summary.longest_row_chars, 0);
+}
+
+#[test]
+fn extra_excerpt_range_new_sets_primary_equal_to_context() {
+    let range = ExcerptRange::new(2..5);
+    assert_eq!(range.context, 2..5);
+    assert_eq!(range.primary, 2..5);
+}
+
+#[test]
+fn extra_excerpt_range_new_empty() {
+    let range = ExcerptRange::new(3..3);
+    assert_eq!(range.context, 3..3);
+    assert_eq!(range.primary, 3..3);
+}
+
+#[test]
+fn extra_excerpt_range_equality() {
+    assert_eq!(ExcerptRange::new(1..4), ExcerptRange::new(1..4));
+}
+
+#[test]
+fn extra_excerpt_range_inequality() {
+    assert_ne!(ExcerptRange::new(1..4), ExcerptRange::new(1..5));
+}
+
+#[test]
+fn extra_anchor_min_predicates() {
+    assert!(Anchor::Min.is_min());
+    assert!(!Anchor::Min.is_max());
+}
+
+#[test]
+fn extra_anchor_max_predicates() {
+    assert!(!Anchor::Max.is_min());
+    assert!(Anchor::Max.is_max());
+}
+
+#[test]
+fn extra_anchor_min_bias_is_left() {
+    assert_eq!(Anchor::Min.bias(), Bias::Left);
+}
+
+#[test]
+fn extra_anchor_max_bias_is_right() {
+    assert_eq!(Anchor::Max.bias(), Bias::Right);
+}
+
+#[test]
+fn extra_anchor_min_has_no_buffer_id() {
+    assert_eq!(Anchor::Min.buffer_id(), None);
+}
+
+#[test]
+fn extra_anchor_max_has_no_buffer_id() {
+    assert_eq!(Anchor::Max.buffer_id(), None);
+}
+
+#[test]
+fn extra_anchor_min_has_no_raw_text_anchor() {
+    assert_eq!(Anchor::Min.raw_text_anchor(), None);
+}
+
+#[test]
+fn extra_anchor_max_has_no_raw_text_anchor() {
+    assert_eq!(Anchor::Max.raw_text_anchor(), None);
+}
+
+#[test]
+fn extra_anchor_min_has_no_opaque_id() {
+    assert_eq!(Anchor::Min.opaque_id(), None);
+}
+
+#[test]
+fn extra_anchor_max_has_no_opaque_id() {
+    assert_eq!(Anchor::Max.opaque_id(), None);
+}
+
+#[test]
+fn extra_anchor_min_has_no_excerpt_anchor() {
+    assert_eq!(Anchor::Min.excerpt_anchor(), None);
+}
+
+#[test]
+fn extra_anchor_max_has_no_excerpt_anchor() {
+    assert_eq!(Anchor::Max.excerpt_anchor(), None);
+}
+
+#[test]
+fn extra_anchor_min_has_no_diff_base_anchor() {
+    assert_eq!(Anchor::Min.diff_base_anchor(), None);
+}
+
+#[test]
+fn extra_anchor_max_has_no_diff_base_anchor() {
+    assert_eq!(Anchor::Max.diff_base_anchor(), None);
+}
+
+#[test]
+fn extra_anchor_min_with_diff_base_anchor_stays_min() {
+    let anchor =
+        Anchor::Min.with_diff_base_anchor(text::Anchor::min_for_buffer(BufferId::new(1).unwrap()));
+    assert_eq!(anchor, Anchor::Min);
+}
+
+#[test]
+fn extra_path_key_min_fields() {
+    let key = PathKey::min();
+    assert_eq!(key.sort_prefix, None);
+    assert_eq!(key.path, rel_path("").into_arc());
+}
+
+#[test]
+fn extra_path_key_sorted_fields() {
+    let key = PathKey::sorted(7);
+    assert_eq!(key.sort_prefix, Some(7));
+    assert_eq!(key.path, rel_path("").into_arc());
+}
+
+#[test]
+fn extra_path_key_with_sort_prefix_fields() {
+    let path = rel_path("src/main.rs").into_arc();
+    let key = PathKey::with_sort_prefix(9, path.clone());
+    assert_eq!(key.sort_prefix, Some(9));
+    assert_eq!(key.path, path);
+}
+
+#[test]
+fn extra_path_key_ordering_by_prefix() {
+    assert!(PathKey::sorted(1) < PathKey::sorted(2));
+    assert!(PathKey::min() < PathKey::sorted(0));
+}
+
+#[test]
+fn extra_path_key_ordering_by_path() {
+    let first = PathKey::with_sort_prefix(0, rel_path("a.rs").into_arc());
+    let second = PathKey::with_sort_prefix(0, rel_path("b.rs").into_arc());
+    assert!(first < second);
+}
+
+#[test]
+fn extra_path_key_equality() {
+    assert_eq!(PathKey::sorted(3), PathKey::sorted(3));
+    assert_ne!(PathKey::sorted(3), PathKey::sorted(4));
+}
+
+fn extra_singleton(text: &str, cx: &mut App) -> (Entity<MultiBuffer>, Entity<Buffer>) {
+    let buffer = cx.new(|cx| Buffer::local(text, cx));
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    (multibuffer, buffer)
+}
+
+fn extra_singleton_snapshot(
+    text: &str,
+    cx: &mut App,
+) -> (Entity<MultiBuffer>, Entity<Buffer>, MultiBufferSnapshot) {
+    let (multibuffer, buffer) = extra_singleton(text, cx);
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    (multibuffer, buffer, snapshot)
+}
+
+fn extra_two_buffer_multibuffer(
+    cx: &mut App,
+) -> (
+    Entity<MultiBuffer>,
+    Entity<Buffer>,
+    Entity<Buffer>,
+    MultiBufferSnapshot,
+) {
+    let buffer_1 = cx.new(|cx| Buffer::local("alpha\nbeta", cx));
+    let buffer_2 = cx.new(|cx| Buffer::local("gamma\ndelta", cx));
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpts_for_path(
+            PathKey::sorted(0),
+            buffer_1.clone(),
+            [Point::new(0, 0)..Point::new(1, 4)],
+            0,
+            cx,
+        );
+        multibuffer.set_excerpts_for_path(
+            PathKey::sorted(1),
+            buffer_2.clone(),
+            [Point::new(0, 0)..Point::new(1, 5)],
+            0,
+            cx,
+        );
+    });
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    (multibuffer, buffer_1, buffer_2, snapshot)
+}
+
+#[gpui::test]
+fn extra_singleton_text_matches_buffer(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(snapshot.text(), "abc\ndef");
+}
+
+#[gpui::test]
+fn extra_singleton_len_matches_byte_length(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(snapshot.len(), MultiBufferOffset(7));
+    assert!(!snapshot.is_empty());
+}
+
+#[gpui::test]
+fn extra_empty_multibuffer_len_zero(cx: &mut App) {
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(snapshot.len(), MultiBufferOffset(0));
+    assert_eq!(snapshot.text(), "");
+}
+
+#[gpui::test]
+fn extra_empty_multibuffer_is_empty(cx: &mut App) {
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    assert!(multibuffer.read(cx).is_empty());
+    assert!(multibuffer.read(cx).snapshot(cx).is_empty());
+}
+
+#[gpui::test]
+fn extra_empty_multibuffer_is_not_singleton(cx: &mut App) {
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    assert!(!multibuffer.read(cx).is_singleton());
+    assert!(multibuffer.read(cx).as_singleton().is_none());
+    assert!(!multibuffer.read(cx).snapshot(cx).is_singleton());
+    assert!(multibuffer.read(cx).snapshot(cx).as_singleton().is_none());
+}
+
+#[gpui::test]
+fn extra_singleton_is_singleton_true(cx: &mut App) {
+    let (multibuffer, buffer, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert!(multibuffer.read(cx).is_singleton());
+    assert_eq!(multibuffer.read(cx).as_singleton(), Some(buffer.clone()));
+    assert!(snapshot.is_singleton());
+    assert_eq!(
+        snapshot.as_singleton().map(|b| b.text()),
+        Some("abc".to_string())
+    );
+}
+
+#[gpui::test]
+fn extra_empty_multibuffer_max_point_zero(cx: &mut App) {
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(snapshot.max_point(), Point::zero());
+    assert_eq!(snapshot.max_row(), MultiBufferRow(0));
+    assert_eq!(snapshot.max_position::<Point>(), Point::zero());
+    assert_eq!(
+        snapshot.max_position::<MultiBufferOffset>(),
+        MultiBufferOffset(0)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_max_point_and_row(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(snapshot.max_point(), Point::new(1, 3));
+    assert_eq!(snapshot.max_row(), MultiBufferRow(1));
+}
+
+#[gpui::test]
+fn extra_singleton_widest_line_number(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(snapshot.widest_line_number(), 2);
+}
+
+#[gpui::test]
+fn extra_singleton_row_infos_rows(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_id = buffer.read(cx).remote_id();
+    let rows: Vec<_> = snapshot
+        .row_infos(MultiBufferRow(0))
+        .map(|info| {
+            (
+                info.buffer_id,
+                info.buffer_row,
+                info.multibuffer_row,
+                info.diff_status,
+                info.expand_info,
+                info.wrapped_buffer_row,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Some(buffer_id),
+                Some(0),
+                Some(MultiBufferRow(0)),
+                None,
+                None,
+                None
+            ),
+            (
+                Some(buffer_id),
+                Some(1),
+                Some(MultiBufferRow(1)),
+                None,
+                None,
+                None
+            ),
+        ]
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_row_infos_from_second_row(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let rows: Vec<_> = snapshot
+        .row_infos(MultiBufferRow(1))
+        .map(|info| (info.buffer_row, info.multibuffer_row))
+        .collect();
+    assert_eq!(rows, vec![(Some(1), Some(MultiBufferRow(1)))]);
+}
+
+#[gpui::test]
+fn extra_singleton_row_infos_beyond_end_empty(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(snapshot.row_infos(MultiBufferRow(5)).count(), 0);
+}
+
+#[gpui::test]
+fn extra_singleton_line_len_rows(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("alpha\nbeta", cx);
+    assert_eq!(snapshot.line_len(MultiBufferRow(0)), 5);
+    assert_eq!(snapshot.line_len(MultiBufferRow(1)), 4);
+    assert_eq!(snapshot.line_len(MultiBufferRow(2)), 0);
+}
+
+#[gpui::test]
+fn extra_singleton_line_len_utf16_unicode(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀\nxy", cx);
+    assert_eq!(snapshot.line_len_utf16(MultiBufferRow(0)), 4);
+    assert_eq!(snapshot.line_len_utf16(MultiBufferRow(1)), 2);
+}
+
+#[gpui::test]
+fn extra_singleton_is_line_blank(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("  \n\nabc\n \t ", cx);
+    assert!(snapshot.is_line_blank(MultiBufferRow(0)));
+    assert!(snapshot.is_line_blank(MultiBufferRow(1)));
+    assert!(!snapshot.is_line_blank(MultiBufferRow(2)));
+    assert!(snapshot.is_line_blank(MultiBufferRow(3)));
+}
+
+#[gpui::test]
+fn extra_singleton_prev_non_blank_row(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\n  \n\nxyz\n \n", cx);
+    assert_eq!(
+        snapshot.prev_non_blank_row(MultiBufferRow(3)),
+        Some(MultiBufferRow(0))
+    );
+    assert_eq!(
+        snapshot.prev_non_blank_row(MultiBufferRow(4)),
+        Some(MultiBufferRow(3))
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_prev_non_blank_row_from_first_none(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(snapshot.prev_non_blank_row(MultiBufferRow(0)), None);
+}
+
+#[gpui::test]
+fn extra_singleton_prev_non_blank_all_blank_none(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("  \n\t\n", cx);
+    assert_eq!(snapshot.prev_non_blank_row(MultiBufferRow(2)), None);
+}
+
+#[gpui::test]
+fn extra_singleton_is_line_whitespace_upto(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("  abc\n", cx);
+    assert!(snapshot.is_line_whitespace_upto(MultiBufferOffset(2)));
+    assert!(!snapshot.is_line_whitespace_upto(MultiBufferOffset(3)));
+    assert!(snapshot.is_line_whitespace_upto(MultiBufferOffset(6)));
+}
+
+#[gpui::test]
+fn extra_singleton_chars_at_start(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.chars_at(MultiBufferOffset(0)).collect::<String>(),
+        "abc\ndef"
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_chars_at_offset(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.chars_at(MultiBufferOffset(2)).collect::<String>(),
+        "c\ndef"
+    );
+    assert_eq!(
+        snapshot.chars_at(MultiBufferOffset(7)).collect::<String>(),
+        ""
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_reversed_chars_at(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert_eq!(
+        snapshot
+            .reversed_chars_at(MultiBufferOffset(3))
+            .collect::<String>(),
+        "cba"
+    );
+    assert_eq!(
+        snapshot
+            .reversed_chars_at(MultiBufferOffset(0))
+            .collect::<String>(),
+        ""
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_text_for_range_ascii(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let text: String = snapshot
+        .text_for_range(MultiBufferOffset(2)..MultiBufferOffset(5))
+        .collect();
+    assert_eq!(text, "c\nd");
+}
+
+#[gpui::test]
+fn extra_singleton_text_for_range_unicode(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    let text: String = snapshot
+        .text_for_range(MultiBufferOffset(1)..MultiBufferOffset(7))
+        .collect();
+    assert_eq!(text, "é😀");
+}
+
+#[gpui::test]
+fn extra_singleton_bytes_in_range(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let bytes: Vec<u8> = snapshot
+        .bytes_in_range(MultiBufferOffset(1)..MultiBufferOffset(4))
+        .flatten()
+        .copied()
+        .collect();
+    assert_eq!(bytes, b"bc\n".to_vec());
+}
+
+#[gpui::test]
+fn extra_singleton_reversed_bytes_in_range(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    let mut reader = snapshot.reversed_bytes_in_range(MultiBufferOffset(0)..MultiBufferOffset(3));
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut bytes).unwrap();
+    assert_eq!(bytes, b"cba".to_vec());
+}
+
+#[gpui::test]
+fn extra_singleton_contains_str_at_true(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert!(snapshot.contains_str_at(MultiBufferOffset(0), "abc"));
+    assert!(snapshot.contains_str_at(MultiBufferOffset(4), "def"));
+    assert!(snapshot.contains_str_at(MultiBufferOffset(2), "c\nd"));
+}
+
+#[gpui::test]
+fn extra_singleton_contains_str_at_false(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert!(!snapshot.contains_str_at(MultiBufferOffset(0), "xyz"));
+    assert!(!snapshot.contains_str_at(MultiBufferOffset(7), "a"));
+    assert!(!snapshot.contains_str_at(MultiBufferOffset(3), "def"));
+}
+
+#[gpui::test]
+fn extra_singleton_contains_str_at_misaligned_utf8(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    assert!(snapshot.contains_str_at(MultiBufferOffset(1), "é"));
+    assert!(!snapshot.contains_str_at(MultiBufferOffset(2), "é"));
+}
+
+#[gpui::test]
+fn extra_singleton_clip_offset_left_right(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    assert_eq!(
+        snapshot.clip_offset(MultiBufferOffset(2), Bias::Left),
+        MultiBufferOffset(1)
+    );
+    assert_eq!(
+        snapshot.clip_offset(MultiBufferOffset(2), Bias::Right),
+        MultiBufferOffset(3)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_clip_offset_beyond_end(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.clip_offset(MultiBufferOffset(100), Bias::Left),
+        MultiBufferOffset(7)
+    );
+    assert_eq!(
+        snapshot.clip_offset(MultiBufferOffset(100), Bias::Right),
+        MultiBufferOffset(7)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_clip_point_row_beyond(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.clip_point(Point::new(5, 0), Bias::Left),
+        Point::new(1, 3)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_clip_point_column_beyond(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.clip_point(Point::new(1, 100), Bias::Left),
+        Point::new(1, 3)
+    );
+    assert_eq!(
+        snapshot.clip_point(Point::new(0, 2), Bias::Left),
+        Point::new(0, 2)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_clip_offset_utf16_beyond_end(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀\nb", cx);
+    assert_eq!(
+        snapshot.clip_offset_utf16(MultiBufferOffsetUtf16(OffsetUtf16(100)), Bias::Left),
+        MultiBufferOffsetUtf16(OffsetUtf16(6))
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_clip_point_utf16_beyond_column(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀\nb", cx);
+    assert_eq!(
+        snapshot.clip_point_utf16(Unclipped(PointUtf16::new(0, 100)), Bias::Left),
+        PointUtf16::new(0, 4)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_offset_to_point(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.offset_to_point(MultiBufferOffset(4)),
+        Point::new(1, 0)
+    );
+    assert_eq!(
+        snapshot.offset_to_point(MultiBufferOffset(6)),
+        Point::new(1, 2)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_point_to_offset(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.point_to_offset(Point::new(1, 0)),
+        MultiBufferOffset(4)
+    );
+    assert_eq!(
+        snapshot.point_to_offset(Point::new(1, 2)),
+        MultiBufferOffset(6)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_point_offset_roundtrip_unicode(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    for offset in [0, 1, 3, 7, 8] {
+        let point = snapshot.offset_to_point(MultiBufferOffset(offset));
+        assert_eq!(snapshot.point_to_offset(point), MultiBufferOffset(offset));
+    }
+}
+
+#[gpui::test]
+fn extra_singleton_offset_point_roundtrip_unicode(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    for point in [
+        Point::new(0, 0),
+        Point::new(0, 1),
+        Point::new(0, 3),
+        Point::new(0, 7),
+        Point::new(0, 8),
+    ] {
+        let offset = snapshot.point_to_offset(point);
+        assert_eq!(snapshot.offset_to_point(offset), point);
+    }
+}
+
+#[gpui::test]
+fn extra_singleton_offset_utf16_conversions(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    assert_eq!(
+        snapshot.offset_to_offset_utf16(MultiBufferOffset(3)),
+        MultiBufferOffsetUtf16(OffsetUtf16(2))
+    );
+    assert_eq!(
+        snapshot.offset_utf16_to_offset(MultiBufferOffsetUtf16(OffsetUtf16(2))),
+        MultiBufferOffset(3)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_point_utf16_conversions(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    assert_eq!(
+        snapshot.point_to_point_utf16(Point::new(0, 3)),
+        PointUtf16::new(0, 2)
+    );
+    assert_eq!(
+        snapshot.point_utf16_to_point(PointUtf16::new(0, 2)),
+        Point::new(0, 3)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_offset_point_utf16_conversions(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    assert_eq!(
+        snapshot.offset_to_point_utf16(MultiBufferOffset(3)),
+        PointUtf16::new(0, 2)
+    );
+    assert_eq!(
+        snapshot.point_utf16_to_offset(PointUtf16::new(0, 2)),
+        MultiBufferOffset(3)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_point_offset_utf16_conversions(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("aé😀b", cx);
+    assert_eq!(
+        snapshot.point_to_offset_utf16(Point::new(0, 3)),
+        MultiBufferOffsetUtf16(OffsetUtf16(2))
+    );
+    assert_eq!(
+        snapshot.point_utf16_to_offset_utf16(PointUtf16::new(0, 2)),
+        MultiBufferOffsetUtf16(OffsetUtf16(2))
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_text_summary(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let summary = snapshot.text_summary();
+    assert_eq!(summary.len, MultiBufferOffset(7));
+    assert_eq!(summary.chars, 7);
+    assert_eq!(summary.lines, Point::new(1, 3));
+}
+
+#[gpui::test]
+fn extra_singleton_text_summary_for_offset_range(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let summary: MBTextSummary =
+        snapshot.text_summary_for_range(MultiBufferOffset(0)..MultiBufferOffset(4));
+    assert_eq!(summary.len, MultiBufferOffset(4));
+    assert_eq!(summary.lines, Point::new(1, 0));
+}
+
+#[gpui::test]
+fn extra_singleton_text_summary_for_point_range(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let lines: Point = snapshot.text_summary_for_range(Point::new(0, 0)..Point::new(1, 0));
+    assert_eq!(lines, Point::new(1, 0));
+}
+
+#[gpui::test]
+fn extra_singleton_indent_size_spaces(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("    abc\n  \n\tabc", cx);
+    assert_eq!(
+        snapshot.indent_size_for_line(MultiBufferRow(0)),
+        IndentSize::spaces(4)
+    );
+    assert_eq!(
+        snapshot.indent_size_for_line(MultiBufferRow(1)),
+        IndentSize::spaces(2)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_indent_size_tab(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("\tabc\n  abc", cx);
+    assert_eq!(
+        snapshot.indent_size_for_line(MultiBufferRow(0)),
+        IndentSize::tab()
+    );
+    assert_eq!(
+        snapshot.indent_size_for_line(MultiBufferRow(1)),
+        IndentSize::spaces(2)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_line_indent_for_row(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("    abc\n\t\tdef\n  \nplain", cx);
+    let first = snapshot.line_indent_for_row(MultiBufferRow(0));
+    assert_eq!(
+        (first.tabs, first.spaces, first.is_line_blank()),
+        (0, 4, false)
+    );
+    let second = snapshot.line_indent_for_row(MultiBufferRow(1));
+    assert_eq!(
+        (second.tabs, second.spaces, second.is_line_blank()),
+        (2, 0, false)
+    );
+    let third = snapshot.line_indent_for_row(MultiBufferRow(2));
+    assert_eq!(
+        (third.tabs, third.spaces, third.is_line_blank()),
+        (0, 2, true)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_line_for_row(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndefg", cx);
+    let (_, range) = snapshot.buffer_line_for_row(MultiBufferRow(1)).unwrap();
+    assert_eq!(range, Point::new(1, 0)..Point::new(1, 4));
+    assert!(snapshot.buffer_line_for_row(MultiBufferRow(3)).is_none());
+}
+
+#[gpui::test]
+fn extra_singleton_point_to_buffer_offset_entity(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc\ndef", cx);
+    let (found_buffer, offset) = multibuffer
+        .read(cx)
+        .point_to_buffer_offset(Point::new(1, 1), cx)
+        .unwrap();
+    assert_eq!(found_buffer, buffer);
+    assert_eq!(offset, BufferOffset(5));
+}
+
+#[gpui::test]
+fn extra_singleton_point_to_buffer_point_entity(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc\ndef", cx);
+    let (found_buffer, point) = multibuffer
+        .read(cx)
+        .point_to_buffer_point(Point::new(1, 2), cx)
+        .unwrap();
+    assert_eq!(found_buffer, buffer);
+    assert_eq!(point, Point::new(1, 2));
+}
+
+#[gpui::test]
+fn extra_singleton_snapshot_point_to_buffer_offset(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let (found_buffer, offset) = snapshot.point_to_buffer_offset(Point::new(1, 1)).unwrap();
+    assert_eq!(found_buffer.remote_id(), buffer.read(cx).remote_id());
+    assert_eq!(offset, BufferOffset(5));
+}
+
+#[gpui::test]
+fn extra_singleton_snapshot_point_to_buffer_point(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let (found_buffer, point) = snapshot.point_to_buffer_point(Point::new(1, 2)).unwrap();
+    assert_eq!(found_buffer.remote_id(), buffer.read(cx).remote_id());
+    assert_eq!(point, Point::new(1, 2));
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_point_to_anchor(cx: &mut App) {
+    let (multibuffer, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let anchor = multibuffer
+        .read(cx)
+        .buffer_point_to_anchor(&buffer, Point::new(1, 1), cx)
+        .unwrap();
+    assert_eq!(anchor.to_point(&snapshot), Point::new(1, 1));
+}
+
+#[gpui::test]
+fn extra_singleton_text_anchor_for_position(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc\ndef", cx);
+    let (found_buffer, anchor) = multibuffer
+        .read(cx)
+        .text_anchor_for_position(MultiBufferOffset(5), cx)
+        .unwrap();
+    assert_eq!(found_buffer, buffer);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    assert_eq!(anchor.to_offset(&buffer_snapshot), 5);
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_ids_for_range(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let ids: Vec<_> = snapshot
+        .buffer_ids_for_range(MultiBufferOffset(0)..MultiBufferOffset(7))
+        .collect();
+    assert_eq!(ids, vec![buffer.read(cx).remote_id()]);
+}
+
+#[gpui::test]
+fn extra_singleton_range_to_buffer_ranges(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let ranges = snapshot.range_to_buffer_ranges(MultiBufferOffset(1)..MultiBufferOffset(5));
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].0.remote_id(), buffer.read(cx).remote_id());
+    assert_eq!(ranges[0].1, BufferOffset(1)..BufferOffset(5));
+}
+
+#[gpui::test]
+fn extra_singleton_all_buffer_ids(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert_eq!(
+        snapshot.all_buffer_ids().collect::<Vec<_>>(),
+        vec![buffer.read(cx).remote_id()]
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_for_id(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc", cx);
+    let buffer_id = buffer.read(cx).remote_id();
+    assert_eq!(
+        snapshot
+            .buffer_for_id(buffer_id)
+            .map(|buffer| buffer.text()),
+        Some("abc".to_string())
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_for_unknown_id_none(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    let unknown = cx.new(|cx| Buffer::local("other", cx));
+    assert!(
+        snapshot
+            .buffer_for_id(unknown.read(cx).remote_id())
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_path_for_buffer(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc", cx);
+    let path = snapshot
+        .path_for_buffer(buffer.read(cx).remote_id())
+        .unwrap();
+    assert_eq!(path.sort_prefix, Some(0));
+    assert_eq!(path.path, rel_path("").into_arc());
+}
+
+#[gpui::test]
+fn extra_singleton_excerpts_iterator(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert_eq!(snapshot.excerpts().count(), 1);
+}
+
+#[gpui::test]
+fn extra_singleton_excerpts_for_buffer(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let ranges: Vec<_> = snapshot
+        .excerpts_for_buffer(buffer.read(cx).remote_id())
+        .collect();
+    assert_eq!(ranges.len(), 1);
+}
+
+#[gpui::test]
+fn extra_singleton_range_for_buffer(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot.range_for_buffer(buffer.read(cx).remote_id()),
+        Some(Point::zero()..Point::new(1, 3))
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_is_dirty_false_initially(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    assert!(!multibuffer.read(cx).is_dirty(cx));
+    assert!(!multibuffer.read(cx).has_deleted_file(cx));
+    assert!(!multibuffer.read(cx).has_conflict(cx));
+}
+
+#[gpui::test]
+fn extra_singleton_is_dirty_after_edit(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+    assert!(multibuffer.read(cx).is_dirty(cx));
+}
+
+#[gpui::test]
+fn extra_singleton_edit_updates_text(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(MultiBufferOffset(1)..MultiBufferOffset(2), "XY")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "aXYc");
+}
+
+#[gpui::test]
+fn extra_singleton_edit_deletion_updates_text(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abcdef", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit([(MultiBufferOffset(1)..MultiBufferOffset(4), "")], None, cx);
+    });
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "aef");
+}
+
+#[gpui::test]
+fn extra_singleton_edit_non_coalesce_updates_text(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit_non_coalesce(
+            [(MultiBufferOffset(3)..MultiBufferOffset(3), "!")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "abc!");
+}
+
+#[gpui::test]
+fn extra_singleton_edit_before_updates_text(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit_before(
+            [(MultiBufferOffset(0)..MultiBufferOffset(0), ">")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), ">abc");
+}
+
+#[gpui::test]
+fn extra_singleton_clear_empties_text(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| multibuffer.clear(cx));
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(snapshot.text(), "");
+    assert_eq!(snapshot.len(), MultiBufferOffset(0));
+    assert!(snapshot.is_empty());
+    assert!(snapshot.as_singleton().is_none());
+    assert!(multibuffer.read(cx).is_empty());
+    assert!(!multibuffer.read(cx).is_singleton());
+    assert!(multibuffer.read(cx).as_singleton().is_none());
+}
+
+#[gpui::test]
+fn extra_singleton_capability_read_write(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    assert_eq!(multibuffer.read(cx).capability(), Capability::ReadWrite);
+    assert!(!multibuffer.read(cx).read_only());
+}
+
+#[gpui::test]
+fn extra_multibuffer_capability_read_only(cx: &mut App) {
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadOnly));
+    assert_eq!(multibuffer.read(cx).capability(), Capability::ReadOnly);
+    assert!(multibuffer.read(cx).read_only());
+}
+
+#[gpui::test]
+fn extra_multibuffer_capability_read_is_read_only(cx: &mut App) {
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::Read));
+    assert_eq!(multibuffer.read(cx).capability(), Capability::Read);
+    assert!(multibuffer.read(cx).read_only());
+}
+
+#[gpui::test]
+fn extra_read_only_multibuffer_edit_does_nothing(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("abc", cx));
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadOnly));
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpts_for_path(
+            PathKey::sorted(0),
+            buffer.clone(),
+            [Point::zero()..Point::new(0, 3)],
+            0,
+            cx,
+        );
+        multibuffer.edit(
+            [(MultiBufferOffset(0)..MultiBufferOffset(0), "X")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "abc");
+}
+
+#[gpui::test]
+fn extra_singleton_set_title(cx: &mut App) {
+    let (multibuffer, _, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_title("Custom".to_string(), cx);
+    });
+    assert_eq!(multibuffer.read(cx).title(cx), "Custom");
+    assert_eq!(multibuffer.read(cx).explicit_title(), Some("Custom"));
+}
+
+#[gpui::test]
+fn extra_multibuffer_with_title_builder(cx: &mut App) {
+    let multibuffer =
+        cx.new(|_| MultiBuffer::new(Capability::ReadWrite).with_title("Built".to_string()));
+    assert_eq!(multibuffer.read(cx).title(cx), "Built");
+    assert_eq!(multibuffer.read(cx).explicit_title(), Some("Built"));
+}
+
+#[gpui::test]
+fn extra_singleton_all_buffers(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
+    assert_eq!(multibuffer.read(cx).all_buffers().len(), 1);
+    assert!(multibuffer.read(cx).all_buffers().contains(&buffer));
+    assert_eq!(multibuffer.read(cx).all_buffers_iter().count(), 1);
+}
+
+#[gpui::test]
+fn extra_singleton_for_each_buffer(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
+    let mut seen = 0;
+    multibuffer.read(cx).for_each_buffer(&mut |seen_buffer| {
+        if seen_buffer == &buffer {
+            seen += 1;
+        }
+    });
+    assert_eq!(seen, 1);
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_entity_lookup(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
+    let id = buffer.read(cx).remote_id();
+    assert_eq!(multibuffer.read(cx).buffer(id), Some(buffer.clone()));
+    let other = cx.new(|cx| Buffer::local("other", cx));
+    assert_eq!(
+        multibuffer.read(cx).buffer(other.read(cx).remote_id()),
+        None
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_anchors_at_start_and_end(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    assert_eq!(
+        snapshot
+            .anchor_before(MultiBufferOffset(0))
+            .to_offset(&snapshot),
+        MultiBufferOffset(0)
+    );
+    assert_eq!(
+        snapshot
+            .anchor_after(MultiBufferOffset(7))
+            .to_offset(&snapshot),
+        MultiBufferOffset(7)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_bias_left_and_right(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let before = snapshot.anchor_before(MultiBufferOffset(2));
+    let after = snapshot.anchor_after(MultiBufferOffset(2));
+    assert_eq!(before.bias(), Bias::Left);
+    assert_eq!(after.bias(), Bias::Right);
+    assert_eq!(
+        before.bias_left(&snapshot).to_offset(&snapshot),
+        MultiBufferOffset(2)
+    );
+    assert_eq!(
+        after.bias_right(&snapshot).to_offset(&snapshot),
+        MultiBufferOffset(2)
+    );
+    assert_eq!(before.bias_right(&snapshot).bias(), Bias::Right);
+    assert_eq!(after.bias_left(&snapshot).bias(), Bias::Left);
+}
+
+#[gpui::test]
+fn extra_singleton_can_resolve_min_max_and_excerpt(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    let excerpt_anchor = snapshot.anchor_before(MultiBufferOffset(1));
+    assert!(snapshot.can_resolve(&Anchor::Min));
+    assert!(snapshot.can_resolve(&Anchor::Max));
+    assert!(snapshot.can_resolve(&excerpt_anchor));
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_to_buffer_anchor_min_max(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_id = buffer.read(cx).remote_id();
+    let (min_anchor, min_buffer) = snapshot.anchor_to_buffer_anchor(Anchor::Min).unwrap();
+    assert_eq!(min_buffer.remote_id(), buffer_id);
+    assert_eq!(min_anchor.to_offset(min_buffer), 0);
+    let (max_anchor, max_buffer) = snapshot.anchor_to_buffer_anchor(Anchor::Max).unwrap();
+    assert_eq!(max_buffer.remote_id(), buffer_id);
+    assert_eq!(max_anchor.to_offset(max_buffer), 7);
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_in_excerpt_inside(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let text_anchor = buffer_snapshot.anchor_before(Point::new(1, 1));
+    let anchor = snapshot.anchor_in_excerpt(text_anchor).unwrap();
+    assert_eq!(anchor.to_offset(&snapshot), MultiBufferOffset(5));
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_in_buffer_some(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let text_anchor = buffer_snapshot.anchor_before(Point::new(1, 1));
+    let anchor = snapshot.anchor_in_buffer(text_anchor).unwrap();
+    assert_eq!(anchor.to_offset(&snapshot), MultiBufferOffset(5));
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_range_in_buffer_some(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let range = buffer_snapshot.anchor_before(Point::new(0, 0))
+        ..buffer_snapshot.anchor_after(Point::new(1, 2));
+    let anchors = snapshot.anchor_range_in_buffer(range).unwrap();
+    assert_eq!(
+        anchors.to_offset(&snapshot),
+        MultiBufferOffset(0)..MultiBufferOffset(6)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_anchor_range_to_anchor_range(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let range = buffer_snapshot.anchor_before(Point::new(0, 1))
+        ..buffer_snapshot.anchor_after(Point::new(0, 3));
+    let anchors = snapshot.buffer_anchor_range_to_anchor_range(range).unwrap();
+    assert_eq!(
+        anchors.to_offset(&snapshot),
+        MultiBufferOffset(1)..MultiBufferOffset(3)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_ordered_buffer_anchor_ranges(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let ranges = vec![
+        buffer_snapshot.anchor_before(Point::new(0, 0))
+            ..buffer_snapshot.anchor_after(Point::new(0, 2)),
+        buffer_snapshot.anchor_before(Point::new(1, 0))
+            ..buffer_snapshot.anchor_after(Point::new(1, 1)),
+    ];
+    let converted = snapshot.ordered_buffer_anchor_ranges_to_anchor_ranges(ranges);
+    assert_eq!(converted.len(), 2);
+    assert_eq!(
+        converted[0].as_ref().unwrap().to_offset(&snapshot),
+        MultiBufferOffset(0)..MultiBufferOffset(2)
+    );
+    assert_eq!(
+        converted[1].as_ref().unwrap().to_offset(&snapshot),
+        MultiBufferOffset(4)..MultiBufferOffset(5)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_ordered_buffer_anchor_ranges_empty(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert!(
+        snapshot
+            .ordered_buffer_anchor_ranges_to_anchor_ranges(Vec::<Range<text::Anchor>>::new())
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_buffer_range_to_excerpt_ranges(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let range = buffer_snapshot.anchor_before(Point::new(0, 0))
+        ..buffer_snapshot.anchor_after(Point::new(0, 2));
+    let ranges: Vec<_> = snapshot.buffer_range_to_excerpt_ranges(range).collect();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(
+        ranges[0].clone().to_offset(&snapshot),
+        MultiBufferOffset(0)..MultiBufferOffset(2)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_excerpt_before_min_none(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert!(snapshot.excerpt_before(Anchor::Min).is_none());
+}
+
+#[gpui::test]
+fn extra_singleton_excerpt_before_max_is_none(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc", cx);
+    assert!(snapshot.excerpt_before(Anchor::Max).is_none());
+    assert!(
+        snapshot
+            .excerpt_before(snapshot.anchor_before(MultiBufferOffset(1)))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_range_ext(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let first =
+        snapshot.anchor_before(MultiBufferOffset(1))..snapshot.anchor_after(MultiBufferOffset(4));
+    let second =
+        snapshot.anchor_before(MultiBufferOffset(3))..snapshot.anchor_after(MultiBufferOffset(6));
+    assert!(first.overlaps(&second, &snapshot));
+    assert!(!first.includes(&second, &snapshot));
+    assert!(first.includes(
+        &(snapshot.anchor_before(MultiBufferOffset(2))
+            ..snapshot.anchor_after(MultiBufferOffset(3))),
+        &snapshot
+    ));
+    assert_eq!(
+        first.to_offset(&snapshot),
+        MultiBufferOffset(1)..MultiBufferOffset(4)
+    );
+    assert_eq!(
+        first.to_point(&snapshot),
+        Point::new(0, 1)..Point::new(1, 0)
+    );
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_cmp_order(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let first = snapshot.anchor_before(MultiBufferOffset(1));
+    let second = snapshot.anchor_before(MultiBufferOffset(2));
+    assert_eq!(first.cmp(&second, &snapshot), std::cmp::Ordering::Less);
+    assert_eq!(second.cmp(&first, &snapshot), std::cmp::Ordering::Greater);
+    assert_eq!(first.cmp(&first, &snapshot), std::cmp::Ordering::Equal);
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_survives_insertion(cx: &mut App) {
+    let (multibuffer, buffer, snapshot) = extra_singleton_snapshot("abc", cx);
+    let anchor = snapshot.anchor_after(MultiBufferOffset(2));
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(Point::new(0, 0)..Point::new(0, 0), "XY")], None, cx);
+    });
+    let new_snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(new_snapshot.text(), "XYabc");
+    assert_eq!(anchor.to_offset(&new_snapshot), MultiBufferOffset(4));
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_survives_deletion(cx: &mut App) {
+    let (multibuffer, buffer, snapshot) = extra_singleton_snapshot("abcdef", cx);
+    let anchor = snapshot.anchor_before(MultiBufferOffset(4));
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(Point::new(0, 1)..Point::new(0, 3), "")], None, cx);
+    });
+    let new_snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(new_snapshot.text(), "adef");
+    assert_eq!(anchor.to_offset(&new_snapshot), MultiBufferOffset(2));
+}
+
+#[gpui::test]
+fn extra_singleton_anchor_summary_for_anchor(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let anchor = snapshot.anchor_before(MultiBufferOffset(5));
+    let point: Point = snapshot.summary_for_anchor(&anchor);
+    assert_eq!(point, Point::new(1, 1));
+}
+
+#[gpui::test]
+fn extra_singleton_summaries_for_anchors(cx: &mut App) {
+    let (_, _, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let anchors = [
+        snapshot.anchor_before(MultiBufferOffset(1)),
+        snapshot.anchor_before(MultiBufferOffset(5)),
+    ];
+    let points = snapshot.summaries_for_anchors::<Point, _>(anchors.iter());
+    assert_eq!(points, vec![Point::new(0, 1), Point::new(1, 1)]);
+}
+
+#[gpui::test]
+fn extra_singleton_text_anchors_to_visible_anchors(cx: &mut App) {
+    let (_, buffer, snapshot) = extra_singleton_snapshot("abc\ndef", cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let anchors = [
+        buffer_snapshot.anchor_before(Point::new(0, 1)),
+        buffer_snapshot.anchor_before(Point::new(1, 1)),
+    ];
+    let visible = snapshot.text_anchors_to_visible_anchors(anchors);
+    assert_eq!(visible.len(), 2);
+    assert_eq!(
+        visible[0].unwrap().to_offset(&snapshot),
+        MultiBufferOffset(1)
+    );
+    assert_eq!(
+        visible[1].unwrap().to_offset(&snapshot),
+        MultiBufferOffset(5)
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_text_concatenates_with_separator(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(snapshot.text(), "alpha\nbeta\ngamma\ndelta");
+    assert_eq!(snapshot.len(), MultiBufferOffset(22));
+}
+
+#[gpui::test]
+fn extra_two_buffer_rows_and_line_lengths(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(snapshot.line_len(MultiBufferRow(0)), 5);
+    assert_eq!(snapshot.line_len(MultiBufferRow(1)), 4);
+    assert_eq!(snapshot.line_len(MultiBufferRow(2)), 5);
+    assert_eq!(snapshot.line_len(MultiBufferRow(3)), 5);
+    assert_eq!(snapshot.max_point(), Point::new(3, 5));
+}
+
+#[gpui::test]
+fn extra_two_buffer_row_infos(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let id_1 = buffer_1.read(cx).remote_id();
+    let id_2 = buffer_2.read(cx).remote_id();
+    let infos: Vec<_> = snapshot
+        .row_infos(MultiBufferRow(0))
+        .map(|info| (info.buffer_id, info.buffer_row, info.multibuffer_row))
+        .collect();
+    assert_eq!(
+        infos,
+        vec![
+            (Some(id_1), Some(0), Some(MultiBufferRow(0))),
+            (Some(id_1), Some(1), Some(MultiBufferRow(1))),
+            (Some(id_2), Some(0), Some(MultiBufferRow(2))),
+            (Some(id_2), Some(1), Some(MultiBufferRow(3))),
+        ]
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_buffer_ids_for_range(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let ids: Vec<_> = snapshot
+        .buffer_ids_for_range(MultiBufferOffset(0)..MultiBufferOffset(22))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![buffer_1.read(cx).remote_id(), buffer_2.read(cx).remote_id()]
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_buffer_ids_for_partial_range(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let ids: Vec<_> = snapshot
+        .buffer_ids_for_range(MultiBufferOffset(11)..MultiBufferOffset(17))
+        .collect();
+    assert_eq!(ids, vec![buffer_2.read(cx).remote_id()]);
+    assert_ne!(buffer_1.read(cx).remote_id(), buffer_2.read(cx).remote_id());
+}
+
+#[gpui::test]
+fn extra_two_buffer_range_to_buffer_ranges_full(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let ranges = snapshot.range_to_buffer_ranges(MultiBufferOffset(0)..MultiBufferOffset(22));
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].0.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(ranges[0].1, BufferOffset(0)..BufferOffset(10));
+    assert_eq!(ranges[1].0.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(ranges[1].1, BufferOffset(0)..BufferOffset(11));
+}
+
+#[gpui::test]
+fn extra_two_buffer_range_to_buffer_ranges_crossing(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let ranges = snapshot.range_to_buffer_ranges(MultiBufferOffset(5)..MultiBufferOffset(17));
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].0.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(ranges[0].1, BufferOffset(5)..BufferOffset(10));
+    assert_eq!(ranges[1].0.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(ranges[1].1, BufferOffset(0)..BufferOffset(6));
+}
+
+#[gpui::test]
+fn extra_two_buffer_range_to_buffer_ranges_single(cx: &mut App) {
+    let (_, buffer_2, snapshot) = {
+        let (mb, b1, b2, snapshot) = extra_two_buffer_multibuffer(cx);
+        let _ = b1;
+        (mb, b2, snapshot)
+    };
+    let ranges = snapshot.range_to_buffer_ranges(MultiBufferOffset(12)..MultiBufferOffset(14));
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].0.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(ranges[0].1, BufferOffset(1)..BufferOffset(3));
+}
+
+#[gpui::test]
+fn extra_two_buffer_excerpts_for_buffer(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let ranges_1: Vec<_> = snapshot
+        .excerpts_for_buffer(buffer_1.read(cx).remote_id())
+        .collect();
+    let ranges_2: Vec<_> = snapshot
+        .excerpts_for_buffer(buffer_2.read(cx).remote_id())
+        .collect();
+    assert_eq!(ranges_1.len(), 1);
+    assert_eq!(ranges_2.len(), 1);
+    let buffer_1_snapshot = buffer_1.read(cx).snapshot();
+    let buffer_2_snapshot = buffer_2.read(cx).snapshot();
+    assert_eq!(
+        ranges_1[0].context.start.to_point(&buffer_1_snapshot),
+        Point::zero()
+    );
+    assert_eq!(
+        ranges_1[0].context.end.to_point(&buffer_1_snapshot),
+        Point::new(1, 4)
+    );
+    assert_eq!(
+        ranges_2[0].context.start.to_point(&buffer_2_snapshot),
+        Point::zero()
+    );
+    assert_eq!(
+        ranges_2[0].context.end.to_point(&buffer_2_snapshot),
+        Point::new(1, 5)
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_path_for_buffer(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(
+        snapshot
+            .path_for_buffer(buffer_1.read(cx).remote_id())
+            .cloned(),
+        Some(PathKey::sorted(0))
+    );
+    assert_eq!(
+        snapshot
+            .path_for_buffer(buffer_2.read(cx).remote_id())
+            .cloned(),
+        Some(PathKey::sorted(1))
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_buffers_with_paths(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let paths: Vec<_> = snapshot
+        .buffers_with_paths()
+        .map(|(_, path)| path.clone())
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.contains(&PathKey::sorted(0)));
+    assert!(paths.contains(&PathKey::sorted(1)));
+}
+
+#[gpui::test]
+fn extra_two_buffer_buffer_for_id(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(
+        snapshot
+            .buffer_for_id(buffer_1.read(cx).remote_id())
+            .map(|buffer| buffer.text()),
+        Some("alpha\nbeta".to_string())
+    );
+    assert_eq!(
+        snapshot
+            .buffer_for_id(buffer_2.read(cx).remote_id())
+            .map(|buffer| buffer.text()),
+        Some("gamma\ndelta".to_string())
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_point_to_buffer_offset(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let (found_1, offset_1) = snapshot.point_to_buffer_offset(Point::new(1, 2)).unwrap();
+    assert_eq!(found_1.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(offset_1, BufferOffset(8));
+    let (found_2, offset_2) = snapshot.point_to_buffer_offset(Point::new(2, 1)).unwrap();
+    assert_eq!(found_2.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(offset_2, BufferOffset(1));
+}
+
+#[gpui::test]
+fn extra_two_buffer_point_to_buffer_point(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let (found_1, point_1) = snapshot.point_to_buffer_point(Point::new(1, 2)).unwrap();
+    assert_eq!(found_1.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(point_1, Point::new(1, 2));
+    let (found_2, point_2) = snapshot.point_to_buffer_point(Point::new(3, 4)).unwrap();
+    assert_eq!(found_2.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(point_2, Point::new(1, 4));
+}
+
+#[gpui::test]
+fn extra_two_buffer_buffer_line_for_row(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let (found_1, range_1) = snapshot.buffer_line_for_row(MultiBufferRow(1)).unwrap();
+    assert_eq!(found_1.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(range_1, Point::new(1, 0)..Point::new(1, 4));
+    let (found_2, range_2) = snapshot.buffer_line_for_row(MultiBufferRow(2)).unwrap();
+    assert_eq!(found_2.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(range_2, Point::new(0, 0)..Point::new(0, 5));
+}
+
+#[gpui::test]
+fn extra_two_buffer_excerpt_containing_single(cx: &mut App) {
+    let (_, buffer_1, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let (buffer, _) = snapshot
+        .excerpt_containing(MultiBufferOffset(0)..MultiBufferOffset(5))
+        .unwrap();
+    assert_eq!(buffer.remote_id(), buffer_1.read(cx).remote_id());
+}
+
+#[gpui::test]
+fn extra_two_buffer_excerpt_containing_second(cx: &mut App) {
+    let (_, _, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let (buffer, _) = snapshot
+        .excerpt_containing(MultiBufferOffset(11)..MultiBufferOffset(17))
+        .unwrap();
+    assert_eq!(buffer.remote_id(), buffer_2.read(cx).remote_id());
+}
+
+#[gpui::test]
+fn extra_two_buffer_excerpt_containing_crossing_none(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert!(
+        snapshot
+            .excerpt_containing(MultiBufferOffset(5)..MultiBufferOffset(12))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_excerpt_before(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let excerpts: Vec<_> = snapshot.excerpts().collect();
+    assert_eq!(excerpts.len(), 2);
+    let before_max = snapshot.excerpt_before(Anchor::Max).unwrap();
+    assert_eq!(before_max.context.start, excerpts[0].context.start);
+    assert_eq!(before_max.context.end, excerpts[0].context.end);
+    let inside_second = snapshot
+        .excerpt_before(snapshot.anchor_before(MultiBufferOffset(12)))
+        .unwrap();
+    assert_eq!(inside_second.context.start, excerpts[0].context.start);
+    assert_eq!(inside_second.context.end, excerpts[0].context.end);
+    assert!(snapshot.excerpt_before(Anchor::Min).is_none());
+}
+
+#[gpui::test]
+fn extra_two_buffer_excerpt_boundaries(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let boundaries: Vec<_> = snapshot
+        .excerpt_boundaries_in_range(Point::new(0, 0)..Point::new(4, 0))
+        .map(|boundary| {
+            (
+                boundary.row,
+                boundary.starts_new_buffer(),
+                boundary.next.buffer_id(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        boundaries,
+        vec![
+            (MultiBufferRow(0), true, buffer_1.read(cx).remote_id()),
+            (MultiBufferRow(2), true, buffer_2.read(cx).remote_id()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_anchor_to_buffer_anchor(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let (anchor_1, found_buffer_1) = snapshot
+        .anchor_to_buffer_anchor(snapshot.anchor_before(MultiBufferOffset(8)))
+        .unwrap();
+    assert_eq!(found_buffer_1.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(anchor_1.to_offset(found_buffer_1), 8);
+    let (anchor_2, found_buffer_2) = snapshot
+        .anchor_to_buffer_anchor(snapshot.anchor_before(MultiBufferOffset(13)))
+        .unwrap();
+    assert_eq!(found_buffer_2.remote_id(), buffer_2.read(cx).remote_id());
+    assert_eq!(anchor_2.to_offset(found_buffer_2), 2);
+}
+
+#[gpui::test]
+fn extra_two_buffer_anchor_in_buffer_and_range(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let snapshot_1 = buffer_1.read(cx).snapshot();
+    let snapshot_2 = buffer_2.read(cx).snapshot();
+    let anchor_1 = snapshot_1.anchor_before(Point::new(0, 1));
+    let anchor_2 = snapshot_2.anchor_before(Point::new(0, 1));
+    assert_eq!(
+        snapshot
+            .anchor_in_buffer(anchor_1)
+            .unwrap()
+            .to_offset(&snapshot),
+        MultiBufferOffset(1)
+    );
+    assert_eq!(
+        snapshot
+            .anchor_in_buffer(anchor_2)
+            .unwrap()
+            .to_offset(&snapshot),
+        MultiBufferOffset(12)
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_mixed_anchor_range_in_buffer_none(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let snapshot_1 = buffer_1.read(cx).snapshot();
+    let snapshot_2 = buffer_2.read(cx).snapshot();
+    let mixed =
+        snapshot_1.anchor_before(Point::new(0, 1))..snapshot_2.anchor_before(Point::new(0, 1));
+    assert!(snapshot.anchor_range_in_buffer(mixed).is_none());
+}
+
+#[gpui::test]
+fn extra_buffer_partial_anchor_range_to_anchor_range_none(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("alpha\nbeta", cx));
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpts_for_path(
+            PathKey::sorted(0),
+            buffer.clone(),
+            [Point::new(0, 0)..Point::new(0, 2)],
+            0,
+            cx,
+        );
+    });
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let range = buffer_snapshot.anchor_before(Point::new(0, 1))
+        ..buffer_snapshot.anchor_after(Point::new(1, 1));
+    assert!(
+        snapshot
+            .buffer_anchor_range_to_anchor_range(range)
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_anchor_range_to_buffer_anchor_range(cx: &mut App) {
+    let (_, buffer_1, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let range =
+        snapshot.anchor_before(MultiBufferOffset(2))..snapshot.anchor_after(MultiBufferOffset(5));
+    let (found_buffer, buffer_range) = snapshot.anchor_range_to_buffer_anchor_range(range).unwrap();
+    assert_eq!(found_buffer.remote_id(), buffer_1.read(cx).remote_id());
+    assert_eq!(buffer_range.start.to_offset(found_buffer), 2);
+    assert_eq!(buffer_range.end.to_offset(found_buffer), 5);
+}
+
+#[gpui::test]
+fn extra_two_buffer_anchor_range_across_buffers_to_buffer_range_none(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let range =
+        snapshot.anchor_before(MultiBufferOffset(2))..snapshot.anchor_before(MultiBufferOffset(12));
+    assert!(
+        snapshot
+            .anchor_range_to_buffer_anchor_range(range)
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_ordered_anchor_ranges_mixed_buffers(cx: &mut App) {
+    let (_, buffer_1, buffer_2, snapshot) = extra_two_buffer_multibuffer(cx);
+    let snapshot_1 = buffer_1.read(cx).snapshot();
+    let snapshot_2 = buffer_2.read(cx).snapshot();
+    let ranges = vec![
+        snapshot_1.anchor_before(Point::new(0, 0))..snapshot_1.anchor_after(Point::new(0, 2)),
+        snapshot_2.anchor_before(Point::new(0, 1))..snapshot_2.anchor_after(Point::new(0, 3)),
+    ];
+    let converted = snapshot.ordered_buffer_anchor_ranges_to_anchor_ranges(ranges);
+    assert_eq!(converted.len(), 2);
+    assert_eq!(
+        converted[0].as_ref().unwrap().to_offset(&snapshot),
+        MultiBufferOffset(0)..MultiBufferOffset(2)
+    );
+    assert_eq!(
+        converted[1].as_ref().unwrap().to_offset(&snapshot),
+        MultiBufferOffset(12)..MultiBufferOffset(14)
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_anchor_in_excerpt_partial_none(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("alpha\nbeta", cx));
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpts_for_path(
+            PathKey::sorted(0),
+            buffer.clone(),
+            [Point::new(0, 0)..Point::new(0, 2)],
+            0,
+            cx,
+        );
+    });
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let inside = buffer_snapshot.anchor_before(Point::new(0, 1));
+    let outside = buffer_snapshot.anchor_before(Point::new(1, 0));
+    assert!(snapshot.anchor_in_excerpt(inside).is_some());
+    assert!(snapshot.anchor_in_excerpt(outside).is_none());
+}
+
+#[gpui::test]
+fn extra_two_buffer_text_anchors_to_visible_partial(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("alpha\nbeta", cx));
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpts_for_path(
+            PathKey::sorted(0),
+            buffer.clone(),
+            [Point::new(0, 0)..Point::new(0, 2)],
+            0,
+            cx,
+        );
+    });
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    let buffer_snapshot = buffer.read(cx).snapshot();
+    let anchors = vec![
+        buffer_snapshot.anchor_before(Point::new(0, 1)),
+        buffer_snapshot.anchor_before(Point::new(1, 0)),
+    ];
+    let visible = snapshot.text_anchors_to_visible_anchors(anchors);
+    assert_eq!(visible.len(), 2);
+    assert!(visible[0].is_some());
+    assert!(visible[1].is_none());
+}
+
+#[gpui::test]
+fn extra_two_buffer_remove_excerpts_keeps_other_buffer(cx: &mut App) {
+    let (multibuffer, buffer_2, mut snapshot) = {
+        let (mb, b1, b2, snapshot) = extra_two_buffer_multibuffer(cx);
+        let _ = b1;
+        (mb, b2, snapshot)
+    };
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.remove_excerpts(PathKey::sorted(0), cx);
+    });
+    snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(snapshot.text(), "gamma\ndelta");
+    assert_eq!(snapshot.len(), MultiBufferOffset(11));
+    let ids: Vec<_> = snapshot
+        .buffer_ids_for_range(MultiBufferOffset(0)..MultiBufferOffset(11))
+        .collect();
+    assert_eq!(ids, vec![buffer_2.read(cx).remote_id()]);
+}
+
+#[gpui::test]
+fn extra_two_buffer_remove_nonexistent_excerpts_noop(cx: &mut App) {
+    let (multibuffer, _, _, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.remove_excerpts(PathKey::sorted(99), cx);
+    });
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alpha\nbeta\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_clear_removes_all_buffers(cx: &mut App) {
+    let (multibuffer, _, _, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| multibuffer.clear(cx));
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    assert_eq!(snapshot.text(), "");
+    assert_eq!(snapshot.len(), MultiBufferOffset(0));
+    assert_eq!(snapshot.excerpts().count(), 0);
+    assert!(multibuffer.read(cx).is_empty());
+}
+
+#[gpui::test]
+fn extra_two_buffer_no_singleton_access(cx: &mut App) {
+    let (multibuffer, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert!(!snapshot.is_singleton());
+    assert!(snapshot.as_singleton().is_none());
+    assert!(!multibuffer.read(cx).is_singleton());
+    assert!(multibuffer.read(cx).as_singleton().is_none());
+}
+
+#[gpui::test]
+fn extra_two_buffer_location_for_path(cx: &mut App) {
+    let (multibuffer, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let anchor = multibuffer
+        .read(cx)
+        .location_for_path(&PathKey::sorted(0), cx)
+        .unwrap();
+    assert_eq!(anchor.to_offset(&snapshot), MultiBufferOffset(0));
+    let anchor = multibuffer
+        .read(cx)
+        .location_for_path(&PathKey::sorted(1), cx)
+        .unwrap();
+    assert_eq!(anchor.to_offset(&snapshot), MultiBufferOffset(11));
+    assert!(
+        multibuffer
+            .read(cx)
+            .location_for_path(&PathKey::sorted(9), cx)
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_set_excerpt_ranges_shrinks_first(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpt_ranges_for_path(
+            PathKey::sorted(0),
+            buffer_1.clone(),
+            &buffer_1.read(cx).snapshot(),
+            vec![ExcerptRange::new(Point::new(0, 0)..Point::new(0, 3))],
+            cx,
+        );
+    });
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alp\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_set_excerpts_for_buffer(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("one\ntwo", cx));
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    let inserted = multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.set_excerpts_for_buffer(
+            buffer.clone(),
+            [Point::new(0, 0)..Point::new(1, 3)],
+            0,
+            cx,
+        )
+    });
+    assert!(inserted);
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "one\ntwo");
+}
+
+#[gpui::test]
+fn extra_two_buffer_edit_within_second_buffer(cx: &mut App) {
+    let (multibuffer, buffer_1, buffer_2, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(MultiBufferOffset(12)..MultiBufferOffset(16), "Z")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alpha\nbeta\ngZ\ndelta"
+    );
+    assert_eq!(buffer_1.read(cx).text(), "alpha\nbeta");
+    assert_eq!(buffer_2.read(cx).text(), "gZ\ndelta");
+}
+
+#[gpui::test]
+fn extra_two_buffer_edit_updates_underlying_buffers(cx: &mut App) {
+    let (multibuffer, buffer_1, buffer_2, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(MultiBufferOffset(13)..MultiBufferOffset(13), "!")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alpha\nbeta\nga!mma\ndelta"
+    );
+    assert_eq!(buffer_1.read(cx).text(), "alpha\nbeta");
+    assert_eq!(buffer_2.read(cx).text(), "ga!mma\ndelta");
+}
+
+#[gpui::test]
+fn extra_two_buffer_buffer_events_update_snapshot(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(Point::new(0, 0)..Point::new(0, 0), "X")], None, cx);
+    });
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "Xalpha\nbeta\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_edit_emits_buffers_edited_event(cx: &mut App) {
+    let (multibuffer, _, _, _) = extra_two_buffer_multibuffer(cx);
+    let events = Arc::new(RwLock::new(Vec::<Event>::new()));
+    let subscription = multibuffer.update(cx, |_, cx| {
+        let events = events.clone();
+        cx.subscribe(&multibuffer, move |_, _, event, _| {
+            events.write().push(event.clone());
+        })
+    });
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(MultiBufferOffset(0)..MultiBufferOffset(0), "!")],
+            None,
+            cx,
+        );
+    });
+    assert!(
+        events
+            .read()
+            .iter()
+            .any(|event| matches!(event, Event::BuffersEdited { .. }))
+    );
+    drop(subscription);
+}
+
+#[gpui::test]
+fn extra_two_buffer_clear_emits_buffers_removed_event(cx: &mut App) {
+    let (multibuffer, buffer_1, buffer_2, _) = extra_two_buffer_multibuffer(cx);
+    let events = Arc::new(RwLock::new(Vec::<Event>::new()));
+    let subscription = multibuffer.update(cx, |_, cx| {
+        let events = events.clone();
+        cx.subscribe(&multibuffer, move |_, _, event, _| {
+            events.write().push(event.clone());
+        })
+    });
+    multibuffer.update(cx, |multibuffer, cx| multibuffer.clear(cx));
+    let events = events.read();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Edited { .. }))
+    );
+    let removed = events.iter().find_map(|event| match event {
+        Event::BuffersRemoved { removed_buffer_ids } => Some(removed_buffer_ids.clone()),
+        _ => None,
+    });
+    let removed = removed.expect("buffers removed event");
+    assert_eq!(removed.len(), 2);
+    assert!(removed.contains(&buffer_1.read(cx).remote_id()));
+    assert!(removed.contains(&buffer_2.read(cx).remote_id()));
+    drop(subscription);
+}
+
+#[gpui::test]
+fn extra_two_buffer_transaction_undo_and_redo(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    let started = multibuffer.update(cx, |multibuffer, cx| multibuffer.start_transaction(cx));
+    assert!(started.is_some());
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "X")], None, cx);
+    });
+    let ended = multibuffer.update(cx, |multibuffer, cx| multibuffer.end_transaction(cx));
+    assert!(ended.is_some());
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "Xalpha\nbeta\ngamma\ndelta"
+    );
+    let undone = multibuffer.update(cx, |multibuffer, cx| multibuffer.undo(cx));
+    assert_eq!(undone, ended);
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alpha\nbeta\ngamma\ndelta"
+    );
+    let redone = multibuffer.update(cx, |multibuffer, cx| multibuffer.redo(cx));
+    assert_eq!(redone, ended);
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "Xalpha\nbeta\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_transaction_without_edits_returns_none(cx: &mut App) {
+    let (multibuffer, _, _, _) = extra_two_buffer_multibuffer(cx);
+    assert!(
+        multibuffer
+            .update(cx, |multibuffer, cx| multibuffer.start_transaction(cx))
+            .is_some()
+    );
+    assert!(
+        multibuffer
+            .update(cx, |multibuffer, cx| multibuffer.end_transaction(cx))
+            .is_none()
+    );
+    assert!(
+        multibuffer
+            .update(cx, |multibuffer, cx| multibuffer.undo(cx))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_undo_redo_empty_returns_none(cx: &mut App) {
+    let (multibuffer, _, _, _) = extra_two_buffer_multibuffer(cx);
+    assert!(
+        multibuffer
+            .update(cx, |multibuffer, cx| multibuffer.undo(cx))
+            .is_none()
+    );
+    assert!(
+        multibuffer
+            .update(cx, |multibuffer, cx| multibuffer.redo(cx))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_nested_transactions(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    let outer = multibuffer.update(cx, |multibuffer, cx| multibuffer.start_transaction(cx));
+    let inner = multibuffer.update(cx, |multibuffer, cx| multibuffer.start_transaction(cx));
+    assert!(outer.is_some());
+    assert!(inner.is_none());
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "X")], None, cx);
+    });
+    assert!(
+        multibuffer
+            .update(cx, |multibuffer, cx| multibuffer.end_transaction(cx))
+            .is_none()
+    );
+    let ended = multibuffer.update(cx, |multibuffer, cx| multibuffer.end_transaction(cx));
+    assert_eq!(ended, outer);
+    let undone = multibuffer.update(cx, |multibuffer, cx| multibuffer.undo(cx));
+    assert_eq!(undone, outer);
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alpha\nbeta\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_multiple_transactions_undo_lifo(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    let base = Instant::now();
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.start_transaction_at(base, cx);
+    });
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "1")], None, cx);
+    });
+    let first = multibuffer
+        .update(cx, |multibuffer, cx| {
+            multibuffer.end_transaction_at(base, cx)
+        })
+        .unwrap();
+    let later = base + Duration::from_secs(1);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.start_transaction_at(later, cx);
+    });
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "2")], None, cx);
+    });
+    let second = multibuffer
+        .update(cx, |multibuffer, cx| {
+            multibuffer.end_transaction_at(later, cx)
+        })
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "21alpha\nbeta\ngamma\ndelta"
+    );
+    assert_eq!(
+        multibuffer.update(cx, |multibuffer, cx| multibuffer.undo(cx)),
+        Some(second)
+    );
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "1alpha\nbeta\ngamma\ndelta"
+    );
+    assert_eq!(
+        multibuffer.update(cx, |multibuffer, cx| multibuffer.undo(cx)),
+        Some(first)
+    );
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "alpha\nbeta\ngamma\ndelta"
+    );
+    assert_eq!(
+        multibuffer.update(cx, |multibuffer, cx| multibuffer.redo(cx)),
+        Some(first)
+    );
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "1alpha\nbeta\ngamma\ndelta"
+    );
+    assert_eq!(
+        multibuffer.update(cx, |multibuffer, cx| multibuffer.redo(cx)),
+        Some(second)
+    );
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "21alpha\nbeta\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_last_transaction_id(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(multibuffer.read(cx).last_transaction_id(cx), None);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.start_transaction(cx);
+    });
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "X")], None, cx);
+    });
+    let id = multibuffer
+        .update(cx, |multibuffer, cx| multibuffer.end_transaction(cx))
+        .unwrap();
+    assert_eq!(multibuffer.read(cx).last_transaction_id(cx), Some(id));
+}
+
+#[gpui::test]
+fn extra_two_buffer_forget_transaction_prevents_undo(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.start_transaction(cx);
+    });
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "X")], None, cx);
+    });
+    let id = multibuffer
+        .update(cx, |multibuffer, cx| multibuffer.end_transaction(cx))
+        .unwrap();
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.forget_transaction(id, cx);
+    });
+    assert_eq!(
+        multibuffer.update(cx, |multibuffer, cx| multibuffer.undo(cx)),
+        None
+    );
+    assert_eq!(
+        multibuffer.read(cx).snapshot(cx).text(),
+        "Xalpha\nbeta\ngamma\ndelta"
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_undo_emits_transaction_undone_event(cx: &mut App) {
+    let (multibuffer, buffer_1, _, _) = extra_two_buffer_multibuffer(cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.start_transaction(cx);
+    });
+    buffer_1.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "X")], None, cx);
+    });
+    let id = multibuffer
+        .update(cx, |multibuffer, cx| multibuffer.end_transaction(cx))
+        .unwrap();
+    let events = Arc::new(RwLock::new(Vec::<Event>::new()));
+    let subscription = multibuffer.update(cx, |_, cx| {
+        let events = events.clone();
+        cx.subscribe(&multibuffer, move |_, _, event, _| {
+            events.write().push(event.clone());
+        })
+    });
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.undo(cx);
+    });
+    assert!(events
+        .read()
+        .iter()
+        .any(|event| matches!(event, Event::TransactionUndone { transaction_id } if *transaction_id == id)));
+    drop(subscription);
+}
+
+#[gpui::test]
+fn extra_singleton_transaction_delegates_to_buffer(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.start_transaction(cx);
+    });
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "X")], None, cx);
+    });
+    let ended = multibuffer.update(cx, |multibuffer, cx| multibuffer.end_transaction(cx));
+    assert!(ended.is_some());
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "Xabc");
+    let undone = multibuffer.update(cx, |multibuffer, cx| multibuffer.undo(cx));
+    assert_eq!(undone, ended);
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "abc");
+}
+
+#[gpui::test]
+fn extra_singleton_merges_edits_with_buffer(cx: &mut App) {
+    let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(MultiBufferOffset(1)..MultiBufferOffset(2), "Z")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(buffer.read(cx).text(), "aZc");
+    assert_eq!(multibuffer.read(cx).snapshot(cx).text(), "aZc");
+}
+
+#[gpui::test]
+fn extra_two_buffer_snapshot_is_empty_false(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert!(!snapshot.is_empty());
+    assert_eq!(snapshot.excerpts().count(), 2);
+}
+
+#[gpui::test]
+fn extra_two_buffer_snapshot_summary_for_range(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let summary: MBTextSummary =
+        snapshot.text_summary_for_range(MultiBufferOffset(0)..MultiBufferOffset(22));
+    assert_eq!(summary.len, MultiBufferOffset(22));
+    assert_eq!(summary.lines, Point::new(3, 5));
+}
+
+#[gpui::test]
+fn extra_two_buffer_summaries_for_anchors(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let anchors = [
+        snapshot.anchor_before(MultiBufferOffset(2)),
+        snapshot.anchor_before(MultiBufferOffset(13)),
+    ];
+    let offsets = snapshot.summaries_for_anchors::<MultiBufferOffset, _>(anchors.iter());
+    assert_eq!(offsets, vec![MultiBufferOffset(2), MultiBufferOffset(13)]);
+}
+
+#[gpui::test]
+fn extra_two_buffer_anchor_comparison_across_buffers(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    let first = snapshot.anchor_before(MultiBufferOffset(5));
+    let second = snapshot.anchor_before(MultiBufferOffset(12));
+    assert_eq!(first.cmp(&second, &snapshot), std::cmp::Ordering::Less);
+    assert_eq!(second.cmp(&first, &snapshot), std::cmp::Ordering::Greater);
+}
+
+#[gpui::test]
+fn extra_two_buffer_min_and_max_anchors(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(Anchor::Min.to_offset(&snapshot), MultiBufferOffset(0));
+    assert_eq!(Anchor::Max.to_offset(&snapshot), MultiBufferOffset(22));
+    assert_eq!(Anchor::Min.to_point(&snapshot), Point::zero());
+    assert_eq!(Anchor::Max.to_point(&snapshot), Point::new(3, 5));
+}
+
+#[gpui::test]
+fn extra_two_buffer_min_max_bias_conversions(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert_eq!(Anchor::Min.bias_left(&snapshot), Anchor::Min);
+    assert_eq!(Anchor::Max.bias_right(&snapshot), Anchor::Max);
+    assert_eq!(
+        Anchor::Min.bias_right(&snapshot).to_offset(&snapshot),
+        MultiBufferOffset(0)
+    );
+    assert_eq!(
+        Anchor::Max.bias_left(&snapshot).to_offset(&snapshot),
+        MultiBufferOffset(22)
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_is_valid_anchors(cx: &mut App) {
+    let (_, _, _, snapshot) = extra_two_buffer_multibuffer(cx);
+    assert!(Anchor::Min.is_valid(&snapshot));
+    assert!(Anchor::Max.is_valid(&snapshot));
+    assert!(
+        snapshot
+            .anchor_before(MultiBufferOffset(15))
+            .is_valid(&snapshot)
+    );
+}
+
+#[gpui::test]
+fn extra_two_buffer_path_key_for_buffer_remote_id(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("abc", cx));
+    let remote_id = buffer.read(cx).remote_id();
+    let key = PathKey::for_buffer(&buffer, cx);
+    let remote_id_string = remote_id.to_string();
+    assert_eq!(key.sort_prefix, None);
+    assert_eq!(key.path, rel_path(remote_id_string.as_str()).into_arc());
+}

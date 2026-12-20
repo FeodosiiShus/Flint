@@ -1729,3 +1729,696 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn claude_usage_reads_weekly_sonnet_window() {
+    let report = parse_claude_usage(
+        &json!({"seven_day_sonnet": {"utilization": 33.0, "resets_at": null}}).to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Weekly Sonnet".to_string(), 33.)]);
+}
+
+#[test]
+fn claude_usage_skips_non_object_windows() {
+    let report = parse_claude_usage(
+        &json!({"five_hour": [], "seven_day": "x", "seven_day_opus": 12}).to_string(),
+    )
+    .expect("a report");
+    assert!(report.windows.is_empty());
+}
+
+#[test]
+fn claude_usage_skips_non_numeric_percent() {
+    let report = parse_claude_usage(
+        &json!({"five_hour": {"utilization": "42"}, "seven_day": {"utilization": null}})
+            .to_string(),
+    )
+    .expect("a report");
+    assert!(report.windows.is_empty());
+}
+
+#[test]
+fn claude_usage_scoped_limit_missing_model_name_uses_model() {
+    let report = parse_claude_usage(
+        &json!({"limits": [{"kind": "weekly_scoped", "percent": 5, "scope": {}}]}).to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Weekly model".to_string(), 5.)]);
+}
+
+#[test]
+fn claude_usage_scoped_limit_skips_other_kinds() {
+    let report = parse_claude_usage(
+        &json!({"limits": [
+            {"kind": "monthly", "percent": 10},
+            {"kind": "weekly_scoped", "percent": "x"},
+            {"kind": "weekly_scoped", "percent": 20, "scope": {"model": {"display_name": "Opus"}}}
+        ]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Weekly Opus".to_string(), 20.)]);
+}
+
+#[test]
+fn claude_usage_limits_windows_to_four_most_used() {
+    let report = parse_claude_usage(
+        &json!({
+            "five_hour": {"utilization": 10},
+            "seven_day": {"utilization": 50},
+            "seven_day_opus": {"utilization": 80},
+            "seven_day_sonnet": {"utilization": 40},
+            "limits": [{"kind": "weekly_scoped", "percent": 90, "scope": {"model": {"display_name": "Top"}}}]
+        })
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(report.windows.len(), 4);
+    assert!(
+        percent(&report)
+            .iter()
+            .any(|(label, used)| label == "Weekly Top" && *used == 90.)
+    );
+    assert!(!percent(&report).iter().any(|(label, _)| label == "5h"));
+}
+
+#[test]
+fn claude_extra_usage_spend_without_limit_shows_used() {
+    let usage = json!({"spend": {"enabled": true, "used": {"amount_minor": 99, "exponent": 2, "currency": "CAD"}}});
+    assert_eq!(
+        claude_extra_usage(&usage).as_deref(),
+        Some("Extra usage 0.99 CAD")
+    );
+}
+
+#[test]
+fn claude_extra_usage_spend_exponent_zero_keeps_whole_units() {
+    let usage = json!({"spend": {"enabled": true, "used": {"amount_minor": 7, "exponent": 0}}});
+    assert_eq!(
+        claude_extra_usage(&usage).as_deref(),
+        Some("Extra usage 7.00 USD")
+    );
+}
+
+#[test]
+fn claude_extra_usage_extra_without_limit_shows_used() {
+    let usage = json!({"extra_usage": {"is_enabled": true, "used_credits": 250}});
+    assert_eq!(
+        claude_extra_usage(&usage).as_deref(),
+        Some("Extra usage 2.50 USD")
+    );
+}
+
+#[test]
+fn claude_extra_usage_extra_decimal_places_zero() {
+    let usage = json!({"extra_usage": {"is_enabled": true, "used_credits": 5, "decimal_places": 0, "currency": "EUR"}});
+    assert_eq!(
+        claude_extra_usage(&usage).as_deref(),
+        Some("Extra usage 5.00 EUR")
+    );
+}
+
+#[test]
+fn claude_extra_usage_spend_missing_used_is_none() {
+    assert_eq!(
+        claude_extra_usage(&json!({"spend": {"enabled": true}})),
+        None
+    );
+}
+
+#[test]
+fn claude_extra_usage_extra_missing_used_is_none() {
+    assert_eq!(
+        claude_extra_usage(&json!({"extra_usage": {"is_enabled": true, "used_credits": "x"}})),
+        None
+    );
+}
+
+#[test]
+fn claude_credentials_out_of_range_expiry_is_ignored() {
+    let credentials = parse_claude_credentials(
+        &json!({"claudeAiOauth": {"accessToken": "t", "expiresAt": i64::MAX}}).to_string(),
+    )
+    .expect("credentials");
+    assert_eq!(credentials.expires_at, None);
+}
+
+#[test]
+fn claude_credentials_require_access_token() {
+    assert!(matches!(
+        parse_claude_credentials(&json!({"claudeAiOauth": {}}).to_string()),
+        Err(UsageError::Failed(_))
+    ));
+}
+
+#[test]
+fn claude_credentials_profile_scope_only_is_trusted() {
+    let credentials = parse_claude_credentials(
+        &json!({"claudeAiOauth": {"accessToken": "t", "scopes": ["user:profile"]}}).to_string(),
+    )
+    .expect("credentials");
+    assert_eq!(credentials.access_token, "t");
+}
+
+#[test]
+fn claude_credentials_empty_scopes_are_trusted() {
+    let credentials = parse_claude_credentials(
+        &json!({"claudeAiOauth": {"accessToken": "t", "scopes": []}}).to_string(),
+    )
+    .expect("credentials");
+    assert_eq!(credentials.access_token, "t");
+}
+
+#[test]
+fn claude_credentials_profile_with_other_scopes_is_trusted() {
+    let credentials = parse_claude_credentials(
+        &json!({"claudeAiOauth": {"accessToken": "t", "scopes": ["user:inference", "user:profile", "extra"]}})
+            .to_string(),
+    )
+    .expect("credentials");
+    assert_eq!(credentials.access_token, "t");
+}
+
+#[test]
+fn claude_credentials_lowercase_subscription_is_capitalized() {
+    let credentials = parse_claude_credentials(
+        &json!({"claudeAiOauth": {"accessToken": "t", "subscriptionType": "max"}}).to_string(),
+    )
+    .expect("credentials");
+    assert_eq!(credentials.plan.as_deref(), Some("Max"));
+}
+
+#[test]
+fn claude_credentials_uppercase_subscription_keeps_rest() {
+    let credentials = parse_claude_credentials(
+        &json!({"claudeAiOauth": {"accessToken": "t", "subscriptionType": "MAX pro"}}).to_string(),
+    )
+    .expect("credentials");
+    assert_eq!(credentials.plan.as_deref(), Some("MAX pro"));
+}
+
+#[test]
+fn codex_usage_reads_primary_only() {
+    let report = parse_codex_usage(
+        &json!({"rate_limit": {"primary_window": {"used_percent": 42, "limit_window_seconds": 3600}}})
+            .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("1h".to_string(), 42.)]);
+}
+
+#[test]
+fn codex_usage_reads_secondary_only() {
+    let report = parse_codex_usage(
+        &json!({"rate_limit": {"secondary_window": {"used_percent": 12, "limit_window_seconds": 604800}}})
+            .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Weekly".to_string(), 12.)]);
+}
+
+#[test]
+fn codex_usage_ignores_additional_limits_without_rate_limit() {
+    let report = parse_codex_usage(
+        &json!({"additional_rate_limits": [{"limit_name": "Spark"}]}).to_string(),
+    )
+    .expect("a report");
+    assert!(report.windows.is_empty());
+}
+
+#[test]
+fn codex_usage_names_additional_limit() {
+    let report = parse_codex_usage(
+        &json!({"additional_rate_limits": [{"limit_name": "Spark", "rate_limit": {
+            "primary_window": {"used_percent": 7, "limit_window_seconds": 86400}}}]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Spark 1d".to_string(), 7.)]);
+}
+
+#[test]
+fn codex_usage_skips_non_numeric_used_percent() {
+    let report = parse_codex_usage(
+        &json!({"rate_limit": {"primary_window": {"used_percent": "15"}}}).to_string(),
+    )
+    .expect("a report");
+    assert!(report.windows.is_empty());
+}
+
+#[test]
+fn codex_usage_capitalizes_lowercase_plan() {
+    let report = parse_codex_usage(&json!({"plan_type": "team"}).to_string()).expect("a report");
+    assert_eq!(report.plan.as_deref(), Some("Team"));
+}
+
+#[test]
+fn codex_credentials_null_tokens_ask_the_user() {
+    assert!(matches!(
+        parse_codex_credentials(&json!({"tokens": null}).to_string()),
+        Err(UsageError::NeedsUser(_))
+    ));
+}
+
+#[test]
+fn codex_credentials_missing_access_token_fail() {
+    assert!(matches!(
+        parse_codex_credentials(&json!({"tokens": {"account_id": "a"}}).to_string()),
+        Err(UsageError::Failed(_))
+    ));
+}
+
+#[test]
+fn codex_credentials_non_string_account_id_fail() {
+    assert!(matches!(
+        parse_codex_credentials(
+            &json!({"tokens": {"access_token": "a", "account_id": 42}}).to_string()
+        ),
+        Err(UsageError::Failed(_))
+    ));
+}
+
+#[test]
+fn window_label_604799_seconds_rounds_down_to_hours() {
+    assert_eq!(window_label(Some(604_799)), "167h");
+}
+
+#[test]
+fn window_label_86400_is_one_day() {
+    assert_eq!(window_label(Some(86_400)), "1d");
+}
+
+#[test]
+fn window_label_3600_is_one_hour() {
+    assert_eq!(window_label(Some(3_600)), "1h");
+}
+
+#[test]
+fn window_label_negative_is_one_minute() {
+    assert_eq!(window_label(Some(-10)), "1m");
+}
+
+#[test]
+fn kiro_usage_top_level_reset_is_used_when_entry_lacks_one() {
+    let report = parse_kiro_usage(
+        &json!({
+            "nextDateReset": 1_767_225_600,
+            "usageBreakdownList": [{"resourceType": "CREDIT", "currentUsage": 5, "usageLimit": 10}]
+        })
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(
+        report.windows[0].resets_at,
+        Utc.timestamp_opt(1_767_225_600, 0).single()
+    );
+}
+
+#[test]
+fn kiro_usage_precision_fields_win_over_plain_fields() {
+    let report = parse_kiro_usage(
+        &json!({"usageBreakdownList": [{"resourceType": "CREDIT",
+            "currentUsage": 99, "currentUsageWithPrecision": 25.0,
+            "usageLimit": 1, "usageLimitWithPrecision": 100.0,
+            "displayNamePlural": "Credits"}]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Monthly".to_string(), 25.)]);
+    assert_eq!(report.credits.as_deref(), Some("25.0 of 100 credits"));
+}
+
+#[test]
+fn kiro_usage_credit_unit_is_lowercased() {
+    let report = parse_kiro_usage(
+        &json!({"usageBreakdownList": [{"resourceType": "CREDIT",
+            "currentUsage": 2, "usageLimit": 10, "displayNamePlural": "Vibe Credits"}]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(report.credits.as_deref(), Some("2.0 of 10 vibe credits"));
+}
+
+#[test]
+fn kiro_usage_chooses_credit_breakdown_over_agentic_requests() {
+    let report = parse_kiro_usage(
+        &json!({"usageBreakdownList": [
+            {"resourceType": "AGENTIC_REQUEST", "currentUsage": 1, "usageLimit": 2},
+            {"resourceType": "CREDIT", "currentUsage": 5, "usageLimit": 10}
+        ]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Monthly".to_string(), 50.)]);
+}
+
+#[test]
+fn kiro_usage_agentic_entry_with_limit_is_used_when_alone() {
+    let report = parse_kiro_usage(
+        &json!({"usageBreakdownList": [{"resourceType": "AGENTIC_REQUEST",
+            "currentUsage": 1, "usageLimit": 4}]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("Monthly".to_string(), 25.)]);
+    assert_eq!(report.credits.as_deref(), Some("1.0 of 4 credits"));
+}
+
+#[test]
+fn kiro_usage_empty_list_has_no_windows() {
+    let report =
+        parse_kiro_usage(&json!({"usageBreakdownList": []}).to_string()).expect("a report");
+    assert!(report.windows.is_empty());
+    assert_eq!(report.credits, None);
+}
+
+#[test]
+fn kiro_endpoint_uses_q_for_non_default_region() {
+    assert_eq!(
+        kiro_endpoint("ap-south-1"),
+        "https://q.ap-south-1.amazonaws.com/"
+    );
+}
+
+#[test]
+fn kiro_endpoint_with_empty_region_uses_q_host() {
+    assert_eq!(kiro_endpoint(""), "https://q..amazonaws.com/");
+}
+
+#[test]
+fn omp_usage_defaults_provider_name() {
+    let report = parse_omp_usage(
+        &json!({"reports": [{"limits": [{"label": "daily", "amount": {"usedFraction": 0.5}}]}]})
+            .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("provider daily".to_string(), 50.)]);
+}
+
+#[test]
+fn omp_usage_window_label_falls_back_to_limit_label() {
+    let report = parse_omp_usage(
+        &json!({"reports": [{"provider": "p", "limits": [
+            {"label": "custom", "amount": {"usedFraction": 0.1}}
+        ]}]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(percent(&report), [("p custom".to_string(), 10.)]);
+}
+
+#[test]
+fn omp_usage_resets_at_is_milliseconds() {
+    let report = parse_omp_usage(
+        &json!({"reports": [{"provider": "p", "limits": [
+            {"window": {"label": "5h", "resetsAt": 1_767_225_600_000i64},
+             "amount": {"usedFraction": 0.2}}
+        ]}]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(
+        report.windows[0].resets_at,
+        Utc.timestamp_millis_opt(1_767_225_600_000).single()
+    );
+}
+
+#[test]
+fn omp_usage_negative_limit_fraction_is_ignored() {
+    let report = parse_omp_usage(
+        &json!({"reports": [{"limits": [{"amount": {"used": 1, "limit": -1}}]}]}).to_string(),
+    )
+    .expect("a report");
+    assert!(report.windows.is_empty());
+}
+
+#[test]
+fn omp_usage_later_credits_report_wins() {
+    let report = parse_omp_usage(
+        &json!({"reports": [
+            {"provider": "first", "limits": [{"amount": {"unit": "credits", "remaining": 5}}]},
+            {"provider": "second", "limits": [{"amount": {"unit": "credits", "remaining": 9}}]}
+        ]})
+        .to_string(),
+    )
+    .expect("a report");
+    assert_eq!(report.credits.as_deref(), Some("9 second credits left"));
+}
+
+#[test]
+fn omp_usage_credits_do_not_create_windows() {
+    let report = parse_omp_usage(
+        &json!({"reports": [{"provider": "p", "limits": [{"amount": {"unit": "credits", "remaining": 2}}]}]})
+            .to_string(),
+    )
+    .expect("a report");
+    assert!(report.windows.is_empty());
+    assert_eq!(report.credits.as_deref(), Some("2 p credits left"));
+}
+
+#[test]
+fn omp_quota_returns_none_for_non_array_reports() {
+    let now = current_time();
+    assert_eq!(omp_quota(&json!({"reports": []}), "p", "m", now), None);
+    assert_eq!(omp_quota(&json!(null), "p", "m", now), None);
+    assert_eq!(omp_quota(&json!("text"), "p", "m", now), None);
+}
+
+#[test]
+fn omp_quota_ignores_reports_of_other_providers() {
+    let now = current_time();
+    let reports = json!([{"provider": "other", "limits": [
+        {"scope": {"provider": "other", "windowId": "5h"}, "amount": {"usedFraction": 0.5}}
+    ]}]);
+    assert_eq!(omp_quota(&reports, "wanted", "m", now), None);
+}
+
+#[test]
+fn omp_quota_requires_scope_and_fraction() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"amount": {"usedFraction": 0.5}},
+        {"scope": {"provider": "p", "windowId": "5h"}}
+    ]}]);
+    assert_eq!(omp_quota(&reports, "p", "m", now), None);
+}
+
+#[test]
+fn omp_quota_prefers_exact_model_scope_over_provider_wide() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"scope": {"provider": "p", "windowId": "5h"}, "amount": {"usedFraction": 0.1}},
+        {"scope": {"provider": "p", "windowId": "5h", "modelId": "m"}, "amount": {"usedFraction": 0.7}}
+    ]}]);
+    let quota = omp_quota(&reports, "p", "m", now).expect("quota");
+    assert_eq!(
+        quota
+            .windows
+            .iter()
+            .map(|w| w.used_percent)
+            .collect::<Vec<_>>(),
+        [70.]
+    );
+}
+
+#[test]
+fn omp_quota_derives_window_class_from_duration() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"scope": {"provider": "p", "windowId": "custom"},
+         "window": {"durationMs": 18_000_000.0},
+         "amount": {"usedFraction": 0.3}}
+    ]}]);
+    let quota = omp_quota(&reports, "p", "m", now).expect("quota");
+    assert_eq!(quota.windows[0].label.as_ref(), "5h");
+}
+
+#[test]
+fn omp_quota_scope_tier_wins_over_plan() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "metadata": {"subscriptionPlan": "max"}, "limits": [
+        {"scope": {"provider": "p", "windowId": "5h", "tier": "pro"}, "amount": {"usedFraction": 0.2}}
+    ]}]);
+    let quota = omp_quota(&reports, "p", "m", now).expect("quota");
+    assert_eq!(quota.plan.as_deref(), Some("pro"));
+}
+
+#[test]
+fn omp_quota_monthly_window_requires_monthly_provider() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"scope": {"provider": "p", "windowId": "monthly"}, "amount": {"usedFraction": 0.4}}
+    ]}]);
+    assert_eq!(omp_quota(&reports, "p", "m", now), None);
+    let reports = json!([{"provider": "cursor", "limits": [
+        {"scope": {"provider": "cursor", "windowId": "monthly"}, "amount": {"usedFraction": 0.4}}
+    ]}]);
+    let quota = omp_quota(&reports, "cursor", "m", now).expect("quota");
+    assert_eq!(quota.windows[0].label.as_ref(), "mo");
+}
+
+#[test]
+fn omp_quota_cursor_monthly_prefers_dashboard_rail() {
+    let now = current_time();
+    let reports = json!([{"provider": "cursor", "limits": [
+        {"id": "cursor:usd:team-auto", "scope": {"provider": "cursor", "windowId": "monthly"},
+         "amount": {"usedFraction": 0.9}},
+        {"id": "cursor:usd:individual-auto", "scope": {"provider": "cursor", "windowId": "monthly"},
+         "amount": {"usedFraction": 0.2}}
+    ]}]);
+    let quota = omp_quota(&reports, "cursor", "m", now).expect("quota");
+    assert_eq!(quota.windows.len(), 1);
+    assert_eq!(quota.windows[0].used_percent, 20.);
+}
+
+#[test]
+fn omp_quota_keeps_first_window_of_each_class() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"scope": {"provider": "p", "windowId": "5h"}, "amount": {"usedFraction": 0.1}},
+        {"scope": {"provider": "p", "windowId": "5h"}, "amount": {"usedFraction": 0.9}}
+    ]}]);
+    let quota = omp_quota(&reports, "p", "m", now).expect("quota");
+    assert_eq!(quota.windows.len(), 1);
+    assert_eq!(quota.windows[0].used_percent, 10.);
+}
+
+#[test]
+fn omp_quota_skips_unknown_window_classes() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"scope": {"provider": "p", "windowId": "forever"}, "amount": {"usedFraction": 0.5}}
+    ]}]);
+    assert_eq!(omp_quota(&reports, "p", "m", now), None);
+}
+
+#[test]
+fn omp_quota_reset_credits_alone_still_report() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [], "resetCredits": {"availableCount": 2}}]);
+    let quota = omp_quota(&reports, "p", "m", now).expect("quota");
+    assert!(quota.windows.is_empty());
+    assert_eq!(quota.credits.as_deref(), Some("✦ 2"));
+}
+
+#[test]
+fn omp_quota_multiple_reset_reports_omit_credits() {
+    let now = current_time();
+    let reports = json!([
+        {"provider": "p", "resetCredits": {"availableCount": 2}},
+        {"provider": "p", "resetCredits": {"availableCount": 3}}
+    ]);
+    assert_eq!(omp_quota(&reports, "p", "m", now), None);
+}
+
+#[test]
+fn omp_quota_compares_model_ids_without_case() {
+    let now = current_time();
+    let reports = json!([{"provider": "p", "limits": [
+        {"scope": {"provider": "p", "windowId": "5h", "modelId": "GPT-5"},
+         "amount": {"usedFraction": 0.25}}
+    ]}]);
+    let quota = omp_quota(&reports, "p", "gpt-5", now).expect("quota");
+    assert_eq!(quota.windows[0].used_percent, 25.);
+}
+
+#[test]
+fn quota_text_maps_weekly_label_to_7d() {
+    let now = current_time();
+    let window = UsageWindow {
+        label: "Weekly".into(),
+        used_percent: 14.,
+        resets_at: Some(now + chrono::Duration::hours(5)),
+    };
+    assert_eq!(quota_text(&window, now), "7d 14% (5h)");
+}
+
+#[test]
+fn quota_text_maps_monthly_label_to_mo() {
+    let now = current_time();
+    let window = UsageWindow {
+        label: "Monthly".into(),
+        used_percent: 46.9,
+        resets_at: None,
+    };
+    assert_eq!(quota_text(&window, now), "mo 46%");
+}
+
+#[test]
+fn quota_text_weekly_rounds_hours() {
+    let now = current_time();
+    let window = UsageWindow {
+        label: "7d".into(),
+        used_percent: 5.,
+        resets_at: Some(now + chrono::Duration::minutes(91)),
+    };
+    assert_eq!(quota_text(&window, now), "7d 5% (2h)");
+}
+
+#[test]
+fn reset_credits_zero_redeemable_is_shown() {
+    let now = current_time();
+    assert_eq!(
+        reset_credits_text(&json!({"availableCount": 2, "redeemableCount": 0}), now).as_deref(),
+        Some("✦ 2 (0 usable)")
+    );
+}
+
+#[test]
+fn reset_credits_negative_redeemable_clamps_to_zero() {
+    let now = current_time();
+    assert_eq!(
+        reset_credits_text(&json!({"availableCount": 2, "redeemableCount": -1}), now).as_deref(),
+        Some("✦ 2 (0 usable)")
+    );
+}
+
+#[test]
+fn reset_credits_fractional_available_truncates() {
+    let now = current_time();
+    assert_eq!(
+        reset_credits_text(&json!({"availableCount": 2.9}), now).as_deref(),
+        Some("✦ 2")
+    );
+}
+
+#[test]
+fn reset_credits_without_valid_expiry_shows_count_only() {
+    let now = current_time();
+    assert_eq!(
+        reset_credits_text(
+            &json!({"availableCount": 1, "credits": [{"expiresAt": "nope"}]}),
+            now
+        )
+        .as_deref(),
+        Some("✦ 1")
+    );
+}
+
+#[test]
+fn minute_span_negative_minutes_stays_minutes() {
+    assert_eq!(minute_span(-5), "-5m");
+}
+
+#[test]
+fn hour_span_negative_hours_stays_hours() {
+    assert_eq!(hour_span(-5), "-5h");
+}
+
+#[test]
+fn hour_span_23_hours_59_sequence() {
+    assert_eq!(hour_span(23), "23h");
+    assert_eq!(hour_span(25), "1d 1h");
+}
+
+#[test]
+fn capitalize_lowercase_unicode_word() {
+    assert_eq!(capitalize("привет мир"), "Привет мир");
+}
+
+#[test]
+fn parse_timestamp_keeps_utc_instant_across_offset() {
+    let utc = at("2026-05-10T12:00:00Z").expect("a time");
+    assert_eq!(at("2026-05-10T15:30:00+03:30"), Some(utc));
+}

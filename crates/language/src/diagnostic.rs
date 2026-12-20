@@ -429,4 +429,187 @@ mod tests {
             serde_json::from_value(serialized).expect("deserialize diagnostic");
         assert_eq!(deserialized, diagnostic);
     }
+
+    #[test]
+    fn plain_diagnostic_message_has_no_markdown() {
+        let message = DiagnosticMessage::plain("plain text");
+        assert_eq!(message.as_str(), "plain text");
+        assert_eq!(message.markdown(), None);
+        assert_eq!(message.lsp_markup(), None);
+        assert!(!message.has_lsp_markup());
+        assert_eq!(
+            message.to_lsp_message(),
+            lsp::DiagnosticMessage::String("plain text".to_string())
+        );
+    }
+
+    #[test]
+    fn plain_diagnostic_message_display_and_conversions_match() {
+        let from_str = DiagnosticMessage::from("hello");
+        let from_string = DiagnosticMessage::from("hello".to_string());
+        assert_eq!(from_str, from_string);
+        assert_eq!(from_str.to_string(), "hello");
+        assert_eq!(from_str.as_ref(), "hello");
+        assert_eq!(from_str.as_shared_string().as_ref(), "hello");
+    }
+
+    #[test]
+    fn adapter_markdown_is_preserved_for_display() {
+        let message = DiagnosticMessage::plain_with_adapter_markdown(
+            "short",
+            Some(SharedString::new_static("**short**")),
+        );
+        assert_eq!(message.as_str(), "short");
+        assert_eq!(message.markdown(), Some("**short**"));
+        assert!(!message.has_lsp_markup());
+        assert_eq!(
+            message.to_lsp_message(),
+            lsp::DiagnosticMessage::String("short".to_string())
+        );
+    }
+
+    #[test]
+    fn adapter_markdown_identical_to_text_reuses_text() {
+        let message = DiagnosticMessage::plain_with_adapter_markdown(
+            "same",
+            Some(SharedString::new_static("same")),
+        );
+        assert_eq!(message.as_str(), "same");
+        assert_eq!(message.markdown(), Some("same"));
+    }
+
+    #[test]
+    fn adapter_markdown_none_behaves_like_plain() {
+        let message = DiagnosticMessage::plain_with_adapter_markdown("plain", None);
+        assert_eq!(message.markdown(), None);
+        assert_eq!(
+            message.to_lsp_message(),
+            lsp::DiagnosticMessage::String("plain".to_string())
+        );
+    }
+
+    #[test]
+    fn lsp_markdown_trims_display_text_and_preserves_full_payload() {
+        let source = "\n\n  **bold**  \n";
+        let message = DiagnosticMessage::from_lsp_markup(&MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: source.to_string(),
+        });
+        assert_eq!(message.as_str(), "**bold**");
+        assert_eq!(message.markdown(), Some(source));
+        assert_eq!(message.lsp_markup(), Some((&MarkupKind::Markdown, source)));
+        assert_eq!(
+            message.to_lsp_message(),
+            lsp::DiagnosticMessage::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: source.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn lsp_markdown_untrimmed_message_matches_source() {
+        let source = "**exact**";
+        let message = DiagnosticMessage::from_lsp_markup(&MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: source.to_string(),
+        });
+        assert_eq!(message.as_str(), source);
+        assert_eq!(message.markdown(), Some(source));
+        assert_eq!(message.lsp_markup(), Some((&MarkupKind::Markdown, source)));
+    }
+
+    #[test]
+    fn lsp_plain_text_has_no_markdown_but_keeps_markup_roundtrip() {
+        let source = "  plain markup  ";
+        let message = DiagnosticMessage::from_lsp_markup(&MarkupContent {
+            kind: MarkupKind::PlainText,
+            value: source.to_string(),
+        });
+        assert_eq!(message.as_str(), "plain markup");
+        assert_eq!(message.markdown(), None);
+        assert_eq!(message.lsp_markup(), Some((&MarkupKind::PlainText, source)));
+        assert_eq!(
+            message.to_lsp_message(),
+            lsp::DiagnosticMessage::MarkupContent(MarkupContent {
+                kind: MarkupKind::PlainText,
+                value: source.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn rendered_eq_compares_display_text_and_markdown_only() {
+        let adapter = DiagnosticMessage::plain_with_adapter_markdown(
+            "same",
+            Some(SharedString::new_static("same")),
+        );
+        let markup = DiagnosticMessage::from_lsp_markup(&MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: "same".to_string(),
+        });
+        assert!(adapter.rendered_eq(&markup));
+        assert!(markup.rendered_eq(&adapter));
+
+        let different_text = DiagnosticMessage::plain("other");
+        assert!(!adapter.rendered_eq(&different_text));
+        let different_markdown = DiagnosticMessage::plain_with_adapter_markdown(
+            "same",
+            Some(SharedString::new_static("other")),
+        );
+        assert!(!adapter.rendered_eq(&different_markdown));
+    }
+
+    #[test]
+    fn plain_diagnostic_message_serializes_with_null_markup_fields() {
+        let message = DiagnosticMessage::plain("hi");
+        let value = serde_json::to_value(&message).expect("serialize");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "message": "hi",
+                "markdown": null,
+                "lsp_markup": null,
+            })
+        );
+        let round_trip: DiagnosticMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(round_trip, message);
+    }
+
+    #[test]
+    fn adapter_markdown_diagnostic_message_round_trips() {
+        let message = DiagnosticMessage::plain_with_adapter_markdown(
+            "text",
+            Some(SharedString::new_static("markdown")),
+        );
+        let value = serde_json::to_value(&message).expect("serialize");
+        assert_eq!(value["message"], "text");
+        assert_eq!(value["markdown"], "markdown");
+        assert!(value["lsp_markup"].is_null());
+        let round_trip: DiagnosticMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(round_trip, message);
+    }
+
+    #[test]
+    fn lsp_plain_text_markup_diagnostic_message_round_trips_untrimmed_value() {
+        let message = DiagnosticMessage::from_lsp_markup(&MarkupContent {
+            kind: MarkupKind::PlainText,
+            value: "  payload  ".to_string(),
+        });
+        let value = serde_json::to_value(&message).expect("serialize");
+        assert_eq!(value["message"], "payload");
+        assert_eq!(value["markdown"], serde_json::Value::Null);
+        assert_eq!(value["lsp_markup"]["kind"], "plaintext");
+        assert_eq!(value["lsp_markup"]["value"], "  payload  ");
+        let round_trip: DiagnosticMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(round_trip, message);
+    }
+
+    #[test]
+    fn default_diagnostic_message_is_empty_plain() {
+        let message = DiagnosticMessage::default();
+        assert_eq!(message.as_str(), "");
+        assert_eq!(message.markdown(), None);
+        assert!(!message.has_lsp_markup());
+    }
 }

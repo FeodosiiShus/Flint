@@ -2571,4 +2571,6 @@ pub mod commands;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
+mod matrix_tests;
+#[cfg(test)]
 mod tests;

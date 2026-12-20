@@ -148,6 +148,9 @@ fn parse_stash_message(input: &str) -> (Option<&str>, &str) {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

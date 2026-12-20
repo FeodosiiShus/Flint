@@ -1173,6 +1173,9 @@ impl ServerStatusSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FakeLspAdapter;
+    use fs::Fs;
+    use util::rel_path::RelPath;
 
     #[test]
     fn dropping_server_status_subscription_unregisters_sender() {
@@ -1182,5 +1185,739 @@ mod tests {
 
         drop(subscription);
         assert!(sender.state.lock().txs.is_empty());
+    }
+
+    fn test_config(name: &str, suffixes: &[&str]) -> LanguageConfig {
+        LanguageConfig {
+            name: LanguageName::new(name),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: suffixes.iter().map(|suffix| suffix.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn loader(config: LanguageConfig) -> LanguageLoader {
+        Arc::new(move || {
+            let config = config.clone();
+            Box::pin(async move {
+                Ok(LoadedLanguage {
+                    config,
+                    queries: Default::default(),
+                    toolchain_provider: None,
+                    manifest_name: None,
+                })
+            })
+        })
+    }
+
+    fn register_extension(registry: &LanguageRegistry, config: LanguageConfig) -> bool {
+        let name = config.name.clone();
+        let matcher = config.matcher.clone();
+        let hidden = config.hidden;
+        registry.register_extension_language(name, None, matcher, hidden, None, loader(config))
+    }
+
+    fn fake_adapter(name: &'static str) -> Arc<FakeLspAdapter> {
+        Arc::new(FakeLspAdapter {
+            name,
+            ..Default::default()
+        })
+    }
+
+    #[gpui::test]
+    fn new_registry_starts_with_plain_text(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        assert!(
+            registry
+                .language_names()
+                .contains(&LanguageName::new("Plain Text"))
+        );
+        assert!(registry.available_language_for_name("Plain Text").is_some());
+        assert_eq!(registry.to_vec().len(), 1);
+    }
+
+    #[gpui::test]
+    fn registering_test_language_increments_version_and_lists_name(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.register_test_language(test_config("Test", &["tst"]));
+        assert!(registry.version() > version);
+        assert!(registry.reload_count() > reloads);
+        assert!(
+            registry
+                .language_names()
+                .contains(&LanguageName::new("Test"))
+        );
+        assert!(registry.available_language_for_name("Test").is_some());
+        assert_eq!(registry.to_vec().len(), 1);
+    }
+
+    #[gpui::test]
+    fn register_extension_language_succeeds_for_new_language(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        assert!(register_extension(
+            &registry,
+            test_config("Svelte", &["svelte"])
+        ));
+        assert!(registry.available_language_for_name("Svelte").is_some());
+        assert_eq!(
+            registry.language_name_for_extension("svelte"),
+            Some(LanguageName::new("Svelte"))
+        );
+    }
+
+    #[gpui::test]
+    fn register_extension_language_rejects_existing_native_language(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Native", &["nat"]));
+        let version = registry.version();
+        assert!(!register_extension(
+            &registry,
+            test_config("Native", &["other"])
+        ));
+        assert_eq!(registry.version(), version);
+        assert_eq!(
+            registry
+                .available_language_for_name("Native")
+                .unwrap()
+                .matcher()
+                .path_suffixes,
+            vec!["nat"]
+        );
+    }
+
+    #[gpui::test]
+    fn register_extension_language_can_replace_extension_language(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        assert!(register_extension(&registry, test_config("Ext", &["ext"])));
+        assert!(register_extension(&registry, test_config("Ext", &["ext2"])));
+        assert_eq!(
+            registry
+                .available_language_for_name("Ext")
+                .unwrap()
+                .matcher()
+                .path_suffixes,
+            vec!["ext2"]
+        );
+    }
+
+    #[gpui::test]
+    fn reload_clears_loaded_languages_but_keeps_registrations(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Test", &["tst"]));
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.reload();
+        assert!(registry.to_vec().is_empty());
+        assert!(registry.version() > version);
+        assert_eq!(registry.reload_count(), reloads + 1);
+        assert!(registry.available_language_for_name("Test").is_some());
+    }
+
+    #[gpui::test]
+    async fn language_can_be_loaded_again_after_reload(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Reloadable", &["rld"]));
+        let language = registry.language_for_name("Reloadable").await.unwrap();
+        assert_eq!(language.name(), LanguageName::new("Reloadable"));
+        assert_eq!(registry.to_vec().len(), 2);
+
+        registry.reload();
+        assert!(registry.to_vec().is_empty());
+
+        let language = registry.language_for_name("Reloadable").await.unwrap();
+        assert_eq!(language.name(), LanguageName::new("Reloadable"));
+        assert_eq!(registry.to_vec().len(), 1);
+    }
+
+    #[gpui::test]
+    async fn language_for_name_returns_error_for_unknown_name(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        let error = registry
+            .language_for_name("Does Not Exist")
+            .await
+            .err()
+            .expect("unknown language must error");
+        assert!(error.to_string().contains("language not found"));
+    }
+
+    #[gpui::test]
+    async fn language_for_name_finds_plain_text(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        let language = registry.language_for_name("Plain Text").await.unwrap();
+        assert_eq!(language.name(), LanguageName::new("Plain Text"));
+    }
+
+    #[gpui::test]
+    async fn language_for_name_or_extension_matches_suffix(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Sample", &["smp"]));
+        let by_name = registry
+            .language_for_name_or_extension("Sample")
+            .await
+            .unwrap();
+        assert_eq!(by_name.name(), LanguageName::new("Sample"));
+        let by_extension = registry
+            .language_for_name_or_extension("SMP")
+            .await
+            .unwrap();
+        assert_eq!(by_extension.name(), LanguageName::new("Sample"));
+    }
+
+    #[gpui::test]
+    async fn language_for_name_or_extension_errors_for_unknown(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        assert!(
+            registry
+                .language_for_name_or_extension("nope")
+                .await
+                .is_err()
+        );
+    }
+
+    #[gpui::test]
+    fn available_language_lookup_by_name_and_extension(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Sample", &["smp"]));
+        assert!(registry.available_language_for_name("Sample").is_some());
+        assert!(registry.available_language_for_name("sample").is_none());
+        assert_eq!(
+            registry.language_name_for_extension("smp"),
+            Some(LanguageName::new("Sample"))
+        );
+        assert_eq!(registry.language_name_for_extension("other"), None);
+    }
+
+    #[gpui::test]
+    fn available_language_lookup_by_modeline_alias(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(LanguageConfig {
+            name: LanguageName::new("ModelineLang"),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["ml".to_string()],
+                modeline_aliases: vec!["mlang".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            registry
+                .available_language_for_modeline_name("MLANG")
+                .unwrap()
+                .name(),
+            LanguageName::new("ModelineLang")
+        );
+        assert!(
+            registry
+                .available_language_for_modeline_name("unknown")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn language_for_file_path_matches_registered_suffix(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Sample", &["smp"]));
+        let id = registry.available_language_for_name("Sample").unwrap().id();
+        assert_eq!(
+            registry.language_for_file_path(Path::new("/project/file.smp")),
+            Some(id)
+        );
+        assert_eq!(
+            registry.language_for_file_path(Path::new("/project/file.other")),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn load_language_for_file_path_errors_when_unmatched(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        assert!(
+            registry
+                .load_language_for_file_path(Path::new("/project/file.unknown"))
+                .await
+                .is_err()
+        );
+    }
+
+    #[gpui::test]
+    async fn load_language_for_file_path_loads_matching_language(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Sample", &["smp"]));
+        let language = registry
+            .load_language_for_file_path(Path::new("/project/file.smp"))
+            .await
+            .unwrap();
+        assert_eq!(language.name(), LanguageName::new("Sample"));
+    }
+
+    #[gpui::test]
+    async fn load_language_with_unknown_id_errors(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        let result = registry.load_language(LanguageId::new()).await.unwrap();
+        assert!(result.is_err());
+    }
+
+    #[gpui::test]
+    async fn language_loaded_once_is_returned_from_registry_state(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Once", &["once"]));
+        let language = registry.language_for_name("Once").await.unwrap();
+        let id = language.id();
+        assert_eq!(
+            registry.language_name_for_id(id),
+            Some(LanguageName::new("Once"))
+        );
+        let again = registry.load_language(id).await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&language, &again));
+    }
+
+    #[gpui::test]
+    fn remove_languages_with_empty_lists_is_noop(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.remove_languages(&[], &[]);
+        assert_eq!(registry.version(), version);
+        assert_eq!(registry.reload_count(), reloads);
+    }
+
+    #[gpui::test]
+    fn remove_languages_removes_extension_languages(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        register_extension(&registry, test_config("Ext", &["ext"]));
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.remove_languages(&[LanguageName::new("Ext")], &[]);
+        assert!(registry.available_language_for_name("Ext").is_none());
+        assert!(registry.version() > version);
+        assert_eq!(registry.reload_count(), reloads + 1);
+    }
+
+    #[gpui::test]
+    fn remove_languages_does_not_remove_native_languages(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Native", &["nat"]));
+        registry.remove_languages(&[LanguageName::new("Native")], &[]);
+        assert!(registry.available_language_for_name("Native").is_some());
+    }
+
+    #[gpui::test]
+    async fn list_of_loaded_languages_contains_added_language(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Added", &["add"]));
+        let language = registry.language_for_name("Added").await;
+        let loaded = registry.to_vec();
+        assert!(loaded.len() >= 2);
+        assert!(
+            loaded
+                .iter()
+                .any(|loaded| loaded.name() == LanguageName::new("Added"))
+        );
+        assert!(language.is_ok());
+    }
+
+    #[gpui::test]
+    async fn registering_same_language_twice_reloads_it(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(test_config("Twice", &["one"]));
+        let first = registry.language_for_name("Twice").await.unwrap();
+        registry.register_test_language(test_config("Twice", &["two"]));
+        assert!(
+            !registry
+                .to_vec()
+                .iter()
+                .any(|language| language.name() == LanguageName::new("Twice"))
+        );
+        let second = registry.language_for_name("Twice").await.unwrap();
+        assert_ne!(first.id(), second.id());
+        let available = registry.available_language_for_name("Twice").unwrap();
+        assert_eq!(available.matcher().path_suffixes, vec!["two"]);
+    }
+
+    #[gpui::test]
+    fn grammar_names_are_sorted_case_insensitively(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let grammar: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+        registry.register_native_grammars([
+            ("Zeta", grammar.clone()),
+            ("alpha", grammar.clone()),
+            ("Beta", grammar),
+        ]);
+        let names = registry.grammar_names();
+        let owned: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        assert_eq!(owned, vec!["alpha", "Beta", "Zeta"]);
+    }
+
+    #[gpui::test]
+    fn register_native_grammars_returns_its_names(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let rust: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+        let json: tree_sitter::Language = tree_sitter_json::LANGUAGE.into();
+        registry.register_native_grammars([("rust", rust), ("json", json)]);
+        let mut names: Vec<String> = registry
+            .grammar_names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["json", "rust"]);
+    }
+
+    #[gpui::test]
+    fn register_empty_wasm_grammars_is_noop(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.register_wasm_grammars(Vec::new());
+        assert_eq!(registry.version(), version);
+        assert_eq!(registry.reload_count(), reloads);
+    }
+
+    #[gpui::test]
+    fn register_wasm_grammars_lists_names(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.register_wasm_grammars(vec![
+            (Arc::from("rust"), PathBuf::from("/grammars/rust.wasm")),
+            (Arc::from("python"), PathBuf::from("/grammars/python.wasm")),
+        ]);
+        let names = registry.grammar_names();
+        assert!(names.iter().any(|name| name.as_ref() == "rust"));
+        assert!(names.iter().any(|name| name.as_ref() == "python"));
+        assert!(registry.version() > version);
+        assert_eq!(registry.reload_count(), reloads + 1);
+    }
+
+    #[gpui::test]
+    fn register_wasm_grammar_does_not_replace_native_grammar(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let grammar: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+        registry.register_native_grammars([("rust", grammar)]);
+        registry.register_wasm_grammars(vec![(
+            Arc::from("rust"),
+            PathBuf::from("/grammars/rust.wasm"),
+        )]);
+        assert_eq!(
+            registry
+                .grammar_names()
+                .iter()
+                .filter(|name| name.as_ref() == "rust")
+                .count(),
+            1
+        );
+    }
+
+    #[gpui::test]
+    async fn language_settings_include_registered_language_content(cx: &mut gpui::TestAppContext) {
+        let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        registry.register_test_language(LanguageConfig {
+            name: LanguageName::new("SettingsLang"),
+            tab_size: Some(std::num::NonZeroU32::new(2).unwrap()),
+            ..Default::default()
+        });
+        registry
+            .language_for_name("SettingsLang")
+            .await
+            .expect("language should load");
+        let settings = registry.language_settings();
+        let entry = settings
+            .languages
+            .0
+            .get("SettingsLang")
+            .expect("language settings entry");
+        assert_eq!(entry.tab_size, std::num::NonZeroU32::new(2));
+        assert!(
+            registry
+                .language_names()
+                .contains(&LanguageName::new("SettingsLang"))
+        );
+    }
+
+    #[gpui::test]
+    fn next_language_server_id_is_monotonic(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let first = registry.next_language_server_id();
+        let second = registry.next_language_server_id();
+        let third = registry.next_language_server_id();
+        assert_eq!(first, LanguageServerId(0));
+        assert_eq!(second, LanguageServerId(1));
+        assert_eq!(third, LanguageServerId(2));
+    }
+
+    #[gpui::test]
+    fn download_dir_is_none_for_new_registry(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::new(cx.executor());
+        assert_eq!(
+            registry.language_server_download_dir(&LanguageServerName::new_static("server")),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn download_dir_joins_server_name_under_test_dir(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let dir = registry
+            .language_server_download_dir(&LanguageServerName::new_static("rust-analyzer"))
+            .expect("test registry has a download dir");
+        assert_eq!(dir.as_ref(), Path::new("/the-download-dir/rust-analyzer"));
+    }
+
+    #[gpui::test]
+    fn set_language_server_download_dir_overrides_directory(cx: &mut gpui::TestAppContext) {
+        let mut registry = LanguageRegistry::new(cx.executor());
+        registry.set_language_server_download_dir(PathBuf::from("/custom/servers"));
+        let dir = registry
+            .language_server_download_dir(&LanguageServerName::new_static("vtsls"))
+            .expect("download dir was set");
+        assert_eq!(dir.as_ref(), Path::new("/custom/servers/vtsls"));
+    }
+
+    #[gpui::test]
+    fn register_lsp_adapter_associates_server_with_language(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let language = LanguageName::new("Rust");
+        let version = registry.version();
+        registry.register_lsp_adapter(language.clone(), fake_adapter("rust-analyzer"));
+        assert!(registry.version() > version);
+        assert_eq!(registry.lsp_adapters(&language).len(), 1);
+        assert_eq!(
+            registry.lsp_adapters(&language)[0].name(),
+            LanguageServerName::new_static("rust-analyzer")
+        );
+        assert!(
+            registry
+                .lsp_adapter(&language, &LanguageServerName::new_static("rust-analyzer"))
+                .is_some()
+        );
+        assert!(
+            registry
+                .lsp_adapter(&language, &LanguageServerName::new_static("other"))
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn register_lsp_adapter_updates_all_adapters(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        registry.register_lsp_adapter(LanguageName::new("Rust"), fake_adapter("rust-analyzer"));
+        assert_eq!(registry.all_lsp_adapters().len(), 1);
+        assert!(
+            registry
+                .adapter_for_name(&LanguageServerName::new_static("rust-analyzer"))
+                .is_some()
+        );
+        assert!(
+            registry
+                .adapter_for_name(&LanguageServerName::new_static("missing"))
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn lsp_adapters_for_unknown_language_are_empty(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        assert!(
+            registry
+                .lsp_adapters(&LanguageName::new("Unknown"))
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn remove_lsp_adapter_removes_every_registration(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let language = LanguageName::new("Rust");
+        registry.register_lsp_adapter(language.clone(), fake_adapter("server-a"));
+        registry.register_lsp_adapter(language.clone(), fake_adapter("server-b"));
+        let version = registry.version();
+        let reloads = registry.reload_count();
+        registry.remove_lsp_adapter(&language, &LanguageServerName::new_static("server-a"));
+        assert!(registry.version() > version);
+        assert_eq!(registry.reload_count(), reloads + 1);
+        assert_eq!(registry.lsp_adapters(&language).len(), 1);
+        assert_eq!(
+            registry.lsp_adapters(&language)[0].name(),
+            LanguageServerName::new_static("server-b")
+        );
+        assert!(
+            registry
+                .adapter_for_name(&LanguageServerName::new_static("server-a"))
+                .is_none()
+        );
+        assert!(
+            registry
+                .adapter_for_name(&LanguageServerName::new_static("server-b"))
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn register_and_load_available_lsp_adapter(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("available-server");
+        assert!(!registry.is_lsp_adapter_available(&name));
+        registry.register_available_lsp_adapter(name.clone(), fake_adapter("available-server"));
+        assert!(registry.is_lsp_adapter_available(&name));
+        assert!(registry.available_lsp_adapter_names().contains(&name));
+        let loaded = registry
+            .load_available_lsp_adapter(&name)
+            .expect("adapter should load");
+        assert_eq!(loaded.name(), name);
+    }
+
+    #[gpui::test]
+    fn unregistered_available_lsp_adapter_is_not_found(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("missing");
+        assert!(!registry.is_lsp_adapter_available(&name));
+        assert!(registry.load_available_lsp_adapter(&name).is_none());
+        assert!(!registry.available_lsp_adapter_names().contains(&name));
+    }
+
+    #[gpui::test]
+    fn register_fake_available_lsp_adapter_is_listed(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("fake-available");
+        registry.register_fake_available_lsp_adapter(
+            name.clone(),
+            FakeLspAdapter {
+                name: "fake-available",
+                ..Default::default()
+            },
+        );
+        assert!(registry.is_lsp_adapter_available(&name));
+        assert!(registry.available_lsp_adapter_names().contains(&name));
+    }
+
+    #[gpui::test]
+    fn reorder_language_servers_applies_requested_order(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let language = LanguageName::new("Rust");
+        registry.register_lsp_adapter(language.clone(), fake_adapter("one"));
+        registry.register_lsp_adapter(language.clone(), fake_adapter("two"));
+        registry.register_lsp_adapter(language.clone(), fake_adapter("three"));
+        let adapters = registry.lsp_adapters(&language);
+        let last = adapters[2].clone();
+        registry.reorder_language_servers(&language, vec![last]);
+        let names: Vec<_> = registry
+            .lsp_adapters(&language)
+            .iter()
+            .map(|adapter| adapter.name().0.to_string())
+            .collect();
+        assert_eq!(names, vec!["three", "one", "two"]);
+    }
+
+    #[gpui::test]
+    fn reorder_language_servers_with_empty_order_appends_existing(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let language = LanguageName::new("Rust");
+        registry.register_lsp_adapter(language.clone(), fake_adapter("one"));
+        registry.register_lsp_adapter(language.clone(), fake_adapter("two"));
+        registry.reorder_language_servers(&language, Vec::new());
+        let names: Vec<_> = registry
+            .lsp_adapters(&language)
+            .iter()
+            .map(|adapter| adapter.name().0.to_string())
+            .collect();
+        assert_eq!(names, vec!["one", "two"]);
+    }
+
+    #[gpui::test]
+    fn reorder_language_servers_ignores_unknown_language(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        registry.reorder_language_servers(&LanguageName::new("Unknown"), Vec::new());
+        assert!(
+            registry
+                .lsp_adapters(&LanguageName::new("Unknown"))
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn server_activation_rules_round_trip(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("server");
+        assert!(registry.server_activation_rule(&name).is_none());
+        registry.register_server_activation(
+            name.clone(),
+            ServerActivationRule::new(&["**/config.toml"], &[]),
+        );
+        let rule = registry
+            .server_activation_rule(&name)
+            .expect("rule was registered");
+        assert!(rule.matches_workspace_file("sub/config.toml"));
+        assert_eq!(registry.server_activation_rules().len(), 1);
+        assert_eq!(registry.server_activation_rules()[0].0, name);
+    }
+
+    #[gpui::test]
+    fn server_project_packages_round_trip(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("server");
+        assert!(registry.server_project_packages(&name).is_empty());
+        registry.register_server_project_packages(name.clone(), &["typescript", "oxlint"]);
+        let packages = registry.server_project_packages(&name);
+        assert_eq!(
+            packages.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["typescript", "oxlint"]
+        );
+    }
+
+    struct FixedFit(bool);
+
+    #[async_trait::async_trait]
+    impl ServerProjectFit for FixedFit {
+        fn reads(&self, _: &RelPath) -> bool {
+            self.0
+        }
+
+        async fn probe(&self, _: &Path, _: &[PathBuf], _: &dyn Fs) -> crate::ProjectFit {
+            crate::ProjectFit {
+                serves: self.0,
+                installation: None,
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn server_project_fit_round_trip_and_replace(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("fit-server");
+        assert!(registry.server_project_fit(&name).is_none());
+        registry.register_server_project_fit(name.clone(), Arc::new(FixedFit(false)));
+        let path = RelPath::from_unix_str("tsconfig.json").unwrap();
+        assert!(!registry.server_project_fit(&name).unwrap().reads(path));
+        registry.register_server_project_fit(name.clone(), Arc::new(FixedFit(true)));
+        assert!(registry.server_project_fit(&name).unwrap().reads(path));
+    }
+
+    #[gpui::test]
+    fn register_fake_lsp_server_is_tracked(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let name = LanguageServerName::new_static("fake-lsp");
+        assert!(!registry.has_fake_lsp_server(&name));
+        let _rx = registry.register_fake_lsp_server(name.clone(), Default::default(), None);
+        assert!(registry.has_fake_lsp_server(&name));
+    }
+
+    #[gpui::test]
+    fn register_fake_lsp_registers_adapter_and_server(cx: &mut gpui::TestAppContext) {
+        let registry = LanguageRegistry::test(cx.executor());
+        let language = LanguageName::new("FakeLang");
+        let fake = FakeLspAdapter {
+            name: "fake-server",
+            ..Default::default()
+        };
+        let _rx = registry.register_fake_lsp(language.clone(), fake);
+        assert_eq!(
+            registry.lsp_adapters(&language)[0].name(),
+            LanguageServerName::new_static("fake-server")
+        );
+        assert!(registry.has_fake_lsp_server(&LanguageServerName::new_static("fake-server")));
     }
 }

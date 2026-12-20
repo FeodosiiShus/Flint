@@ -3297,3 +3297,300 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use gpui::{TestAppContext, point, px};
+
+    #[test]
+    fn viewport_line_for_point_returns_line_at_top() {
+        assert_eq!(viewport_line_for_point(Point::new(0, 0), 0), Some(0));
+    }
+
+    #[test]
+    fn viewport_line_for_point_adds_display_offset() {
+        assert_eq!(viewport_line_for_point(Point::new(2, 5), 3), Some(5));
+        assert_eq!(viewport_line_for_point(Point::new(-2, 0), 5), Some(3));
+    }
+
+    #[test]
+    fn viewport_line_for_point_returns_none_above_history() {
+        assert_eq!(viewport_line_for_point(Point::new(-1, 0), 0), None);
+        assert_eq!(viewport_line_for_point(Point::new(-5, 0), 4), None);
+    }
+
+    #[test]
+    fn viewport_line_for_point_handles_negative_line_plus_offset() {
+        assert_eq!(viewport_line_for_point(Point::new(-1, 0), 10), Some(9));
+        assert_eq!(viewport_line_for_point(Point::new(-1, 0), 1), Some(0));
+    }
+
+    #[test]
+    fn viewport_line_for_point_saturates_large_line() {
+        assert_eq!(
+            viewport_line_for_point(Point::new(i32::MAX, 0), 0),
+            Some(i32::MAX as usize)
+        );
+        assert_eq!(
+            viewport_line_for_point(Point::new(i32::MAX, 0), 10),
+            Some(i32::MAX as usize)
+        );
+    }
+
+    #[test]
+    fn viewport_line_for_point_handles_large_display_offset() {
+        assert_eq!(
+            viewport_line_for_point(Point::new(0, 0), usize::MAX),
+            Some(i32::MAX as usize)
+        );
+        assert_eq!(
+            viewport_line_for_point(Point::new(1, 0), usize::MAX),
+            Some(i32::MAX as usize)
+        );
+    }
+
+    #[test]
+    fn scroll_terminal_action_carries_delta() {
+        assert_eq!(ScrollTerminal(0), ScrollTerminal(0));
+        assert_ne!(ScrollTerminal(1), ScrollTerminal(-1));
+    }
+
+    #[test]
+    fn terminal_actions_round_trip_through_debug_and_equality() {
+        assert_eq!(SendText("echo hi".into()), SendText("echo hi".into()));
+        assert_ne!(SendText("a".into()), SendText("b".into()));
+        assert_eq!(
+            SendKeystroke("ctrl-c".into()),
+            SendKeystroke("ctrl-c".into())
+        );
+        assert_eq!(RenameTerminal, RenameTerminal);
+    }
+
+    #[test]
+    fn cursor_blink_interval_is_positive() {
+        assert!(CURSOR_BLINK_INTERVAL > Duration::ZERO);
+        assert_eq!(CURSOR_BLINK_INTERVAL, Duration::from_millis(500));
+    }
+
+    #[gpui::test]
+    async fn read_only_view_reports_local_selection_input_mode(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+        let (_pane, _terminal, read_only_view) =
+            super::tests::add_display_only_terminal(&project, window_handle, false, true, cx);
+        let view =
+            super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        read_only_view.update(cx, |view, _| {
+            assert_eq!(view.mouse_input_mode(), MouseInputMode::LocalSelection);
+            assert!(view.is_read_only());
+        });
+        view.2.update(cx, |view, _| {
+            assert_eq!(view.mouse_input_mode(), MouseInputMode::ReportToTerminal);
+            assert!(!view.is_read_only());
+        });
+    }
+
+    #[gpui::test]
+    async fn terminal_view_has_bell_flag_can_be_cleared(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+        let (_pane, _terminal, terminal_view) =
+            super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        terminal_view.update(cx, |view, cx| {
+            assert!(!view.has_bell());
+            view.has_bell = true;
+            assert!(view.has_bell());
+            view.clear_bell(cx);
+            assert!(!view.has_bell());
+        });
+    }
+
+    #[gpui::test]
+    async fn terminal_view_mark_needs_serialize_sets_flag(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+        let (_pane, _terminal, terminal_view) =
+            super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        terminal_view.update(cx, |view, cx| {
+            view.needs_serialize = false;
+            view.mark_needs_serialize(cx);
+            assert!(view.needs_serialize);
+        });
+    }
+
+    #[gpui::test]
+    async fn terminal_view_default_title_text_is_terminal_for_display_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+        let (_pane, _terminal, terminal_view) =
+            super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        cx.read(|cx| {
+            let text = terminal_view.read(cx).tab_content_text(0, cx);
+            assert_eq!(text.as_ref(), "Terminal");
+            let text = terminal_view.read(cx).tab_content_text(1, cx);
+            assert_eq!(text.as_ref(), "Terminal");
+        });
+    }
+
+    async fn seeded_terminal_view(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        Entity<terminal::Terminal>,
+        Entity<TerminalView>,
+    ) {
+        let (project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        let output = "line\n".repeat(100);
+        cx.update(|cx| {
+            terminal.update(cx, |terminal, cx| {
+                terminal.write_output(output.as_bytes(), cx);
+            });
+        });
+        (project, window_handle, terminal, terminal_view)
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_starts_with_no_future_display_offset(cx: &mut TestAppContext) {
+        let (project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let handle = TerminalScrollHandle::new(terminal.read(cx));
+            assert_eq!(handle.future_display_offset.get(), None);
+        });
+        let _ = project;
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_max_offset_matches_total_minus_viewport(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let line_height = terminal.last_content().terminal_bounds.line_height;
+            let expected = terminal
+                .total_lines()
+                .saturating_sub(terminal.viewport_lines());
+            assert_eq!(
+                handle.max_offset(),
+                point(px(0.), expected as f32 * line_height)
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_offset_reflects_display_offset(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let line_height = terminal.last_content().terminal_bounds.line_height;
+            let max_lines = terminal
+                .total_lines()
+                .saturating_sub(terminal.viewport_lines());
+            let remaining = max_lines.saturating_sub(terminal.last_content().display_offset);
+            assert_eq!(
+                handle.offset(),
+                point(px(0.), -(remaining as f32 * line_height))
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_viewport_height_covers_visible_lines(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let line_height = terminal.last_content().terminal_bounds.line_height;
+            let viewport = handle.viewport();
+            assert_eq!(viewport.origin, point(px(0.), px(0.)));
+            assert_eq!(viewport.size.width, px(0.));
+            assert_eq!(
+                viewport.size.height,
+                terminal.viewport_lines() as f32 * line_height
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_set_offset_zero_jumps_to_bottom(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let max_lines = terminal
+                .total_lines()
+                .saturating_sub(terminal.viewport_lines());
+            handle.set_offset(point(px(0.), px(0.)));
+            assert_eq!(handle.future_display_offset.get(), Some(max_lines));
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_set_offset_steps_back_by_line(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let line_height = terminal.last_content().terminal_bounds.line_height;
+            let max_lines = terminal
+                .total_lines()
+                .saturating_sub(terminal.viewport_lines());
+            handle.set_offset(point(px(0.), -line_height));
+            assert_eq!(
+                handle.future_display_offset.get(),
+                Some(max_lines.saturating_sub(1))
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_set_offset_clamps_to_bounds(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let max_lines = terminal
+                .total_lines()
+                .saturating_sub(terminal.viewport_lines());
+            handle.set_offset(point(px(0.), px(1_000_000.)));
+            assert_eq!(handle.future_display_offset.get(), Some(max_lines));
+            handle.set_offset(point(px(0.), px(-1_000_000.)));
+            assert_eq!(handle.future_display_offset.get(), Some(0));
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_update_preserves_geometry(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (_project, _window, terminal, _view) = seeded_terminal_view(cx).await;
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            let before = handle.max_offset();
+            handle.update(terminal);
+            assert_eq!(handle.max_offset(), before);
+            assert_eq!(handle.future_display_offset.get(), None);
+        });
+    }
+
+    #[gpui::test]
+    async fn scroll_handle_has_zero_max_offset_for_short_terminal(cx: &mut TestAppContext) {
+        use ui::ScrollableHandle as _;
+        let (project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+        let (_pane, terminal, _view) =
+            super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        cx.read(|cx| {
+            let terminal = terminal.read(cx);
+            let handle = TerminalScrollHandle::new(terminal);
+            assert_eq!(handle.max_offset(), point(px(0.), px(0.)));
+        });
+    }
+}

@@ -5245,3 +5245,1163 @@ async fn test_hover_does_not_set_has_changed_selected_index(cx: &mut TestAppCont
         );
     });
 }
+
+fn extra_elided(path: &str, budget: usize, matches: &[usize]) -> Option<String> {
+    let slice = PathComponentSlice::new(path);
+    let range = slice.elision_range(budget, matches)?;
+    let mut result = path.to_owned();
+    result.replace_range(range, "…");
+    Some(result)
+}
+
+macro_rules! extra_elision_case {
+    ($name:ident, $path:expr, $budget:expr, $matches:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            let path: &str = $path;
+            let budget: usize = $budget;
+            let matches: &[usize] = &$matches;
+            let expected: Option<&str> = $expected;
+            assert_eq!(
+                extra_elided(path, budget, matches).as_deref(),
+                expected,
+                "path = {:?}, budget = {}, matches = {:?}",
+                path,
+                budget,
+                matches
+            );
+        }
+    };
+}
+
+extra_elision_case!(extra_elision_single_char_none, "a", 10, [], None);
+extra_elision_case!(extra_elision_single_file_none, "file.rs", 10, [], None);
+extra_elision_case!(extra_elision_empty_path_none, "", 10, [], None);
+extra_elision_case!(extra_elision_root_only_none, "/", 10, [], None);
+extra_elision_case!(extra_elision_two_segments_none, "a/b", 10, [], None);
+extra_elision_case!(
+    extra_elision_two_segments_root_none,
+    "src/main.rs",
+    10,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_two_segments_zero_budget_none,
+    "a/b",
+    0,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_three_segments_budget_two_none,
+    "a/b/c",
+    2,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_three_segments_zero_budget_none,
+    "a/b/c",
+    0,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_three_segments_budget_three,
+    "a/b/c",
+    3,
+    [],
+    Some("a/…/c")
+);
+extra_elision_case!(
+    extra_elision_three_segments_budget_four,
+    "a/b/c",
+    4,
+    [],
+    Some("a/…/c")
+);
+extra_elision_case!(
+    extra_elision_three_segments_budget_five,
+    "a/b/c",
+    5,
+    [],
+    Some("a/…/c")
+);
+extra_elision_case!(
+    extra_elision_three_segments_budget_ten,
+    "a/b/c",
+    10,
+    [],
+    Some("a/…/c")
+);
+extra_elision_case!(
+    extra_elision_four_segments_budget_seven,
+    "a/b/c/d",
+    7,
+    [],
+    Some("a/…/c/d")
+);
+extra_elision_case!(
+    extra_elision_four_segments_budget_six,
+    "a/b/c/d",
+    6,
+    [],
+    Some("a/…/c/d")
+);
+extra_elision_case!(
+    extra_elision_four_segments_budget_five,
+    "a/b/c/d",
+    5,
+    [],
+    Some("a/…/c/d")
+);
+extra_elision_case!(
+    extra_elision_four_segments_budget_four,
+    "a/b/c/d",
+    4,
+    [],
+    Some("a/…/d")
+);
+extra_elision_case!(
+    extra_elision_four_segments_budget_three,
+    "a/b/c/d",
+    3,
+    [],
+    Some("a/…/d")
+);
+extra_elision_case!(
+    extra_elision_four_segments_budget_two_none,
+    "a/b/c/d",
+    2,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_skewed_budget_twelve,
+    "a/b/cccccccc",
+    12,
+    [],
+    Some("a/…/cccccccc")
+);
+extra_elision_case!(
+    extra_elision_skewed_budget_eleven,
+    "a/b/cccccccc",
+    11,
+    [],
+    Some("a/…/cccccccc")
+);
+extra_elision_case!(
+    extra_elision_skewed_budget_ten,
+    "a/b/cccccccc",
+    10,
+    [],
+    Some("a/…/cccccccc")
+);
+extra_elision_case!(
+    extra_elision_skewed_budget_nine_none,
+    "a/b/cccccccc",
+    9,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_skewed_budget_zero_none,
+    "a/b/cccccccc",
+    0,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_source_budget_eighteen,
+    "src/lib/foo/bar.rs",
+    18,
+    [],
+    Some("src/lib/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_source_budget_fourteen,
+    "src/lib/foo/bar.rs",
+    14,
+    [],
+    Some("src/lib/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_source_budget_thirteen,
+    "src/lib/foo/bar.rs",
+    13,
+    [],
+    Some("src/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_source_budget_ten,
+    "src/lib/foo/bar.rs",
+    10,
+    [],
+    Some("src/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_source_budget_nine_none,
+    "src/lib/foo/bar.rs",
+    9,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_match_in_third_budget_eighteen,
+    "one/two/three/four/five",
+    18,
+    [9],
+    Some("one/two/three/…/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_third_budget_seventeen_none,
+    "one/two/three/four/five",
+    17,
+    [9],
+    None
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_twenty_three,
+    "one/two/three/four/five",
+    23,
+    [20],
+    Some("one/…/three/four/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_nineteen,
+    "one/two/three/four/five",
+    19,
+    [20],
+    Some("one/…/three/four/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_eighteen,
+    "one/two/three/four/five",
+    18,
+    [20],
+    Some("one/…/four/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_thirteen,
+    "one/two/three/four/five",
+    13,
+    [20],
+    Some("one/…/four/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_twelve,
+    "one/two/three/four/five",
+    12,
+    [20],
+    Some("one/…/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_eight,
+    "one/two/three/four/five",
+    8,
+    [20],
+    Some("one/…/five")
+);
+extra_elision_case!(
+    extra_elision_match_in_last_budget_seven_none,
+    "one/two/three/four/five",
+    7,
+    [20],
+    None
+);
+extra_elision_case!(
+    extra_elision_right_heavy_budget_sixteen,
+    "a/b/c/d/eeeeeeee",
+    16,
+    [],
+    Some("a/b/c/…/eeeeeeee")
+);
+extra_elision_case!(
+    extra_elision_right_heavy_budget_fourteen,
+    "a/b/c/d/eeeeeeee",
+    14,
+    [],
+    Some("a/b/c/…/eeeeeeee")
+);
+extra_elision_case!(
+    extra_elision_right_heavy_budget_twelve,
+    "a/b/c/d/eeeeeeee",
+    12,
+    [],
+    Some("a/b/…/eeeeeeee")
+);
+extra_elision_case!(
+    extra_elision_right_heavy_budget_ten,
+    "a/b/c/d/eeeeeeee",
+    10,
+    [],
+    Some("a/…/eeeeeeee")
+);
+extra_elision_case!(
+    extra_elision_right_heavy_budget_nine_none,
+    "a/b/c/d/eeeeeeee",
+    9,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_alpha_budget_twenty_two,
+    "alpha/beta/gamma/delta",
+    22,
+    [],
+    Some("alpha/…/gamma/delta")
+);
+extra_elision_case!(
+    extra_elision_alpha_budget_seventeen,
+    "alpha/beta/gamma/delta",
+    17,
+    [],
+    Some("alpha/…/gamma/delta")
+);
+extra_elision_case!(
+    extra_elision_alpha_budget_sixteen,
+    "alpha/beta/gamma/delta",
+    16,
+    [],
+    Some("alpha/…/delta")
+);
+extra_elision_case!(
+    extra_elision_alpha_budget_eleven,
+    "alpha/beta/gamma/delta",
+    11,
+    [],
+    Some("alpha/…/delta")
+);
+extra_elision_case!(
+    extra_elision_alpha_budget_ten_none,
+    "alpha/beta/gamma/delta",
+    10,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_match_first_component,
+    "alpha/beta/gamma/delta",
+    17,
+    [0],
+    Some("alpha/…/gamma/delta")
+);
+extra_elision_case!(
+    extra_elision_match_second_component,
+    "alpha/beta/gamma/delta",
+    16,
+    [7],
+    Some("alpha/beta/…/delta")
+);
+extra_elision_case!(
+    extra_elision_match_second_component_too_small_none,
+    "alpha/beta/gamma/delta",
+    15,
+    [7],
+    None
+);
+extra_elision_case!(
+    extra_elision_match_third_component,
+    "alpha/beta/gamma/delta",
+    17,
+    [12],
+    Some("alpha/…/gamma/delta")
+);
+extra_elision_case!(
+    extra_elision_match_last_component,
+    "alpha/beta/gamma",
+    11,
+    [12],
+    Some("alpha/…/gamma")
+);
+extra_elision_case!(
+    extra_elision_match_last_component_too_small_none,
+    "alpha/beta/gamma",
+    10,
+    [12],
+    None
+);
+extra_elision_case!(
+    extra_elision_unicode_budget_thirteen,
+    "src/é/foo/bar.rs",
+    13,
+    [],
+    Some("src/é/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_unicode_budget_twelve,
+    "src/é/foo/bar.rs",
+    12,
+    [],
+    Some("src/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_unicode_budget_ten,
+    "src/é/foo/bar.rs",
+    10,
+    [],
+    Some("src/…/bar.rs")
+);
+extra_elision_case!(
+    extra_elision_unicode_budget_nine_none,
+    "src/é/foo/bar.rs",
+    9,
+    [],
+    None
+);
+extra_elision_case!(
+    extra_elision_absolute_budget_six,
+    "/a/b/c",
+    6,
+    [],
+    Some("/a/…/c")
+);
+extra_elision_case!(
+    extra_elision_absolute_budget_four,
+    "/a/b/c",
+    4,
+    [],
+    Some("/a/…/c")
+);
+extra_elision_case!(
+    extra_elision_absolute_budget_three_none,
+    "/a/b/c",
+    3,
+    [],
+    None
+);
+
+macro_rules! extra_query_case {
+    ($name:ident, $raw:expr, $expected_raw:expr, $expected_path:expr, $row:expr, $column:expr, $range:expr, $has_end:expr) => {
+        #[test]
+        fn $name() {
+            let raw: &str = $raw;
+            let expected_raw: &str = $expected_raw;
+            let expected_path: &str = $expected_path;
+            let expected_row: Option<u32> = $row;
+            let expected_column: Option<u32> = $column;
+            let expected_range: Option<std::ops::RangeInclusive<u32>> = $range;
+            let has_end: bool = $has_end;
+            let query = parse_file_search_query(raw);
+            assert_eq!(query.raw_query, expected_raw);
+            assert_eq!(query.path_query(), expected_path);
+            assert_eq!(
+                query.file_query_end,
+                if has_end {
+                    Some(expected_path.len())
+                } else {
+                    None
+                }
+            );
+            assert_eq!(query.path_position.path, PathBuf::from(expected_path));
+            assert_eq!(query.path_position.row, expected_row);
+            assert_eq!(query.path_position.column, expected_column);
+            assert_eq!(query.line_range, expected_range);
+        }
+    };
+}
+
+extra_query_case!(
+    extra_query_plain_file,
+    "foo.rs",
+    "foo.rs",
+    "foo.rs",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_plain_nested,
+    "dir/foo.rs",
+    "dir/foo.rs",
+    "dir/foo.rs",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_row_only,
+    "foo.rs:12",
+    "foo.rs:12",
+    "foo.rs",
+    Some(12),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_row_and_column,
+    "foo.rs:1:2",
+    "foo.rs:1:2",
+    "foo.rs",
+    Some(1),
+    Some(2),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_row_zero,
+    "foo.rs:0",
+    "foo.rs:0",
+    "foo.rs",
+    Some(0),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_row_max_u32,
+    "foo.rs:4294967295",
+    "foo.rs:4294967295",
+    "foo.rs",
+    Some(u32::MAX),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_row_overflow,
+    "foo.rs:4294967296",
+    "foo.rs:4294967296",
+    "foo.rs",
+    None,
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_trailing_colon,
+    "content.rs:2:",
+    "content.rs:2",
+    "content.rs",
+    Some(2),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_trailing_colons,
+    "content.rs:2:::",
+    "content.rs:2",
+    "content.rs",
+    Some(2),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_trailing_colon_after_column,
+    "content.rs:2:3:",
+    "content.rs:2:3",
+    "content.rs",
+    Some(2),
+    Some(3),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_only_trailing_colon,
+    "content.rs:",
+    "content.rs",
+    "content.rs",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_only_trailing_colons,
+    "content.rs:::",
+    "content.rs",
+    "content.rs",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_line_range,
+    "content.rs:2-4",
+    "content.rs:2-4",
+    "content.rs",
+    Some(2),
+    None,
+    Some(2..=4),
+    true
+);
+extra_query_case!(
+    extra_query_line_range_trailing_colon,
+    "content.rs:2-4:",
+    "content.rs:2-4",
+    "content.rs",
+    Some(2),
+    None,
+    Some(2..=4),
+    true
+);
+extra_query_case!(
+    extra_query_line_range_trailing_colons,
+    "content.rs:2-4:::",
+    "content.rs:2-4",
+    "content.rs",
+    Some(2),
+    None,
+    Some(2..=4),
+    true
+);
+extra_query_case!(
+    extra_query_or_line_range,
+    "content.rs:3-",
+    "content.rs:3-",
+    "content.rs",
+    Some(3),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_or_line_range_trailing_colon,
+    "content.rs:3-:",
+    "content.rs:3-",
+    "content.rs",
+    Some(3),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_single_line_range,
+    "content.rs:1-1",
+    "content.rs:1-1",
+    "content.rs",
+    Some(1),
+    None,
+    Some(1..=1),
+    true
+);
+extra_query_case!(
+    extra_query_reversed_line_range,
+    "content.rs:10-5",
+    "content.rs:10-5",
+    "content.rs",
+    Some(10),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_invalid_line_range_end,
+    "content.rs:5-x",
+    "content.rs:5-x",
+    "content.rs",
+    Some(5),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_zero_end_line_range,
+    "content.rs:1-0",
+    "content.rs:1-0",
+    "content.rs",
+    Some(1),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_line_range_max,
+    "content.rs:4294967295-4294967295",
+    "content.rs:4294967295-4294967295",
+    "content.rs",
+    Some(u32::MAX),
+    None,
+    Some(u32::MAX..=u32::MAX),
+    true
+);
+extra_query_case!(
+    extra_query_line_range_end_overflow,
+    "content.rs:4294967295-4294967296",
+    "content.rs:4294967295-4294967296",
+    "content.rs",
+    Some(u32::MAX),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_line_range_extra_dash,
+    "content.rs:1-2-3",
+    "content.rs:1-2-3",
+    "content.rs",
+    Some(1),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_zero_start_range_falls_back,
+    "content.rs:0-2",
+    "content.rs:0-2",
+    "content.rs:0-2",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_negative_range_falls_back,
+    "content.rs:-1",
+    "content.rs:-1",
+    "content.rs:-1",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_two_rows_after_path,
+    "content.rs:1:2:3",
+    "content.rs:1:2:3",
+    "content.rs:1",
+    Some(2),
+    Some(3),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_double_colon_row,
+    "content.rs::5",
+    "content.rs::5",
+    "content.rs",
+    Some(5),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_double_colon_row_and_column,
+    "foo.rs::1:2",
+    "foo.rs::1:2",
+    "foo.rs",
+    Some(1),
+    Some(2),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_column_after_double_colon,
+    "foo.rs:1::2",
+    "foo.rs:1::2",
+    "foo.rs:1",
+    Some(2),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_triple_numeric_suffix,
+    "foo.rs:1:2:3",
+    "foo.rs:1:2:3",
+    "foo.rs:1",
+    Some(2),
+    Some(3),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_quad_numeric_suffix,
+    "foo.rs:1:2:3:4",
+    "foo.rs:1:2:3:4",
+    "foo.rs:1:2",
+    Some(3),
+    Some(4),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_trim_surrounding_whitespace,
+    "  content.rs  ",
+    "content.rs",
+    "content.rs",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_trim_with_row,
+    "  content.rs:12  ",
+    "content.rs:12",
+    "content.rs",
+    Some(12),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_trim_with_range,
+    "  content.rs:2-4  ",
+    "content.rs:2-4",
+    "content.rs",
+    Some(2),
+    None,
+    Some(2..=4),
+    true
+);
+extra_query_case!(
+    extra_query_space_in_file_name,
+    " file name.rs:3:4 ",
+    "file name.rs:3:4",
+    "file name.rs",
+    Some(3),
+    Some(4),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_space_in_directory,
+    "dir/with space/file.rs:7",
+    "dir/with space/file.rs:7",
+    "dir/with space/file.rs",
+    Some(7),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_unicode_file,
+    "é.rs:5",
+    "é.rs:5",
+    "é.rs",
+    Some(5),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_unicode_directory,
+    "dir/日本.rs:2:3",
+    "dir/日本.rs:2:3",
+    "dir/日本.rs",
+    Some(2),
+    Some(3),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_absolute_path,
+    "/abs/path/file.rs:9:2",
+    "/abs/path/file.rs:9:2",
+    "/abs/path/file.rs",
+    Some(9),
+    Some(2),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_parenthesized_row_column,
+    "foo.rs(10,2)",
+    "foo.rs(10,2)",
+    "foo.rs",
+    Some(10),
+    Some(2),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_parenthesized_row,
+    "foo.rs(10)",
+    "foo.rs(10)",
+    "foo.rs",
+    Some(10),
+    None,
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_parenthesized_zero_column,
+    "foo.rs(10,0)",
+    "foo.rs(10,0)",
+    "foo.rs",
+    Some(10),
+    Some(0),
+    None,
+    true
+);
+extra_query_case!(
+    extra_query_colon_in_file_name,
+    "foo:bar.rs",
+    "foo:bar.rs",
+    "foo:bar.rs",
+    None,
+    None,
+    None,
+    false
+);
+extra_query_case!(
+    extra_query_colon_in_file_name_with_position,
+    "foo:bar.rs:12:3",
+    "foo:bar.rs:12:3",
+    "foo:bar.rs",
+    Some(12),
+    Some(3),
+    None,
+    true
+);
+
+fn extra_path_match(prefix: &str, path: &str, positions: &[usize]) -> PathMatch {
+    PathMatch {
+        score: 1.0,
+        positions: positions.to_vec(),
+        worktree_id: 7,
+        path: rel_path(path).into(),
+        path_prefix: rel_path(prefix).into(),
+        distance_to_relative_ancestor: 0,
+        is_dir: false,
+    }
+}
+
+macro_rules! extra_label_case {
+    ($name:ident, $prefix:expr, $path:expr, $positions:expr, $expected_name:expr, $expected_file_positions:expr, $expected_full:expr, $expected_path_positions:expr) => {
+        #[test]
+        fn $name() {
+            let prefix: &str = $prefix;
+            let path: &str = $path;
+            let positions: &[usize] = &$positions;
+            let expected_name: &str = $expected_name;
+            let expected_file_positions: Vec<usize> = $expected_file_positions;
+            let expected_full: &str = $expected_full;
+            let expected_path_positions: Vec<usize> = $expected_path_positions;
+            let path_match = extra_path_match(prefix, path, positions);
+            let (name, file_positions, full_path, path_positions) =
+                path_match_labels(&path_match, PathStyle::Unix);
+            assert_eq!(name, expected_name);
+            assert_eq!(file_positions, expected_file_positions);
+            assert_eq!(full_path, expected_full);
+            assert_eq!(path_positions, expected_path_positions);
+        }
+    };
+}
+
+extra_label_case!(
+    extra_labels_root_file_no_positions,
+    "",
+    "main.rs",
+    [],
+    "main.rs",
+    vec![],
+    "",
+    vec![]
+);
+extra_label_case!(
+    extra_labels_root_file_first,
+    "",
+    "main.rs",
+    [0],
+    "main.rs",
+    vec![0],
+    "",
+    vec![]
+);
+extra_label_case!(
+    extra_labels_root_file_end,
+    "",
+    "main.rs",
+    [2, 6],
+    "main.rs",
+    vec![2, 6],
+    "",
+    vec![]
+);
+extra_label_case!(
+    extra_labels_nested_directory_and_file,
+    "",
+    "src/main.rs",
+    [0, 4, 5],
+    "main.rs",
+    vec![0, 1],
+    "src/",
+    vec![0]
+);
+extra_label_case!(
+    extra_labels_nested_directory_only,
+    "",
+    "src/main.rs",
+    [1, 6],
+    "main.rs",
+    vec![2],
+    "src/",
+    vec![1]
+);
+extra_label_case!(
+    extra_labels_single_prefix_file,
+    "root",
+    "main.rs",
+    [0, 5],
+    "main.rs",
+    vec![0],
+    "root/",
+    vec![0]
+);
+extra_label_case!(
+    extra_labels_two_component_prefix,
+    "root",
+    "src/main.rs",
+    [0, 5, 6, 10],
+    "main.rs",
+    vec![1],
+    "root/src/",
+    vec![0, 5, 6]
+);
+extra_label_case!(
+    extra_labels_three_component_prefix,
+    "crates",
+    "a/b/c.rs",
+    [0, 7, 11, 13, 14],
+    "c.rs",
+    vec![0, 2, 3],
+    "crates/a/b/",
+    vec![0, 7]
+);
+extra_label_case!(
+    extra_labels_mixed_positions,
+    "alpha",
+    "beta/gamma.rs",
+    [2, 5, 6, 10, 12],
+    "gamma.rs",
+    vec![1],
+    "alpha/beta/",
+    vec![2, 5, 6, 10]
+);
+extra_label_case!(
+    extra_labels_nested_prefix_and_path,
+    "a/b",
+    "c/d.rs",
+    [0, 3, 6, 7],
+    "d.rs",
+    vec![0, 1],
+    "a/b/c/",
+    vec![0, 3]
+);
+extra_label_case!(
+    extra_labels_deep_file_name,
+    "",
+    "nested/deep/file.txt",
+    [0, 7, 12, 13, 17],
+    "file.txt",
+    vec![0, 1, 5],
+    "nested/deep/",
+    vec![0, 7]
+);
+extra_label_case!(
+    extra_labels_empty_positions,
+    "src",
+    "x/y.rs",
+    [],
+    "y.rs",
+    vec![],
+    "src/x/",
+    vec![]
+);
+extra_label_case!(
+    extra_labels_four_segments,
+    "",
+    "a/b/c/d.txt",
+    [0, 2, 4, 6, 8],
+    "d.txt",
+    vec![0, 2],
+    "a/b/c/",
+    vec![0, 2, 4]
+);
+extra_label_case!(
+    extra_labels_prefix_and_match_positions,
+    "p/q",
+    "r/s.txt",
+    [1, 4, 5, 7, 9],
+    "s.txt",
+    vec![1, 3],
+    "p/q/r/",
+    vec![1, 4, 5]
+);
+extra_label_case!(
+    extra_labels_unicode_no_positions,
+    "",
+    "é/日本.rs",
+    [],
+    "日本.rs",
+    vec![],
+    "é/",
+    vec![]
+);
+extra_label_case!(
+    extra_labels_unicode_positions,
+    "",
+    "é/日本.rs",
+    [0, 3, 6],
+    "日本.rs",
+    vec![0, 3],
+    "é/",
+    vec![0]
+);
+extra_label_case!(
+    extra_labels_unicode_file_under_prefix,
+    "root",
+    "é.rs",
+    [0, 5],
+    "é.rs",
+    vec![0],
+    "root/",
+    vec![0]
+);
+extra_label_case!(
+    extra_labels_file_at_top,
+    "root",
+    "file.rs",
+    [3],
+    "file.rs",
+    vec![],
+    "root/",
+    vec![3]
+);
+
+#[test]
+fn extra_labels_windows_separators() {
+    let path_match = extra_path_match("crates", "a/b/c.rs", &[0, 7, 11, 13]);
+    let (name, file_positions, full_path, path_positions) =
+        path_match_labels(&path_match, PathStyle::Windows);
+    let expected_file_positions: Vec<usize> = vec![0, 2];
+    let expected_path_positions: Vec<usize> = vec![0, 7];
+    assert_eq!(name, "c.rs");
+    assert_eq!(file_positions, expected_file_positions);
+    assert_eq!(full_path, "crates\\a\\b\\");
+    assert_eq!(path_positions, expected_path_positions);
+}
+
+#[test]
+fn extra_labels_windows_root_directory() {
+    let path_match = extra_path_match("", "src/main.rs", &[0, 4]);
+    let (name, file_positions, full_path, path_positions) =
+        path_match_labels(&path_match, PathStyle::Windows);
+    let expected_file_positions: Vec<usize> = vec![0];
+    let expected_path_positions: Vec<usize> = vec![0];
+    assert_eq!(name, "main.rs");
+    assert_eq!(file_positions, expected_file_positions);
+    assert_eq!(full_path, "src\\");
+    assert_eq!(path_positions, expected_path_positions);
+}
+
+#[test]
+fn extra_labels_windows_flat_file() {
+    let path_match = extra_path_match("", "main.rs", &[1]);
+    let (name, file_positions, full_path, path_positions) =
+        path_match_labels(&path_match, PathStyle::Windows);
+    let expected_file_positions: Vec<usize> = vec![1];
+    assert_eq!(name, "main.rs");
+    assert_eq!(file_positions, expected_file_positions);
+    assert_eq!(full_path, "");
+    assert_eq!(path_positions, Vec::<usize>::new());
+}

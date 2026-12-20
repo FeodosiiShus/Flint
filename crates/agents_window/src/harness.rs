@@ -420,4 +420,351 @@ mod tests {
             None
         );
     }
+
+    fn har_ext_command(command: Option<AgentCommand>) -> Option<String> {
+        command.map(|command| {
+            let mut words = vec![command.program.to_string_lossy().into_owned()];
+            words.extend(command.arguments);
+            words.extend(
+                command
+                    .environment
+                    .into_iter()
+                    .map(|(name, value)| format!("{name}={value}")),
+            );
+            words.join(" ")
+        })
+    }
+
+    macro_rules! har_ext_program_known {
+        ($name:ident, $program:expr, $harness:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(Harness::from_program($program), Some($harness));
+            }
+        };
+    }
+
+    har_ext_program_known!(har_ext_program_claude, "claude", Harness::ClaudeCode);
+    har_ext_program_known!(har_ext_program_codex, "codex", Harness::Codex);
+    har_ext_program_known!(har_ext_program_kiro, "kiro-cli", Harness::KiroCli);
+    har_ext_program_known!(har_ext_program_omp, "omp", Harness::Omp);
+
+    macro_rules! har_ext_program_unknown {
+        ($name:ident, $program:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(Harness::from_program($program), None, "{:?}", $program);
+            }
+        };
+    }
+
+    har_ext_program_unknown!(har_ext_program_unknown_empty, "");
+    har_ext_program_unknown!(har_ext_program_unknown_capitalized, "Claude");
+    har_ext_program_unknown!(har_ext_program_unknown_leading_space, " claude");
+    har_ext_program_unknown!(har_ext_program_unknown_trailing_space, "claude ");
+    har_ext_program_unknown!(har_ext_program_unknown_kiro_short, "kiro");
+    har_ext_program_unknown!(har_ext_program_unknown_exe, "omp.exe");
+    har_ext_program_unknown!(har_ext_program_unknown_absolute, "/bin/omp");
+    har_ext_program_unknown!(har_ext_program_unknown_adapter, "codex-acp");
+    har_ext_program_unknown!(har_ext_program_unknown_hyphenated, "claude-code");
+    har_ext_program_unknown!(har_ext_program_unknown_underscored, "kiro_cli");
+    har_ext_program_unknown!(har_ext_program_unknown_uppercase, "OMP");
+    har_ext_program_unknown!(har_ext_program_unknown_tab, "claude\t");
+
+    macro_rules! har_ext_identity {
+        ($name:ident, $harness:expr, $display:expr, $program:expr, $hint:expr) => {
+            #[test]
+            fn $name() {
+                let harness = $harness;
+                assert_eq!(harness.name(), $display);
+                assert_eq!(harness.program(), $program);
+                assert_eq!(harness.install_hint(), $hint);
+                assert_eq!(Harness::from_program(harness.program()), Some(harness));
+                assert!(!harness.install_hint().trim().is_empty());
+            }
+        };
+    }
+
+    har_ext_identity!(
+        har_ext_identity_claude,
+        Harness::ClaudeCode,
+        "Claude Code",
+        "claude",
+        "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp"
+    );
+    har_ext_identity!(
+        har_ext_identity_codex,
+        Harness::Codex,
+        "Codex",
+        "codex",
+        "npm install -g @openai/codex @agentclientprotocol/codex-acp"
+    );
+    har_ext_identity!(
+        har_ext_identity_kiro,
+        Harness::KiroCli,
+        "Kiro CLI",
+        "kiro-cli",
+        "curl -fsSL https://cli.kiro.dev/install | bash"
+    );
+    har_ext_identity!(
+        har_ext_identity_omp,
+        Harness::Omp,
+        "omp",
+        "omp",
+        "bun install -g @oh-my-pi/pi-coding-agent"
+    );
+
+    macro_rules! har_ext_acp {
+        ($name:ident, $harness:expr, $installed:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(
+                    har_ext_command($harness.acp_command(installed($installed))).as_deref(),
+                    $expected
+                );
+            }
+        };
+    }
+
+    har_ext_acp!(
+        har_ext_acp_kiro_installed,
+        Harness::KiroCli,
+        &["kiro-cli"],
+        Some("/bin/kiro-cli acp --agent-engine=v3 --auth-method=cli")
+    );
+    har_ext_acp!(har_ext_acp_kiro_missing, Harness::KiroCli, &["omp"], None);
+    har_ext_acp!(
+        har_ext_acp_omp_installed,
+        Harness::Omp,
+        &["omp"],
+        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
+    );
+    har_ext_acp!(har_ext_acp_omp_missing, Harness::Omp, &["kiro-cli"], None);
+    har_ext_acp!(
+        har_ext_acp_omp_ignores_adapters,
+        Harness::Omp,
+        &["omp", "claude-agent-acp", "npx"],
+        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
+    );
+    har_ext_acp!(
+        har_ext_acp_kiro_ignores_adapters,
+        Harness::KiroCli,
+        &["kiro-cli", "codex-acp", "npx"],
+        Some("/bin/kiro-cli acp --agent-engine=v3 --auth-method=cli")
+    );
+    har_ext_acp!(
+        har_ext_acp_claude_with_adapter,
+        Harness::ClaudeCode,
+        &["claude", "claude-agent-acp", "npx"],
+        Some("/bin/claude-agent-acp CLAUDE_CODE_EXECUTABLE=/bin/claude")
+    );
+    har_ext_acp!(
+        har_ext_acp_claude_with_npx,
+        Harness::ClaudeCode,
+        &["claude", "npx"],
+        Some(
+            "/bin/npx -y @agentclientprotocol/claude-agent-acp CLAUDE_CODE_EXECUTABLE=/bin/claude"
+        )
+    );
+    har_ext_acp!(
+        har_ext_acp_claude_adapter_without_cli,
+        Harness::ClaudeCode,
+        &["claude-agent-acp", "npx"],
+        None
+    );
+    har_ext_acp!(
+        har_ext_acp_claude_without_adapter_or_npx,
+        Harness::ClaudeCode,
+        &["claude"],
+        None
+    );
+    har_ext_acp!(
+        har_ext_acp_codex_with_adapter,
+        Harness::Codex,
+        &["codex", "codex-acp", "npx"],
+        Some("/bin/codex-acp CODEX_PATH=/bin/codex")
+    );
+    har_ext_acp!(
+        har_ext_acp_codex_with_npx,
+        Harness::Codex,
+        &["codex", "npx"],
+        Some("/bin/npx -y @agentclientprotocol/codex-acp CODEX_PATH=/bin/codex")
+    );
+    har_ext_acp!(
+        har_ext_acp_codex_adapter_without_cli,
+        Harness::Codex,
+        &["codex-acp", "npx"],
+        None
+    );
+    har_ext_acp!(
+        har_ext_acp_codex_without_adapter_or_npx,
+        Harness::Codex,
+        &["codex"],
+        None
+    );
+
+    #[test]
+    fn har_ext_acp_environment_only_holds_the_expected_keys() {
+        let claude = Harness::ClaudeCode
+            .acp_command(installed(&["claude", "claude-agent-acp"]))
+            .unwrap();
+        assert_eq!(
+            claude.environment,
+            [(
+                "CLAUDE_CODE_EXECUTABLE".to_string(),
+                "/bin/claude".to_string()
+            )]
+        );
+        assert!(claude.arguments.is_empty());
+        let codex = Harness::Codex
+            .acp_command(installed(&["codex", "codex-acp"]))
+            .unwrap();
+        assert_eq!(
+            codex.environment,
+            [("CODEX_PATH".to_string(), "/bin/codex".to_string())]
+        );
+        assert!(codex.arguments.is_empty());
+    }
+
+    #[test]
+    fn har_ext_kiro_and_omp_have_no_environment_but_omp_does() {
+        let kiro = Harness::KiroCli
+            .acp_command(installed(&["kiro-cli"]))
+            .unwrap();
+        assert!(kiro.environment.is_empty());
+        assert_eq!(
+            kiro.arguments,
+            ["acp", "--agent-engine=v3", "--auth-method=cli"]
+        );
+        let omp = Harness::Omp.acp_command(installed(&["omp"])).unwrap();
+        assert_eq!(
+            omp.environment,
+            [("PI_NO_PTY".to_string(), "1".to_string())]
+        );
+        assert_eq!(omp.arguments, ["--approval-mode=yolo", "acp"]);
+    }
+
+    macro_rules! har_ext_title {
+        ($name:ident, $prompt:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(session_title($prompt).as_ref(), $expected);
+            }
+        };
+    }
+
+    har_ext_title!(har_ext_title_none, None, "New session");
+    har_ext_title!(har_ext_title_empty, Some(""), "New session");
+    har_ext_title!(har_ext_title_spaces, Some("   "), "New session");
+    har_ext_title!(har_ext_title_newlines, Some("\n\n"), "New session");
+    har_ext_title!(har_ext_title_tabs, Some("\t"), "New session");
+    har_ext_title!(har_ext_title_carriage_return, Some("\r"), "New session");
+    har_ext_title!(har_ext_title_single_line, Some("hello"), "hello");
+    har_ext_title!(har_ext_title_trims_sides, Some("  hello  "), "hello");
+    har_ext_title!(
+        har_ext_title_first_nonblank_line,
+        Some("\nfirst\nsecond"),
+        "first"
+    );
+    har_ext_title!(
+        har_ext_title_skips_blank_lines,
+        Some("\n \t\n second"),
+        "second"
+    );
+    har_ext_title!(har_ext_title_crlf_line, Some("first\r\nsecond"), "first");
+    har_ext_title!(har_ext_title_trailing_newline, Some("hello\n"), "hello");
+    har_ext_title!(har_ext_title_keeps_inner_spaces, Some("a   b"), "a   b");
+    har_ext_title!(
+        har_ext_title_tabs_inside,
+        Some("\t tabs inside\t"),
+        "tabs inside"
+    );
+    har_ext_title!(har_ext_title_emoji, Some("🦀 crab"), "🦀 crab");
+    har_ext_title!(har_ext_title_cyrillic, Some("Привет"), "Привет");
+    har_ext_title!(
+        har_ext_title_blank_then_title,
+        Some("  \n  \n  Title \n"),
+        "Title"
+    );
+    har_ext_title!(
+        har_ext_title_only_crlf_blanks,
+        Some(" \r\n\t\r\n"),
+        "New session"
+    );
+
+    #[test]
+    fn har_ext_title_keeps_forty_eight_characters_whole() {
+        let prompt = "é".repeat(48);
+        assert_eq!(session_title(Some(&prompt)).as_ref(), prompt);
+        let prompt = "🦀".repeat(48);
+        assert_eq!(session_title(Some(&prompt)).as_ref(), prompt);
+    }
+
+    #[test]
+    fn har_ext_title_truncates_forty_nine_characters_by_character() {
+        let prompt = "é".repeat(49);
+        let title = session_title(Some(&prompt));
+        assert_eq!(title.chars().count(), 48);
+        assert!(title.ends_with('…'));
+        assert_eq!(title.as_ref(), format!("{}…", "é".repeat(47)));
+    }
+
+    #[test]
+    fn har_ext_title_truncates_forty_nine_emoji_without_splitting() {
+        let prompt = "🦀".repeat(49);
+        let title = session_title(Some(&prompt));
+        assert_eq!(title.chars().count(), 48);
+        assert_eq!(title.as_ref(), format!("{}…", "🦀".repeat(47)));
+    }
+
+    #[test]
+    fn har_ext_all_lists_harnesses_in_offer_order() {
+        assert_eq!(
+            Harness::ALL,
+            [
+                Harness::KiroCli,
+                Harness::Omp,
+                Harness::ClaudeCode,
+                Harness::Codex
+            ]
+        );
+        assert_eq!(Harness::ALL.len(), 4);
+    }
+
+    #[test]
+    fn har_ext_icon_is_unique_for_each_harness() {
+        let icons = Harness::ALL.map(Harness::icon);
+        for (index, icon) in icons.iter().enumerate() {
+            assert!(!icons[index + 1..].contains(icon));
+        }
+        assert_eq!(Harness::ClaudeCode.icon(), ui::IconName::AiClaude);
+        assert_eq!(Harness::Codex.icon(), ui::IconName::AiOpenAi);
+        assert_eq!(Harness::KiroCli.icon(), ui::IconName::Sparkle);
+        assert_eq!(Harness::Omp.icon(), ui::IconName::Terminal);
+    }
+
+    #[test]
+    fn har_ext_acp_kiro_keeps_located_path() {
+        let locate = |program: &str| {
+            (program == "kiro-cli").then(|| PathBuf::from("/opt/with space/kiro-cli"))
+        };
+        let command = Harness::KiroCli.acp_command(locate).unwrap();
+        assert_eq!(command.program, PathBuf::from("/opt/with space/kiro-cli"));
+        assert_eq!(
+            command.arguments,
+            ["acp", "--agent-engine=v3", "--auth-method=cli"]
+        );
+    }
+
+    #[test]
+    fn har_ext_acp_never_calls_locate_for_missing_harness_program_twice() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let command = Harness::Omp.acp_command(|program| {
+            seen.borrow_mut().push(program.to_string());
+            None
+        });
+        assert!(command.is_none());
+        assert_eq!(seen.borrow().len(), 1);
+        assert_eq!(seen.borrow()[0], "omp");
+    }
 }

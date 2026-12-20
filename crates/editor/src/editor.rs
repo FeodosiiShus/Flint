@@ -47,13 +47,27 @@ mod split;
 pub mod split_editor_view;
 mod text_editor_with_preview;
 
+#[cfg(test)]
+mod actions_unit_tests;
 mod bookmarks;
 #[cfg(test)]
 mod code_completion_tests;
 #[cfg(test)]
+mod completions_unit_tests;
+#[cfg(test)]
+mod display_points_unit_tests;
+#[cfg(test)]
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod gutter_unit_tests;
+#[cfg(test)]
+mod inlay_unit_tests;
+#[cfg(test)]
+mod invisibles_unit_tests;
+#[cfg(test)]
+mod scroll_unit_tests;
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;

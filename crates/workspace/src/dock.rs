@@ -2083,3 +2083,7 @@ mod tests {
         assert!(RESIZE_HANDLE_SIZE > DOCK_DIVIDER_WIDTH);
     }
 }
+
+#[cfg(test)]
+#[path = "dock_tests.rs"]
+mod dock_tests;

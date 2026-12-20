@@ -6428,3 +6428,766 @@ mod tests {
         assert_eq!(terminal.pending_cwd_boundary, None);
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use gpui::{Bounds, Hsla, Point as GpuiPoint, point, px, size};
+    use std::io;
+
+    macro_rules! normalize_command_cases {
+        ($($name:ident: $input:expr => $expected:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_eq!(
+                        normalize_path_command_name($input).as_deref(),
+                        $expected
+                    );
+                }
+            )*
+        };
+    }
+
+    normalize_command_cases! {
+        normalize_lowercases_simple_command: "claude" => Some("claude");
+        normalize_lowercases_mixed_case: "Cargo" => Some("cargo");
+        normalize_strips_exe_suffix: "node.exe" => Some("node");
+        normalize_strips_cmd_suffix_case_insensitively: "PYTHON.CMD" => Some("python");
+        normalize_strips_bat_suffix: "script.bat" => Some("script");
+        normalize_strips_ps1_suffix: "tool.ps1" => Some("tool");
+        normalize_strips_only_last_suffix: "tool.exe.exe" => Some("tool.exe");
+        normalize_keeps_non_executable_dot_suffix: "tool.exe.bak" => Some("tool.exe.bak");
+        normalize_trims_surrounding_whitespace: "  claude  " => Some("claude");
+        normalize_rejects_empty: "" => None;
+        normalize_rejects_whitespace_only: "   " => None;
+        normalize_rejects_leading_dot: ".hidden-agent" => None;
+        normalize_rejects_leading_dash: "-flag" => None;
+        normalize_rejects_slash_path: "/usr/local/bin/cargo" => None;
+        normalize_rejects_relative_slash_path: "./local-agent" => None;
+        normalize_rejects_parent_slash_path: "../local-agent" => None;
+        normalize_rejects_backslash_path: "dir\\agent.exe" => None;
+        normalize_rejects_spaces: "agent with spaces" => None;
+        normalize_rejects_non_ascii: "agent-é" => None;
+        normalize_accepts_digits: "123" => Some("123");
+        normalize_accepts_underscore_and_dash_and_dot: "my-agent_cli.1" => Some("my-agent_cli.1");
+        normalize_accepts_name_named_exe: "exe" => Some("exe");
+    }
+
+    #[test]
+    fn normalize_rejects_command_longer_than_limit() {
+        let max = "a".repeat(64);
+        assert_eq!(
+            normalize_path_command_name(&max).as_deref(),
+            Some(max.as_str())
+        );
+        let too_long = "a".repeat(65);
+        assert_eq!(normalize_path_command_name(&too_long), None);
+    }
+
+    #[test]
+    fn normalize_truncation_can_leave_empty_command_after_suffix_strip() {
+        assert_eq!(normalize_path_command_name(".exe"), None);
+        assert_eq!(normalize_path_command_name("x.EXE"), Some("x".to_string()));
+    }
+
+    macro_rules! foreground_command_cases {
+        ($($name:ident: [$($arg:expr),*] => $expected:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    let argv: Vec<String> = vec![$($arg.to_string()),*];
+                    assert_eq!(
+                        foreground_process_command_from_argv(&argv).as_deref(),
+                        $expected
+                    );
+                }
+            )*
+        };
+    }
+
+    foreground_command_cases! {
+        foreground_empty_argv_is_none: [] => None;
+        foreground_simple_command: ["claude", "--continue"] => Some("claude");
+        foreground_normalizes_command_case: ["Claude"] => Some("claude");
+        foreground_node_uses_script_stem: ["node", "/opt/bin/claude"] => Some("claude");
+        foreground_node_uses_package_name_from_index: ["node", "/opt/@google/gemini-cli/dist/index.js"] => Some("gemini");
+        foreground_node_strips_cli_suffix_from_package: ["node", "/opt/my-cli/dist/index.js"] => Some("my");
+        foreground_node_keeps_package_name_without_suffix: ["node", "/opt/myagent/dist/index.js"] => Some("myagent");
+        foreground_node_index_without_package_keeps_node: ["node", "/index.js"] => Some("node");
+        foreground_node_skips_flag_arguments: ["node", "--experimental-vm-modules", "app.js"] => Some("app");
+        foreground_node_without_script_keeps_node: ["node", "--inspect"] => Some("node");
+        foreground_node_without_args_keeps_node: ["node"] => Some("node");
+        foreground_python_uses_script_stem: ["python3", "/home/me/codex.py"] => Some("codex");
+        foreground_python_long_form_uses_script_stem: ["python", "/scripts/tool"] => Some("tool");
+        foreground_python_uses_first_non_flag_script_argument: ["python", "-m", "module"] => Some("module");
+        foreground_bun_uses_script_stem: ["bun", "/project/server.tsx"] => Some("server");
+        foreground_deno_uses_first_normalizable_argument: ["deno", "run", "main.ts"] => Some("run");
+        foreground_normalizes_interpreter_case: ["NODE", "app.js"] => Some("app");
+        foreground_normalizes_interpreter_exe: ["node.exe", "app.js"] => Some("app");
+        foreground_non_interpreter_ignores_script: ["bash", "script.sh"] => Some("bash");
+        foreground_path_first_argument_is_rejected: ["/usr/bin/node", "/app.js"] => None;
+    }
+
+    #[test]
+    fn foreground_interpreter_script_flag_is_skipped() {
+        let argv = vec![
+            "node".to_string(),
+            "---flag".to_string(),
+            "app.mjs".to_string(),
+        ];
+        assert_eq!(
+            foreground_process_command_from_argv(&argv).as_deref(),
+            Some("app")
+        );
+    }
+
+    macro_rules! harness_cases {
+        ($($name:ident: $command:expr => $expected:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_eq!(
+                        ai_harness_for_command($command).map(|harness| harness.name),
+                        $expected
+                    );
+                }
+            )*
+        };
+    }
+
+    harness_cases! {
+        harness_claude_is_named_claude_code: "claude" => Some("Claude Code");
+        harness_codex_is_named_codex: "codex" => Some("Codex");
+        harness_gemini_is_named_gemini_cli: "gemini" => Some("Gemini CLI");
+        harness_opencode_is_named_opencode: "opencode" => Some("OpenCode");
+        harness_copilot_is_named_copilot_cli: "copilot" => Some("Copilot CLI");
+        harness_cursor_agent_is_named_cursor_agent: "cursor-agent" => Some("Cursor Agent");
+        harness_amp_is_named_amp: "amp" => Some("Amp");
+        harness_aider_is_named_aider: "aider" => Some("Aider");
+        harness_qwen_is_named_qwen_code: "qwen" => Some("Qwen Code");
+        harness_crush_is_named_crush: "crush" => Some("Crush");
+        harness_goose_is_named_goose: "goose" => Some("Goose");
+        harness_droid_is_named_droid: "droid" => Some("Droid");
+        harness_kiro_cli_is_named_kiro_cli: "kiro-cli" => Some("Kiro CLI");
+        harness_kiro_cli_chat_is_named_kiro_cli: "kiro-cli-chat" => Some("Kiro CLI");
+        harness_omp_is_named_omp: "omp" => Some("omp");
+        harness_unknown_command_is_none: "zsh" => None;
+        harness_uppercase_command_is_not_matched: "Claude" => None;
+        harness_empty_command_is_none: "" => None;
+    }
+
+    #[test]
+    fn ai_harness_commands_are_unique() {
+        let mut commands: Vec<&str> = AI_HARNESSES.iter().map(|harness| harness.command).collect();
+        let count = commands.len();
+        commands.sort_unstable();
+        commands.dedup();
+        assert_eq!(commands.len(), count);
+        assert_eq!(count, 15);
+    }
+
+    macro_rules! session_title_cases {
+        ($($name:ident: $title:expr => $expected:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_eq!(
+                        agent_session_title($title).as_deref(),
+                        $expected
+                    );
+                }
+            )*
+        };
+    }
+
+    session_title_cases! {
+        session_title_strips_pi_and_arrow: "π > Explore" => Some("Explore");
+        session_title_strips_pi_and_bang: "π ! Explore" => Some("Explore");
+        session_title_strips_pi_and_spinner: "π ⠋ Fix login" => Some("Fix login");
+        session_title_strips_star_glyph: "✳ Review the diff" => Some("Review the diff");
+        session_title_strips_plain_glyph: "- leading glyph" => Some("leading glyph");
+        session_title_accepts_plain_title: "plain title" => Some("plain title");
+        session_title_trims_wrapping_whitespace: "  π > trim  " => Some("trim");
+        session_title_rejects_empty_string: "" => None;
+        session_title_rejects_whitespace_only: "   " => None;
+        session_title_rejects_pi_only: "π" => None;
+        session_title_rejects_isolated_glyph: "✳" => None;
+        session_title_strips_pi_spinner_before_ascii_name: "π ⠋ Fix" => Some("Fix");
+        session_title_rejects_non_ascii_name: "π Fix Проверить" => None;
+        session_title_rejects_non_ascii_plain: "日本語" => None;
+        session_title_keeps_numbers: "3 tests failing" => Some("3 tests failing");
+        session_title_keeps_single_letter: "a" => Some("a");
+    }
+
+    #[test]
+    fn session_title_requires_whitespace_after_glyph() {
+        assert_eq!(agent_session_title("✳Review"), None);
+    }
+
+    #[test]
+    fn session_title_rejects_unicode_title() {
+        assert_eq!(agent_session_title("π > Проверить tsconfig"), None);
+    }
+
+    #[test]
+    fn strip_ansi_text_handles_plain_text() {
+        assert_eq!(strip_ansi_text(b"plain text"), "plain text");
+        assert_eq!(strip_ansi_text(b""), "");
+    }
+
+    #[test]
+    fn strip_ansi_text_removes_multiple_sgr_codes() {
+        assert_eq!(
+            strip_ansi_text(b"\x1b[1;31mbold red\x1b[0m normal"),
+            "bold red normal"
+        );
+    }
+
+    #[test]
+    fn strip_ansi_text_truncates_on_carriage_return() {
+        assert_eq!(strip_ansi_text(b"abc\rdef"), "def");
+        assert_eq!(strip_ansi_text(b"abc\rde\rf"), "f");
+        assert_eq!(strip_ansi_text(b"done\r\nnext"), "\nnext");
+    }
+
+    #[test]
+    fn strip_ansi_text_handles_newlines_and_tabs() {
+        assert_eq!(strip_ansi_text(b"a\nb\tc"), "a\nb\tc");
+    }
+
+    #[test]
+    fn strip_ansi_text_ignores_escape_sequences_before_plain_characters() {
+        assert_eq!(
+            strip_ansi_text(b"\x1b[38;5;196mred\x1b[39m after"),
+            "red after"
+        );
+    }
+
+    #[test]
+    fn parse_ansi_empty_input_has_no_spans() {
+        let parsed = parse_ansi_text(b"");
+        assert_eq!(parsed.text, "");
+        assert!(parsed.foreground_spans.is_empty());
+        assert!(parsed.background_spans.is_empty());
+    }
+
+    #[test]
+    fn parse_ansi_plain_text_has_uncolored_spans() {
+        let parsed = parse_ansi_text(b"plain");
+        assert_eq!(parsed.text, "plain");
+        assert_eq!(parsed.foreground_spans, vec![(0..5, None)]);
+        assert_eq!(parsed.background_spans, vec![(0..5, None)]);
+    }
+
+    #[test]
+    fn parse_ansi_reset_closes_red_span_without_trailing_empty_span() {
+        let parsed = parse_ansi_text(b"\x1b[31mred\x1b[0m");
+        assert_eq!(parsed.text, "red");
+        assert_eq!(
+            parsed.foreground_spans,
+            vec![(0..0, None), (0..3, Some(Color::Named(NamedColor::Red))),]
+        );
+        assert_eq!(parsed.background_spans, vec![(0..3, None)]);
+    }
+
+    #[test]
+    fn parse_ansi_records_multiple_color_changes() {
+        let parsed = parse_ansi_text(b"\x1b[31ma\x1b[32mb\x1b[0mc");
+        assert_eq!(parsed.text, "abc");
+        assert_eq!(
+            parsed.foreground_spans,
+            vec![
+                (0..0, None),
+                (0..1, Some(Color::Named(NamedColor::Red))),
+                (1..2, Some(Color::Named(NamedColor::Green))),
+                (2..3, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_ansi_supports_indexed_colors() {
+        let parsed = parse_ansi_text(b"\x1b[38;5;196mX\x1b[48;5;21mY\x1b[0m");
+        assert_eq!(parsed.text, "XY");
+        assert_eq!(
+            parsed.foreground_spans,
+            vec![(0..0, None), (0..2, Some(Color::Indexed(196))),]
+        );
+        assert_eq!(
+            parsed.background_spans,
+            vec![(0..1, None), (1..2, Some(Color::Indexed(21))),]
+        );
+    }
+
+    #[test]
+    fn parse_ansi_supports_truecolor() {
+        let parsed = parse_ansi_text(b"\x1b[38;2;1;2;3mX\x1b[48;2;4;5;6mY\x1b[0m");
+        assert_eq!(parsed.text, "XY");
+        assert_eq!(
+            parsed.foreground_spans,
+            vec![
+                (0..0, None),
+                (0..2, Some(Color::Spec(Rgb { r: 1, g: 2, b: 3 }))),
+            ]
+        );
+        assert_eq!(
+            parsed.background_spans,
+            vec![
+                (0..1, None),
+                (1..2, Some(Color::Spec(Rgb { r: 4, g: 5, b: 6 }))),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_ansi_ignores_non_color_attributes() {
+        let parsed = parse_ansi_text(b"\x1b[1mbold\x1b[0m");
+        assert_eq!(parsed.text, "bold");
+        assert_eq!(parsed.foreground_spans, vec![(0..4, None)]);
+        assert_eq!(parsed.background_spans, vec![(0..4, None)]);
+    }
+
+    #[test]
+    fn modes_contains_and_intersects_work_for_flags() {
+        let modes = Modes::APP_CURSOR | Modes::BRACKETED_PASTE;
+        assert!(modes.contains(Modes::APP_CURSOR));
+        assert!(modes.contains(Modes::BRACKETED_PASTE));
+        assert!(!modes.contains(Modes::ALT_SCREEN));
+        assert!(modes.intersects(Modes::APP_CURSOR | Modes::ALT_SCREEN));
+        assert!(!modes.intersects(Modes::ALT_SCREEN | Modes::MOUSE_DRAG));
+    }
+
+    #[test]
+    fn modes_insert_and_remove_toggle_flags() {
+        let mut modes = Modes::empty();
+        modes.insert(Modes::APP_KEYPAD);
+        assert!(modes.contains(Modes::APP_KEYPAD));
+        modes.insert(Modes::LINE_WRAP);
+        assert!(modes.contains(Modes::LINE_WRAP));
+        modes.remove(Modes::APP_KEYPAD);
+        assert!(!modes.contains(Modes::APP_KEYPAD));
+        assert!(modes.contains(Modes::LINE_WRAP));
+    }
+
+    #[test]
+    fn modes_mouse_mode_is_union_of_mouse_flags() {
+        assert!(Modes::MOUSE_MODE.contains(Modes::MOUSE_REPORT_CLICK));
+        assert!(Modes::MOUSE_MODE.contains(Modes::MOUSE_DRAG));
+        assert!(Modes::MOUSE_MODE.contains(Modes::MOUSE_MOTION));
+        assert!(!Modes::MOUSE_MODE.contains(Modes::ALT_SCREEN));
+    }
+
+    #[test]
+    fn modes_bitor_assign_combines_flags() {
+        let mut modes = Modes::NONE;
+        modes |= Modes::SGR_MOUSE;
+        modes |= Modes::UTF8_MOUSE;
+        assert!(modes.intersects(Modes::SGR_MOUSE));
+        assert!(modes.intersects(Modes::UTF8_MOUSE));
+        assert_eq!(modes.contains(Modes::MOUSE_DRAG), false);
+    }
+
+    #[test]
+    fn range_reports_start_end_and_contains() {
+        let range = Range::new(Point::new(1, 2), Point::new(3, 4));
+        assert_eq!(range.start(), Point::new(1, 2));
+        assert_eq!(range.end(), Point::new(3, 4));
+        assert!(range.contains(Point::new(1, 2)));
+        assert!(range.contains(Point::new(2, 0)));
+        assert!(range.contains(Point::new(3, 4)));
+        assert!(!range.contains(Point::new(1, 1)));
+        assert!(!range.contains(Point::new(3, 5)));
+    }
+
+    #[test]
+    fn range_ordering_compares_points() {
+        assert!(Point::new(0, 0) < Point::new(0, 1));
+        assert!(Point::new(0, 9) < Point::new(1, 0));
+        assert_eq!(
+            Range::new(Point::new(0, 0), Point::new(1, 0)),
+            Range::new(Point::new(0, 0), Point::new(1, 0))
+        );
+    }
+
+    #[test]
+    fn selection_range_point_range_matches_endpoints() {
+        let selection = SelectionRange {
+            start: Point::new(0, 2),
+            end: Point::new(1, 3),
+            is_block: true,
+        };
+        let range = selection.point_range();
+        assert_eq!(range.start(), selection.start);
+        assert_eq!(range.end(), selection.end);
+    }
+
+    #[test]
+    fn cell_test_helpers_update_character_and_zerowidth() {
+        let mut cell = Cell::default();
+        cell.set_character('x');
+        assert_eq!(cell.character(), 'x');
+        assert_eq!(cell.zerowidth(), None);
+        cell.push_zerowidth('a');
+        cell.push_zerowidth('b');
+        assert_eq!(cell.zerowidth(), Some(&['a', 'b'][..]));
+    }
+
+    #[test]
+    fn cell_default_has_no_style_modifiers() {
+        let cell = Cell::default();
+        assert!(!cell.is_inverse());
+        assert!(!cell.is_wide_char_spacer());
+        assert!(!cell.is_dim());
+        assert!(!cell.has_underline());
+        assert!(!cell.has_undercurl());
+        assert!(!cell.has_strikeout());
+        assert!(!cell.is_bold());
+        assert!(!cell.is_italic());
+        assert!(!cell.has_visible_style_modifier());
+    }
+
+    #[test]
+    fn cursor_shape_conversions_cover_all_settings_values() {
+        assert_eq!(
+            CursorShape::from(SettingsCursorShape::Block),
+            CursorShape::Block
+        );
+        assert_eq!(
+            CursorShape::from(SettingsCursorShape::Underline),
+            CursorShape::Underline
+        );
+        assert_eq!(
+            CursorShape::from(SettingsCursorShape::Bar),
+            CursorShape::Bar
+        );
+        assert_eq!(
+            CursorShape::from(SettingsCursorShape::Hollow),
+            CursorShape::HollowBlock
+        );
+    }
+
+    #[test]
+    fn terminal_bounds_getters_return_constructed_values() {
+        let bounds = TerminalBounds::new(
+            px(12.),
+            px(8.),
+            Bounds {
+                origin: GpuiPoint::default(),
+                size: size(px(80.), px(120.)),
+            },
+        );
+        assert_eq!(bounds.line_height(), px(12.));
+        assert_eq!(bounds.cell_width(), px(8.));
+        assert_eq!(bounds.height(), px(120.));
+        assert_eq!(bounds.width(), px(80.));
+        assert_eq!(bounds.num_lines(), 10);
+        assert_eq!(bounds.num_columns(), 10);
+    }
+
+    #[test]
+    fn terminal_bounds_default_matches_debug_constants() {
+        let bounds = TerminalBounds::default();
+        assert_eq!(bounds.line_height(), DEBUG_LINE_HEIGHT);
+        assert_eq!(bounds.cell_width(), DEBUG_CELL_WIDTH);
+        assert_eq!(bounds.width(), DEBUG_TERMINAL_WIDTH);
+        assert_eq!(bounds.height(), DEBUG_TERMINAL_HEIGHT);
+    }
+
+    #[test]
+    fn terminal_bounds_round_dimensions_with_float_tolerance() {
+        let bounds = TerminalBounds::new(
+            px(20.1),
+            px(8.1),
+            Bounds {
+                origin: GpuiPoint::default(),
+                size: size(px(81.), px(201.)),
+            },
+        );
+        assert_eq!(bounds.num_lines(), 10);
+        assert_eq!(bounds.num_columns(), 10);
+    }
+
+    #[test]
+    fn normalize_terminal_bounds_enforces_minimum_cell_size() {
+        let tiny = TerminalBounds::new(
+            px(10.),
+            px(8.),
+            Bounds {
+                origin: GpuiPoint::default(),
+                size: size(px(2.), px(3.)),
+            },
+        );
+        let normalized = normalize_terminal_bounds(tiny);
+        assert_eq!(normalized.width(), px(8.));
+        assert_eq!(normalized.height(), px(10.));
+        assert_eq!(normalized.num_columns(), 1);
+        assert_eq!(normalized.num_lines(), 1);
+    }
+
+    #[test]
+    fn normalize_terminal_bounds_keeps_larger_size() {
+        let bounds = TerminalBounds::new(
+            px(10.),
+            px(8.),
+            Bounds {
+                origin: GpuiPoint::default(),
+                size: size(px(80.), px(50.)),
+            },
+        );
+        assert_eq!(normalize_terminal_bounds(bounds), bounds);
+    }
+
+    #[test]
+    fn insert_zed_terminal_env_sets_expected_variables() {
+        let mut env = HashMap::default();
+        insert_zed_terminal_env(&mut env, &"1.2.3");
+        assert_eq!(env.get("ZED_TERM").map(String::as_str), Some("true"));
+        assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("zed"));
+        assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        assert_eq!(env.get("COLORTERM").map(String::as_str), Some("truecolor"));
+        assert_eq!(
+            env.get("TERM_PROGRAM_VERSION").map(String::as_str),
+            Some("1.2.3")
+        );
+    }
+
+    #[test]
+    fn insert_zed_terminal_env_overwrites_existing_values() {
+        let mut env = HashMap::default();
+        env.insert("TERM".to_string(), "dumb".to_string());
+        env.insert("TERM_PROGRAM_VERSION".to_string(), "old".to_string());
+        insert_zed_terminal_env(&mut env, &9);
+        assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        assert_eq!(
+            env.get("TERM_PROGRAM_VERSION").map(String::as_str),
+            Some("9")
+        );
+    }
+
+    #[test]
+    fn insert_zed_terminal_env_preserves_unrelated_variables() {
+        let mut env = HashMap::default();
+        env.insert("USER".to_string(), "me".to_string());
+        insert_zed_terminal_env(&mut env, &"v");
+        assert_eq!(env.get("USER").map(String::as_str), Some("me"));
+        assert_eq!(env.len(), 6);
+    }
+
+    fn io_error() -> io::Error {
+        io::Error::new(io::ErrorKind::Other, "boom")
+    }
+
+    #[test]
+    fn terminal_error_display_includes_directory_shell_and_io_error() {
+        let error = TerminalError {
+            directory: Some(PathBuf::from("/tmp")),
+            program: Some("bash".to_string()),
+            args: Some(vec!["-l".to_string()]),
+            title_override: Some("Zed".to_string()),
+            source: io_error(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "Working directory: /tmp Shell command: `bash -l (Zed)`, IOError: boom"
+        );
+    }
+
+    #[test]
+    fn terminal_error_display_without_directory_or_program_uses_placeholders() {
+        let error = TerminalError {
+            directory: None,
+            program: None,
+            args: None,
+            title_override: None,
+            source: io_error(),
+        };
+        let text = error.to_string();
+        assert!(text.contains("<none specified>"));
+        assert!(text.contains("<system defined shell>"));
+        assert!(text.contains("IOError: boom"));
+    }
+
+    #[test]
+    fn terminal_error_display_with_args_but_no_title_omits_parentheses() {
+        let error = TerminalError {
+            directory: Some(PathBuf::from("/work")),
+            program: Some("sh".to_string()),
+            args: Some(vec!["-c".to_string(), "true".to_string()]),
+            title_override: None,
+            source: io_error(),
+        };
+        assert!(error.to_string().contains("`sh -c true`"));
+    }
+
+    #[test]
+    fn rgba_color_converts_primary_colors_to_hsla() {
+        let red = rgba_color(255, 0, 0);
+        assert_eq!(red.h, 0.0);
+        assert_eq!(red.s, 1.0);
+        assert_eq!(red.l, 0.5);
+        assert_eq!(red.a, 1.0);
+
+        let white = rgba_color(255, 255, 255);
+        assert_eq!(white.s, 0.0);
+        assert_eq!(white.l, 1.0);
+        assert_eq!(white.a, 1.0);
+
+        let black = rgba_color(0, 0, 0);
+        assert_eq!(black.s, 0.0);
+        assert_eq!(black.l, 0.0);
+        assert_eq!(black.a, 1.0);
+    }
+
+    #[test]
+    fn rgba_color_always_has_opaque_alpha() {
+        for (r, g, b) in [(0, 0, 0), (1, 2, 3), (128, 128, 128), (255, 255, 255)] {
+            let color: Hsla = rgba_color(r, g, b);
+            assert_eq!(color.a, 1.0);
+            assert!((0.0..=1.0).contains(&color.h));
+            assert!((0.0..=1.0).contains(&color.s));
+            assert!((0.0..=1.0).contains(&color.l));
+        }
+    }
+
+    #[test]
+    fn rgb_for_index_lower_bound_cube_entry() {
+        assert_eq!(rgb_for_index(16), (0, 0, 0));
+    }
+
+    #[test]
+    fn rgb_for_index_upper_bound_cube_entry() {
+        assert_eq!(rgb_for_index(231), (5, 5, 5));
+    }
+
+    #[test]
+    fn rgb_for_index_maps_known_midpoints() {
+        assert_eq!(rgb_for_index(52), (1, 0, 0));
+        assert_eq!(rgb_for_index(16 + 6), (0, 1, 0));
+        assert_eq!(rgb_for_index(16 + 1), (0, 0, 1));
+        assert_eq!(rgb_for_index(16 + 36 + 6 + 1), (1, 1, 1));
+    }
+
+    #[test]
+    fn marker_and_command_reference_the_marker_id() {
+        let marker = init_command_startup_marker(77);
+        assert_eq!(marker, "__zed_init_command_ready_77__");
+        assert!(init_command_startup_marker_command(ShellKind::Posix, 77).contains("77"));
+    }
+
+    #[test]
+    fn distinct_marker_ids_produce_distinct_markers() {
+        assert_ne!(
+            init_command_startup_marker(1),
+            init_command_startup_marker(2)
+        );
+    }
+
+    #[test]
+    fn posix_startup_marker_command_prints_split_marker() {
+        let command = init_command_startup_marker_command(ShellKind::Posix, 5);
+        assert!(command.starts_with("printf "));
+        assert!(command.contains("__zed_init_command_ready_"));
+        assert!(command.contains("__"));
+        assert!(!command.contains("__zed_init_command_ready_5__"));
+    }
+
+    #[test]
+    fn powershell_startup_marker_command_uses_write_output() {
+        let command = init_command_startup_marker_command(ShellKind::PowerShell, 5);
+        assert!(command.starts_with("Write-Output"));
+        assert!(!command.contains("__zed_init_command_ready_5__"));
+    }
+
+    #[test]
+    fn cmd_startup_marker_command_uses_nul_set() {
+        let command = init_command_startup_marker_command(ShellKind::Cmd, 5);
+        assert!(command.contains("<nul set /p"));
+        assert!(!command.contains("__zed_init_command_ready_5__"));
+    }
+
+    #[test]
+    fn nushell_startup_marker_command_uses_print() {
+        let command = init_command_startup_marker_command(ShellKind::Nushell, 5);
+        assert!(command.starts_with("print "));
+        assert!(!command.contains("__zed_init_command_ready_5__"));
+    }
+
+    #[test]
+    fn convert_lf_to_crlf_handles_empty_chunk_without_touching_state() {
+        let mut previous_cr = true;
+        assert!(convert_lf_to_crlf(b"", &mut previous_cr).is_empty());
+        assert!(previous_cr);
+    }
+
+    #[test]
+    fn convert_lf_to_crlf_converts_each_bare_lf() {
+        let mut previous_cr = false;
+        assert_eq!(
+            convert_lf_to_crlf(b"a\nb\n", &mut previous_cr),
+            b"a\r\nb\r\n"
+        );
+        assert!(!previous_cr);
+    }
+
+    #[test]
+    fn convert_lf_to_crlf_does_not_double_crlf() {
+        let mut previous_cr = false;
+        assert_eq!(
+            convert_lf_to_crlf(b"a\r\nb\r\n", &mut previous_cr),
+            b"a\r\nb\r\n"
+        );
+    }
+
+    #[test]
+    fn convert_lf_to_crlf_split_across_chunks_preserves_crlf() {
+        let mut previous_cr = false;
+        assert_eq!(convert_lf_to_crlf(b"one\r", &mut previous_cr), b"one\r");
+        assert!(previous_cr);
+        assert_eq!(
+            convert_lf_to_crlf(b"\ntwo\n", &mut previous_cr),
+            b"\ntwo\r\n"
+        );
+        assert!(!previous_cr);
+    }
+
+    #[test]
+    fn convert_lf_to_crlf_sets_state_for_trailing_cr() {
+        let mut previous_cr = false;
+        assert_eq!(convert_lf_to_crlf(b"x\r", &mut previous_cr), b"x\r");
+        assert!(previous_cr);
+    }
+
+    #[test]
+    fn convert_lf_to_crlf_leaves_non_ascii_bytes_untouched() {
+        let mut previous_cr = false;
+        assert_eq!(
+            convert_lf_to_crlf("é\n".as_bytes(), &mut previous_cr),
+            "é\r\n".as_bytes()
+        );
+    }
+
+    #[test]
+    fn is_default_background_color_only_matches_named_background() {
+        assert!(is_default_background_color(Color::Named(
+            NamedColor::Background
+        )));
+        assert!(!is_default_background_color(Color::Named(
+            NamedColor::Foreground
+        )));
+        assert!(!is_default_background_color(Color::Indexed(0)));
+    }
+
+    #[test]
+    fn is_app_chosen_exact_color_matches_spec_and_high_indexed() {
+        assert!(is_app_chosen_exact_color(Color::Spec(Rgb {
+            r: 1,
+            g: 2,
+            b: 3
+        })));
+        assert!(is_app_chosen_exact_color(Color::Indexed(16)));
+        assert!(is_app_chosen_exact_color(Color::Indexed(255)));
+        assert!(!is_app_chosen_exact_color(Color::Indexed(15)));
+        assert!(!is_app_chosen_exact_color(Color::Named(NamedColor::Red)));
+    }
+}

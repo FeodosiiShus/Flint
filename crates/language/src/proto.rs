@@ -694,3 +694,369 @@ pub fn deserialize_lsp_edit(edit: proto::TextEdit) -> Option<lsp::TextEdit> {
         new_text: edit.new_text,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use text::SelectionGoal;
+
+    fn anchor(replica: u16, value: u32, offset: u32, bias: Bias, buffer: u64) -> Anchor {
+        Anchor::new(
+            clock::Lamport {
+                replica_id: ReplicaId::new(replica),
+                value,
+            },
+            offset,
+            bias,
+            BufferId::new(buffer).unwrap(),
+        )
+    }
+
+    #[test]
+    fn line_ending_conversions_cover_both_variants() {
+        assert_eq!(
+            text::LineEnding::Unix,
+            deserialize_line_ending(proto::LineEnding::Unix)
+        );
+        assert_eq!(
+            text::LineEnding::Windows,
+            deserialize_line_ending(proto::LineEnding::Windows)
+        );
+        assert_eq!(
+            proto::LineEnding::Unix,
+            serialize_line_ending(text::LineEnding::Unix)
+        );
+        assert_eq!(
+            proto::LineEnding::Windows,
+            serialize_line_ending(text::LineEnding::Windows)
+        );
+    }
+
+    #[test]
+    fn line_ending_round_trips_each_value() {
+        for ending in [text::LineEnding::Unix, text::LineEnding::Windows] {
+            assert_eq!(
+                ending,
+                deserialize_line_ending(serialize_line_ending(ending))
+            );
+        }
+    }
+
+    #[test]
+    fn cursor_shape_conversions_cover_all_variants() {
+        for (shape, proto_shape) in [
+            (crate::CursorShape::Bar, proto::CursorShape::CursorBar),
+            (crate::CursorShape::Block, proto::CursorShape::CursorBlock),
+            (
+                crate::CursorShape::Underline,
+                proto::CursorShape::CursorUnderscore,
+            ),
+            (crate::CursorShape::Hollow, proto::CursorShape::CursorHollow),
+        ] {
+            assert_eq!(proto_shape, serialize_cursor_shape(&shape));
+            assert_eq!(shape, deserialize_cursor_shape(proto_shape));
+        }
+    }
+
+    #[test]
+    fn split_operations_yields_empty_chunk_for_empty_input() {
+        let chunks: Vec<usize> = split_operations(Vec::new())
+            .map(|chunk| chunk.len())
+            .collect();
+        assert_eq!(chunks, vec![0]);
+    }
+
+    #[test]
+    fn split_operations_keeps_short_list_in_one_chunk() {
+        for count in 1..=5 {
+            let operations = (0..count)
+                .map(|_| proto::Operation { variant: None })
+                .collect();
+            let chunks: Vec<usize> = split_operations(operations)
+                .map(|chunk| chunk.len())
+                .collect();
+            assert_eq!(chunks, vec![count, 0]);
+            assert_eq!(
+                chunks.iter().sum::<usize>(),
+                count,
+                "trailing empty chunk must not duplicate operations"
+            );
+        }
+    }
+
+    #[test]
+    fn split_operations_chunks_large_lists_in_fives() {
+        for (count, expected) in [
+            (6, vec![5, 1, 0]),
+            (10, vec![5, 5, 0]),
+            (11, vec![5, 5, 1, 0]),
+            (13, vec![5, 5, 3, 0]),
+        ] {
+            let operations = (0..count)
+                .map(|_| proto::Operation { variant: None })
+                .collect();
+            let chunks: Vec<usize> = split_operations(operations)
+                .map(|chunk| chunk.len())
+                .collect();
+            assert_eq!(chunks, expected);
+        }
+    }
+
+    #[test]
+    fn markup_kind_round_trips_both_variants() {
+        for kind in [lsp::MarkupKind::PlainText, lsp::MarkupKind::Markdown] {
+            let proto_kind = serialize_markup_kind(&kind);
+            assert_eq!(Some(kind), deserialize_markup_kind(proto_kind as i32));
+        }
+    }
+
+    #[test]
+    fn deserialize_markup_kind_rejects_unknown_value() {
+        assert_eq!(deserialize_markup_kind(99), None);
+        assert_eq!(deserialize_markup_kind(-1), None);
+    }
+
+    #[test]
+    fn timestamp_round_trips_replica_and_value() {
+        let timestamp = clock::Lamport {
+            replica_id: ReplicaId::new(7),
+            value: 42,
+        };
+        let decoded = deserialize_timestamp(serialize_timestamp(timestamp));
+        assert_eq!(decoded.replica_id, timestamp.replica_id);
+        assert_eq!(decoded.value, timestamp.value);
+    }
+
+    #[test]
+    fn version_round_trips_observed_timestamps() {
+        let mut version = clock::Global::new();
+        version.observe(clock::Lamport {
+            replica_id: ReplicaId::new(1),
+            value: 3,
+        });
+        version.observe(clock::Lamport {
+            replica_id: ReplicaId::new(2),
+            value: 9,
+        });
+        let decoded = deserialize_version(&serialize_version(&version));
+        assert_eq!(serialize_version(&decoded), serialize_version(&version));
+    }
+
+    #[test]
+    fn full_offset_range_round_trips() {
+        let range = FullOffset(3)..FullOffset(9);
+        assert_eq!(range, deserialize_range(serialize_range(&range)));
+    }
+
+    #[test]
+    fn anchor_round_trips_all_fields() {
+        let value = anchor(2, 5, 12, Bias::Left, 4);
+        assert_eq!(Some(value), deserialize_anchor(serialize_anchor(&value)));
+    }
+
+    #[test]
+    fn anchor_round_trips_right_bias() {
+        let value = anchor(9, 1, 0, Bias::Right, 8);
+        assert_eq!(Some(value), deserialize_anchor(serialize_anchor(&value)));
+    }
+
+    #[test]
+    fn deserialize_anchor_rejects_invalid_bias() {
+        let value = anchor(2, 5, 12, Bias::Left, 4);
+        let mut proto_anchor = serialize_anchor(&value);
+        proto_anchor.bias = 99;
+        assert!(deserialize_anchor(proto_anchor).is_none());
+    }
+
+    #[test]
+    fn deserialize_anchor_rejects_missing_buffer_id() {
+        let value = anchor(2, 5, 12, Bias::Left, 4);
+        let mut proto_anchor = serialize_anchor(&value);
+        proto_anchor.buffer_id = None;
+        assert!(deserialize_anchor(proto_anchor).is_none());
+    }
+
+    #[test]
+    fn anchor_range_round_trips() {
+        let start = anchor(1, 2, 3, Bias::Left, 4);
+        let end = anchor(1, 2, 8, Bias::Right, 4);
+        let range = start..end;
+        let decoded = deserialize_anchor_range(serialize_anchor_range(range.clone())).unwrap();
+        assert_eq!(decoded, range);
+    }
+
+    #[test]
+    fn deserialize_anchor_range_rejects_missing_endpoints() {
+        let value = anchor(1, 2, 3, Bias::Left, 4);
+        assert!(
+            deserialize_anchor_range(proto::AnchorRange {
+                start: None,
+                end: Some(serialize_anchor(&value)),
+            })
+            .is_err()
+        );
+        assert!(
+            deserialize_anchor_range(proto::AnchorRange {
+                start: Some(serialize_anchor(&value)),
+                end: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn selection_round_trips_anchors_and_flags() {
+        let selection = Selection::<Anchor> {
+            id: 9,
+            start: anchor(1, 2, 3, Bias::Left, 4),
+            end: anchor(1, 2, 8, Bias::Right, 4),
+            reversed: true,
+            goal: SelectionGoal::None,
+        };
+        let proto_selection = serialize_selection(&selection);
+        let decoded = deserialize_selection(proto_selection).expect("selection");
+        assert_eq!(decoded.id, selection.id);
+        assert_eq!(decoded.start, selection.start);
+        assert_eq!(decoded.end, selection.end);
+        assert_eq!(decoded.reversed, selection.reversed);
+    }
+
+    #[test]
+    fn deserialize_selection_rejects_missing_anchors() {
+        let selection = Selection::<Anchor> {
+            id: 1,
+            start: anchor(1, 2, 3, Bias::Left, 4),
+            end: anchor(1, 2, 8, Bias::Right, 4),
+            reversed: false,
+            goal: SelectionGoal::None,
+        };
+        let mut proto_selection = serialize_selection(&selection);
+        proto_selection.start = None;
+        assert!(deserialize_selection(proto_selection).is_none());
+        let mut proto_selection = serialize_selection(&selection);
+        proto_selection.end = None;
+        assert!(deserialize_selection(proto_selection).is_none());
+    }
+
+    #[test]
+    fn transaction_round_trips_header_fields() {
+        let mut start = clock::Global::new();
+        start.observe(clock::Lamport {
+            replica_id: ReplicaId::new(3),
+            value: 1,
+        });
+        let transaction = Transaction {
+            id: clock::Lamport {
+                replica_id: ReplicaId::new(1),
+                value: 10,
+            },
+            edit_ids: vec![
+                clock::Lamport {
+                    replica_id: ReplicaId::new(1),
+                    value: 11,
+                },
+                clock::Lamport {
+                    replica_id: ReplicaId::new(2),
+                    value: 4,
+                },
+            ],
+            start,
+        };
+        let decoded = deserialize_transaction(serialize_transaction(&transaction)).unwrap();
+        assert_eq!(decoded.id.replica_id, transaction.id.replica_id);
+        assert_eq!(decoded.id.value, transaction.id.value);
+        assert_eq!(decoded.edit_ids.len(), 2);
+        assert_eq!(decoded.edit_ids[0].value, 11);
+        assert_eq!(decoded.edit_ids[1].replica_id, ReplicaId::new(2));
+        assert_eq!(
+            serialize_version(&decoded.start),
+            serialize_version(&transaction.start)
+        );
+    }
+
+    #[test]
+    fn deserialize_transaction_rejects_missing_id() {
+        let result = deserialize_transaction(proto::Transaction {
+            id: None,
+            edit_ids: Vec::new(),
+            start: Vec::new(),
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn lamport_timestamp_for_operation_reads_line_ending_operation() {
+        let operation = proto::Operation {
+            variant: Some(proto::operation::Variant::UpdateLineEnding(
+                proto::operation::UpdateLineEnding {
+                    replica_id: 5,
+                    lamport_timestamp: 9,
+                    line_ending: 0,
+                },
+            )),
+        };
+        let timestamp = lamport_timestamp_for_operation(&operation).expect("timestamp");
+        assert_eq!(timestamp.replica_id, ReplicaId::new(5));
+        assert_eq!(timestamp.value, 9);
+    }
+
+    #[test]
+    fn lamport_timestamp_for_missing_variant_is_none() {
+        assert!(lamport_timestamp_for_operation(&proto::Operation { variant: None }).is_none());
+    }
+
+    #[test]
+    fn lsp_edit_round_trips_range_and_text() {
+        let edit = lsp::TextEdit {
+            range: lsp::Range {
+                start: lsp::Position {
+                    line: 2,
+                    character: 3,
+                },
+                end: lsp::Position {
+                    line: 4,
+                    character: 7,
+                },
+            },
+            new_text: "replacement".to_string(),
+        };
+        let decoded = deserialize_lsp_edit(serialize_lsp_edit(edit.clone())).expect("edit");
+        assert_eq!(decoded, edit);
+    }
+
+    #[test]
+    fn lsp_edit_deserialization_requires_both_range_endpoints() {
+        let edit = lsp::TextEdit {
+            range: lsp::Range {
+                start: lsp::Position {
+                    line: 0,
+                    character: 0,
+                },
+                end: lsp::Position {
+                    line: 0,
+                    character: 1,
+                },
+            },
+            new_text: "x".to_string(),
+        };
+        let mut proto_edit = serialize_lsp_edit(edit);
+        proto_edit.lsp_range_start = None;
+        assert!(deserialize_lsp_edit(proto_edit).is_none());
+        let edit = lsp::TextEdit {
+            range: lsp::Range {
+                start: lsp::Position {
+                    line: 0,
+                    character: 0,
+                },
+                end: lsp::Position {
+                    line: 0,
+                    character: 1,
+                },
+            },
+            new_text: "x".to_string(),
+        };
+        let mut proto_edit = serialize_lsp_edit(edit);
+        proto_edit.lsp_range_end = None;
+        assert!(deserialize_lsp_edit(proto_edit).is_none());
+    }
+}

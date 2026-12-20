@@ -401,3 +401,385 @@ impl sum_tree::Summary for Summary {
         self.count += other.count;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Buffer, DiagnosticMessage};
+    use gpui::{AppContext as _, TestAppContext};
+
+    fn diagnostic(message: &str, group_id: usize, is_primary: bool) -> Diagnostic {
+        Diagnostic {
+            message: DiagnosticMessage::plain(message),
+            group_id,
+            is_primary,
+            ..Default::default()
+        }
+    }
+
+    fn entry<M: Into<DiagnosticMessage>>(
+        range: Range<PointUtf16>,
+        message: M,
+    ) -> DiagnosticEntry<PointUtf16> {
+        DiagnosticEntry::new(
+            range,
+            Diagnostic {
+                message: message.into(),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn range(row: u32, start: u32, end_row: u32, end: u32) -> Range<PointUtf16> {
+        PointUtf16::new(row, start)..PointUtf16::new(end_row, end)
+    }
+
+    #[gpui::test]
+    fn new_sorts_entries_by_start_then_end(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![
+                entry(range(1, 0, 1, 3), "second"),
+                entry(range(0, 0, 0, 1), "short"),
+                entry(range(0, 0, 0, 3), "long"),
+                entry(range(2, 0, 2, 5), "third"),
+            ],
+            &snapshot,
+        );
+        let messages: Vec<_> = set
+            .iter()
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, vec!["long", "short", "second", "third"]);
+    }
+
+    #[gpui::test]
+    fn empty_set_has_zero_len_and_is_empty(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("text", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(Vec::<DiagnosticEntry<PointUtf16>>::new(), &snapshot);
+        assert!(set.is_empty());
+        assert_eq!(set.len(), 0);
+        assert_eq!(set.iter().count(), 0);
+    }
+
+    #[gpui::test]
+    fn len_reports_number_of_entries(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![entry(range(0, 0, 0, 2), "a"), entry(range(1, 0, 1, 2), "b")],
+            &snapshot,
+        );
+        assert_eq!(set.len(), 2);
+        assert!(!set.is_empty());
+    }
+
+    #[gpui::test]
+    fn from_sorted_entries_preserves_order_and_anchors(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("alpha\nbeta", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let first = DiagnosticEntry::new(
+            snapshot.anchor_before(0)..snapshot.anchor_before(2),
+            diagnostic("first", 0, true),
+        );
+        let second = DiagnosticEntry::new(
+            snapshot.anchor_before(6)..snapshot.anchor_before(8),
+            diagnostic("second", 1, true),
+        );
+        let set = DiagnosticSet::from_sorted_entries(vec![first, second], &snapshot);
+        let messages: Vec<_> = set
+            .iter()
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, vec!["first", "second"]);
+    }
+
+    #[gpui::test]
+    fn entries_in_range_returns_intersecting_entries(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![
+                entry(range(0, 0, 0, 3), "one"),
+                entry(range(1, 0, 1, 3), "two"),
+                entry(range(2, 0, 2, 5), "three"),
+            ],
+            &snapshot,
+        );
+        let in_first = set
+            .entries_in_range::<usize>(1..3, &snapshot, true, false)
+            .count();
+        assert_eq!(in_first, 1);
+        let in_middle = set
+            .entries_in_range::<usize>(4..7, &snapshot, true, false)
+            .count();
+        assert_eq!(in_middle, 1);
+        let spanning = set
+            .entries_in_range::<usize>(2..9, &snapshot, true, false)
+            .count();
+        assert_eq!(spanning, 3);
+    }
+
+    #[gpui::test]
+    fn entries_in_range_inclusive_includes_touching_entries(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![
+                entry(range(0, 0, 0, 3), "one"),
+                entry(range(1, 0, 1, 3), "two"),
+            ],
+            &snapshot,
+        );
+        assert_eq!(
+            set.entries_in_range::<usize>(3..4, &snapshot, true, false)
+                .count(),
+            2
+        );
+        assert_eq!(
+            set.entries_in_range::<usize>(3..4, &snapshot, false, false)
+                .count(),
+            0
+        );
+    }
+
+    #[gpui::test]
+    fn entries_in_range_can_be_reversed(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![
+                entry(range(0, 0, 0, 3), "one"),
+                entry(range(1, 0, 1, 3), "two"),
+                entry(range(2, 0, 2, 5), "three"),
+            ],
+            &snapshot,
+        );
+        let forward: Vec<_> = set
+            .entries_in_range::<usize>(0..13, &snapshot, true, false)
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        let backward: Vec<_> = set
+            .entries_in_range::<usize>(0..13, &snapshot, true, false)
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(forward, vec!["one", "two", "three"]);
+        let reversed: Vec<_> = set
+            .entries_in_range::<usize>(0..13, &snapshot, true, true)
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(reversed, vec!["three", "two", "one"]);
+        let _ = backward;
+    }
+
+    #[gpui::test]
+    fn range_resolves_entries_to_requested_coordinates(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![
+                entry(range(0, 0, 0, 3), "one"),
+                entry(range(1, 0, 1, 3), "two"),
+            ],
+            &snapshot,
+        );
+        let ranges: Vec<_> = set
+            .range::<usize, usize>(0..8, &snapshot, true, false)
+            .map(|entry| (entry.range.clone(), entry.diagnostic.message.as_str()))
+            .collect();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].0, 0..3);
+        assert_eq!(ranges[1].0, 4..7);
+    }
+
+    #[gpui::test]
+    fn group_returns_only_entries_of_the_requested_group(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let set = DiagnosticSet::new(
+            vec![
+                DiagnosticEntry::new(range(0, 0, 0, 1), diagnostic("g1-a", 1, false)),
+                DiagnosticEntry::new(range(1, 0, 1, 1), diagnostic("g2-a", 2, true)),
+                DiagnosticEntry::new(range(2, 0, 2, 1), diagnostic("g1-b", 1, false)),
+            ],
+            &snapshot,
+        );
+        let group1: Vec<_> = set
+            .group::<usize>(1, &snapshot)
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(group1, vec!["g1-a", "g1-b"]);
+        let group2: Vec<_> = set
+            .group::<usize>(2, &snapshot)
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(group2, vec!["g2-a"]);
+    }
+
+    #[gpui::test]
+    fn groups_orders_groups_by_primary_start_and_entries_by_position(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo\nthree", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let entries = vec![
+            DiagnosticEntry::new(
+                snapshot.anchor_before(0)..snapshot.anchor_before(3),
+                diagnostic("g1-related-start", 1, false),
+            ),
+            DiagnosticEntry::new(
+                snapshot.anchor_before(4)..snapshot.anchor_before(7),
+                diagnostic("g1-primary", 1, true),
+            ),
+            DiagnosticEntry::new(
+                snapshot.anchor_before(8)..snapshot.anchor_before(13),
+                diagnostic("g1-related-end", 1, false),
+            ),
+            DiagnosticEntry::new(
+                snapshot.anchor_before(10)..snapshot.anchor_before(12),
+                diagnostic("g2-primary", 2, true),
+            ),
+        ];
+        let set = DiagnosticSet::from_sorted_entries(entries, &snapshot);
+        let mut output = Vec::new();
+        set.groups(LanguageServerId(3), &mut output, &snapshot);
+        assert_eq!(output.len(), 2);
+        assert_eq!(output[0].0, LanguageServerId(3));
+        assert_eq!(output[1].0, LanguageServerId(3));
+
+        let group1 = &output[0].1;
+        assert_eq!(group1.primary_ix, 1);
+        let group1_messages: Vec<_> = group1
+            .entries
+            .iter()
+            .map(|entry| entry.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(
+            group1_messages,
+            vec!["g1-related-start", "g1-primary", "g1-related-end"]
+        );
+
+        let group2 = &output[1].1;
+        assert_eq!(group2.primary_ix, 0);
+        assert_eq!(group2.entries.len(), 1);
+        assert_eq!(group2.entries[0].diagnostic.message.as_str(), "g2-primary");
+    }
+
+    #[gpui::test]
+    fn groups_skips_groups_without_a_primary_diagnostic(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("one\ntwo", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let entries = vec![
+            DiagnosticEntry::new(
+                snapshot.anchor_before(0)..snapshot.anchor_before(3),
+                diagnostic("no-primary", 1, false),
+            ),
+            DiagnosticEntry::new(
+                snapshot.anchor_before(4)..snapshot.anchor_before(7),
+                diagnostic("primary", 2, true),
+            ),
+        ];
+        let set = DiagnosticSet::from_sorted_entries(entries, &snapshot);
+        let mut output = Vec::new();
+        set.groups(LanguageServerId(0), &mut output, &snapshot);
+        assert_eq!(output.len(), 1);
+        assert_eq!(
+            output[0].1.entries[0].diagnostic.message.as_str(),
+            "primary"
+        );
+    }
+
+    #[test]
+    fn map_coordinates_maps_range_and_related_information() {
+        let related = Arc::from([RelatedInformation {
+            location: RelatedLocation::InBuffer(1..2),
+            message: "see also".to_string(),
+        }]);
+        let entry = DiagnosticEntry {
+            range: 2..5,
+            diagnostic: diagnostic("mapped", 0, true),
+            related_information: Some(related),
+        };
+        let mapped = entry.map_coordinates(|range| (range.start + 10)..(range.end + 10));
+        assert_eq!(mapped.range, 12..15);
+        assert_eq!(mapped.diagnostic.message.as_str(), "mapped");
+        let information = mapped.related_information.expect("related information");
+        assert_eq!(information.len(), 1);
+        assert_eq!(information[0].message, "see also");
+        assert!(matches!(
+            &information[0].location,
+            RelatedLocation::InBuffer(range) if *range == (11..12)
+        ));
+    }
+
+    #[test]
+    fn diagnostic_entry_ref_to_owned_drops_related_information() {
+        let entry = DiagnosticEntry {
+            range: 2..5,
+            diagnostic: diagnostic("owned", 0, true),
+            related_information: Some(Arc::from([RelatedInformation {
+                location: RelatedLocation::InBuffer(0..1),
+                message: "related".to_string(),
+            }])),
+        };
+        let borrowed = DiagnosticEntryRef {
+            range: 2..5,
+            diagnostic: &entry.diagnostic,
+        };
+        let owned = borrowed.to_owned();
+        assert_eq!(owned.range, 2..5);
+        assert_eq!(owned.diagnostic, entry.diagnostic);
+        assert!(owned.related_information.is_none());
+    }
+
+    #[test]
+    fn diagnostic_entry_ref_compares_equal_to_entry_with_same_range_and_diagnostic() {
+        let diag = diagnostic("same", 0, true);
+        let entry = DiagnosticEntry::new(1..4, diag.clone());
+        let entry_ref = DiagnosticEntryRef {
+            range: 1..4,
+            diagnostic: &diag,
+        };
+        assert_eq!(entry_ref, entry);
+        assert_eq!(entry, entry_ref);
+        let other = DiagnosticEntryRef {
+            range: 2..4,
+            diagnostic: &diag,
+        };
+        assert_ne!(other, entry);
+    }
+
+    #[gpui::test]
+    fn diagnostic_entry_to_lsp_stub_preserves_fields(cx: &mut TestAppContext) {
+        let mut diag = diagnostic("message", 0, true);
+        diag.severity = lsp::DiagnosticSeverity::WARNING;
+        diag.source = Some("rustc".to_string());
+        diag.code = Some(lsp::NumberOrString::from_string("E0001".to_string()));
+        let entry = DiagnosticEntry {
+            range: PointUtf16::new(1, 2)..PointUtf16::new(1, 5),
+            diagnostic: diag,
+            related_information: Some(Arc::from([RelatedInformation {
+                location: RelatedLocation::InBuffer(PointUtf16::new(0, 0)..PointUtf16::new(0, 1)),
+                message: "related".to_string(),
+            }])),
+        };
+        let uri = <lsp::Uri as std::str::FromStr>::from_str("file:///test.rs").unwrap();
+        let lsp_diagnostic = entry.to_lsp_diagnostic_stub(&uri).unwrap();
+        assert_eq!(lsp_diagnostic.range.start.line, 1);
+        assert_eq!(lsp_diagnostic.range.start.character, 2);
+        assert_eq!(lsp_diagnostic.range.end.character, 5);
+        assert_eq!(
+            lsp_diagnostic.message,
+            lsp::DiagnosticMessage::String("message".to_string())
+        );
+        assert_eq!(
+            lsp_diagnostic.severity,
+            Some(lsp::DiagnosticSeverity::WARNING)
+        );
+        assert_eq!(lsp_diagnostic.source.as_deref(), Some("rustc"));
+        let related = lsp_diagnostic.related_information.unwrap();
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].message, "related");
+        assert_eq!(related[0].location.uri, uri);
+    }
+}

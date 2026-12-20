@@ -1446,6 +1446,1505 @@ async fn test_realfs_watch_stress_reports_missed_paths(
     );
 }
 
+fn extra_mtime_case() -> (MTime, MTime) {
+    (
+        MTime::from_seconds_and_nanos(10, 250),
+        MTime::from_seconds_and_nanos(20, 500),
+    )
+}
+
+#[test]
+fn extra_mtime_epoch_roundtrip() {
+    let time = MTime::from_seconds_and_nanos(0, 0);
+    assert_eq!(time.to_seconds_and_nanos_for_persistence(), Some((0, 0)));
+}
+
+#[test]
+fn extra_mtime_seconds_roundtrip() {
+    let time = MTime::from_seconds_and_nanos(123, 0);
+    assert_eq!(time.to_seconds_and_nanos_for_persistence(), Some((123, 0)));
+}
+
+#[test]
+fn extra_mtime_nanos_roundtrip() {
+    let time = MTime::from_seconds_and_nanos(123, 456_789);
+    assert_eq!(
+        time.to_seconds_and_nanos_for_persistence(),
+        Some((123, 456_789))
+    );
+}
+
+#[test]
+fn extra_mtime_max_nanos_roundtrip() {
+    let time = MTime::from_seconds_and_nanos(7, 999_999_999);
+    assert_eq!(
+        time.to_seconds_and_nanos_for_persistence(),
+        Some((7, 999_999_999))
+    );
+}
+
+#[test]
+fn extra_mtime_timestamp_for_user_epoch() {
+    let time = MTime::from_seconds_and_nanos(0, 0);
+    assert_eq!(time.timestamp_for_user(), std::time::UNIX_EPOCH);
+}
+
+#[test]
+fn extra_mtime_timestamp_for_user_seconds() {
+    let time = MTime::from_seconds_and_nanos(42, 0);
+    assert_eq!(
+        time.timestamp_for_user(),
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(42)
+    );
+}
+
+#[test]
+fn extra_mtime_timestamp_for_user_nanos() {
+    let time = MTime::from_seconds_and_nanos(42, 900);
+    assert_eq!(
+        time.timestamp_for_user(),
+        std::time::UNIX_EPOCH + std::time::Duration::new(42, 900)
+    );
+}
+
+#[test]
+fn extra_mtime_greater_than_earlier() {
+    let (earlier, later) = extra_mtime_case();
+    assert!(later.bad_is_greater_than(earlier));
+    assert!(!earlier.bad_is_greater_than(later));
+}
+
+#[test]
+fn extra_mtime_greater_than_equal_false() {
+    let (earlier, _) = extra_mtime_case();
+    assert!(!earlier.bad_is_greater_than(earlier));
+}
+
+#[test]
+fn extra_mtime_greater_than_by_nanos() {
+    let earlier = MTime::from_seconds_and_nanos(10, 100);
+    let later = MTime::from_seconds_and_nanos(10, 101);
+    assert!(later.bad_is_greater_than(earlier));
+    assert!(!earlier.bad_is_greater_than(later));
+}
+
+#[test]
+fn extra_mtime_equality_ignores_representation() {
+    let left = MTime::from_seconds_and_nanos(5, 10);
+    let right = MTime::from_seconds_and_nanos(4, 1_000_000_010);
+    assert_eq!(left, right);
+}
+
+#[test]
+fn extra_path_event_into_path_buf() {
+    let path = PathBuf::from("/root/file.txt");
+    let event = PathEvent {
+        path: path.clone(),
+        kind: Some(PathEventKind::Changed),
+    };
+    assert_eq!(PathBuf::from(event), path);
+}
+
+#[test]
+fn extra_path_event_kind_order_creation_before_change() {
+    assert!(PathEventKind::Removed < PathEventKind::Created);
+    assert!(PathEventKind::Created < PathEventKind::Changed);
+}
+
+#[test]
+fn extra_path_event_kind_order_change_before_rescan() {
+    assert!(PathEventKind::Changed < PathEventKind::Rescan);
+}
+
+#[test]
+fn extra_trash_id_proto_roundtrip() {
+    for (value, expected) in [
+        (0_u64, 1_u64 << 32),
+        (1_u64, (1_u64 << 32) | 1),
+        (42_u64, (1_u64 << 32) | 42),
+        (999_999_u64, (1_u64 << 32) | 999_999),
+        ((3_u64 << 32) | 7, (3_u64 << 32) | 7),
+        ((2_u64 << 32) | 9, (3_u64 << 32) | 9),
+    ] {
+        assert_eq!(TrashId::from_proto(value).to_proto(), expected);
+    }
+}
+
+macro_rules! extra_fs_test {
+    ($name:ident, |$fs:ident| $body:block) => {
+        #[gpui::test]
+        async fn $name(executor: BackgroundExecutor) {
+            let $fs = FakeFs::new(executor.clone());
+            $fs.create_dir(Path::new("/root")).await.unwrap();
+            $body
+        }
+    };
+}
+
+extra_fs_test!(extra_fs_is_fake, |fs| {
+    assert!(fs.is_fake());
+    assert!(Arc::ptr_eq(&fs.as_fake(), &fs));
+});
+
+extra_fs_test!(extra_fs_case_sensitive_by_default, |fs| {
+    assert!(fs.is_case_sensitive().await);
+    assert!(fs.is_path_case_sensitive(Path::new("/root")));
+});
+
+extra_fs_test!(extra_fs_set_case_sensitive_false, |fs| {
+    fs.set_case_sensitive(false);
+    assert!(!fs.is_case_sensitive().await);
+    assert!(!fs.is_path_case_sensitive(Path::new("/root")));
+    fs.write(Path::new("/root/File.TXT"), b"hello")
+        .await
+        .unwrap();
+    assert!(fs.is_file(Path::new("/root/file.txt")).await);
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "hello");
+    assert_eq!(
+        fs.canonicalize(Path::new("/root/file.txt")).await.unwrap(),
+        PathBuf::from("/root/File.TXT")
+    );
+});
+
+extra_fs_test!(extra_fs_case_sensitive_rejects_case_mismatch, |fs| {
+    assert!(fs.is_case_sensitive().await);
+    assert!(fs.is_path_case_sensitive(Path::new("/root")));
+    fs.write(Path::new("/root/File.TXT"), b"hello")
+        .await
+        .unwrap();
+    assert!(!fs.is_file(Path::new("/root/file.txt")).await);
+    assert!(fs.canonicalize(Path::new("/root/file.txt")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_create_dir_nested_chain, |fs| {
+    fs.create_dir(Path::new("/a/b/c")).await.unwrap();
+    assert!(fs.is_dir(Path::new("/a")).await);
+    assert!(fs.is_dir(Path::new("/a/b")).await);
+    assert!(fs.is_dir(Path::new("/a/b/c")).await);
+    assert!(!fs.is_file(Path::new("/a/b/c")).await);
+});
+
+extra_fs_test!(extra_fs_create_dir_existing_is_ok, |fs| {
+    fs.create_dir(Path::new("/a/b")).await.unwrap();
+    fs.create_dir(Path::new("/a/b")).await.unwrap();
+    assert!(fs.is_dir(Path::new("/a/b")).await);
+});
+
+extra_fs_test!(extra_fs_create_dir_assigns_distinct_inodes, |fs| {
+    fs.create_dir(Path::new("/a/b")).await.unwrap();
+    let a = fs.metadata(Path::new("/a")).await.unwrap().unwrap();
+    let b = fs.metadata(Path::new("/a/b")).await.unwrap().unwrap();
+    assert_ne!(a.inode, b.inode);
+    assert!(a.mtime.bad_is_greater_than(b.mtime) == false);
+});
+
+extra_fs_test!(extra_fs_metadata_missing_returns_none, |fs| {
+    assert!(fs.metadata(Path::new("/missing")).await.unwrap().is_none());
+});
+
+extra_fs_test!(extra_fs_metadata_counts_calls, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    let before = fs.metadata_call_count();
+    let _ = fs.metadata(Path::new("/root")).await;
+    let _ = fs.metadata(Path::new("/missing")).await;
+    assert!(fs.metadata_call_count() >= before + 2);
+});
+
+extra_fs_test!(extra_fs_is_file_and_dir_missing_false, |fs| {
+    assert!(!fs.is_file(Path::new("/missing")).await);
+    assert!(!fs.is_dir(Path::new("/missing")).await);
+});
+
+extra_fs_test!(extra_fs_metadata_reports_file_len, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"0123456789".to_vec())
+        .await;
+    let metadata = fs
+        .metadata(Path::new("/root/file.txt"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!metadata.is_dir);
+    assert!(!metadata.is_symlink);
+    assert_eq!(metadata.len, 10);
+    assert!(metadata.is_writable);
+    assert!(!metadata.is_executable);
+    assert!(!metadata.is_fifo);
+});
+
+extra_fs_test!(extra_fs_insert_file_load_string, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"hello".to_vec())
+        .await;
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "hello");
+});
+
+extra_fs_test!(extra_fs_insert_file_load_bytes, |fs| {
+    fs.insert_file(Path::new("/root/file.bin"), vec![0, 1, 2, 255])
+        .await;
+    assert_eq!(
+        fs.load_bytes(Path::new("/root/file.bin")).await.unwrap(),
+        vec![0, 1, 2, 255]
+    );
+});
+
+extra_fs_test!(extra_fs_load_invalid_utf8_errors, |fs| {
+    fs.insert_file(Path::new("/root/file.bin"), vec![0, 255, 1])
+        .await;
+    assert!(fs.load(Path::new("/root/file.bin")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_load_missing_errors, |fs| {
+    assert!(fs.load(Path::new("/root/missing")).await.is_err());
+    assert!(fs.load_bytes(Path::new("/root/missing")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_read_file_sync_reads_bytes, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"sync".to_vec())
+        .await;
+    assert_eq!(
+        fs.read_file_sync(Path::new("/root/file.txt")).unwrap(),
+        b"sync"
+    );
+    assert!(fs.read_file_sync(Path::new("/root/missing")).is_err());
+});
+
+extra_fs_test!(extra_fs_write_creates_parent_directories, |fs| {
+    fs.write(Path::new("/root/a/b/file.txt"), b"content")
+        .await
+        .unwrap();
+    assert!(fs.is_dir(Path::new("/root/a/b")).await);
+    assert_eq!(
+        fs.load(Path::new("/root/a/b/file.txt")).await.unwrap(),
+        "content"
+    );
+});
+
+extra_fs_test!(extra_fs_write_overwrites_content, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"old".to_vec())
+        .await;
+    fs.write(Path::new("/root/file.txt"), b"newer")
+        .await
+        .unwrap();
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "newer");
+});
+
+extra_fs_test!(extra_fs_write_count_for_path, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"one".to_vec())
+        .await;
+    fs.write(Path::new("/root/file.txt"), b"two").await.unwrap();
+    fs.write(Path::new("/root/file.txt"), b"three")
+        .await
+        .unwrap();
+    assert_eq!(fs.write_count_for_path(Path::new("/root/file.txt")), 3);
+    assert_eq!(fs.write_count_for_path(Path::new("/root/other.txt")), 0);
+});
+
+extra_fs_test!(extra_fs_atomic_write_creates_parents, |fs| {
+    fs.atomic_write(PathBuf::from("/root/a/b.txt"), "atomic".into())
+        .await
+        .unwrap();
+    assert_eq!(fs.load(Path::new("/root/a/b.txt")).await.unwrap(), "atomic");
+});
+
+extra_fs_test!(extra_fs_atomic_write_replaces_content, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"old".to_vec())
+        .await;
+    fs.atomic_write(PathBuf::from("/root/file.txt"), "new".into())
+        .await
+        .unwrap();
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "new");
+});
+
+extra_fs_test!(extra_fs_get_and_increment_mtime_monotonic, |fs| {
+    let first = fs.get_and_increment_mtime();
+    let second = fs.get_and_increment_mtime();
+    assert!(second.bad_is_greater_than(first));
+});
+
+extra_fs_test!(extra_fs_set_next_mtime, |fs| {
+    let target = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    fs.set_next_mtime(target);
+    let mtime = fs.get_and_increment_mtime();
+    assert_eq!(mtime.timestamp_for_user(), target);
+});
+
+extra_fs_test!(extra_fs_touch_path_creates_missing_file, |fs| {
+    fs.touch_path(Path::new("/root/touched.txt")).await;
+    assert!(fs.is_file(Path::new("/root/touched.txt")).await);
+    let metadata = fs
+        .metadata(Path::new("/root/touched.txt"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(metadata.len, 0);
+});
+
+extra_fs_test!(extra_fs_touch_path_updates_existing_mtime, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    let before = fs
+        .metadata(Path::new("/root/file.txt"))
+        .await
+        .unwrap()
+        .unwrap();
+    fs.touch_path(Path::new("/root/file.txt")).await;
+    let after = fs
+        .metadata(Path::new("/root/file.txt"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.mtime.bad_is_greater_than(before.mtime));
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "body");
+});
+
+extra_fs_test!(extra_fs_path_exists_file_dir_and_missing, |fs| {
+    fs.create_dir(Path::new("/root/dir")).await.unwrap();
+    fs.insert_file(Path::new("/root/file.txt"), Vec::new())
+        .await;
+    assert!(fs.path_exists(Path::new("/root/dir")));
+    assert!(fs.path_exists(Path::new("/root/file.txt")));
+    assert!(!fs.path_exists(Path::new("/root/missing")));
+});
+
+extra_fs_test!(extra_fs_path_exists_broken_symlink, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/missing"))
+        .await
+        .unwrap();
+    assert!(fs.path_exists(Path::new("/root/link")));
+});
+
+extra_fs_test!(extra_fs_create_file_new_empty, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.create_file(Path::new("/root/new.txt"), Default::default())
+        .await
+        .unwrap();
+    assert!(fs.is_file(Path::new("/root/new.txt")).await);
+    assert_eq!(fs.load(Path::new("/root/new.txt")).await.unwrap(), "");
+});
+
+extra_fs_test!(extra_fs_create_file_missing_parent_errors, |fs| {
+    assert!(
+        fs.create_file(Path::new("/root/missing/file.txt"), Default::default())
+            .await
+            .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_create_file_existing_errors_by_default, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"keep".to_vec())
+        .await;
+    let result = fs
+        .create_file(Path::new("/root/file.txt"), Default::default())
+        .await;
+    assert!(result.is_err());
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "keep");
+});
+
+extra_fs_test!(extra_fs_create_file_ignore_if_exists_keeps_content, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"keep".to_vec())
+        .await;
+    fs.create_file(
+        Path::new("/root/file.txt"),
+        CreateOptions {
+            overwrite: false,
+            ignore_if_exists: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "keep");
+});
+
+extra_fs_test!(extra_fs_create_file_overwrite_clears_content, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"old".to_vec())
+        .await;
+    fs.create_file(
+        Path::new("/root/file.txt"),
+        CreateOptions {
+            overwrite: true,
+            ignore_if_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs.load(Path::new("/root/file.txt")).await.unwrap(), "");
+    let metadata = fs
+        .metadata(Path::new("/root/file.txt"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(metadata.len, 0);
+});
+
+extra_fs_test!(extra_fs_create_symlink_and_read_link, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.insert_file(Path::new("/root/target.txt"), b"target".to_vec())
+        .await;
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/target.txt"))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs.read_link(Path::new("/root/link")).await.unwrap(),
+        PathBuf::from("/root/target.txt")
+    );
+    assert_eq!(fs.load(Path::new("/root/link")).await.unwrap(), "target");
+});
+
+extra_fs_test!(extra_fs_create_symlink_replaces_existing_link, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/one"))
+        .await
+        .unwrap();
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/two"))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs.read_link(Path::new("/root/link")).await.unwrap(),
+        PathBuf::from("/root/two")
+    );
+});
+
+extra_fs_test!(extra_fs_read_link_on_regular_file_errors, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), Vec::new())
+        .await;
+    assert!(fs.read_link(Path::new("/root/file.txt")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_read_link_missing_errors, |fs| {
+    assert!(fs.read_link(Path::new("/root/missing")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_metadata_symlink_points_at_target, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.insert_file(Path::new("/root/target.txt"), b"1234".to_vec())
+        .await;
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/target.txt"))
+        .await
+        .unwrap();
+    let metadata = fs.metadata(Path::new("/root/link")).await.unwrap().unwrap();
+    assert!(metadata.is_symlink);
+    assert!(!metadata.is_dir);
+    assert_eq!(metadata.len, 4);
+});
+
+extra_fs_test!(extra_fs_metadata_broken_symlink_returns_none, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/missing"))
+        .await
+        .unwrap();
+    assert!(
+        fs.metadata(Path::new("/root/link"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+});
+
+extra_fs_test!(extra_fs_is_dir_follows_symlink, |fs| {
+    fs.create_dir(Path::new("/root/target")).await.unwrap();
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/target"))
+        .await
+        .unwrap();
+    assert!(fs.is_dir(Path::new("/root/link")).await);
+    assert!(!fs.is_file(Path::new("/root/link")).await);
+});
+
+extra_fs_test!(
+    extra_fs_canonicalize_follows_symlink_and_parent_components,
+    |fs| {
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "dir": {
+                    "file.txt": "body"
+                }
+            }),
+        )
+        .await;
+        fs.create_symlink(Path::new("/root/link"), PathBuf::from("dir"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs.canonicalize(Path::new("/root/link/file.txt"))
+                .await
+                .unwrap(),
+            PathBuf::from("/root/dir/file.txt")
+        );
+        assert_eq!(
+            fs.canonicalize(Path::new("/root/dir/./sub/../file.txt"))
+                .await
+                .unwrap(),
+            PathBuf::from("/root/dir/file.txt")
+        );
+    }
+);
+
+extra_fs_test!(extra_fs_canonicalize_missing_errors, |fs| {
+    assert!(fs.canonicalize(Path::new("/root/missing")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_rename_to_new_path, |fs| {
+    fs.insert_file(Path::new("/root/old.txt"), b"moved".to_vec())
+        .await;
+    fs.rename(
+        Path::new("/root/old.txt"),
+        Path::new("/root/new.txt"),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert!(!fs.is_file(Path::new("/root/old.txt")).await);
+    assert_eq!(fs.load(Path::new("/root/new.txt")).await.unwrap(), "moved");
+});
+
+extra_fs_test!(extra_fs_rename_existing_errors_by_default, |fs| {
+    fs.insert_file(Path::new("/root/source.txt"), b"source".to_vec())
+        .await;
+    fs.insert_file(Path::new("/root/target.txt"), b"target".to_vec())
+        .await;
+    let result = fs
+        .rename(
+            Path::new("/root/source.txt"),
+            Path::new("/root/target.txt"),
+            Default::default(),
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(
+        fs.load(Path::new("/root/source.txt")).await.unwrap(),
+        "source"
+    );
+    assert_eq!(
+        fs.load(Path::new("/root/target.txt")).await.unwrap(),
+        "target"
+    );
+});
+
+extra_fs_test!(extra_fs_rename_ignore_if_exists_keeps_both, |fs| {
+    fs.insert_file(Path::new("/root/source.txt"), b"source".to_vec())
+        .await;
+    fs.insert_file(Path::new("/root/target.txt"), b"target".to_vec())
+        .await;
+    fs.rename(
+        Path::new("/root/source.txt"),
+        Path::new("/root/target.txt"),
+        RenameOptions {
+            ignore_if_exists: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs.load(Path::new("/root/source.txt")).await.unwrap(),
+        "source"
+    );
+    assert_eq!(
+        fs.load(Path::new("/root/target.txt")).await.unwrap(),
+        "target"
+    );
+});
+
+extra_fs_test!(extra_fs_rename_overwrite_replaces_target, |fs| {
+    fs.insert_file(Path::new("/root/source.txt"), b"source".to_vec())
+        .await;
+    fs.insert_file(Path::new("/root/target.txt"), b"target".to_vec())
+        .await;
+    fs.rename(
+        Path::new("/root/source.txt"),
+        Path::new("/root/target.txt"),
+        RenameOptions {
+            overwrite: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!fs.is_file(Path::new("/root/source.txt")).await);
+    assert_eq!(
+        fs.load(Path::new("/root/target.txt")).await.unwrap(),
+        "source"
+    );
+});
+
+extra_fs_test!(extra_fs_rename_create_parents, |fs| {
+    fs.insert_file(Path::new("/root/source.txt"), b"source".to_vec())
+        .await;
+    fs.rename(
+        Path::new("/root/source.txt"),
+        Path::new("/root/new/nested/target.txt"),
+        RenameOptions {
+            create_parents: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs.load(Path::new("/root/new/nested/target.txt"))
+            .await
+            .unwrap(),
+        "source"
+    );
+});
+
+extra_fs_test!(extra_fs_rename_missing_source_errors, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    let result = fs
+        .rename(
+            Path::new("/root/missing.txt"),
+            Path::new("/root/new.txt"),
+            Default::default(),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(!fs.path_exists(Path::new("/root/new.txt")));
+});
+
+extra_fs_test!(extra_fs_copy_file_copies_bytes, |fs| {
+    fs.insert_file(Path::new("/root/source.bin"), vec![1, 2, 3])
+        .await;
+    fs.copy_file(
+        Path::new("/root/source.bin"),
+        Path::new("/root/target.bin"),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs.load_bytes(Path::new("/root/target.bin")).await.unwrap(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        fs.load_bytes(Path::new("/root/source.bin")).await.unwrap(),
+        vec![1, 2, 3]
+    );
+});
+
+extra_fs_test!(extra_fs_copy_file_existing_errors_by_default, |fs| {
+    fs.insert_file(Path::new("/root/source.bin"), b"new".to_vec())
+        .await;
+    fs.insert_file(Path::new("/root/target.bin"), b"old".to_vec())
+        .await;
+    let result = fs
+        .copy_file(
+            Path::new("/root/source.bin"),
+            Path::new("/root/target.bin"),
+            Default::default(),
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(fs.load(Path::new("/root/target.bin")).await.unwrap(), "old");
+});
+
+extra_fs_test!(extra_fs_copy_file_ignore_if_exists_keeps_target, |fs| {
+    fs.insert_file(Path::new("/root/source.bin"), b"new".to_vec())
+        .await;
+    fs.insert_file(Path::new("/root/target.bin"), b"old".to_vec())
+        .await;
+    fs.copy_file(
+        Path::new("/root/source.bin"),
+        Path::new("/root/target.bin"),
+        CopyOptions {
+            overwrite: false,
+            ignore_if_exists: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs.load(Path::new("/root/target.bin")).await.unwrap(), "old");
+});
+
+extra_fs_test!(extra_fs_copy_file_overwrite_replaces_content, |fs| {
+    fs.insert_file(Path::new("/root/source.bin"), b"new".to_vec())
+        .await;
+    fs.insert_file(Path::new("/root/target.bin"), b"old".to_vec())
+        .await;
+    fs.copy_file(
+        Path::new("/root/source.bin"),
+        Path::new("/root/target.bin"),
+        CopyOptions {
+            overwrite: true,
+            ignore_if_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs.load(Path::new("/root/target.bin")).await.unwrap(), "new");
+});
+
+extra_fs_test!(extra_fs_copy_file_missing_source_errors, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    assert!(
+        fs.copy_file(
+            Path::new("/root/missing.bin"),
+            Path::new("/root/target.bin"),
+            Default::default(),
+        )
+        .await
+        .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_copy_file_onto_directory_errors, |fs| {
+    fs.insert_file(Path::new("/root/source.bin"), b"new".to_vec())
+        .await;
+    fs.create_dir(Path::new("/root/target")).await.unwrap();
+    assert!(
+        fs.copy_file(
+            Path::new("/root/source.bin"),
+            Path::new("/root/target"),
+            CopyOptions {
+                overwrite: true,
+                ignore_if_exists: false,
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(fs.is_dir(Path::new("/root/target")).await);
+});
+
+extra_fs_test!(extra_fs_remove_file_deletes_it, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    fs.remove_file(Path::new("/root/file.txt"), Default::default())
+        .await
+        .unwrap();
+    assert!(!fs.is_file(Path::new("/root/file.txt")).await);
+    assert!(fs.load(Path::new("/root/file.txt")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_remove_file_missing_errors, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    assert!(
+        fs.remove_file(Path::new("/root/missing"), Default::default())
+            .await
+            .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_remove_file_missing_ignore_if_not_exists, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.remove_file(
+        Path::new("/root/missing"),
+        RemoveOptions {
+            recursive: false,
+            ignore_if_not_exists: true,
+        },
+    )
+    .await
+    .unwrap();
+});
+
+extra_fs_test!(extra_fs_remove_file_on_directory_errors, |fs| {
+    fs.create_dir(Path::new("/root/dir")).await.unwrap();
+    assert!(
+        fs.remove_file(Path::new("/root/dir"), Default::default())
+            .await
+            .is_err()
+    );
+    assert!(fs.is_dir(Path::new("/root/dir")).await);
+});
+
+extra_fs_test!(extra_fs_remove_file_symlink_leaves_target, |fs| {
+    fs.insert_file(Path::new("/root/target.txt"), b"body".to_vec())
+        .await;
+    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/target.txt"))
+        .await
+        .unwrap();
+    fs.remove_file(Path::new("/root/link"), Default::default())
+        .await
+        .unwrap();
+    assert!(!fs.path_exists(Path::new("/root/link")));
+    assert_eq!(
+        fs.load(Path::new("/root/target.txt")).await.unwrap(),
+        "body"
+    );
+});
+
+extra_fs_test!(extra_fs_remove_dir_non_recursive_nonempty_errors, |fs| {
+    fs.write(Path::new("/root/dir/file.txt"), b"body")
+        .await
+        .unwrap();
+    assert!(
+        fs.remove_dir(Path::new("/root/dir"), Default::default())
+            .await
+            .is_err()
+    );
+    assert!(fs.is_file(Path::new("/root/dir/file.txt")).await);
+});
+
+extra_fs_test!(extra_fs_remove_dir_recursive_removes_children, |fs| {
+    fs.write(Path::new("/root/dir/sub/file.txt"), b"body")
+        .await
+        .unwrap();
+    fs.remove_dir(
+        Path::new("/root/dir"),
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!fs.path_exists(Path::new("/root/dir")));
+    assert!(!fs.path_exists(Path::new("/root/dir/sub/file.txt")));
+});
+
+extra_fs_test!(extra_fs_remove_dir_missing_errors, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    assert!(
+        fs.remove_dir(Path::new("/root/missing"), Default::default())
+            .await
+            .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_remove_dir_missing_ignore_if_not_exists, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.remove_dir(
+        Path::new("/root/missing"),
+        RemoveOptions {
+            recursive: false,
+            ignore_if_not_exists: true,
+        },
+    )
+    .await
+    .unwrap();
+});
+
+extra_fs_test!(extra_fs_remove_dir_empty_succeeds, |fs| {
+    fs.create_dir(Path::new("/root/dir")).await.unwrap();
+    fs.remove_dir(Path::new("/root/dir"), Default::default())
+        .await
+        .unwrap();
+    assert!(!fs.path_exists(Path::new("/root/dir")));
+});
+
+extra_fs_test!(extra_fs_remove_dir_on_file_errors, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    assert!(
+        fs.remove_dir(Path::new("/root/file.txt"), Default::default())
+            .await
+            .is_err()
+    );
+    assert!(fs.is_file(Path::new("/root/file.txt")).await);
+});
+
+extra_fs_test!(extra_fs_remove_dir_root_errors, |fs| {
+    assert!(
+        fs.remove_dir(Path::new("/"), Default::default())
+            .await
+            .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_remove_dir_injected_error_and_clear, |fs| {
+    fs.create_dir(Path::new("/root/dir")).await.unwrap();
+    fs.set_remove_dir_error(Path::new("/root/dir"), "disk offline".to_string());
+    let error = fs
+        .remove_dir(Path::new("/root/dir"), Default::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("disk offline"));
+    assert!(fs.is_dir(Path::new("/root/dir")).await);
+    fs.clear_remove_dir_error(Path::new("/root/dir"));
+    fs.remove_dir(Path::new("/root/dir"), Default::default())
+        .await
+        .unwrap();
+    assert!(!fs.path_exists(Path::new("/root/dir")));
+});
+
+extra_fs_test!(extra_fs_read_dir_returns_sorted_names, |fs| {
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "z.txt": "",
+            "a.txt": "",
+            "m": {
+                "inner.txt": ""
+            },
+            "b.txt": ""
+        }),
+    )
+    .await;
+    let mut stream = fs.read_dir(Path::new("/root")).await.unwrap();
+    let mut names = Vec::new();
+    while let Some(path) = stream.next().await {
+        names.push(
+            path.unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    assert_eq!(names, vec!["a.txt", "b.txt", "m", "z.txt"]);
+});
+
+extra_fs_test!(extra_fs_read_dir_counts_calls, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    let before = fs.read_dir_call_count();
+    let _ = fs.read_dir(Path::new("/root")).await.unwrap();
+    assert_eq!(fs.read_dir_call_count(), before + 1);
+});
+
+extra_fs_test!(extra_fs_read_dir_missing_errors, |fs| {
+    assert!(fs.read_dir(Path::new("/root/missing")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_read_dir_on_file_errors, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), Vec::new())
+        .await;
+    assert!(fs.read_dir(Path::new("/root/file.txt")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_read_dir_items_recursive_order, |fs| {
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "b": "",
+            "a": {
+                "c": "",
+                "d": {}
+            }
+        }),
+    )
+    .await;
+    let items = read_dir_items(fs.as_ref(), Path::new("/root"))
+        .await
+        .unwrap();
+    assert_eq!(
+        items,
+        vec![
+            (PathBuf::from("/root"), true),
+            (PathBuf::from("/root/a"), true),
+            (PathBuf::from("/root/a/c"), false),
+            (PathBuf::from("/root/a/d"), true),
+            (PathBuf::from("/root/b"), false),
+        ]
+    );
+});
+
+extra_fs_test!(extra_fs_read_dir_items_single_file, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    let items = read_dir_items(fs.as_ref(), Path::new("/root/file.txt"))
+        .await
+        .unwrap();
+    assert_eq!(items, vec![(PathBuf::from("/root/file.txt"), false)]);
+});
+
+extra_fs_test!(extra_fs_read_dir_items_missing_errors, |fs| {
+    assert!(
+        read_dir_items(fs.as_ref(), Path::new("/root/missing"))
+            .await
+            .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_copy_recursive_to_new_directory, |fs| {
+    fs.insert_tree(
+        path!("/src"),
+        json!({
+            "a.txt": "A",
+            "nested": {
+                "b.txt": "B"
+            }
+        }),
+    )
+    .await;
+    copy_recursive(
+        fs.as_ref(),
+        Path::new("/src"),
+        Path::new("/dst"),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs.load(Path::new("/dst/a.txt")).await.unwrap(), "A");
+    assert_eq!(fs.load(Path::new("/dst/nested/b.txt")).await.unwrap(), "B");
+});
+
+extra_fs_test!(extra_fs_copy_recursive_existing_target_errors, |fs| {
+    fs.insert_tree(path!("/src"), json!({ "a.txt": "A" })).await;
+    fs.create_dir(Path::new("/dst")).await.unwrap();
+    assert!(
+        copy_recursive(
+            fs.as_ref(),
+            Path::new("/src"),
+            Path::new("/dst"),
+            Default::default()
+        )
+        .await
+        .is_err()
+    );
+});
+
+extra_fs_test!(
+    extra_fs_copy_recursive_ignore_if_exists_skips_existing,
+    |fs| {
+        fs.insert_tree(path!("/src"), json!({ "a.txt": "new" }))
+            .await;
+        fs.write(Path::new("/dst/a.txt"), b"old").await.unwrap();
+        copy_recursive(
+            fs.as_ref(),
+            Path::new("/src"),
+            Path::new("/dst"),
+            CopyOptions {
+                overwrite: false,
+                ignore_if_exists: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(fs.load(Path::new("/dst/a.txt")).await.unwrap(), "old");
+    }
+);
+
+extra_fs_test!(extra_fs_copy_recursive_overwrite_replaces_existing, |fs| {
+    fs.insert_tree(path!("/src"), json!({ "a.txt": "new" }))
+        .await;
+    fs.write(Path::new("/dst/a.txt"), b"old").await.unwrap();
+    copy_recursive(
+        fs.as_ref(),
+        Path::new("/src"),
+        Path::new("/dst"),
+        CopyOptions {
+            overwrite: true,
+            ignore_if_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs.load(Path::new("/dst/a.txt")).await.unwrap(), "new");
+});
+
+extra_fs_test!(extra_fs_copy_recursive_missing_source_errors, |fs| {
+    assert!(
+        copy_recursive(
+            fs.as_ref(),
+            Path::new("/missing"),
+            Path::new("/dst"),
+            Default::default(),
+        )
+        .await
+        .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_open_handle_file_current_path, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    let handle = fs.open_handle(Path::new("/root/file.txt")).await.unwrap();
+    let fs_dyn: Arc<dyn Fs> = fs.clone();
+    assert_eq!(
+        handle.current_path(&fs_dyn).unwrap(),
+        PathBuf::from("/root/file.txt")
+    );
+});
+
+extra_fs_test!(extra_fs_open_handle_directory_current_path, |fs| {
+    fs.create_dir(Path::new("/root/dir")).await.unwrap();
+    let handle = fs.open_handle(Path::new("/root/dir")).await.unwrap();
+    let fs_dyn: Arc<dyn Fs> = fs.clone();
+    assert_eq!(
+        handle.current_path(&fs_dyn).unwrap(),
+        PathBuf::from("/root/dir")
+    );
+});
+
+extra_fs_test!(extra_fs_open_handle_missing_errors, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    assert!(fs.open_handle(Path::new("/root/missing")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_open_handle_current_path_after_rename, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    let handle = fs.open_handle(Path::new("/root/file.txt")).await.unwrap();
+    fs.rename(
+        Path::new("/root/file.txt"),
+        Path::new("/root/renamed.txt"),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let fs_dyn: Arc<dyn Fs> = fs.clone();
+    assert_eq!(
+        handle.current_path(&fs_dyn).unwrap(),
+        PathBuf::from("/root/renamed.txt")
+    );
+});
+
+extra_fs_test!(extra_fs_open_sync_reads_content, |fs| {
+    fs.insert_file(Path::new("/root/file.txt"), b"streamed".to_vec())
+        .await;
+    let mut reader = fs.open_sync(Path::new("/root/file.txt")).await.unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut *reader, &mut bytes).unwrap();
+    assert_eq!(bytes, b"streamed");
+});
+
+extra_fs_test!(extra_fs_open_sync_missing_errors, |fs| {
+    assert!(fs.open_sync(Path::new("/root/missing")).await.is_err());
+});
+
+extra_fs_test!(extra_fs_trash_and_restore_file, |fs| {
+    let path = PathBuf::from("/root/file.txt");
+    fs.insert_file(&path, b"body".to_vec()).await;
+    let trash_id = fs.trash(&path, Default::default()).await.unwrap();
+    assert!(!fs.is_file(&path).await);
+    assert_eq!(fs.trashed_paths(), vec![path.clone()]);
+    assert_eq!(fs.original_path_for_trash_id(trash_id), Some(path.clone()));
+    let restored = fs.restore(trash_id).await.unwrap();
+    assert_eq!(restored, path);
+    assert_eq!(fs.load(&path).await.unwrap(), "body");
+});
+
+extra_fs_test!(extra_fs_restore_twice_reports_already_restored, |fs| {
+    let path = PathBuf::from("/root/file.txt");
+    fs.insert_file(&path, b"body".to_vec()).await;
+    let trash_id = fs.trash(&path, Default::default()).await.unwrap();
+    fs.restore(trash_id).await.unwrap();
+    assert!(matches!(
+        fs.restore(trash_id).await,
+        Err(TrashRestoreError::AlreadyRestored)
+    ));
+});
+
+extra_fs_test!(extra_fs_restore_collision_reports_path, |fs| {
+    let path = PathBuf::from("/root/file.txt");
+    fs.insert_file(&path, b"body".to_vec()).await;
+    let trash_id = fs.trash(&path, Default::default()).await.unwrap();
+    fs.insert_file(&path, b"replacement".to_vec()).await;
+    let error = fs.restore(trash_id).await.unwrap_err();
+    assert!(
+        matches!(error, TrashRestoreError::Collision { ref path } if path == &PathBuf::from("/root/file.txt"))
+    );
+    assert_eq!(fs.load(&path).await.unwrap(), "replacement");
+});
+
+extra_fs_test!(extra_fs_trash_and_restore_directory_recursive, |fs| {
+    let path = PathBuf::from("/root/dir");
+    fs.write(Path::new("/root/dir/nested/file.txt"), b"body")
+        .await
+        .unwrap();
+    let trash_id = fs
+        .trash(
+            &path,
+            RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!fs.path_exists(&path));
+    fs.restore(trash_id).await.unwrap();
+    assert_eq!(
+        fs.load(Path::new("/root/dir/nested/file.txt"))
+            .await
+            .unwrap(),
+        "body"
+    );
+});
+
+extra_fs_test!(extra_fs_trash_missing_errors, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    assert!(
+        fs.trash(Path::new("/root/missing"), Default::default())
+            .await
+            .is_err()
+    );
+});
+
+extra_fs_test!(extra_fs_original_path_unknown_trash_id_none, |fs| {
+    assert_eq!(
+        fs.original_path_for_trash_id(TrashId::from_proto(999_999)),
+        None
+    );
+});
+
+extra_fs_test!(extra_fs_restore_unknown_trash_id_already_restored, |fs| {
+    assert!(matches!(
+        fs.restore(TrashId::from_proto(424242)).await,
+        Err(TrashRestoreError::AlreadyRestored)
+    ));
+});
+
+extra_fs_test!(extra_fs_pause_events_buffers_and_clear, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.pause_events();
+    fs.create_file(Path::new("/root/one"), Default::default())
+        .await
+        .unwrap();
+    fs.create_file(Path::new("/root/two"), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(fs.buffered_event_count(), 2);
+    fs.clear_buffered_events();
+    assert_eq!(fs.buffered_event_count(), 0);
+});
+
+extra_fs_test!(extra_fs_unpause_events_flushes_buffer, |fs| {
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.pause_events();
+    fs.create_file(Path::new("/root/one"), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(fs.buffered_event_count(), 1);
+    fs.unpause_events_and_flush();
+    assert_eq!(fs.buffered_event_count(), 0);
+});
+
+#[gpui::test]
+async fn extra_fs_watch_reports_created_file(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    let (mut events, watcher) = fs.watch(Path::new("/root"), Duration::ZERO).await;
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    let batch = events.next().await.unwrap();
+    assert!(batch.iter().any(|event| {
+        event.path == PathBuf::from("/root/file.txt") && event.kind == Some(PathEventKind::Created)
+    }));
+    drop(events);
+    drop(watcher);
+}
+
+#[gpui::test]
+async fn extra_fs_watch_reports_changed_file(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.insert_file(Path::new("/root/file.txt"), b"old".to_vec())
+        .await;
+    let (mut events, watcher) = fs.watch(Path::new("/root"), Duration::ZERO).await;
+    fs.write(Path::new("/root/file.txt"), b"new").await.unwrap();
+    let batch = events.next().await.unwrap();
+    assert!(batch.iter().any(|event| {
+        event.path == PathBuf::from("/root/file.txt") && event.kind == Some(PathEventKind::Changed)
+    }));
+    drop(events);
+    drop(watcher);
+}
+
+#[gpui::test]
+async fn extra_fs_watch_reports_removed_file(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    let (mut events, watcher) = fs.watch(Path::new("/root"), Duration::ZERO).await;
+    fs.remove_file(Path::new("/root/file.txt"), Default::default())
+        .await
+        .unwrap();
+    let batch = events.next().await.unwrap();
+    assert!(batch.iter().any(|event| {
+        event.path == PathBuf::from("/root/file.txt") && event.kind == Some(PathEventKind::Removed)
+    }));
+    drop(events);
+    drop(watcher);
+}
+
+#[gpui::test]
+async fn extra_fs_watch_reports_rescan_on_overflow(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    let (mut events, watcher) = fs.watch(Path::new("/root"), Duration::ZERO).await;
+    fs.simulate_watcher_overflow("/root");
+    let batch = events.next().await.unwrap();
+    assert!(batch.iter().any(|event| {
+        event.path == PathBuf::from("/root") && event.kind == Some(PathEventKind::Rescan)
+    }));
+    drop(events);
+    drop(watcher);
+}
+
+#[gpui::test]
+async fn extra_fs_watch_tracks_registered_paths(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root/project")).await.unwrap();
+    let (events, watcher) = fs.watch(Path::new("/root/project"), Duration::ZERO).await;
+    assert!(fs.watch_calls().contains(&PathBuf::from("/root/project")));
+    assert!(
+        fs.registered_watch_paths()
+            .contains(&PathBuf::from("/root/project"))
+    );
+    assert!(fs.watched_paths().contains(&PathBuf::from("/root/project")));
+    drop(events);
+    drop(watcher);
+    assert!(fs.watched_paths().is_empty());
+}
+
+#[gpui::test]
+async fn extra_fs_watch_pause_suppresses_buffered_delivery(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root")).await.unwrap();
+    let (mut events, watcher) = fs.watch(Path::new("/root"), Duration::ZERO).await;
+    fs.pause_events();
+    fs.insert_file(Path::new("/root/file.txt"), b"body".to_vec())
+        .await;
+    assert_eq!(fs.buffered_event_count(), 1);
+    fs.unpause_events_and_flush();
+    let batch = events.next().await.unwrap();
+    assert!(
+        batch
+            .iter()
+            .any(|event| event.path == PathBuf::from("/root/file.txt"))
+    );
+    drop(events);
+    drop(watcher);
+}
+
+#[gpui::test]
+async fn extra_fs_remove_dir_error_blocks_only_configured_path(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor.clone());
+    fs.create_dir(Path::new("/root/one")).await.unwrap();
+    fs.create_dir(Path::new("/root/two")).await.unwrap();
+    fs.set_remove_dir_error(Path::new("/root/one"), "blocked".to_string());
+    assert!(
+        fs.remove_dir(Path::new("/root/one"), Default::default())
+            .await
+            .is_err()
+    );
+    fs.remove_dir(Path::new("/root/two"), Default::default())
+        .await
+        .unwrap();
+    assert!(!fs.path_exists(Path::new("/root/two")));
+    assert!(fs.path_exists(Path::new("/root/one")));
+}
+
+#[gpui::test]
+async fn extra_fs_real_write_load_and_metadata(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let path = dir.path().join("file.txt");
+    fs.create_dir(dir.path()).await.unwrap();
+    fs.write(&path, b"real body").await.unwrap();
+    assert_eq!(fs.load(&path).await.unwrap(), "real body");
+    let metadata = fs.metadata(&path).await.unwrap().unwrap();
+    assert!(!metadata.is_dir);
+    assert_eq!(metadata.len, 9);
+    assert!(fs.is_file(&path).await);
+    assert!(!fs.is_dir(&path).await);
+}
+
+#[gpui::test]
+async fn extra_fs_real_atomic_write_and_load_bytes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let path = dir.path().join("atomic.txt");
+    fs.atomic_write(path.clone(), "atomic body".into())
+        .await
+        .unwrap();
+    assert_eq!(fs.load_bytes(&path).await.unwrap(), b"atomic body");
+}
+
+#[gpui::test]
+async fn extra_fs_real_metadata_missing_returns_none(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let path = dir.path().join("missing");
+    assert!(fs.metadata(&path).await.unwrap().is_none());
+    assert!(!fs.path_exists(&path));
+}
+
+#[gpui::test]
+async fn extra_fs_real_canonicalize_missing_errors(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    assert!(fs.canonicalize(&dir.path().join("missing")).await.is_err());
+}
+
+#[gpui::test]
+async fn extra_fs_real_copy_rename_and_remove(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let source = dir.path().join("source.txt");
+    let copy = dir.path().join("copy.txt");
+    let renamed = dir.path().join("renamed.txt");
+    fs.write(&source, b"body").await.unwrap();
+    fs.copy_file(&source, &copy, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(fs.load(&copy).await.unwrap(), "body");
+    fs.rename(&copy, &renamed, Default::default())
+        .await
+        .unwrap();
+    assert!(!fs.path_exists(&copy));
+    assert_eq!(fs.load(&renamed).await.unwrap(), "body");
+    fs.remove_file(&renamed, Default::default()).await.unwrap();
+    assert!(!fs.path_exists(&renamed));
+}
+
+#[gpui::test]
+async fn extra_fs_real_read_dir_lists_children(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    fs.write(&dir.path().join("a.txt"), b"a").await.unwrap();
+    fs.write(&dir.path().join("b.txt"), b"b").await.unwrap();
+    let mut stream = fs.read_dir(dir.path()).await.unwrap();
+    let mut names = Vec::new();
+    while let Some(path) = stream.next().await {
+        names.push(
+            path.unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    names.sort();
+    assert_eq!(names, vec!["a.txt", "b.txt"]);
+}
+
+#[gpui::test]
+async fn extra_fs_real_remove_dir_requires_recursive(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let nested = dir.path().join("nested");
+    fs.create_dir(&nested).await.unwrap();
+    fs.write(&nested.join("file.txt"), b"body").await.unwrap();
+    assert!(fs.remove_dir(&nested, Default::default()).await.is_err());
+    fs.remove_dir(
+        &nested,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!fs.path_exists(&nested));
+}
+
+#[gpui::test]
+async fn extra_fs_real_symlink_canonicalize_and_read_link(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = TempDir::new().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let target = dir.path().join("target.txt");
+    let link = dir.path().join("link.txt");
+    fs.write(&target, b"body").await.unwrap();
+    fs.create_symlink(&link, target.clone()).await.unwrap();
+    assert_eq!(fs.read_link(&link).await.unwrap(), target);
+    assert_eq!(fs.load(&link).await.unwrap(), "body");
+    assert_eq!(
+        fs.canonicalize(&link).await.unwrap(),
+        fs.canonicalize(&target).await.unwrap()
+    );
+}
+
 #[gpui::test]
 async fn restore_can_be_retried_after_collision(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.background_executor.clone());

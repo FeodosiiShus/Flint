@@ -863,11 +863,706 @@ fn status_row(icon: IconName, text: SharedString) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    use crate::thread::ThreadOption;
+    use crate::thread::kiro::{self, Consent, Credits, KiroTab as Tab};
 
     #[test]
     fn the_consent_scope_cycles_through_session_workspace_and_user() {
         assert_eq!(next_scope(ConsentScope::Session), ConsentScope::Workspace);
         assert_eq!(next_scope(ConsentScope::Workspace), ConsentScope::User);
         assert_eq!(next_scope(ConsentScope::User), ConsentScope::Session);
+    }
+
+    #[test]
+    fn kiro_tabs_keep_their_order() {
+        assert_eq!(
+            Tab::ALL,
+            [
+                Tab::Context,
+                Tab::Mcp,
+                Tab::Tools,
+                Tab::Hooks,
+                Tab::Steering,
+                Tab::Knowledge,
+                Tab::Rewind,
+            ]
+        );
+    }
+
+    #[test]
+    fn kiro_tab_labels_read_like_the_terminal_menu() {
+        assert_eq!(
+            Tab::ALL.map(Tab::label),
+            [
+                "Context",
+                "MCP",
+                "Tools",
+                "Hooks",
+                "Steering",
+                "Knowledge",
+                "Rewind"
+            ]
+        );
+    }
+
+    #[test]
+    fn kiro_tab_labels_are_unique() {
+        let mut labels = Tab::ALL.map(Tab::label).to_vec();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), Tab::ALL.len());
+    }
+
+    #[test]
+    fn kiro_tabs_hash_independently() {
+        let tabs = Tab::ALL
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(tabs.len(), 7);
+    }
+
+    #[test]
+    fn consent_scopes_keep_their_order() {
+        assert_eq!(
+            ConsentScope::ALL,
+            [
+                ConsentScope::Session,
+                ConsentScope::Workspace,
+                ConsentScope::User
+            ]
+        );
+    }
+
+    #[test]
+    fn consent_scope_labels_describe_where_answers_are_kept() {
+        assert_eq!(
+            ConsentScope::ALL.map(ConsentScope::label),
+            ["for this session", "in this workspace", "for your user"]
+        );
+    }
+
+    #[test]
+    fn cycling_consent_scope_three_times_returns_to_start() {
+        let start = ConsentScope::Workspace;
+        let twice = next_scope(next_scope(next_scope(start)));
+        assert_eq!(twice, start);
+    }
+
+    fn credits(value: f64, unit: &str, plural: &str) -> Credits {
+        Credits {
+            value,
+            unit: unit.to_string().into(),
+            unit_plural: plural.to_string().into(),
+        }
+    }
+
+    #[test]
+    fn credits_one_is_singular() {
+        assert_eq!(credits(1., "credit", "credits").label(), "1.00 credit");
+    }
+
+    #[test]
+    fn credits_near_one_uses_singular_unit() {
+        assert_eq!(credits(1.004, "credit", "credits").label(), "1.00 credit");
+    }
+
+    #[test]
+    fn credits_just_past_one_uses_plural_unit() {
+        assert_eq!(credits(1.006, "credit", "credits").label(), "1.01 credits");
+    }
+
+    #[test]
+    fn credits_below_ten_have_two_decimals() {
+        assert_eq!(credits(2.344, "credit", "credits").label(), "2.34 credits");
+    }
+
+    #[test]
+    fn credits_at_ten_have_one_decimal() {
+        assert_eq!(credits(12.34, "credit", "credits").label(), "12.3 credits");
+    }
+
+    #[test]
+    fn credits_zero_has_two_decimals() {
+        assert_eq!(credits(0., "credit", "credits").label(), "0.00 credits");
+    }
+
+    #[test]
+    fn credits_empty_unit_omit_suffix() {
+        assert_eq!(credits(2.5, "", "").label(), "2.50");
+    }
+
+    #[test]
+    fn credits_singular_unit_at_large_value_still_singular() {
+        assert_eq!(credits(1., "request", "requests").label(), "1.00 request");
+    }
+
+    #[test]
+    fn session_setting_ids_are_recognized() {
+        for id in [
+            "memoryReflection",
+            "sessionToolsAwareness",
+            "sessionToolsMessaging",
+            "sessionToolsLocal",
+            "sessionToolsCloud",
+            "sessionToolsConductor",
+            "contentCollection",
+        ] {
+            assert!(kiro::is_session_setting(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn ordinary_option_ids_are_not_session_settings() {
+        for id in ["model", "mode", "effortLevel", "", "sessionTools"] {
+            assert!(!kiro::is_session_setting(id), "{id}");
+        }
+    }
+
+    fn option(current: &str, choices: &[&str]) -> ThreadOption {
+        ThreadOption {
+            id: "setting".into(),
+            name: "Setting".into(),
+            category: crate::thread::OptionCategory::Other,
+            current: current.to_string().into(),
+            choices: choices
+                .iter()
+                .map(|value| crate::thread::OptionChoice {
+                    value: (*value).to_string().into(),
+                    name: (*value).to_string().into(),
+                    description: None,
+                    group: None,
+                })
+                .collect(),
+            source: crate::thread::OptionSource::ConfigOption,
+        }
+    }
+
+    #[test]
+    fn toggled_reads_on_values_as_true() {
+        for value in ["on", "enabled", "true", "yes"] {
+            let option = option(value, &[value, "off"]);
+            assert_eq!(
+                kiro::toggled(&option),
+                Some((true, "off".to_string().into())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn toggled_reads_other_values_as_false() {
+        for value in ["off", "disabled", "false", "no", "random"] {
+            let option = option(value, &["on", value]);
+            assert_eq!(
+                kiro::toggled(&option),
+                Some((false, "on".to_string().into())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn toggled_requires_exactly_two_choices() {
+        assert_eq!(kiro::toggled(&option("on", &["on"])), None);
+        assert_eq!(kiro::toggled(&option("on", &["on", "off", "auto"])), None);
+        assert_eq!(kiro::toggled(&option("on", &[])), None);
+    }
+
+    #[test]
+    fn toggled_without_a_different_choice_is_none() {
+        assert_eq!(kiro::toggled(&option("on", &["on", "on"])), None);
+    }
+
+    #[test]
+    fn kiro_parse_command_splits_name_and_arguments() {
+        assert_eq!(kiro::parse_command("/model opus"), Some(("model", "opus")));
+    }
+
+    #[test]
+    fn kiro_parse_command_without_arguments() {
+        assert_eq!(kiro::parse_command("/clear"), Some(("clear", "")));
+    }
+
+    #[test]
+    fn kiro_parse_command_trims_outer_whitespace() {
+        assert_eq!(
+            kiro::parse_command("  /context add src  "),
+            Some(("context", "add src"))
+        );
+    }
+
+    #[test]
+    fn kiro_parse_command_trims_arguments() {
+        assert_eq!(
+            kiro::parse_command("/model    opus   "),
+            Some(("model", "opus"))
+        );
+    }
+
+    #[test]
+    fn kiro_parse_command_rejects_empty_slash() {
+        assert_eq!(kiro::parse_command("/"), None);
+        assert_eq!(kiro::parse_command("   /   "), None);
+    }
+
+    #[test]
+    fn kiro_parse_command_requires_leading_slash() {
+        assert_eq!(kiro::parse_command("model opus"), None);
+        assert_eq!(kiro::parse_command(""), None);
+    }
+
+    #[test]
+    fn kiro_parse_command_keeps_unicode_name() {
+        assert_eq!(
+            kiro::parse_command("/модель опус"),
+            Some(("модель", "опус"))
+        );
+    }
+
+    #[test]
+    fn kiro_parse_command_preserves_spaces_between_arguments() {
+        assert_eq!(
+            kiro::parse_command("/context add a b"),
+            Some(("context", "add a b"))
+        );
+    }
+
+    #[test]
+    fn kiro_parse_command_handles_newline() {
+        assert_eq!(
+            kiro::parse_command("/rename new title"),
+            Some(("rename", "new title"))
+        );
+        assert_eq!(kiro::parse_command("/clear\n"), Some(("clear", "")));
+    }
+
+    #[test]
+    fn kiro_local_commands_mirror_the_terminal_constant() {
+        let commands = kiro::local_commands();
+        assert_eq!(commands.len(), kiro::COMMANDS.len());
+        for (index, command) in commands.iter().enumerate() {
+            let (name, description, hint) = kiro::COMMANDS[index];
+            assert_eq!(command.name.as_ref(), name);
+            assert_eq!(command.description.as_ref(), description);
+            assert_eq!(command.hint.as_deref(), hint);
+        }
+    }
+
+    #[test]
+    fn kiro_local_commands_have_non_empty_names() {
+        assert!(
+            kiro::local_commands()
+                .iter()
+                .all(|command| !command.name.is_empty())
+        );
+    }
+
+    fn choice(value: &str, name: &str, description: Option<&str>) -> crate::thread::OptionChoice {
+        crate::thread::OptionChoice {
+            value: value.to_string().into(),
+            name: name.to_string().into(),
+            description: description.map(Into::into),
+            group: None,
+        }
+    }
+
+    #[test]
+    fn kiro_matching_choice_finds_by_value_ignoring_case() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "a".into(),
+            choices: vec![choice("claude-opus", "Claude Opus", None)],
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert_eq!(
+            kiro::matching_choice(&option, "CLAUDE-OPUS").map(|choice| choice.value.as_ref()),
+            Some("claude-opus")
+        );
+    }
+
+    #[test]
+    fn kiro_matching_choice_finds_by_name_ignoring_case() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "a".into(),
+            choices: vec![choice("x", "Claude Opus", None)],
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert_eq!(
+            kiro::matching_choice(&option, "claude opus").map(|choice| choice.value.as_ref()),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn kiro_matching_choice_trims_typed_text() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "a".into(),
+            choices: vec![choice("auto", "Auto", None)],
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert!(kiro::matching_choice(&option, "  auto  ").is_some());
+    }
+
+    #[test]
+    fn kiro_matching_choice_returns_none_when_absent() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "a".into(),
+            choices: vec![choice("x", "X", None)],
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert!(kiro::matching_choice(&option, "y").is_none());
+        assert!(kiro::matching_choice(&option, "").is_none());
+    }
+
+    #[test]
+    fn kiro_choices_report_marks_current_and_others() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "b".into(),
+            choices: vec![
+                choice("a", "Alpha", None),
+                choice("b", "Beta", Some("fast")),
+            ],
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert_eq!(
+            kiro::choices_report(&option),
+            "Model:\n○ Alpha\n● Beta — fast"
+        );
+    }
+
+    #[test]
+    fn kiro_choices_report_empty_choices() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "a".into(),
+            choices: Vec::new(),
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert_eq!(kiro::choices_report(&option), "Model:\n");
+    }
+
+    #[test]
+    fn kiro_presets_report_lists_name_and_description() {
+        let report = kiro::presets_report(&json!({"presets": [
+            {"name": "Ask", "description": "Confirm each tool"},
+            {"id": "auto"}
+        ]}));
+        assert_eq!(
+            report,
+            "Permission presets (turn one on with /permissions add <preset>):\nAsk — Confirm each tool\nauto"
+        );
+    }
+
+    #[test]
+    fn kiro_presets_report_empty_message() {
+        assert_eq!(
+            kiro::presets_report(&json!({})),
+            "Kiro offers no permission presets."
+        );
+        assert_eq!(
+            kiro::presets_report(&json!({"presets": []})),
+            "Kiro offers no permission presets."
+        );
+    }
+
+    #[test]
+    fn kiro_presets_report_skips_unnamed_presets() {
+        assert_eq!(
+            kiro::presets_report(&json!({"presets": [{"description": "none"}]})),
+            "Kiro offers no permission presets."
+        );
+    }
+
+    #[test]
+    fn kiro_mcp_parses_server_states() {
+        let servers = kiro::parse_mcp_servers(&json!({"servers": [
+            {"name": "a", "status": "connected"},
+            {"name": "b", "status": "connecting"},
+            {"name": "c", "status": "disabled"},
+            {"name": "d", "failedAuthorization": true},
+            {"name": "e"}
+        ]}));
+        let states = servers
+            .iter()
+            .map(|server| server.state)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [
+                McpState::Connected,
+                McpState::Connecting,
+                McpState::Disabled,
+                McpState::NeedsSignIn,
+                McpState::Failed,
+            ]
+        );
+    }
+
+    #[test]
+    fn kiro_mcp_reads_tools_error_and_origin() {
+        let servers = kiro::parse_mcp_servers(&json!({"servers": [{
+            "name": "  docs  ",
+            "status": "connected",
+            "errorMessage": "  auth expired  ",
+            "tools": [{"name": "a"}, {"name": "b"}],
+            "_meta": {"kiro": {"resource": {"source": {"origin": "workspace"}}}}
+        }]}));
+        assert_eq!(servers.len(), 1);
+        let server = &servers[0];
+        assert_eq!(server.name.as_ref(), "docs");
+        assert_eq!(server.error.as_deref(), Some("auth expired"));
+        assert_eq!(server.tool_count, 2);
+        assert_eq!(server.origin.as_deref(), Some("workspace"));
+    }
+
+    #[test]
+    fn kiro_mcp_skips_servers_without_names() {
+        let servers = kiro::parse_mcp_servers(&json!({"servers": [{"status": "connected"}]}));
+        assert!(servers.is_empty());
+    }
+
+    #[test]
+    fn kiro_mcp_handles_missing_servers_array() {
+        assert!(kiro::parse_mcp_servers(&json!({})).is_empty());
+        assert!(kiro::parse_mcp_servers(&json!({"servers": "x"})).is_empty());
+    }
+
+    #[test]
+    fn kiro_context_breakdown_reads_top_level_percent() {
+        let breakdown = kiro::parse_context_breakdown(&json!({
+            "usagePercentage": 42.5,
+            "summarizationThreshold": 80.0
+        }))
+        .expect("a breakdown");
+        assert_eq!(breakdown.percent, 42.5);
+        assert_eq!(breakdown.threshold, Some(80.0));
+        assert!(breakdown.parts.is_empty());
+    }
+
+    #[test]
+    fn kiro_context_breakdown_reads_nested_context_usage() {
+        let breakdown = kiro::parse_context_breakdown(&json!({
+            "contextUsage": {"usagePercentage": 30.0, "summarizationThreshold": 75.0}
+        }))
+        .expect("a breakdown");
+        assert_eq!(breakdown.percent, 30.0);
+        assert_eq!(breakdown.threshold, Some(75.0));
+    }
+
+    #[test]
+    fn kiro_context_breakdown_clamps_percent() {
+        assert_eq!(
+            kiro::parse_context_breakdown(&json!({"usagePercentage": 150.0}))
+                .expect("a breakdown")
+                .percent,
+            100.0
+        );
+        assert_eq!(
+            kiro::parse_context_breakdown(&json!({"usagePercentage": -5.0}))
+                .expect("a breakdown")
+                .percent,
+            0.0
+        );
+    }
+
+    #[test]
+    fn kiro_context_breakdown_requires_percent() {
+        assert_eq!(kiro::parse_context_breakdown(&json!({})), None);
+        assert_eq!(
+            kiro::parse_context_breakdown(&json!({"usagePercentage": "high"})),
+            None
+        );
+    }
+
+    #[test]
+    fn kiro_context_breakdown_reads_named_parts() {
+        let breakdown = kiro::parse_context_breakdown(&json!({
+            "usagePercentage": 50.0,
+            "breakdown": {
+                "contextFiles": {"tokens": 1200, "percent": 40.0},
+                "tools": {"tokens": 300, "percent": 10.0},
+                "memory": {"tokens": "not a number", "percent": "x"}
+            }
+        }))
+        .expect("a breakdown");
+        let parts = breakdown
+            .parts
+            .iter()
+            .map(|part| (part.name.to_string(), part.tokens, part.percent))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parts,
+            [
+                ("Context files".to_string(), 1200, 40.0),
+                ("Tools".to_string(), 300, 10.0),
+                ("Memory".to_string(), 0, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn kiro_context_breakdown_reads_files_from_context_and_session() {
+        let breakdown = kiro::parse_context_breakdown(&json!({
+            "usagePercentage": 50.0,
+            "breakdown": {
+                "contextFiles": {"items": [{"name": "main.rs", "tokens": 100, "percent": 5.0}]},
+                "sessionFiles": {"items": [{"name": "notes.md", "tokens": 20}]}
+            }
+        }))
+        .expect("a breakdown");
+        assert_eq!(breakdown.files.len(), 2);
+        assert_eq!(breakdown.files[0].name.as_ref(), "main.rs");
+        assert_eq!(breakdown.files[1].tokens, 20);
+        assert_eq!(breakdown.files[1].percent, 0.0);
+    }
+
+    #[test]
+    fn kiro_offered_command_keeps_prompts_and_skills() {
+        assert!(kiro::offered_command(None));
+        assert!(kiro::offered_command(Some(
+            &json!({"kiro": {"type": "prompt"}})
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        )));
+        assert!(kiro::offered_command(Some(
+            &json!({"kiro": {"type": "skill"}})
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        )));
+    }
+
+    #[test]
+    fn kiro_offered_command_hides_agents_and_modes() {
+        for kind in ["custom-agent", "agent", "mode"] {
+            let meta = json!({"kiro": {"type": kind}})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            assert!(!kiro::offered_command(Some(&meta)), "{kind}");
+        }
+    }
+
+    #[test]
+    fn kiro_consent_is_absent_without_meta() {
+        assert_eq!(Consent::from_request_meta(None), None);
+        let meta = json!({"other": {}})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(Consent::from_request_meta(Some(&meta)), None);
+    }
+
+    #[test]
+    fn kiro_consent_reads_fields_and_defaults_persistable() {
+        let meta = json!({"kiro": {"consent": {
+            "capability": "fs.write",
+            "triggeringResource": "/code/a.rs",
+            "workspaceRoot": "/code"
+        }}})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let consent = Consent::from_request_meta(Some(&meta)).expect("consent");
+        assert_eq!(consent.capability.as_deref(), Some("fs.write"));
+        assert_eq!(consent.resource.as_deref(), Some("/code/a.rs"));
+        assert_eq!(consent.workspace_root.as_deref(), Some("/code"));
+        assert!(consent.persistable);
+    }
+
+    #[test]
+    fn kiro_consent_prefers_resource_over_triggering_resource() {
+        let meta = json!({"kiro": {"consent": {
+            "resource": "direct",
+            "triggeringResource": "fallback",
+            "persistableConsent": false
+        }}})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let consent = Consent::from_request_meta(Some(&meta)).expect("consent");
+        assert_eq!(consent.resource.as_deref(), Some("direct"));
+        assert!(!consent.persistable);
+    }
+
+    #[test]
+    fn kiro_consent_response_meta_for_allowed_once_uses_invocation_scope() {
+        let consent = Consent {
+            capability: Some("fs.write".into()),
+            resource: Some("/a.rs".into()),
+            workspace_root: Some("/code".into()),
+            persistable: true,
+        };
+        let meta = consent.response_meta(
+            agent_client_protocol_schema::v1::PermissionOptionKind::AllowOnce,
+            ConsentScope::User,
+        );
+        let value = serde_json::Value::Object(meta);
+        assert_eq!(
+            value,
+            json!({"kiro": {"consent": {
+                "capability": "fs.write",
+                "scope": "invocation",
+                "resource": "/a.rs",
+                "workspaceRoot": "/code"
+            }}})
+        );
+    }
+
+    #[test]
+    fn kiro_consent_response_meta_for_allow_always_uses_scope() {
+        let consent = Consent {
+            capability: Some("fs.write".into()),
+            resource: None,
+            workspace_root: None,
+            persistable: true,
+        };
+        let meta = consent.response_meta(
+            agent_client_protocol_schema::v1::PermissionOptionKind::AllowAlways,
+            ConsentScope::Workspace,
+        );
+        let value = serde_json::Value::Object(meta);
+        assert_eq!(
+            value,
+            json!({"kiro": {"consent": {"capability": "fs.write", "scope": "workspace"}}})
+        );
+    }
+
+    #[test]
+    fn kiro_consent_response_meta_for_reject_always_uses_scope() {
+        let consent = Consent {
+            capability: None,
+            resource: Some("/a.rs".into()),
+            workspace_root: None,
+            persistable: true,
+        };
+        let meta = consent.response_meta(
+            agent_client_protocol_schema::v1::PermissionOptionKind::RejectAlways,
+            ConsentScope::Session,
+        );
+        let value = serde_json::Value::Object(meta);
+        assert_eq!(
+            value,
+            json!({"kiro": {"consent": {"scope": "session", "resource": "/a.rs"}}})
+        );
     }
 }

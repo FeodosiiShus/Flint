@@ -355,3 +355,44 @@ fn pipes_are_read_line_by_line_whatever_their_bytes() {
         ["plain", "not \u{fffd} text", "", "last without a line end"]
     );
 }
+
+fn proc_ext_lines(bytes: &[u8]) -> Vec<String> {
+    futures::executor::block_on(
+        lossy_lines(futures::io::Cursor::new(bytes.to_vec())).collect::<Vec<_>>(),
+    )
+}
+
+macro_rules! proc_ext_lines_case {
+    ($name:ident, $bytes:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(proc_ext_lines($bytes), $expected);
+        }
+    };
+}
+
+proc_ext_lines_case!(proc_ext_lines_empty, b"", Vec::<String>::new());
+proc_ext_lines_case!(proc_ext_lines_one_line, b"one\n", vec!["one"]);
+proc_ext_lines_case!(proc_ext_lines_no_trailing_newline, b"last", vec!["last"]);
+proc_ext_lines_case!(proc_ext_lines_crlf, b"one\r\ntwo\r\n", vec!["one", "two"]);
+proc_ext_lines_case!(proc_ext_lines_lone_cr, b"a\rb\n", vec!["a\rb"]);
+proc_ext_lines_case!(
+    proc_ext_lines_blank_lines,
+    b"\n\r\n\na\n",
+    vec!["", "", "", "a"]
+);
+proc_ext_lines_case!(
+    proc_ext_lines_utf8_lossy,
+    b"\xff\xfe\n\x80\n",
+    vec!["\u{fffd}\u{fffd}", "\u{fffd}"]
+);
+proc_ext_lines_case!(
+    proc_ext_lines_unicode,
+    "привет 🎉\nмир\n".as_bytes(),
+    vec!["привет 🎉", "мир"]
+);
+proc_ext_lines_case!(
+    proc_ext_lines_many,
+    b"1\n2\n3\n4\n5\n",
+    vec!["1", "2", "3", "4", "5"]
+);

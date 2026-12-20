@@ -8,6 +8,9 @@ pub mod repository;
 pub mod stash;
 pub mod status;
 
+#[cfg(test)]
+mod extra_tests;
+
 pub use crate::hosting_provider::*;
 pub use crate::remote::*;
 use anyhow::Result;

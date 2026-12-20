@@ -1184,4 +1184,823 @@ mod tests {
             Some("first")
         );
     }
+
+    macro_rules! child_ext_flags {
+        ($name:ident, $state:expr, $reason:expr, $running:expr, $failed:expr, $cancelled:expr) => {
+            #[test]
+            fn $name() {
+                let child = child_session($state, $reason);
+                assert_eq!(child.is_running(), $running);
+                assert_eq!(child.failed(), $failed);
+                assert_eq!(child.cancelled(), $cancelled);
+            }
+        };
+    }
+
+    child_ext_flags!(
+        child_ext_flags_running_none,
+        ChildState::Running,
+        None,
+        true,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_running_error,
+        ChildState::Running,
+        Some("error"),
+        true,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_running_cancelled,
+        ChildState::Running,
+        Some("cancelled"),
+        true,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_needs_input_none,
+        ChildState::NeedsInput,
+        None,
+        true,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_needs_input_error,
+        ChildState::NeedsInput,
+        Some("error"),
+        true,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_needs_input_cancelled,
+        ChildState::NeedsInput,
+        Some("cancelled"),
+        true,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_idle_none,
+        ChildState::Idle,
+        None,
+        false,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_idle_end_turn,
+        ChildState::Idle,
+        Some("end_turn"),
+        false,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_idle_error,
+        ChildState::Idle,
+        Some("error"),
+        false,
+        true,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_idle_cancelled,
+        ChildState::Idle,
+        Some("cancelled"),
+        false,
+        false,
+        true
+    );
+    child_ext_flags!(
+        child_ext_flags_idle_error_cancelled,
+        ChildState::Idle,
+        Some("error cancelled"),
+        false,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_unknown_none,
+        ChildState::Unknown,
+        None,
+        false,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_unknown_error,
+        ChildState::Unknown,
+        Some("error"),
+        false,
+        false,
+        false
+    );
+    child_ext_flags!(
+        child_ext_flags_unknown_cancelled,
+        ChildState::Unknown,
+        Some("cancelled"),
+        false,
+        false,
+        false
+    );
+
+    #[test]
+    fn child_ext_label_falls_back_to_role_then_default() {
+        let mut child = ChildSession::new("c".into(), "p".into(), start());
+        assert_eq!(child.label().as_ref(), "Subagent");
+        child.description = Some("general-purpose".into());
+        assert_eq!(child.label().as_ref(), "general-purpose");
+        child.title = Some("Fix tests".into());
+        assert_eq!(child.label().as_ref(), "Fix tests");
+    }
+
+    #[test]
+    fn child_ext_label_keeps_empty_title_over_role() {
+        let mut child = ChildSession::new("c".into(), "p".into(), start());
+        child.description = Some("role".into());
+        child.title = Some("".into());
+        assert_eq!(child.label().as_ref(), "");
+    }
+
+    #[test]
+    fn child_ext_label_keeps_unicode_title() {
+        let mut child = ChildSession::new("c".into(), "p".into(), start());
+        child.title = Some("Искать ошибки 🔍".into());
+        assert_eq!(child.label().as_ref(), "Искать ошибки 🔍");
+    }
+
+    #[test]
+    fn child_ext_new_child_has_no_task_answer_or_duration() {
+        let child = ChildSession::new("c".into(), "p".into(), start());
+        assert_eq!(child.task, None);
+        assert_eq!(child.answer, None);
+        assert_eq!(child.duration, None);
+        assert_eq!(child.stop_reason, None);
+        assert_eq!(child.error, None);
+        assert_eq!(child.cwd, None);
+        assert!(!child.can_cancel);
+        assert_eq!(child.started, start());
+        assert!(child.entries.is_empty());
+    }
+
+    #[test]
+    fn child_ext_tools_only_counts_tool_entries() {
+        let mut children = with_child("c");
+        for frame in [
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "One", "status": "in_progress"}),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Two", "status": "in_progress"}),
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
+        ] {
+            assert!(children.apply("c", update(frame), start()));
+        }
+        let child = children.get("c").unwrap();
+        assert_eq!(child.tool_count(), 2);
+        assert_eq!(
+            child
+                .tools()
+                .map(|tool| tool.id.to_string())
+                .collect::<Vec<_>>(),
+            ["t1", "t2"]
+        );
+    }
+
+    #[test]
+    fn child_ext_tool_mut_updates_the_matching_tool_only() {
+        let mut children = with_child("c");
+        children.apply("c", update(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "One", "status": "in_progress"})), start());
+        children.apply("c", update(json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Two", "status": "in_progress"})), start());
+        let child = children.get_mut("c").unwrap();
+        child.tool_mut("t2").unwrap().title = "Renamed".into();
+        assert_eq!(child.tools().next().unwrap().title.as_ref(), "One");
+        assert_eq!(child.tools().nth(1).unwrap().title.as_ref(), "Renamed");
+        assert!(child.tool_mut("missing").is_none());
+    }
+
+    #[test]
+    fn child_ext_session_of_tool_finds_the_owning_child() {
+        let mut children = with_child("one");
+        children.announce("parent", subagent(json!({"sessionId": "two"})), start());
+        children.apply("two", update(json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Two", "status": "in_progress"})), start());
+        assert_eq!(children.session_of_tool("t2").as_deref(), Some("two"));
+        assert_eq!(children.session_of_tool("missing"), None);
+        assert!(!children.contains("missing"));
+        assert_eq!(children.iter().count(), 2);
+    }
+
+    #[test]
+    fn child_ext_tools_mut_reaches_every_child() {
+        let mut children = with_child("one");
+        children.announce("parent", subagent(json!({"sessionId": "two"})), start());
+        children.apply("one", update(json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "A", "status": "in_progress"})), start());
+        children.apply("two", update(json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "B", "status": "in_progress"})), start());
+        for tool in children.tools_mut() {
+            tool.status = schema::ToolCallStatus::Completed;
+        }
+        for child in children.iter() {
+            assert!(
+                child
+                    .tools()
+                    .all(|tool| tool.status == schema::ToolCallStatus::Completed)
+            );
+        }
+    }
+
+    #[test]
+    fn child_ext_any_running_counts_needs_input() {
+        let mut children = with_child("c");
+        assert!(children.any_running());
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "requires_action"}})),
+            start(),
+        );
+        assert!(children.any_running());
+        children.stop_all();
+        assert!(!children.any_running());
+        assert_eq!(children.get("c").unwrap().state, ChildState::Unknown);
+    }
+
+    #[test]
+    fn child_ext_stop_all_clears_cancel_on_waiting_child() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "requires_action"}, "capabilities": {"cancel": {}}})),
+            start(),
+        );
+        assert!(children.get("c").unwrap().can_cancel);
+        children.stop_all();
+        let child = children.get("c").unwrap();
+        assert_eq!(child.state, ChildState::Unknown);
+        assert!(!child.can_cancel);
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_creates_with_default_role() {
+        let mut children = ChildSessions::default();
+        assert!(children.upsert_kiro_child(
+            "parent",
+            "child".into(),
+            Some("Researcher".into()),
+            Some("Find files".into()),
+            start()
+        ));
+        let child = children.get("child").unwrap();
+        assert_eq!(child.parent.as_ref(), "parent");
+        assert_eq!(child.title.as_deref(), Some("Researcher"));
+        assert_eq!(child.description.as_deref(), Some("Subagent"));
+        assert_eq!(child.task.as_deref(), Some("Find files"));
+        assert!(!child.can_cancel);
+        assert_eq!(child.label().as_ref(), "Researcher");
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_links_under_parent_once() {
+        let mut children = with_child("parent");
+        assert!(children.upsert_kiro_child("parent", "kid".into(), None, None, start()));
+        assert!(!children.upsert_kiro_child("parent", "kid".into(), None, None, start()));
+        assert_eq!(
+            children.get("parent").unwrap().entries,
+            [ChildEntry::Child("kid".into())]
+        );
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_ignores_blank_name_and_task() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child(
+            "parent",
+            "c".into(),
+            Some("First".into()),
+            Some("Task".into()),
+            start(),
+        );
+        assert!(!children.upsert_kiro_child(
+            "parent",
+            "c".into(),
+            Some("  ".into()),
+            Some("   ".into()),
+            start()
+        ));
+        children.upsert_kiro_child(
+            "parent",
+            "c".into(),
+            Some("Second".into()),
+            Some("Other task".into()),
+            start(),
+        );
+        let child = children.get("c").unwrap();
+        assert_eq!(child.title.as_deref(), Some("Second"));
+        assert_eq!(child.task.as_deref(), Some("Task"));
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_self_does_not_add_child_entry() {
+        let mut children = ChildSessions::default();
+        assert!(children.upsert_kiro_child("c", "c".into(), None, None, start()));
+        assert!(children.get("c").unwrap().entries.is_empty());
+        assert_eq!(children.get("c").unwrap().parent.as_ref(), "c");
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_parent_unknown_still_creates_child() {
+        let mut children = ChildSessions::default();
+        assert!(children.upsert_kiro_child("ghost", "c".into(), None, None, start()));
+        assert!(children.contains("c"));
+        assert!(!children.contains("ghost"));
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_disables_cancel_even_if_enabled() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, start());
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "capabilities": {"cancel": {}}})),
+            start(),
+        );
+        assert!(children.get("c").unwrap().can_cancel);
+        children.upsert_kiro_child("parent", "c".into(), None, None, seconds_later(1));
+        assert!(!children.get("c").unwrap().can_cancel);
+    }
+
+    #[test]
+    fn child_ext_finish_kiro_child_unknown_is_false() {
+        let mut children = ChildSessions::default();
+        assert!(!children.finish_kiro_child(
+            "missing",
+            Some("a".into()),
+            None,
+            "end_turn",
+            start()
+        ));
+    }
+
+    #[test]
+    fn child_ext_finish_kiro_child_records_answer_error_and_duration() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, seconds_later(10));
+        assert!(children.finish_kiro_child(
+            "c",
+            Some("done".into()),
+            Some("warn".into()),
+            "end_turn",
+            seconds_later(17)
+        ));
+        let child = children.get("c").unwrap();
+        assert_eq!(child.state, ChildState::Idle);
+        assert_eq!(child.answer.as_deref(), Some("done"));
+        assert_eq!(child.error.as_deref(), Some("warn"));
+        assert_eq!(child.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(child.duration, Some(Duration::from_secs(7)));
+        assert!(!child.can_cancel);
+        assert!(!child.failed() && !child.cancelled());
+    }
+
+    #[test]
+    fn child_ext_finish_kiro_child_error_reason_marks_failed() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, start());
+        children.finish_kiro_child("c", None, Some("bad".into()), "error", start());
+        let child = children.get("c").unwrap();
+        assert!(child.failed());
+        assert_eq!(child.error.as_deref(), Some("bad"));
+        assert_eq!(child.duration, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn child_ext_finish_kiro_child_keeps_existing_answer_when_none() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, start());
+        children.finish_kiro_child("c", Some("first".into()), None, "end_turn", start());
+        children.finish_kiro_child("c", None, Some("err".into()), "error", seconds_later(5));
+        let child = children.get("c").unwrap();
+        assert_eq!(child.answer.as_deref(), Some("first"));
+        assert_eq!(child.error.as_deref(), Some("err"));
+    }
+
+    #[test]
+    fn child_ext_finish_kiro_child_keeps_first_duration() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, start());
+        children.finish_kiro_child("c", None, None, "end_turn", seconds_later(3));
+        children.finish_kiro_child("c", None, None, "end_turn", seconds_later(30));
+        assert_eq!(
+            children.get("c").unwrap().duration,
+            Some(Duration::from_secs(3))
+        );
+    }
+
+    #[test]
+    fn child_ext_finish_kiro_child_backwards_clock_is_zero() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, seconds_later(10));
+        children.finish_kiro_child("c", None, None, "end_turn", start());
+        assert_eq!(children.get("c").unwrap().duration, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn child_ext_announce_state_null_keeps_current_state() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "requires_action"}})),
+            start(),
+        );
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": null})),
+            start(),
+        );
+        assert_eq!(children.get("c").unwrap().state, ChildState::NeedsInput);
+    }
+
+    #[test]
+    fn child_ext_announce_error_string_is_kept() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "idle", "stopReason": "error", "error": {"code": -32603, "message": " boom "}}})),
+            start(),
+        );
+        let child = children.get("c").unwrap();
+        assert!(child.failed());
+        assert_eq!(child.error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn child_ext_announce_stop_reason_and_error_objects_read_message() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {
+                "state": "idle",
+                "stopReason": "error",
+                "error": {"code": 1, "message": "  oops  "}
+            }})),
+            start(),
+        );
+        let child = children.get("c").unwrap();
+        assert_eq!(child.stop_reason.as_deref(), Some("error"));
+        assert_eq!(child.error.as_deref(), Some("oops"));
+        assert!(child.failed());
+    }
+
+    #[test]
+    fn child_ext_announce_blank_error_is_none() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "idle", "stopReason": "error", "error": {"code": 1, "message": "   "}}})),
+            start(),
+        );
+        assert_eq!(children.get("c").unwrap().error, None);
+    }
+
+    #[test]
+    fn child_ext_waiting_to_running_keeps_started_time() {
+        let mut children = ChildSessions::default();
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c"})),
+            seconds_later(2),
+        );
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "requires_action"}})),
+            seconds_later(10),
+        );
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "running"}})),
+            seconds_later(11),
+        );
+        let child = children.get("c").unwrap();
+        assert_eq!(child.state, ChildState::Running);
+        assert_eq!(child.started, seconds_later(2));
+        assert_eq!(child.duration, None);
+    }
+
+    #[test]
+    fn child_ext_unknown_state_has_no_duration() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "lost"}})),
+            seconds_later(5),
+        );
+        let child = children.get("c").unwrap();
+        assert_eq!(child.state, ChildState::Unknown);
+        assert_eq!(child.duration, None);
+    }
+
+    #[test]
+    fn child_ext_message_with_multiple_texts_joins_lines() {
+        let mut children = with_child("c");
+        assert!(children.message(
+            "parent",
+            &message(json!({"messageId": "m", "senderSessionId": "parent", "recipientSessionId": "c", "content": [
+                {"type": "text", "text": "line one"},
+                {"type": "text", "text": "line two"}
+            ]}))
+        ));
+        assert_eq!(
+            children.get("c").unwrap().task.as_deref(),
+            Some("line one\nline two")
+        );
+    }
+
+    #[test]
+    fn child_ext_message_with_only_images_is_empty() {
+        let mut children = with_child("c");
+        assert!(children.message(
+            "parent",
+            &message(json!({"messageId": "m", "senderSessionId": "parent", "recipientSessionId": "c", "content": [
+                {"type": "image", "data": "AA==", "mimeType": "image/png"}
+            ]}))
+        ));
+        assert_eq!(children.get("c").unwrap().task, None);
+        assert!(children.get("c").unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn child_ext_message_from_child_with_image_keeps_last_answer() {
+        let mut children = with_child("c");
+        children.message(
+            "c",
+            &message(json!({"messageId": "a", "content": text("42")})),
+        );
+        children.message(
+            "c",
+            &message(json!({"messageId": "b", "content": [
+                {"type": "image", "data": "AA==", "mimeType": "image/png"}
+            ]})),
+        );
+        assert_eq!(children.get("c").unwrap().answer.as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn child_ext_message_reported_on_parent_without_sender_uses_session() {
+        let mut children = with_child("c");
+        assert!(children.message(
+            "parent",
+            &message(json!({"messageId": "m", "recipientSessionId": "c", "content": text("task")}))
+        ));
+        assert_eq!(children.get("c").unwrap().task.as_deref(), Some("task"));
+    }
+
+    #[test]
+    fn child_ext_message_deduplicated_by_recipient_message_id() {
+        let mut children = with_child("c");
+        assert!(children.message(
+            "parent",
+            &message(json!({"messageId": "m1", "recipientMessageId": "r1", "senderSessionId": "parent", "recipientSessionId": "c", "content": text("first")}))
+        ));
+        assert!(children.message(
+            "c",
+            &message(json!({"messageId": "r1", "senderSessionId": "c", "recipientSessionId": "parent", "content": text("second")}))
+        ));
+        assert_eq!(children.get("c").unwrap().task.as_deref(), Some("first"));
+        assert_eq!(children.get("c").unwrap().answer, None);
+    }
+
+    #[test]
+    fn child_ext_message_deduplicated_across_both_ends() {
+        let mut children = with_child("c");
+        assert!(children.message(
+            "c",
+            &message(json!({"messageId": "m1", "senderSessionId": "c", "senderMessageId": "p1", "content": text("answer")}))
+        ));
+        assert!(children.message(
+            "parent",
+            &message(json!({"messageId": "p1", "senderSessionId": "parent", "recipientSessionId": "c", "content": text("task")}))
+        ));
+        assert_eq!(children.get("c").unwrap().answer.as_deref(), Some("answer"));
+        assert_eq!(children.get("c").unwrap().task, None);
+    }
+
+    #[test]
+    fn child_ext_message_without_recipient_id_from_child_without_content() {
+        let mut children = with_child("c");
+        assert!(children.message(
+            "c",
+            &message(json!({"messageId": "m", "senderSessionId": "c", "content": []}))
+        ));
+        assert_eq!(children.get("c").unwrap().answer, None);
+    }
+
+    #[test]
+    fn child_ext_apply_message_routes_to_child() {
+        let mut children = with_child("c");
+        let update = update(json!({"sessionUpdate": "session_message",
+            "messageId": "m",
+            "senderSessionId": "parent",
+            "recipientSessionId": "c",
+            "content": text("from apply")
+        }));
+        assert!(children.apply("parent", update, start()));
+        assert_eq!(
+            children.get("c").unwrap().task.as_deref(),
+            Some("from apply")
+        );
+    }
+
+    #[test]
+    fn child_ext_apply_message_for_stranger_is_false() {
+        let mut children = with_child("c");
+        let update = update(json!({"sessionUpdate": "session_message",
+            "messageId": "m",
+            "senderSessionId": "stranger",
+            "recipientSessionId": "someone",
+            "content": text("hello")
+        }));
+        assert!(!children.apply("stranger", update, start()));
+    }
+
+    #[test]
+    fn child_ext_apply_tool_update_fills_fields() {
+        let mut children = with_child("c");
+        assert!(children.apply(
+            "c",
+            update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "t",
+                "title": "Shell",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {"command": "ls"},
+                "rawOutput": {"stdout": "a"},
+                "_meta": {"claudeCode": {"toolName": "Bash"}}
+            })),
+            start()
+        ));
+        let child = children.get("c").unwrap();
+        let tool = child.tools().next().unwrap();
+        assert_eq!(tool.title.as_ref(), "Shell");
+        assert_eq!(tool.kind, schema::ToolKind::Execute);
+        assert_eq!(tool.status, schema::ToolCallStatus::InProgress);
+        assert_eq!(tool.raw_input, Some(json!({"command": "ls"})));
+        assert_eq!(tool.raw_output, Some(json!({"stdout": "a"})));
+        assert_eq!(tool.tool_name.as_deref(), Some("Bash"));
+    }
+
+    #[test]
+    fn child_ext_apply_tool_call_records_locations_and_diff() {
+        let mut children = with_child("c");
+        assert!(children.apply(
+            "c",
+            update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "t",
+                "title": "Edit",
+                "kind": "edit",
+                "status": "completed",
+                "locations": [{"path": "file:///code/app/a.rs"}],
+                "content": [{"type": "diff", "path": "file:///code/app/a.rs", "oldText": "a\n", "newText": "b\nc\n"}]
+            })),
+            start()
+        ));
+        let tool = children.get("c").unwrap().tools().next().unwrap();
+        assert_eq!(tool.paths, [std::path::PathBuf::from("/code/app/a.rs")]);
+        assert_eq!(tool.diffs.len(), 1);
+        assert_eq!(tool.diffs[0].path(), std::path::Path::new("/code/app/a.rs"));
+        assert_eq!(tool.diffs[0].added, 2);
+        assert_eq!(tool.diffs[0].removed, 1);
+    }
+
+    #[test]
+    fn child_ext_apply_tool_update_with_output_sets_output() {
+        let mut children = with_child("c");
+        children.apply(
+            "c",
+            update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "t",
+                "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "done"}}]
+            })),
+            start(),
+        );
+        let tool = children.get("c").unwrap().tools().next().unwrap();
+        assert_eq!(tool.output.as_deref(), Some("done"));
+        assert_eq!(tool.status, schema::ToolCallStatus::Completed);
+    }
+
+    #[test]
+    fn child_ext_apply_imageless_message_chunk_is_ignored() {
+        let mut children = with_child("c");
+        assert!(children.apply(
+            "c",
+            update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}})),
+            start()
+        ));
+        assert!(children.get("c").unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn child_ext_apply_other_updates_of_known_child_return_true() {
+        let mut children = with_child("c");
+        for frame in [
+            json!({"sessionUpdate": "plan", "entries": []}),
+            json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+            json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+        ] {
+            assert!(children.apply("c", update(frame), start()));
+        }
+        assert!(children.get("c").unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn child_ext_apply_session_info_null_title_keeps_title() {
+        let mut children = with_child("c");
+        children.apply(
+            "c",
+            update(json!({"sessionUpdate": "session_info_update", "title": "Kept"})),
+            start(),
+        );
+        children.apply(
+            "c",
+            update(json!({"sessionUpdate": "session_info_update", "title": null})),
+            start(),
+        );
+        assert_eq!(children.get("c").unwrap().title.as_deref(), Some("Kept"));
+    }
+
+    #[test]
+    fn child_ext_apply_subagent_update_requires_known_parent() {
+        let mut children = ChildSessions::default();
+        assert!(!children.apply(
+            "missing",
+            update(json!({"sessionUpdate": "subagent_update", "sessionId": "kid"})),
+            start()
+        ));
+        assert!(!children.contains("kid"));
+        children.announce("parent", subagent(json!({"sessionId": "c"})), start());
+        assert!(children.apply(
+            "c",
+            update(json!({"sessionUpdate": "subagent_update", "sessionId": "kid"})),
+            start()
+        ));
+        assert!(children.contains("kid"));
+    }
+
+    #[test]
+    fn child_ext_message_after_clear_is_seen_again() {
+        let mut children = with_child("c");
+        let message = message(
+            json!({"messageId": "m", "senderSessionId": "parent", "recipientSessionId": "c", "content": text("task")}),
+        );
+        assert!(children.message("parent", &message));
+        assert!(children.message("parent", &message));
+        children.clear();
+        children.announce("parent", subagent(json!({"sessionId": "c"})), start());
+        assert!(children.message("parent", &message));
+        assert_eq!(children.get("c").unwrap().task.as_deref(), Some("task"));
+    }
+
+    #[test]
+    fn child_ext_upsert_kiro_child_after_finish_is_not_running() {
+        let mut children = ChildSessions::default();
+        children.upsert_kiro_child("parent", "c".into(), None, None, start());
+        children.finish_kiro_child("c", Some("ok".into()), None, "end_turn", seconds_later(1));
+        assert!(!children.any_running());
+        assert_eq!(children.get("c").unwrap().state, ChildState::Idle);
+    }
+
+    #[test]
+    fn child_ext_announce_clears_error_when_running_again() {
+        let mut children = with_child("c");
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "idle", "stopReason": "error", "error": "bad"}})),
+            start(),
+        );
+        assert!(children.get("c").unwrap().failed());
+        children.announce(
+            "parent",
+            subagent(json!({"sessionId": "c", "state": {"state": "running"}})),
+            seconds_later(2),
+        );
+        let child = children.get("c").unwrap();
+        assert!(child.is_running());
+        assert_eq!(child.error, None);
+        assert_eq!(child.stop_reason, None);
+        assert_eq!(child.duration, None);
+    }
+
+    #[test]
+    fn child_ext_session_ids_are_shared_strings() {
+        let mut children = with_child("c");
+        children.announce("parent", subagent(json!({"sessionId": "c"})), start());
+        let child = children.get("c").unwrap();
+        assert_eq!(child.id.as_ref(), "c");
+        assert_eq!(children.iter().count(), 1);
+    }
 }

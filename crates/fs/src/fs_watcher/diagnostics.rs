@@ -392,4 +392,139 @@ mod tests {
         assert_eq!(snapshot.events[1].operation, "unwatch_error");
         assert!(snapshot.events[1].detail.contains("unwatch failed"));
     }
+
+    #[test]
+    fn extra_rescan_history_records_paths_without_rescan() {
+        let mut history = RescanHistory::default();
+        let mut event = Event::new(EventKind::Create(notify::event::CreateKind::File));
+        event.paths = vec![PathBuf::from("a"), PathBuf::from("b")];
+        assert!(history.record(&event).is_none());
+        assert_eq!(history.paths.len(), 2);
+        assert_eq!(history.paths[0], PathBuf::from("a"));
+        assert_eq!(history.paths[1], PathBuf::from("b"));
+    }
+
+    #[test]
+    fn extra_rescan_history_keeps_only_last_ten_paths() {
+        let mut history = RescanHistory::default();
+        for index in 0..25 {
+            let mut event = Event::new(EventKind::Create(notify::event::CreateKind::File));
+            event.paths = vec![PathBuf::from(format!("file-{index}"))];
+            assert!(history.record(&event).is_none());
+        }
+        assert_eq!(history.paths.len(), RESCAN_PATH_HISTORY_CAPACITY);
+        assert_eq!(history.paths.front().unwrap(), &PathBuf::from("file-15"));
+        assert_eq!(history.paths.back().unwrap(), &PathBuf::from("file-24"));
+    }
+
+    #[test]
+    fn extra_rescan_report_defaults_reason_to_unspecified() {
+        let mut history = RescanHistory::default();
+        let event = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        let report = history.record(&event).expect("rescan report");
+        assert!(report.contains("reason=\"unspecified\""));
+        assert!(report.contains("paths=[]"));
+    }
+
+    #[test]
+    fn extra_rescan_report_includes_recent_paths() {
+        let mut history = RescanHistory::default();
+        for path in ["one", "two"] {
+            let mut event = Event::new(EventKind::Create(notify::event::CreateKind::File));
+            event.paths = vec![PathBuf::from(path)];
+            assert!(history.record(&event).is_none());
+        }
+        let event = Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .set_info("overflow")
+            .add_path("root".into());
+        let report = history.record(&event).expect("rescan report");
+        assert!(report.contains("reason=\"overflow\""));
+        assert!(report.contains("recent_paths=[\"one\", \"two\"]"));
+        assert_eq!(history.paths.len(), 3);
+    }
+
+    #[gpui::test]
+    fn extra_recording_snapshot_reports_capacity_and_timestamps(cx: &TestAppContext) {
+        let watcher = watcher(OsWatcherKind::Poll, cx);
+        let recording = WatchRecording::new([watcher]);
+        let snapshot = recording.snapshot();
+        assert_eq!(snapshot.capacity, EVENT_CAPACITY);
+        assert_eq!(snapshot.dropped_events, 0);
+        assert!(snapshot.events.is_empty());
+        assert!(snapshot.started_at_unix_millis > 0);
+        assert!(snapshot.captured_at_unix_millis >= snapshot.started_at_unix_millis);
+        assert_eq!(snapshot.watchers.len(), 1);
+        assert_eq!(snapshot.watchers[0].backend, OsWatcherKind::Poll);
+        assert!(snapshot.watchers[0].recursive);
+    }
+
+    #[gpui::test]
+    fn extra_recording_sorts_roots_by_path(cx: &TestAppContext) {
+        let watcher = watcher(OsWatcherKind::Native, cx);
+        watcher
+            .add(Path::new("/z-root").into(), false, |_| {})
+            .unwrap()
+            .unwrap();
+        watcher
+            .add(Path::new("/a-root").into(), false, |_| {})
+            .unwrap()
+            .unwrap();
+        let recording = WatchRecording::new([watcher]);
+        let snapshot = recording.snapshot();
+        let roots: Vec<_> = snapshot.watchers[0]
+            .roots
+            .iter()
+            .map(|root| root.path.as_str())
+            .collect();
+        assert_eq!(roots, vec!["/a-root", "/z-root"]);
+    }
+
+    #[gpui::test]
+    fn extra_recording_emitted_events_are_visible_across_watchers(cx: &TestAppContext) {
+        let native = watcher(OsWatcherKind::Native, cx);
+        let poll = watcher(OsWatcherKind::Poll, cx);
+        let recording = WatchRecording::new([native.clone(), poll.clone()]);
+        native.event_sink()(Ok(Event::new(EventKind::Create(
+            notify::event::CreateKind::File,
+        ))));
+        poll.event_sink()(Ok(Event::new(EventKind::Remove(
+            notify::event::RemoveKind::File,
+        ))));
+        let snapshot = recording.snapshot();
+        assert_eq!(snapshot.events.len(), 2);
+        assert_eq!(snapshot.events[0].backend, OsWatcherKind::Native);
+        assert_eq!(snapshot.events[1].backend, OsWatcherKind::Poll);
+    }
+
+    #[gpui::test]
+    fn extra_recording_snapshot_contains_watcher_backends(cx: &TestAppContext) {
+        let native = watcher(OsWatcherKind::Native, cx);
+        let poll = watcher(OsWatcherKind::Poll, cx);
+        let recording = WatchRecording::new([native, poll]);
+        let snapshot = recording.snapshot();
+        assert_eq!(snapshot.watchers.len(), 2);
+        assert_eq!(snapshot.watchers[0].backend, OsWatcherKind::Native);
+        assert_eq!(snapshot.watchers[1].backend, OsWatcherKind::Poll);
+        assert!(
+            snapshot
+                .watchers
+                .iter()
+                .all(|watcher| watcher.roots.is_empty())
+        );
+    }
+
+    #[gpui::test]
+    fn extra_diagnostic_event_serializes_paths_and_rescan(cx: &TestAppContext) {
+        let watcher = watcher(OsWatcherKind::Native, cx);
+        let recording = WatchRecording::new([watcher.clone()]);
+        watcher.event_sink()(Ok(Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(PathBuf::from("/root/file"))));
+        let snapshot = recording.snapshot();
+        let json = serde_json::to_value(&snapshot.events[0]).unwrap();
+        assert_eq!(json["operation"], "event");
+        assert_eq!(json["rescan"], true);
+        assert_eq!(json["paths"][0], "/root/file");
+    }
 }

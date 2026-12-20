@@ -328,6 +328,10 @@ fn parse_backtick_spans(text: &str) -> Option<(SharedString, Vec<Range<usize>>)>
 }
 
 #[cfg(test)]
+#[path = "label_coverage_tests.rs"]
+mod label_coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

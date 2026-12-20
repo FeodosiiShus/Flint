@@ -3108,3 +3108,5406 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
         assert_eq!(thread.live_tokens_per_second(), None);
     });
 }
+
+macro_rules! mt_label_case {
+    ($name:ident, $tool:expr, $status:expr, $input:expr, $output:expr, $label:expr, $summary:expr) => {
+        #[test]
+        fn $name() {
+            let tool = omp_tool($tool, $status, $input, $output);
+            let view = tool_view(&tool).expect("a view");
+            assert_eq!(view.label.as_ref(), $label);
+            assert_eq!(view.summary.as_deref(), $summary);
+        }
+    };
+}
+
+macro_rules! mt_body_case {
+    ($name:ident, $tool:expr, $status:expr, $input:expr, $output:expr, $body:expr) => {
+        #[test]
+        fn $name() {
+            let tool = omp_tool($tool, $status, $input, $output);
+            let view = tool_view(&tool).expect("a view");
+            assert_eq!(view.body, $body);
+        }
+    };
+}
+
+macro_rules! mt_none_case {
+    ($name:ident, $tool:expr, $status:expr, $input:expr, $output:expr) => {
+        #[test]
+        fn $name() {
+            let tool = omp_tool($tool, $status, $input, $output);
+            assert_eq!(tool_view(&tool), None);
+        }
+    };
+}
+
+mt_label_case!(
+    bash_matrix_completed_time,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "echo hi"}),
+    Some(json!({"details": {"wallTimeMs": 1240.5}})),
+    "$ echo hi",
+    Some("took 1.24s")
+);
+mt_label_case!(
+    bash_matrix_zero_time,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": 0.0}})),
+    "$ ls",
+    Some("took 0ms")
+);
+mt_label_case!(
+    bash_matrix_negative_time,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": -1.0}})),
+    "$ ls",
+    Some("took -1ms")
+);
+mt_label_case!(
+    bash_matrix_half_millisecond_rounds_up,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": 0.5}})),
+    "$ ls",
+    Some("took 1ms")
+);
+mt_label_case!(
+    bash_matrix_999_5_rounds_to_seconds,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": 999.5}})),
+    "$ ls",
+    Some("took 1.00s")
+);
+mt_label_case!(
+    bash_matrix_large_time,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": 123456.7}})),
+    "$ ls",
+    Some("took 123.46s")
+);
+mt_label_case!(
+    bash_matrix_string_time_ignored,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": "100"}})),
+    "$ ls",
+    None
+);
+mt_label_case!(
+    bash_matrix_exit_min,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "x"}),
+    Some(json!({"details": {"exitCode": i64::MIN}})),
+    "$ x",
+    Some("exit -9223372036854775808")
+);
+mt_label_case!(
+    bash_matrix_time_then_exit,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "x"}),
+    Some(json!({"details": {"wallTimeMs": 5.0, "exitCode": 3}})),
+    "$ x",
+    Some("took 5ms · exit 3")
+);
+mt_label_case!(
+    bash_matrix_exit_zero_omitted,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "x"}),
+    Some(json!({"details": {"exitCode": 0}})),
+    "$ x",
+    None
+);
+mt_label_case!(
+    bash_matrix_multiline_first_line,
+    "bash",
+    ToolCallStatus::InProgress,
+    json!({"command": "  first line\nsecond line  "}),
+    None,
+    "$ first line",
+    None
+);
+mt_label_case!(
+    bash_matrix_pending_hides_time,
+    "bash",
+    ToolCallStatus::Pending,
+    json!({"command": "ls"}),
+    Some(json!({"details": {"wallTimeMs": 500.0}})),
+    "$ ls",
+    None
+);
+mt_label_case!(
+    bash_matrix_failed_keeps_time,
+    "bash",
+    ToolCallStatus::Failed,
+    json!({"command": "x"}),
+    Some(json!({"details": {"wallTimeMs": 500.0}})),
+    "$ x",
+    Some("took 500ms")
+);
+mt_label_case!(
+    bash_matrix_unicode_command,
+    "bash",
+    ToolCallStatus::InProgress,
+    json!({"command": "echo привет"}),
+    None,
+    "$ echo привет",
+    None
+);
+mt_label_case!(
+    read_matrix_pending,
+    "read",
+    ToolCallStatus::InProgress,
+    json!({"path": "/a/b/c.rs"}),
+    None,
+    "Reading c.rs",
+    None
+);
+mt_label_case!(
+    read_matrix_completed,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "/a/b/c.rs"}),
+    None,
+    "Read c.rs",
+    None
+);
+mt_label_case!(
+    read_matrix_failed,
+    "read",
+    ToolCallStatus::Failed,
+    json!({"path": "/a/b/c.rs"}),
+    None,
+    "Read c.rs",
+    None
+);
+mt_label_case!(
+    read_matrix_pending_range,
+    "read",
+    ToolCallStatus::Pending,
+    json!({"path": "a.rs:1-2"}),
+    None,
+    "Reading a.rs",
+    Some("lines 1-2")
+);
+mt_label_case!(
+    read_matrix_offset_and_limit,
+    "read",
+    ToolCallStatus::InProgress,
+    json!({"path": "a.rs", "offset": 5, "limit": 10}),
+    None,
+    "Reading a.rs",
+    Some("lines 5-14")
+);
+mt_label_case!(
+    read_matrix_offset_only,
+    "read",
+    ToolCallStatus::InProgress,
+    json!({"path": "a.rs", "offset": 30}),
+    None,
+    "Reading a.rs",
+    Some("from line 30")
+);
+mt_label_case!(
+    read_matrix_limit_without_offset,
+    "read",
+    ToolCallStatus::InProgress,
+    json!({"path": "a.rs", "limit": 30}),
+    None,
+    "Reading a.rs",
+    None
+);
+mt_label_case!(
+    read_matrix_zero_range,
+    "read",
+    ToolCallStatus::InProgress,
+    json!({"path": "a.rs", "offset": 0, "limit": 0}),
+    None,
+    "Reading a.rs",
+    Some("lines 0-0")
+);
+mt_label_case!(
+    read_matrix_total_zero,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"totalLines": 0}})),
+    "Read a.rs",
+    Some("0 lines")
+);
+mt_label_case!(
+    read_matrix_total_one,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"totalLines": 1}})),
+    "Read a.rs",
+    Some("1 line")
+);
+mt_label_case!(
+    read_matrix_range_beats_total,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs:1-2"}),
+    Some(json!({"details": {"totalLines": 100}})),
+    "Read a.rs",
+    Some("lines 1-2")
+);
+mt_label_case!(
+    read_matrix_unicode_path_range,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "папка/файл.rs:3"}),
+    None,
+    "Read файл.rs",
+    Some("lines 3")
+);
+mt_label_case!(
+    read_matrix_negative_offset_ignored,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs", "offset": -5}),
+    None,
+    "Read a.rs",
+    None
+);
+mt_label_case!(
+    read_matrix_float_offset_ignored,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs", "offset": 2.5}),
+    None,
+    "Read a.rs",
+    None
+);
+mt_label_case!(
+    read_matrix_string_offset_ignored,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs", "offset": "3"}),
+    None,
+    "Read a.rs",
+    None
+);
+mt_label_case!(
+    write_matrix_pending,
+    "write",
+    ToolCallStatus::InProgress,
+    json!({"path": "dir/out.txt", "content": "a\nb\n"}),
+    None,
+    "Writing out.txt",
+    Some("2 lines")
+);
+mt_label_case!(
+    write_matrix_completed,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "dir/out.txt", "content": "a\nb\n"}),
+    None,
+    "Wrote out.txt",
+    Some("2 lines")
+);
+mt_label_case!(
+    write_matrix_failed,
+    "write",
+    ToolCallStatus::Failed,
+    json!({"path": "dir/out.txt", "content": "a\nb\n"}),
+    None,
+    "Wrote out.txt",
+    Some("2 lines")
+);
+mt_label_case!(
+    write_matrix_crlf_count,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": "a\r\nb\r\n"}),
+    None,
+    "Wrote a.txt",
+    Some("2 lines")
+);
+mt_label_case!(
+    write_matrix_unicode_lines,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": "один\nдва\nтри"}),
+    None,
+    "Wrote a.txt",
+    Some("3 lines")
+);
+mt_label_case!(
+    write_matrix_trailing_slash,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "folder/new.txt/", "content": "x"}),
+    None,
+    "Wrote new.txt",
+    Some("1 line")
+);
+mt_label_case!(
+    write_matrix_blank_line_counts,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": "\n"}),
+    None,
+    "Wrote a.txt",
+    Some("1 line")
+);
+mt_label_case!(
+    write_matrix_three_lines_with_gap,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": "a\n\nb"}),
+    None,
+    "Wrote a.txt",
+    Some("3 lines")
+);
+mt_label_case!(
+    grep_matrix_pending,
+    "grep",
+    ToolCallStatus::InProgress,
+    json!({"pattern": "fn main"}),
+    None,
+    "Searching for “fn main”",
+    None
+);
+mt_label_case!(
+    grep_matrix_completed_scope,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x", "path": "src"}),
+    None,
+    "Searched for “x” in src",
+    None
+);
+mt_label_case!(
+    ast_grep_matrix_pending_scope,
+    "ast_grep",
+    ToolCallStatus::InProgress,
+    json!({"pattern": "x", "path": "src"}),
+    None,
+    "Searching for “x” in src",
+    None
+);
+mt_label_case!(
+    ast_grep_matrix_completed_no_scope,
+    "ast_grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "y"}),
+    None,
+    "Searched for “y”",
+    None
+);
+mt_label_case!(
+    grep_matrix_empty_path_is_scope,
+    "grep",
+    ToolCallStatus::InProgress,
+    json!({"pattern": "x", "path": ""}),
+    None,
+    "Searching for “x” in ",
+    None
+);
+mt_label_case!(
+    grep_matrix_non_string_path_ignored,
+    "grep",
+    ToolCallStatus::InProgress,
+    json!({"pattern": "x", "path": 5}),
+    None,
+    "Searching for “x”",
+    None
+);
+mt_label_case!(
+    grep_matrix_zero_match_count,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": 0, "fileCount": 0}})),
+    "Searched for “x”",
+    Some("no matches")
+);
+mt_label_case!(
+    grep_matrix_one_match_one_file,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": 1, "fileCount": 1}})),
+    "Searched for “x”",
+    Some("1 match in 1 file")
+);
+mt_label_case!(
+    grep_matrix_matches_without_files,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": 3}})),
+    "Searched for “x”",
+    Some("3 matches")
+);
+mt_label_case!(
+    grep_matrix_zero_matches_without_files,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": 0}})),
+    "Searched for “x”",
+    Some("no matches")
+);
+mt_label_case!(
+    grep_matrix_file_count_only,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"fileCount": 2}})),
+    "Searched for “x”",
+    None
+);
+mt_label_case!(
+    grep_matrix_non_numeric_match_count,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": "5"}})),
+    "Searched for “x”",
+    None
+);
+mt_label_case!(
+    grep_matrix_zero_files_with_matches,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": 2, "fileCount": 0}})),
+    "Searched for “x”",
+    Some("2 matches in 0 files")
+);
+mt_label_case!(
+    grep_matrix_failed_keeps_summary,
+    "grep",
+    ToolCallStatus::Failed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"matchCount": 2}})),
+    "Searched for “x”",
+    Some("2 matches")
+);
+mt_label_case!(
+    glob_matrix_pending,
+    "glob",
+    ToolCallStatus::InProgress,
+    json!({"pattern": "*.rs"}),
+    None,
+    "Finding files matching *.rs",
+    None
+);
+mt_label_case!(
+    glob_matrix_completed_without_details,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    None,
+    "Found files matching *.rs",
+    None
+);
+mt_label_case!(
+    find_matrix_path_wins_and_counts_files,
+    "find",
+    ToolCallStatus::Completed,
+    json!({"path": "src/**", "pattern": "ignored"}),
+    Some(json!({"details": {"files": ["a"]}})),
+    "Found files matching src/**",
+    Some("1 file")
+);
+mt_label_case!(
+    glob_matrix_explicit_zero_count,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": ["a"], "fileCount": 0}})),
+    "Found files matching *.rs",
+    Some("0 files")
+);
+mt_label_case!(
+    glob_matrix_invalid_count_falls_back,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": ["a", "b"], "fileCount": "3"}})),
+    "Found files matching *.rs",
+    Some("2 files")
+);
+mt_label_case!(
+    glob_matrix_non_array_files,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": "a.rs"}})),
+    "Found files matching *.rs",
+    None
+);
+mt_label_case!(
+    glob_matrix_empty_files_list,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": []}})),
+    "Found files matching *.rs",
+    Some("0 files")
+);
+mt_label_case!(
+    todo_matrix_init_two_tasks,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "init"}),
+    Some(
+        json!({"details": {"phases": [{"name": "P", "tasks": [{"content": "a"}, {"content": "b"}]}]}})
+    ),
+    "Planned 2 tasks",
+    Some("0/2 done")
+);
+mt_label_case!(
+    todo_matrix_init_one_done,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "init"}),
+    Some(
+        json!({"details": {"phases": [{"name": "P", "tasks": [{"content": "a", "status": "completed"}]}]}})
+    ),
+    "Planned 1 task",
+    Some("1/1 done")
+);
+mt_label_case!(
+    todo_matrix_init_empty_phases,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "init"}),
+    Some(json!({"details": {"phases": []}})),
+    "Updated the todo list",
+    None
+);
+mt_label_case!(
+    todo_matrix_start,
+    "todo",
+    ToolCallStatus::InProgress,
+    json!({"op": "start", "task": "Read"}),
+    None,
+    "Started Read",
+    None
+);
+mt_label_case!(
+    todo_matrix_done,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "done", "task": "Write"}),
+    None,
+    "Finished Write",
+    None
+);
+mt_label_case!(
+    todo_matrix_drop,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "drop", "task": "Old"}),
+    None,
+    "Dropped Old",
+    None
+);
+mt_label_case!(
+    todo_matrix_rm,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "rm", "task": "Old"}),
+    None,
+    "Dropped Old",
+    None
+);
+mt_label_case!(
+    todo_matrix_append,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "append"}),
+    None,
+    "Added to the todo list",
+    None
+);
+mt_label_case!(
+    todo_matrix_unknown_op,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "sync"}),
+    None,
+    "Updated the todo list",
+    None
+);
+mt_label_case!(
+    todo_matrix_non_string_op,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": 5}),
+    None,
+    "Updated the todo list",
+    None
+);
+mt_label_case!(
+    todo_matrix_start_without_task,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "start"}),
+    None,
+    "Updated the todo list",
+    None
+);
+mt_label_case!(
+    todo_matrix_start_numeric_task,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "start", "task": 7}),
+    None,
+    "Updated the todo list",
+    None
+);
+mt_label_case!(
+    todo_matrix_counts_only_completed,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "done"}),
+    Some(
+        json!({"details": {"phases": [{"name": "P", "tasks": [{"content": "a", "status": "completed"}, {"content": "b", "status": "done"}, {"content": "c", "status": "in_progress"}, {"content": "d", "status": "abandoned"}]}]}})
+    ),
+    "Updated the todo list",
+    Some("2/4 done")
+);
+mt_label_case!(
+    ask_matrix_pending,
+    "ask",
+    ToolCallStatus::Pending,
+    json!({}),
+    None,
+    "Asking you",
+    None
+);
+mt_label_case!(
+    ask_matrix_completed,
+    "ask",
+    ToolCallStatus::Completed,
+    json!({}),
+    None,
+    "Asked you",
+    None
+);
+mt_label_case!(
+    ask_matrix_failed,
+    "ask",
+    ToolCallStatus::Failed,
+    json!({}),
+    None,
+    "Asked you",
+    None
+);
+mt_label_case!(
+    web_search_matrix_pending,
+    "web_search",
+    ToolCallStatus::InProgress,
+    json!({"query": "rust"}),
+    None,
+    "Searching the web for “rust”",
+    None
+);
+mt_label_case!(
+    web_search_matrix_two_sources,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "rust"}),
+    Some(
+        json!({"details": {"response": {"provider": "exa", "sources": [{"title": "A", "url": "u1"}, {"title": "B", "url": "u2"}]}}})
+    ),
+    "Searched the web for “rust”",
+    Some("2 sources · exa")
+);
+mt_label_case!(
+    web_search_matrix_zero_sources,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"response": {"provider": "p", "sources": []}}})),
+    "Searched the web for “x”",
+    Some("0 sources · p")
+);
+mt_label_case!(
+    web_search_matrix_one_source,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"response": {"provider": "p", "sources": [{"url": "u"}]}}})),
+    "Searched the web for “x”",
+    Some("1 source · p")
+);
+mt_label_case!(
+    web_search_matrix_provider_non_string,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"response": {"provider": 5}}})),
+    "Searched the web for “x”",
+    None
+);
+mt_label_case!(
+    web_search_matrix_error_summary,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"error": "rate limited", "response": {"provider": "p"}}})),
+    "Searched the web for “x”",
+    Some("failed")
+);
+mt_label_case!(
+    web_search_matrix_pending_error_summary,
+    "web_search",
+    ToolCallStatus::InProgress,
+    json!({"query": "x"}),
+    Some(json!({"details": {"error": "down"}})),
+    "Searching the web for “x”",
+    Some("failed")
+);
+mt_label_case!(
+    web_search_matrix_failed_status_without_error,
+    "web_search",
+    ToolCallStatus::Failed,
+    json!({"query": "x"}),
+    None,
+    "Searched the web for “x”",
+    None
+);
+mt_label_case!(
+    web_search_matrix_null_error_key_is_failure,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"error": null, "response": {"provider": "p"}}})),
+    "Searched the web for “x”",
+    Some("failed")
+);
+mt_label_case!(
+    fetch_matrix_pending,
+    "fetch",
+    ToolCallStatus::InProgress,
+    json!({"url": "https://a.example/x?y=1"}),
+    None,
+    "Fetching https://a.example/x?y=1",
+    None
+);
+mt_label_case!(
+    fetch_matrix_completed,
+    "fetch",
+    ToolCallStatus::Completed,
+    json!({"url": "https://a.example"}),
+    None,
+    "Fetched https://a.example",
+    None
+);
+mt_label_case!(
+    web_fetch_matrix_pending,
+    "web_fetch",
+    ToolCallStatus::Pending,
+    json!({"url": "https://b.example"}),
+    None,
+    "Fetching https://b.example",
+    None
+);
+mt_label_case!(
+    web_fetch_matrix_completed,
+    "web_fetch",
+    ToolCallStatus::Completed,
+    json!({"url": "https://b.example"}),
+    None,
+    "Fetched https://b.example",
+    None
+);
+mt_label_case!(
+    fetch_matrix_failed_uses_past_tense,
+    "fetch",
+    ToolCallStatus::Failed,
+    json!({"url": "https://c.example"}),
+    None,
+    "Fetched https://c.example",
+    None
+);
+mt_label_case!(
+    fetch_matrix_empty_url,
+    "fetch",
+    ToolCallStatus::Completed,
+    json!({"url": ""}),
+    None,
+    "Fetched ",
+    None
+);
+mt_label_case!(
+    fetch_matrix_unicode_url,
+    "fetch",
+    ToolCallStatus::Completed,
+    json!({"url": "https://пример.рф/путь"}),
+    None,
+    "Fetched https://пример.рф/путь",
+    None
+);
+
+mt_body_case!(
+    bash_matrix_body_command_and_result,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "  echo hi\nsecond  "}),
+    Some(json!({"content": [{"type": "text", "text": "out\n[took 5ms]\nmore"}]})),
+    OmpToolBody::Command {
+        command: "echo hi\nsecond".into(),
+        output: Some("out\nmore".into())
+    }
+);
+mt_body_case!(
+    bash_matrix_body_timing_only_output,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    Some(json!({"content": [{"type": "text", "text": "[took 3ms]"}]})),
+    OmpToolBody::Command {
+        command: "ls".into(),
+        output: None
+    }
+);
+mt_body_case!(
+    bash_matrix_body_failed_default,
+    "bash",
+    ToolCallStatus::Failed,
+    json!({"command": "ls"}),
+    Some(json!({"content": [{"type": "text", "text": "err"}]})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    bash_matrix_body_pending_keeps_early_output,
+    "bash",
+    ToolCallStatus::Pending,
+    json!({"command": "ls"}),
+    Some(json!({"content": [{"type": "text", "text": "early"}]})),
+    OmpToolBody::Command {
+        command: "ls".into(),
+        output: Some("early".into())
+    }
+);
+mt_body_case!(
+    read_matrix_body_numbers,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(
+        json!({"details": {"displayContent": {"text": "one\ntwo\nthree", "lineNumbers": [5, 9]}}})
+    ),
+    lines(&[(Some(5), "one"), (Some(9), "two"), (None, "three")])
+);
+mt_body_case!(
+    read_matrix_body_start_line_zero,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": {"text": "a\nb", "startLine": 0}}})),
+    lines(&[(Some(0), "a"), (Some(1), "b")])
+);
+mt_body_case!(
+    read_matrix_body_empty_text,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": {"text": ""}}})),
+    OmpToolBody::Lines(Vec::new())
+);
+mt_body_case!(
+    read_matrix_body_trailing_newline,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": {"text": "a\n"}}})),
+    lines(&[(None, "a")])
+);
+mt_body_case!(
+    read_matrix_body_non_array_numbers_use_start,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(
+        json!({"details": {"displayContent": {"text": "x\ny", "lineNumbers": "5", "startLine": 7}}})
+    ),
+    lines(&[(Some(7), "x"), (Some(8), "y")])
+);
+mt_body_case!(
+    read_matrix_body_negative_numbers_fall_through,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": {"text": "a\nb\nc", "lineNumbers": [-1, "2", 3]}}})),
+    lines(&[(None, "a"), (None, "b"), (Some(3), "c")])
+);
+mt_body_case!(
+    read_matrix_body_partial_numbers_then_start,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(
+        json!({"details": {"displayContent": {"text": "a\nb\nc", "lineNumbers": [5, 9], "startLine": 40}}})
+    ),
+    lines(&[(Some(5), "a"), (Some(9), "b"), (Some(42), "c")])
+);
+mt_body_case!(
+    read_matrix_body_non_object_display,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": "text"}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    read_matrix_body_numeric_text,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": {"text": 5}}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    read_matrix_body_failed_default,
+    "read",
+    ToolCallStatus::Failed,
+    json!({"path": "a.rs"}),
+    Some(json!({"details": {"displayContent": {"text": "a"}}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    write_matrix_body_empty_content,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": ""}),
+    None,
+    OmpToolBody::Lines(Vec::new())
+);
+mt_body_case!(
+    write_matrix_body_missing_content,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt"}),
+    None,
+    OmpToolBody::Default
+);
+mt_body_case!(
+    write_matrix_body_unicode_lines,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": "один\nдва"}),
+    None,
+    lines(&[(Some(1), "один"), (Some(2), "два")])
+);
+mt_body_case!(
+    write_matrix_body_crlf_lines,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"path": "a.txt", "content": "a\r\nb"}),
+    None,
+    lines(&[(Some(1), "a"), (Some(2), "b")])
+);
+mt_body_case!(
+    write_matrix_body_single_line,
+    "write",
+    ToolCallStatus::InProgress,
+    json!({"path": "a.txt", "content": "solo"}),
+    None,
+    lines(&[(Some(1), "solo")])
+);
+mt_body_case!(
+    write_matrix_body_failed_default,
+    "write",
+    ToolCallStatus::Failed,
+    json!({"path": "a.txt", "content": "x"}),
+    None,
+    OmpToolBody::Default
+);
+mt_body_case!(
+    grep_matrix_body_display_lines,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"displayContent": "a.rs:1: x\nb.rs:2: x"}})),
+    lines(&[(None, "a.rs:1: x"), (None, "b.rs:2: x")])
+);
+mt_body_case!(
+    grep_matrix_body_empty_display,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"displayContent": ""}})),
+    OmpToolBody::Lines(Vec::new())
+);
+mt_body_case!(
+    grep_matrix_body_result_fallback,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"content": [{"type": "text", "text": "c.rs:3: x\n[took 1s]"}]})),
+    lines(&[(None, "c.rs:3: x")])
+);
+mt_body_case!(
+    grep_matrix_body_non_string_display_falls_back,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"displayContent": 5}, "content": [{"type": "text", "text": "hit"}]})),
+    lines(&[(None, "hit")])
+);
+mt_body_case!(
+    grep_matrix_body_missing_content,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    None,
+    OmpToolBody::Default
+);
+mt_body_case!(
+    grep_matrix_body_failed_default,
+    "grep",
+    ToolCallStatus::Failed,
+    json!({"pattern": "x"}),
+    Some(json!({"details": {"displayContent": "hit"}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    ast_grep_matrix_body_result,
+    "ast_grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": "x"}),
+    Some(json!({"content": [{"type": "text", "text": "src/a.rs:1: x"}]})),
+    lines(&[(None, "src/a.rs:1: x")])
+);
+mt_body_case!(
+    glob_matrix_body_filters_non_strings,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": ["a.rs", 3, "b.rs", null]}})),
+    OmpToolBody::Files(vec!["a.rs".into(), "b.rs".into()])
+);
+mt_body_case!(
+    glob_matrix_body_non_array,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": "a.rs"}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    glob_matrix_body_empty_files,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": []}})),
+    OmpToolBody::Files(Vec::new())
+);
+mt_body_case!(
+    glob_matrix_body_failed_default,
+    "glob",
+    ToolCallStatus::Failed,
+    json!({"pattern": "*.rs"}),
+    Some(json!({"details": {"files": ["a.rs"]}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    todo_matrix_body_phases,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "init"}),
+    Some(todo_output(
+        json!([{"name": "P", "tasks": [{"content": "a", "status": "in_progress"}, {"content": "b", "status": "done"}]}])
+    )),
+    OmpToolBody::Todo(vec![TodoPhase {
+        name: "P".into(),
+        tasks: vec![
+            TodoTask {
+                content: "a".into(),
+                status: TodoStatus::InProgress
+            },
+            TodoTask {
+                content: "b".into(),
+                status: TodoStatus::Completed
+            }
+        ]
+    }])
+);
+mt_body_case!(
+    todo_matrix_body_invalid_phases_default,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "init"}),
+    Some(todo_output(json!([{"name": "P"}]))),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    todo_matrix_body_keeps_valid_phase,
+    "todo",
+    ToolCallStatus::Completed,
+    json!({"op": "init"}),
+    Some(todo_output(
+        json!([{"name": "Good", "tasks": [{"content": "a"}]}, {"tasks": []}])
+    )),
+    OmpToolBody::Todo(vec![TodoPhase {
+        name: "Good".into(),
+        tasks: vec![TodoTask {
+            content: "a".into(),
+            status: TodoStatus::Pending
+        }]
+    }])
+);
+mt_body_case!(
+    todo_matrix_body_failed_default,
+    "todo",
+    ToolCallStatus::Failed,
+    json!({"op": "init"}),
+    Some(todo_output(
+        json!([{"name": "P", "tasks": [{"content": "a"}]}])
+    )),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    ask_matrix_body_answers_other_types,
+    "ask",
+    ToolCallStatus::Completed,
+    json!({}),
+    Some(
+        json!({"details": {"answers": [{"question": "N?", "answer": 42}, {"question": "F?", "answer": 1.5}, {"question": "Z?", "answer": null}, {"question": "O?", "answer": {"a": 1}}]}})
+    ),
+    OmpToolBody::Answers(vec![
+        Answer {
+            question: "N?".into(),
+            answer: "42".into()
+        },
+        Answer {
+            question: "F?".into(),
+            answer: "1.5".into()
+        },
+        Answer {
+            question: "Z?".into(),
+            answer: "null".into()
+        },
+        Answer {
+            question: "O?".into(),
+            answer: "{\"a\":1}".into()
+        }
+    ])
+);
+mt_body_case!(
+    ask_matrix_body_empty_answers,
+    "ask",
+    ToolCallStatus::Completed,
+    json!({}),
+    Some(json!({"details": {"answers": []}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    ask_matrix_body_non_array_answers,
+    "ask",
+    ToolCallStatus::Completed,
+    json!({}),
+    Some(json!({"details": {"answers": {"question": "Q", "answer": "A"}}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    ask_matrix_body_failed_default,
+    "ask",
+    ToolCallStatus::Failed,
+    json!({}),
+    Some(json!({"details": {"answers": [{"question": "Q", "answer": "A"}]}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    web_search_matrix_body_sources,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(
+        json!({"details": {"response": {"provider": "p", "sources": [{"title": "T", "url": "u"}, {"url": "v"}]}}})
+    ),
+    OmpToolBody::Sources(vec![
+        Source {
+            title: "T".into(),
+            url: "u".into()
+        },
+        Source {
+            title: "".into(),
+            url: "v".into()
+        }
+    ])
+);
+mt_body_case!(
+    web_search_matrix_body_title_non_string,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"response": {"sources": [{"title": 5, "url": "u"}]}}})),
+    OmpToolBody::Sources(vec![Source {
+        title: "".into(),
+        url: "u".into()
+    }])
+);
+mt_body_case!(
+    web_search_matrix_body_missing_url_dropped,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(
+        json!({"details": {"response": {"sources": [{"title": "No url"}, {"title": "Ok", "url": "u"}]}}})
+    ),
+    OmpToolBody::Sources(vec![Source {
+        title: "Ok".into(),
+        url: "u".into()
+    }])
+);
+mt_body_case!(
+    web_search_matrix_body_failed_default,
+    "web_search",
+    ToolCallStatus::Failed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"response": {"sources": [{"url": "u"}]}}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    web_search_matrix_body_sources_non_array,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": "x"}),
+    Some(json!({"details": {"response": {"sources": "u"}}})),
+    OmpToolBody::Default
+);
+mt_body_case!(
+    fetch_matrix_body_default,
+    "fetch",
+    ToolCallStatus::Completed,
+    json!({"url": "https://a.example"}),
+    Some(json!({"content": [{"type": "text", "text": "body"}]})),
+    OmpToolBody::Default
+);
+
+mt_none_case!(
+    bash_matrix_missing_command,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({}),
+    None
+);
+mt_none_case!(
+    bash_matrix_null_command,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": null}),
+    None
+);
+mt_none_case!(
+    bash_matrix_numeric_command,
+    "bash",
+    ToolCallStatus::Completed,
+    json!({"command": 5}),
+    None
+);
+mt_none_case!(
+    read_matrix_missing_path,
+    "read",
+    ToolCallStatus::Completed,
+    json!({}),
+    None
+);
+mt_none_case!(
+    read_matrix_null_path,
+    "read",
+    ToolCallStatus::Completed,
+    json!({"path": null}),
+    None
+);
+mt_none_case!(
+    write_matrix_missing_path,
+    "write",
+    ToolCallStatus::Completed,
+    json!({"content": "x"}),
+    None
+);
+mt_none_case!(
+    grep_matrix_missing_pattern,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"path": "src"}),
+    None
+);
+mt_none_case!(
+    grep_matrix_null_pattern,
+    "grep",
+    ToolCallStatus::Completed,
+    json!({"pattern": null}),
+    None
+);
+mt_none_case!(
+    ast_grep_matrix_missing_pattern,
+    "ast_grep",
+    ToolCallStatus::Completed,
+    json!({"path": "src"}),
+    None
+);
+mt_none_case!(
+    glob_matrix_missing_path_and_pattern,
+    "glob",
+    ToolCallStatus::Completed,
+    json!({}),
+    None
+);
+mt_none_case!(
+    find_matrix_missing_path_and_pattern,
+    "find",
+    ToolCallStatus::Completed,
+    json!({}),
+    None
+);
+mt_none_case!(
+    web_search_matrix_missing_query,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({}),
+    None
+);
+mt_none_case!(
+    web_search_matrix_numeric_query,
+    "web_search",
+    ToolCallStatus::Completed,
+    json!({"query": 5}),
+    None
+);
+mt_none_case!(
+    fetch_matrix_missing_url,
+    "fetch",
+    ToolCallStatus::Completed,
+    json!({}),
+    None
+);
+mt_none_case!(
+    web_fetch_matrix_null_url,
+    "web_fetch",
+    ToolCallStatus::Completed,
+    json!({"url": null}),
+    None
+);
+mt_none_case!(
+    read_matrix_uppercase_name_unknown,
+    "Read",
+    ToolCallStatus::Completed,
+    json!({"path": "a.rs"}),
+    None
+);
+mt_none_case!(
+    bash_matrix_padded_name_unknown,
+    " bash",
+    ToolCallStatus::Completed,
+    json!({"command": "ls"}),
+    None
+);
+
+#[test]
+fn tool_matrix_missing_name_or_input_reads_as_any_agents() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        None,
+    );
+    let mut no_name = tool.clone();
+    no_name.tool_name = None;
+    assert_eq!(tool_view(&no_name), None);
+    let mut no_input = tool;
+    no_input.raw_input = None;
+    assert_eq!(tool_view(&no_input), None);
+    let mut empty_name = omp_tool(
+        "",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        None,
+    );
+    assert_eq!(tool_view(&empty_name), None);
+    empty_name.tool_name = Some("bash".into());
+    assert!(tool_view(&empty_name).is_some());
+}
+
+#[test]
+fn tool_matrix_malformed_details_are_ignored() {
+    let list_output = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        Some(json!([])),
+    );
+    let view = tool_view(&list_output).unwrap();
+    assert_eq!(view.summary, None);
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "ls".into(),
+            output: None
+        }
+    );
+    let string_details = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        Some(json!({"details": "oops"})),
+    );
+    assert_eq!(tool_view(&string_details).unwrap().summary, None);
+    let null_details = omp_tool(
+        "read",
+        ToolCallStatus::Completed,
+        json!({"path": "a.rs"}),
+        Some(json!({"details": null})),
+    );
+    assert_eq!(tool_view(&null_details).unwrap().body, OmpToolBody::Default);
+    let negative_total = omp_tool(
+        "read",
+        ToolCallStatus::Completed,
+        json!({"path": "a.rs"}),
+        Some(json!({"details": {"totalLines": -4}})),
+    );
+    assert_eq!(tool_view(&negative_total).unwrap().summary, None);
+}
+
+#[test]
+fn tool_matrix_bash_uses_shown_output_when_result_is_missing() {
+    let mut tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        None,
+    );
+    tool.output = Some("shown".into());
+    let view = tool_view(&tool).unwrap();
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "ls".into(),
+            output: Some("shown".into())
+        }
+    );
+}
+
+#[test]
+fn tool_matrix_ask_reads_question_fallbacks() {
+    let view = done(
+        "ask",
+        json!({}),
+        json!({"details": {"answers": [
+            {"question": "", "name": "ignored", "answer": "empty question"},
+            {"question": null, "name": "fallback", "answer": "dropped"},
+            {"name": "only name", "answer": "named"},
+            {"name": "", "answer": "empty name"},
+            {"question": 7, "name": "bad", "answer": "dropped"}
+        ]}}),
+    );
+    assert_eq!(
+        view.body,
+        OmpToolBody::Answers(vec![
+            Answer {
+                question: "".into(),
+                answer: "empty question".into()
+            },
+            Answer {
+                question: "only name".into(),
+                answer: "named".into()
+            },
+            Answer {
+                question: "".into(),
+                answer: "empty name".into()
+            },
+        ])
+    );
+}
+
+#[test]
+fn tool_matrix_todo_phase_needs_string_name_and_tasks_array() {
+    assert_eq!(
+        todo_phase(&json!({"name": "", "tasks": []})).map(|phase| phase.name.to_string()),
+        Some(String::new())
+    );
+    assert_eq!(todo_phase(&json!({"name": 5, "tasks": []})), None);
+    assert_eq!(todo_phase(&json!({"name": "x", "tasks": "nope"})), None);
+    let phase = todo_phase(
+        &json!({"name": "x", "tasks": [{"content": 5, "status": "completed"}, {"content": "ok"}]}),
+    )
+    .unwrap();
+    assert_eq!(phase.tasks.len(), 1);
+    assert_eq!(phase.tasks[0].content.as_ref(), "ok");
+    assert_eq!(phase.tasks[0].status, TodoStatus::Pending);
+}
+
+#[test]
+fn agent_file_rejects_empty_document() {
+    assert_eq!(parse_agent_file("", AgentSource::User), None);
+}
+
+#[test]
+fn agent_file_rejects_missing_opening_delimiter() {
+    assert_eq!(parse_agent_file("name: x\n---\n", AgentSource::User), None);
+}
+
+#[test]
+fn agent_file_accepts_padded_opening_delimiter() {
+    assert_eq!(
+        parse_agent_file("  ---  \nname: x\n---\n", AgentSource::User)
+            .map(|agent| agent.name.as_ref().to_string()),
+        Some("x".to_string())
+    );
+}
+
+#[test]
+fn agent_file_rejects_blank_line_before_opening_delimiter() {
+    assert_eq!(
+        parse_agent_file("\n---\nname: x\n---\n", AgentSource::User),
+        None
+    );
+}
+
+#[test]
+fn agent_file_accepts_missing_closing_delimiter() {
+    let agent = parse_agent_file("---\nname: x\n", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn agent_file_closing_delimiter_may_be_padded() {
+    let agent = parse_agent_file(
+        "---\nname: x\n  ---  \ndescription: in body\n",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.description, None);
+}
+
+#[test]
+fn agent_file_ignores_body_duplicate_name() {
+    let agent = parse_agent_file(
+        "---\nname: front\n---\nname: body\nmodel: body/model\n",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "front");
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn agent_file_delimiter_alone_has_no_name() {
+    assert_eq!(parse_agent_file("---", AgentSource::User), None);
+    assert_eq!(parse_agent_file("---\n---", AgentSource::User), None);
+}
+
+#[test]
+fn agent_file_trims_name_value() {
+    let agent = parse_agent_file("---\nname:   spaced   \n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "spaced");
+}
+
+#[test]
+fn agent_file_keeps_spaces_inside_quoted_name() {
+    let agent = parse_agent_file("---\nname: \" x \"\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), " x ");
+}
+
+#[test]
+fn agent_file_unquotes_single_quoted_name() {
+    let agent = parse_agent_file("---\nname: 'x'\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+}
+
+#[test]
+fn agent_file_keeps_mismatched_quotes() {
+    for (raw, expected) in [
+        ("\"half", "\"half"),
+        ("'half", "'half"),
+        ("\"half'", "\"half'"),
+        ("'half\"", "'half\""),
+    ] {
+        let agent = parse_agent_file(&format!("---\nname: {raw}\n---"), AgentSource::User).unwrap();
+        assert_eq!(agent.name.as_ref(), expected);
+    }
+}
+
+#[test]
+fn agent_file_description_may_contain_colons() {
+    let agent =
+        parse_agent_file("---\nname: x\ndescription: a: b: c\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.description.as_deref(), Some("a: b: c"));
+}
+
+#[test]
+fn agent_file_empty_description_is_none() {
+    let agent = parse_agent_file("---\nname: x\ndescription: \n---", AgentSource::User).unwrap();
+    assert_eq!(agent.description, None);
+    let quoted =
+        parse_agent_file("---\nname: x\ndescription: \"\"\n---", AgentSource::User).unwrap();
+    assert_eq!(quoted.description, None);
+}
+
+#[test]
+fn agent_file_empty_thinking_is_none() {
+    let agent =
+        parse_agent_file("---\nname: x\nthinkingLevel: \"\"\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.thinking, None);
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn agent_file_reads_thinking_level() {
+    let agent =
+        parse_agent_file("---\nname: x\nthinkingLevel: xhigh\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.thinking.as_deref(), Some("xhigh"));
+}
+
+#[test]
+fn agent_file_ignores_unknown_keys() {
+    let agent = parse_agent_file(
+        "---\nname: x\ntools:\n  - read\nspawns:\n  - scout\ncolor: blue\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+    assert!(agent.models.is_empty());
+    assert_eq!(agent.description, None);
+}
+
+#[test]
+fn agent_file_ignores_empty_key_lines() {
+    let agent = parse_agent_file("---\n: orphan\nname: x\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+}
+
+#[test]
+fn agent_file_skips_indented_nested_keys() {
+    let agent = parse_agent_file(
+        "---\nmeta:\n  name: nested\nname: top\n  description: nested\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "top");
+    assert_eq!(agent.description, None);
+}
+
+#[test]
+fn agent_file_ignores_list_item_before_any_key() {
+    let agent = parse_agent_file("---\n- stray\nname: x\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn agent_file_block_models_unquote_items() {
+    let agent = parse_agent_file(
+        "---\nname: x\nmodel:\n  - 'a/b'\n  - \"@smol\"\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["a/b", "@smol"]
+    );
+}
+
+#[test]
+fn agent_file_inline_models_strip_brackets() {
+    let agent = parse_agent_file(
+        "---\nname: x\nmodel: [a/b, \"c/d\"]\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["a/b", "c/d"]
+    );
+}
+
+#[test]
+fn agent_file_inline_models_drop_empty_entries() {
+    let agent =
+        parse_agent_file("---\nname: x\nmodel: [a/b, , c/d,]\n---", AgentSource::User).unwrap();
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["a/b", "c/d"]
+    );
+}
+
+#[test]
+fn agent_file_inline_models_empty_list_is_empty() {
+    let agent = parse_agent_file("---\nname: x\nmodel: []\n---", AgentSource::User).unwrap();
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn agent_file_block_list_after_model_value_uses_value() {
+    let agent = parse_agent_file(
+        "---\nname: x\nmodel: top/model\n  - nested/model\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["top/model"]
+    );
+}
+
+#[test]
+fn agent_file_block_list_under_other_key_is_not_a_model() {
+    let agent = parse_agent_file(
+        "---\nname: x\ntools:\n  - read\nmodel: a/b\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["a/b"]
+    );
+}
+
+#[test]
+fn agent_file_first_repeated_model_wins() {
+    let agent = parse_agent_file(
+        "---\nname: x\nmodel: first/m\nmodel: second/m\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["first/m"]
+    );
+}
+
+#[test]
+fn agent_file_first_repeated_description_wins() {
+    let agent = parse_agent_file(
+        "---\nname: x\ndescription: first\ndescription: second\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.description.as_deref(), Some("first"));
+}
+
+#[test]
+fn agent_file_unicode_description_and_models() {
+    let agent = parse_agent_file(
+        "---\nname: разведчик\ndescription: Ищет 🔍\nmodel: [\"провайдер/модель\"]\n---",
+        AgentSource::Project,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "разведчик");
+    assert_eq!(agent.description.as_deref(), Some("Ищет 🔍"));
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["провайдер/модель"]
+    );
+}
+
+#[test]
+fn agent_file_windows_newlines_read_all_fields() {
+    let agent = parse_agent_file(
+        "---\r\nname: win\r\ndescription: line\r\nthinkingLevel: low\r\nmodel: a/b\r\n---\r\n",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "win");
+    assert_eq!(agent.description.as_deref(), Some("line"));
+    assert_eq!(agent.thinking.as_deref(), Some("low"));
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["a/b"]
+    );
+}
+
+#[test]
+fn agent_file_tab_indented_nested_key_skipped() {
+    let agent = parse_agent_file(
+        "---\nmeta:\n\tname: nested\nname: top\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "top");
+}
+
+#[test]
+fn agent_file_empty_quoted_name_is_missing() {
+    assert_eq!(
+        parse_agent_file("---\nname: \"\"\n---", AgentSource::User),
+        None
+    );
+    assert_eq!(
+        parse_agent_file("---\nname: ''\n---", AgentSource::User),
+        None
+    );
+    assert_eq!(
+        parse_agent_file("---\nname:    \n---", AgentSource::User),
+        None
+    );
+}
+
+#[test]
+fn agent_file_line_without_colon_is_ignored() {
+    let agent = parse_agent_file("---\njunk line\nname: x\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+}
+
+#[test]
+fn split_thinking_reads_off_level() {
+    assert_eq!(split_thinking("a/b:off"), ("a/b", Some("off")));
+}
+
+#[test]
+fn split_thinking_reads_minimal_level() {
+    assert_eq!(split_thinking("a/b:minimal"), ("a/b", Some("minimal")));
+}
+
+#[test]
+fn split_thinking_reads_low_level() {
+    assert_eq!(split_thinking("a/b:low"), ("a/b", Some("low")));
+}
+
+#[test]
+fn split_thinking_reads_medium_level() {
+    assert_eq!(split_thinking("a/b:medium"), ("a/b", Some("medium")));
+}
+
+#[test]
+fn split_thinking_reads_high_level() {
+    assert_eq!(split_thinking("a/b:high"), ("a/b", Some("high")));
+}
+
+#[test]
+fn split_thinking_reads_xhigh_level() {
+    assert_eq!(split_thinking("a/b:xhigh"), ("a/b", Some("xhigh")));
+}
+
+#[test]
+fn split_thinking_reads_auto_level() {
+    assert_eq!(split_thinking("a/b:auto"), ("a/b", Some("auto")));
+}
+
+#[test]
+fn split_thinking_keeps_unknown_level() {
+    assert_eq!(split_thinking("a/b:turbo"), ("a/b:turbo", None));
+}
+
+#[test]
+fn split_thinking_is_case_sensitive() {
+    assert_eq!(split_thinking("a/b:High"), ("a/b:High", None));
+    assert_eq!(split_thinking("a/b:AUTO"), ("a/b:AUTO", None));
+}
+
+#[test]
+fn split_thinking_empty_level_stays() {
+    assert_eq!(split_thinking("a/b:"), ("a/b:", None));
+}
+
+#[test]
+fn split_thinking_without_colon_stays() {
+    assert_eq!(split_thinking("plain"), ("plain", None));
+    assert_eq!(split_thinking(""), ("", None));
+}
+
+#[test]
+fn split_thinking_splits_only_the_last_colon() {
+    assert_eq!(
+        split_thinking("ollama/qwen:7b:low"),
+        ("ollama/qwen:7b", Some("low"))
+    );
+    assert_eq!(
+        split_thinking("ollama/qwen:low:7b"),
+        ("ollama/qwen:low:7b", None)
+    );
+}
+
+#[test]
+fn split_thinking_requires_no_spaces_around_level() {
+    assert_eq!(split_thinking("a/b:low "), ("a/b:low ", None));
+    assert_eq!(split_thinking("a/b: low"), ("a/b: low", None));
+}
+
+#[test]
+fn extensions_ignore_non_object_response() {
+    assert!(parse_extensions(&json!([])).is_empty());
+    assert!(parse_extensions(&json!("extensions")).is_empty());
+    assert!(parse_extensions(&json!(5)).is_empty());
+    assert!(parse_extensions(&json!({"extensions": "none"})).is_empty());
+}
+
+#[test]
+fn extensions_skip_non_object_entries() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        "text",
+        null,
+        {"id": "ok", "name": "Ok", "source": {"provider": "p"}}
+    ]}));
+    assert_eq!(extensions.len(), 1);
+    assert_eq!(extensions[0].id.as_ref(), "ok");
+}
+
+#[test]
+fn extensions_require_id() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"name": "A", "source": {"provider": "p"}},
+        {"id": 5, "name": "B", "source": {"provider": "p"}}
+    ]}));
+    assert!(extensions.is_empty());
+}
+
+#[test]
+fn extensions_trim_text_fields() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": " id ", "kind": " rule ", "name": " name ",
+        "description": " desc ", "state": " shadowed ",
+        "source": {"provider": "p", "providerName": " P "}
+    }]}));
+    assert_eq!(extensions[0].id.as_ref(), "id");
+    assert_eq!(extensions[0].kind.as_ref(), "rule");
+    assert_eq!(extensions[0].name.as_ref(), "name");
+    assert_eq!(extensions[0].description.as_deref(), Some("desc"));
+    assert_eq!(extensions[0].state.as_ref(), "shadowed");
+    assert_eq!(extensions[0].provider_name.as_ref(), " P ");
+}
+
+#[test]
+fn extensions_display_name_wins_over_name() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": "a", "name": "plain", "displayName": "Shown",
+        "source": {"provider": "p"}
+    }]}));
+    assert_eq!(extensions[0].name.as_ref(), "Shown");
+}
+
+#[test]
+fn extensions_blank_display_name_falls_back_to_name() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": "a", "name": "plain", "displayName": "   ",
+        "source": {"provider": "p"}
+    }]}));
+    assert_eq!(extensions[0].name.as_ref(), "plain");
+}
+
+#[test]
+fn extensions_require_name_or_display_name() {
+    assert!(
+        parse_extensions(&json!({"extensions": [
+            {"id": "a", "source": {"provider": "p"}},
+            {"id": "b", "name": "  ", "displayName": "", "source": {"provider": "p"}}
+        ]}))
+        .is_empty()
+    );
+}
+
+#[test]
+fn extensions_optional_description_and_kind() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"id": "a", "name": "A", "description": 5, "kind": 5, "source": {"provider": "p"}},
+        {"id": "b", "name": "B", "description": "  ", "kind": "  ", "source": {"provider": "p"}}
+    ]}));
+    assert_eq!(extensions[0].description, None);
+    assert_eq!(extensions[0].kind.as_ref(), "");
+    assert_eq!(extensions[1].description, None);
+    assert_eq!(extensions[1].kind.as_ref(), "");
+}
+
+#[test]
+fn extensions_require_source_provider() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"id": "a", "name": "A"},
+        {"id": "b", "name": "B", "source": {}},
+        {"id": "c", "name": "C", "source": {"provider": 5}},
+        {"id": "d", "name": "D", "source": "p"}
+    ]}));
+    assert!(extensions.is_empty());
+}
+
+#[test]
+fn extensions_provider_name_falls_back_to_provider() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": "a", "name": "A", "source": {"provider": "claude"}
+    }]}));
+    assert_eq!(extensions[0].provider.as_ref(), "claude");
+    assert_eq!(extensions[0].provider_name.as_ref(), "claude");
+}
+
+#[test]
+fn extensions_provider_name_uses_source_name() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": "a", "name": "A", "source": {"provider": "claude", "providerName": "Claude Code"}
+    }]}));
+    assert_eq!(extensions[0].provider_name.as_ref(), "Claude Code");
+}
+
+#[test]
+fn extensions_provider_name_non_string_falls_back() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": "a", "name": "A", "source": {"provider": "omp", "providerName": 5}
+    }]}));
+    assert_eq!(extensions[0].provider_name.as_ref(), "omp");
+}
+
+#[test]
+fn extensions_state_defaults_to_active() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"id": "a", "name": "A", "source": {"provider": "p"}},
+        {"id": "b", "name": "B", "state": "", "source": {"provider": "p"}},
+        {"id": "c", "name": "C", "state": 5, "source": {"provider": "p"}}
+    ]}));
+    assert!(
+        extensions
+            .iter()
+            .all(|extension| extension.state == "active")
+    );
+}
+
+#[test]
+fn extensions_state_keeps_disabled() {
+    let extensions = parse_extensions(&json!({"extensions": [{
+        "id": "a", "name": "A", "state": "disabled", "source": {"provider": "p"}
+    }]}));
+    assert_eq!(extensions[0].state.as_ref(), "disabled");
+}
+
+#[test]
+fn extensions_keep_unicode_and_order() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"id": "п1", "name": "Правило", "description": "Описание 🧭", "source": {"provider": "p"}},
+        {"id": "п2", "name": "Второе", "source": {"provider": "p"}}
+    ]}));
+    assert_eq!(
+        extensions
+            .iter()
+            .map(|extension| (extension.id.as_ref(), extension.name.as_ref()))
+            .collect::<Vec<_>>(),
+        [("п1", "Правило"), ("п2", "Второе")]
+    );
+    assert_eq!(extensions[0].description.as_deref(), Some("Описание 🧭"));
+}
+
+#[test]
+fn config_value_reads_strings_and_numbers() {
+    assert_eq!(config_value(r#"{"value": "text"}"#).unwrap(), json!("text"));
+    assert_eq!(config_value(r#"{"value": 42}"#).unwrap(), json!(42));
+    assert_eq!(config_value(r#"{"value": -1.5}"#).unwrap(), json!(-1.5));
+}
+
+#[test]
+fn config_value_reads_booleans_arrays_and_objects() {
+    assert_eq!(config_value(r#"{"value": true}"#).unwrap(), json!(true));
+    assert_eq!(
+        config_value(r#"{"value": [1, "a"]}"#).unwrap(),
+        json!([1, "a"])
+    );
+    assert_eq!(
+        config_value(r#"{"value": {"nested": 1}}"#).unwrap(),
+        json!({"nested": 1})
+    );
+}
+
+#[test]
+fn config_value_reads_null() {
+    assert_eq!(config_value(r#"{"value": null}"#).unwrap(), Value::Null);
+    assert_eq!(config_value(r#"{"key": "k"}"#).unwrap(), Value::Null);
+}
+
+#[test]
+fn config_value_non_object_outputs_are_null() {
+    assert_eq!(config_value("[]").unwrap(), Value::Null);
+    assert_eq!(config_value("\"text\"").unwrap(), Value::Null);
+    assert_eq!(config_value("5").unwrap(), Value::Null);
+}
+
+#[test]
+fn config_value_trims_whitespace() {
+    assert_eq!(
+        config_value("\n  {\"value\": \"x\"}  \n").unwrap(),
+        json!("x")
+    );
+}
+
+#[test]
+fn config_value_rejects_invalid_json() {
+    assert!(config_value("").is_err());
+    assert!(config_value("not json").is_err());
+    assert!(config_value("{").is_err());
+    assert!(config_value("{\"value\": }").is_err());
+}
+
+#[test]
+fn config_value_ignores_extra_keys() {
+    assert_eq!(
+        config_value(r#"{"key": "k", "value": "v", "extra": true}"#).unwrap(),
+        json!("v")
+    );
+}
+
+#[test]
+fn omp_config_reads_role_text() {
+    let config = config(json!({"slow": "p/m"}), json!({}));
+    assert_eq!(config.role("slow"), Some("p/m"));
+    assert_eq!(config.role("missing"), None);
+}
+
+#[test]
+fn omp_config_role_non_text_is_none() {
+    for value in [
+        json!(null),
+        json!(5),
+        json!(true),
+        json!(["p/m"]),
+        json!({"id": "p/m"}),
+    ] {
+        let config = config(json!({"slow": value}), json!({}));
+        assert_eq!(config.role("slow"), None);
+    }
+}
+
+#[test]
+fn omp_config_reads_agent_override_text() {
+    let config = config(json!({}), json!({"scout": "p/m"}));
+    assert_eq!(config.agent_override("scout"), Some("p/m"));
+    assert_eq!(config.agent_override("missing"), None);
+}
+
+#[test]
+fn omp_config_agent_override_non_text_is_none() {
+    for value in [json!(null), json!(5), json!(true), json!(["p/m"])] {
+        let config = config(json!({}), json!({"scout": value}));
+        assert_eq!(config.agent_override("scout"), None);
+    }
+}
+
+#[test]
+fn omp_config_agent_model_prefers_override() {
+    let config = config(json!({"default": "d/m"}), json!({"scout": "override/m"}));
+    assert_eq!(
+        config.agent_model(&agent("scout", &["file/m"])).as_deref(),
+        Some("override/m")
+    );
+}
+
+#[test]
+fn omp_config_agent_model_reads_first_file_model() {
+    let config = config(json!({}), json!({}));
+    assert_eq!(
+        config
+            .agent_model(&agent("scout", &["first/m", "second/m"]))
+            .as_deref(),
+        Some("first/m")
+    );
+}
+
+#[test]
+fn omp_config_agent_model_reads_at_role() {
+    let config = config(json!({"smol": "small/m", "default": "large/m"}), json!({}));
+    assert_eq!(
+        config.agent_model(&agent("scout", &["@smol"])).as_deref(),
+        Some("small/m")
+    );
+}
+
+#[test]
+fn omp_config_agent_model_missing_role_falls_back_to_default() {
+    let config = config(json!({"default": "large/m"}), json!({}));
+    assert_eq!(
+        config
+            .agent_model(&agent("scout", &["@missing"]))
+            .as_deref(),
+        Some("large/m")
+    );
+}
+
+#[test]
+fn omp_config_agent_model_without_role_or_default_is_none() {
+    let config = config(json!({"smol": "small/m"}), json!({}));
+    assert_eq!(config.agent_model(&agent("scout", &["@slow"])), None);
+    assert_eq!(config.agent_model(&agent("scout", &[])), None);
+}
+
+#[test]
+fn omp_config_agent_model_override_role_resolves() {
+    let config = config(json!({"smol": "small/m"}), json!({"scout": "@smol"}));
+    assert_eq!(
+        config.agent_model(&agent("scout", &["file/m"])).as_deref(),
+        Some("small/m")
+    );
+}
+
+#[test]
+fn omp_config_agent_model_empty_values_stay_empty() {
+    let config = config(json!({}), json!({}));
+    assert_eq!(
+        config.agent_model(&agent("scout", &[""])).as_deref(),
+        Some("")
+    );
+    let config = self::config(json!({}), json!({"scout": ""}));
+    assert_eq!(
+        config.agent_model(&agent("scout", &["file/m"])).as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn omp_config_agent_model_ignores_thinking_suffix() {
+    let config = config(json!({}), json!({}));
+    assert_eq!(
+        config
+            .agent_model(&agent("scout", &["provider/model:high"]))
+            .as_deref(),
+        Some("provider/model:high")
+    );
+}
+
+#[test]
+fn parse_command_reads_names_and_arguments() {
+    assert_eq!(parse_command("/foo"), Some(("foo", "")));
+    assert_eq!(parse_command("/foo bar"), Some(("foo", "bar")));
+    assert_eq!(parse_command("/foo bar baz"), Some(("foo", "bar baz")));
+    assert_eq!(parse_command("/foo   bar  "), Some(("foo", "bar")));
+}
+
+#[test]
+fn parse_command_accepts_colon_separator() {
+    assert_eq!(parse_command("/foo:bar"), Some(("foo", "bar")));
+    assert_eq!(parse_command("/foo: bar"), Some(("foo", "bar")));
+    assert_eq!(parse_command("/foo:"), Some(("foo", "")));
+    assert_eq!(parse_command("/foo::bar"), Some(("foo", ":bar")));
+}
+
+#[test]
+fn parse_command_keeps_inner_colons_in_arguments() {
+    assert_eq!(parse_command("/foo:bar:baz"), Some(("foo", "bar:baz")));
+    assert_eq!(parse_command("/foo :bar"), Some(("foo", ":bar")));
+}
+
+#[test]
+fn parse_command_trims_around_command() {
+    assert_eq!(parse_command("  /foo  "), Some(("foo", "")));
+    assert_eq!(parse_command("\t/foo bar\n"), Some(("foo", "bar")));
+}
+
+#[test]
+fn parse_command_whitespace_ends_name() {
+    assert_eq!(parse_command("/foo\tbar"), Some(("foo", "bar")));
+    assert_eq!(parse_command("/foo\nbar"), Some(("foo", "bar")));
+    assert_eq!(parse_command("/foo\r\nbar"), Some(("foo", "bar")));
+}
+
+#[test]
+fn parse_command_rejects_missing_slash() {
+    assert_eq!(parse_command("foo bar"), None);
+    assert_eq!(parse_command(""), None);
+    assert_eq!(parse_command("   "), None);
+}
+
+#[test]
+fn parse_command_rejects_empty_name() {
+    assert_eq!(parse_command("/"), None);
+    assert_eq!(parse_command("/ foo"), None);
+    assert_eq!(parse_command("/:bar"), None);
+    assert_eq!(parse_command("/\tbar"), None);
+}
+
+#[test]
+fn parse_command_keeps_double_slash_as_name() {
+    assert_eq!(parse_command("//foo"), Some(("/foo", "")));
+    assert_eq!(parse_command("//foo bar"), Some(("/foo", "bar")));
+}
+
+#[test]
+fn parse_command_allows_punctuation_in_names() {
+    assert_eq!(
+        parse_command("/foo.bar-baz_1 arg"),
+        Some(("foo.bar-baz_1", "arg"))
+    );
+    assert_eq!(parse_command("/привет мир"), Some(("привет", "мир")));
+}
+
+#[test]
+fn canonical_name_maps_providers_to_setup() {
+    assert_eq!(canonical_name("providers"), "setup");
+}
+
+#[test]
+fn canonical_name_maps_status_to_extensions() {
+    assert_eq!(canonical_name("status"), "extensions");
+}
+
+#[test]
+fn canonical_name_maps_subagents_to_hub() {
+    assert_eq!(canonical_name("subagents"), "hub");
+}
+
+#[test]
+fn canonical_name_maps_rewind_to_branch() {
+    assert_eq!(canonical_name("rewind"), "branch");
+}
+
+#[test]
+fn canonical_name_maps_q_to_quit() {
+    assert_eq!(canonical_name("q"), "quit");
+}
+
+#[test]
+fn canonical_name_leaves_unknown_names_alone() {
+    assert_eq!(canonical_name("tree"), "tree");
+    assert_eq!(canonical_name(""), "");
+    assert_eq!(canonical_name("setup"), "setup");
+    assert_eq!(canonical_name("Providers"), "Providers");
+}
+
+#[test]
+fn local_commands_start_with_flint_run_commands_in_order() {
+    let commands = local_commands();
+    let names = commands
+        .iter()
+        .take(FLINT_RUN_COMMANDS.len())
+        .map(|command| command.name.as_ref())
+        .collect::<Vec<_>>();
+    let expected = FLINT_RUN_COMMANDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn local_commands_clear_description_matches() {
+    let commands = local_commands();
+    let clear = commands
+        .iter()
+        .find(|command| command.name == "clear")
+        .unwrap();
+    assert_eq!(
+        clear.description.as_ref(),
+        "Clear the conversation context in place, keeping the session"
+    );
+}
+
+#[test]
+fn local_commands_fork_description_matches() {
+    let commands = local_commands();
+    let fork = commands
+        .iter()
+        .find(|command| command.name == "fork")
+        .unwrap();
+    assert_eq!(
+        fork.description.as_ref(),
+        "Fork the session into a copy and go on in it"
+    );
+}
+
+#[test]
+fn local_commands_terminal_commands_are_suffixed() {
+    let commands = local_commands();
+    assert!(
+        commands
+            .iter()
+            .skip(FLINT_RUN_COMMANDS.len())
+            .all(|command| command.description.ends_with("(in omp's terminal)"))
+    );
+    assert!(
+        commands
+            .iter()
+            .take(FLINT_RUN_COMMANDS.len())
+            .all(|command| !command.description.ends_with("(in omp's terminal)"))
+    );
+}
+
+#[test]
+fn local_commands_have_no_hints() {
+    assert!(
+        local_commands()
+            .iter()
+            .all(|command| command.hint.is_none())
+    );
+}
+
+#[test]
+fn local_commands_have_unique_names() {
+    let mut names = local_commands()
+        .iter()
+        .map(|command| command.name.to_string())
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), local_commands().len());
+}
+
+#[test]
+fn local_commands_exclude_command_aliases() {
+    let names = local_commands()
+        .iter()
+        .map(|command| command.name.to_string())
+        .collect::<Vec<_>>();
+    for alias in ["providers", "status", "subagents", "rewind", "q"] {
+        assert!(!names.iter().any(|name| name == alias), "{alias}");
+    }
+}
+
+#[test]
+fn terminal_only_commands_have_descriptions() {
+    assert!(
+        TERMINAL_ONLY_COMMANDS
+            .iter()
+            .all(|(name, description)| !name.is_empty() && !description.is_empty())
+    );
+}
+
+#[test]
+fn terminal_only_commands_include_settings() {
+    let settings = TERMINAL_ONLY_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == "settings")
+        .unwrap();
+    assert_eq!(settings.1, "Open omp's settings");
+}
+
+#[test]
+fn terminal_only_commands_include_cleanse() {
+    let cleanse = TERMINAL_ONLY_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == "cleanse")
+        .unwrap();
+    assert_eq!(cleanse.1, "Fix the project's diagnostics with subagents");
+}
+
+#[test]
+fn flint_run_commands_include_schedule() {
+    let schedule = FLINT_RUN_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == "schedule")
+        .unwrap();
+    assert_eq!(schedule.1, "Send a prompt later");
+}
+
+#[test]
+fn session_action_groups_are_named_in_order() {
+    let groups = SESSION_ACTIONS
+        .iter()
+        .map(|(group, _)| *group)
+        .collect::<Vec<_>>();
+    assert_eq!(groups, ["Conversation", "Session", "Model", "Workspace"]);
+}
+
+#[test]
+fn session_action_commands_are_unique() {
+    let mut commands = SESSION_ACTIONS
+        .iter()
+        .flat_map(|(_, actions)| actions.iter().map(|action| action.command))
+        .collect::<Vec<_>>();
+    let total = commands.len();
+    commands.sort();
+    commands.dedup();
+    assert_eq!(commands.len(), total);
+}
+
+#[test]
+fn session_action_labels_are_unique() {
+    let mut labels = SESSION_ACTIONS
+        .iter()
+        .flat_map(|(_, actions)| actions.iter().map(|action| action.label))
+        .collect::<Vec<_>>();
+    let total = labels.len();
+    labels.sort();
+    labels.dedup();
+    assert_eq!(labels.len(), total);
+}
+
+#[test]
+fn session_action_conversation_contains_compact() {
+    let conversation = SESSION_ACTIONS[0].1;
+    assert!(
+        conversation
+            .iter()
+            .any(|action| action.label == "Compact" && action.command == "/compact")
+    );
+}
+
+#[test]
+fn session_action_workspace_contains_mcp_list() {
+    let workspace = SESSION_ACTIONS[3].1;
+    assert!(
+        workspace
+            .iter()
+            .any(|action| action.label == "MCP servers" && action.command == "/mcp list")
+    );
+}
+
+#[test]
+fn report_commands_have_no_duplicates() {
+    let mut names = REPORT_COMMANDS.to_vec();
+    let total = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), total);
+}
+
+#[test]
+fn command_report_detects_report_commands() {
+    for command in REPORT_COMMANDS {
+        let entries = [user(&format!("/{command}")), notice()];
+        assert!(is_command_report(&entries, 1), "/{command}");
+        let entries = [user(&format!("/{command} argument")), notice()];
+        assert!(is_command_report(&entries, 1), "/{command} argument");
+    }
+}
+
+#[test]
+fn command_report_rejects_non_report_commands() {
+    for command in [
+        "compact", "retry", "new", "clear", "fork", "tree", "help", "docs", "loop",
+    ] {
+        let entries = [user(&format!("/{command}")), notice()];
+        assert!(!is_command_report(&entries, 1), "/{command}");
+    }
+}
+
+#[test]
+fn command_report_is_case_sensitive() {
+    let entries = [user("/Context"), notice()];
+    assert!(!is_command_report(&entries, 1));
+}
+
+#[test]
+fn command_report_rejects_colon_suffix() {
+    let entries = [user("/context:"), notice()];
+    assert!(!is_command_report(&entries, 1));
+}
+
+#[test]
+fn command_report_accepts_newline_arguments() {
+    let entries = [user("/context\nmore text"), notice()];
+    assert!(is_command_report(&entries, 1));
+}
+
+#[test]
+fn command_report_accepts_space_after_slash() {
+    let entries = [user("/ context"), notice()];
+    assert!(is_command_report(&entries, 1));
+}
+
+#[test]
+fn command_report_requires_a_preceding_user_entry() {
+    assert!(!is_command_report(&[notice(), notice()], 1));
+    assert!(!is_command_report(&[user("/context"), notice()], 0));
+    assert!(!is_command_report(&[], 0));
+    assert!(!is_command_report(&[user("/context"), notice()], 2));
+}
+
+#[test]
+fn command_report_can_appear_more_than_once() {
+    let entries = [
+        user("/context"),
+        notice(),
+        user("/todo"),
+        notice(),
+        user("answer"),
+        notice(),
+    ];
+    assert!(is_command_report(&entries, 1));
+    assert!(is_command_report(&entries, 3));
+    assert!(!is_command_report(&entries, 5));
+}
+
+#[test]
+fn terminal_command_macos_without_ghostty_uses_osascript() {
+    let (program, arguments) =
+        terminal_command(None, None, Path::new("/code"), &["omp".into()], true);
+    assert_eq!(program, "osascript");
+    assert_eq!(arguments.len(), 4);
+    assert_eq!(arguments[0], "-e");
+    assert_eq!(arguments[2], "-e");
+    assert_eq!(arguments[3], "tell application \"Terminal\" to activate");
+}
+
+#[test]
+fn terminal_command_macos_ghostty_uses_open() {
+    let (program, arguments) = terminal_command(
+        Some(PathBuf::from("/Applications/Ghostty.app")),
+        None,
+        Path::new("/code"),
+        &["omp".into()],
+        true,
+    );
+    assert_eq!(program, "open");
+    assert_eq!(
+        arguments,
+        [
+            "-na",
+            "/Applications/Ghostty.app",
+            "--args",
+            "--working-directory=/code",
+            "-e",
+            "omp",
+        ]
+    );
+}
+
+#[test]
+fn terminal_command_macos_ignores_ghostty_on_path() {
+    let (program, _) = terminal_command(
+        None,
+        Some(PathBuf::from("/usr/local/bin/ghostty")),
+        Path::new("/code"),
+        &["omp".into()],
+        true,
+    );
+    assert_eq!(program, "osascript");
+}
+
+#[test]
+fn terminal_command_linux_uses_ghostty_on_path() {
+    let (program, arguments) = terminal_command(
+        None,
+        Some(PathBuf::from("/usr/local/bin/ghostty")),
+        Path::new("/code"),
+        &["omp".into()],
+        false,
+    );
+    assert_eq!(program, "/usr/local/bin/ghostty");
+    assert_eq!(arguments, ["--working-directory=/code", "-e", "omp"]);
+}
+
+#[test]
+fn terminal_command_linux_without_ghostty_uses_xterminal() {
+    let (program, arguments) =
+        terminal_command(None, None, Path::new("/code"), &["omp".into()], false);
+    assert_eq!(program, "x-terminal-emulator");
+    assert_eq!(arguments, ["-e", "omp"]);
+}
+
+#[test]
+fn terminal_command_linux_ignores_ghostty_app_bundle() {
+    let (program, arguments) = terminal_command(
+        Some(PathBuf::from("/Applications/Ghostty.app")),
+        None,
+        Path::new("/code"),
+        &["omp".into()],
+        false,
+    );
+    assert_eq!(program, "x-terminal-emulator");
+    assert_eq!(arguments, ["-e", "omp"]);
+}
+
+#[test]
+fn terminal_command_macos_ghostty_with_empty_command_line() {
+    let (_, arguments) = terminal_command(
+        Some(PathBuf::from("/Applications/Ghostty.app")),
+        None,
+        Path::new("/code"),
+        &[],
+        true,
+    );
+    assert_eq!(
+        arguments,
+        [
+            "-na",
+            "/Applications/Ghostty.app",
+            "--args",
+            "--working-directory=/code",
+            "-e",
+        ]
+    );
+}
+
+#[test]
+fn terminal_command_linux_ghostty_with_empty_command_line() {
+    let (_, arguments) = terminal_command(
+        None,
+        Some(PathBuf::from("/usr/bin/ghostty")),
+        Path::new("/code"),
+        &[],
+        false,
+    );
+    assert_eq!(arguments, ["--working-directory=/code", "-e"]);
+}
+
+#[test]
+fn terminal_command_macos_script_quotes_directory_with_spaces() {
+    let (_, arguments) =
+        terminal_command(None, None, Path::new("/code/my app"), &["omp".into()], true);
+    assert_eq!(
+        arguments[1],
+        "tell application \"Terminal\" to do script \"cd '/code/my app' && omp\""
+    );
+}
+
+#[test]
+fn terminal_command_macos_script_escapes_double_quotes() {
+    let (_, arguments) = terminal_command(
+        None,
+        None,
+        Path::new("/code/\"quoted\""),
+        &["omp".into()],
+        true,
+    );
+    assert_eq!(
+        arguments[1],
+        "tell application \"Terminal\" to do script \"cd '/code/\\\"quoted\\\"' && omp\""
+    );
+}
+
+#[test]
+fn terminal_command_macos_script_escapes_backslashes() {
+    let (_, arguments) = terminal_command(
+        None,
+        None,
+        Path::new("/code/back\\slash"),
+        &["omp".into()],
+        true,
+    );
+    assert_eq!(
+        arguments[1],
+        "tell application \"Terminal\" to do script \"cd '/code/back\\\\slash' && omp\""
+    );
+}
+
+#[test]
+fn terminal_command_macos_script_quotes_command_words() {
+    let (_, arguments) = terminal_command(
+        None,
+        None,
+        Path::new("/code"),
+        &["omp".into(), "--resume".into(), "a b".into()],
+        true,
+    );
+    assert_eq!(
+        arguments[1],
+        "tell application \"Terminal\" to do script \"cd /code && omp --resume 'a b'\""
+    );
+}
+
+#[test]
+fn terminal_command_macos_script_escapes_single_quotes() {
+    let (_, arguments) =
+        terminal_command(None, None, Path::new("/code/it's"), &["omp".into()], true);
+    assert_eq!(
+        arguments[1],
+        "tell application \"Terminal\" to do script \"cd '/code/it'\\\\''s' && omp\""
+    );
+}
+
+#[test]
+fn terminal_command_linux_keeps_unicode_directory() {
+    let (_, arguments) = terminal_command(
+        None,
+        Some(PathBuf::from("/usr/bin/ghostty")),
+        Path::new("/code/папка"),
+        &["omp".into()],
+        false,
+    );
+    assert_eq!(arguments[0], "--working-directory=/code/папка");
+}
+
+#[test]
+fn terminal_command_macos_ghostty_app_with_spaces() {
+    let (_, arguments) = terminal_command(
+        Some(PathBuf::from("/Applications/My Terminal.app")),
+        None,
+        Path::new("/code"),
+        &["omp".into()],
+        true,
+    );
+    assert_eq!(arguments[1], "/Applications/My Terminal.app");
+}
+
+#[test]
+fn terminal_command_macos_empty_command_line_still_has_cd() {
+    let (_, arguments) = terminal_command(None, None, Path::new("/code"), &[], true);
+    assert_eq!(
+        arguments[1],
+        "tell application \"Terminal\" to do script \"cd /code && \""
+    );
+}
+
+fn decorated_option(
+    id: &str,
+    category: crate::thread::OptionCategory,
+    choices: &[(&str, &str)],
+) -> crate::thread::ThreadOption {
+    crate::thread::ThreadOption {
+        id: id.into(),
+        name: "Option".into(),
+        category,
+        current: "default".into(),
+        choices: choices
+            .iter()
+            .map(|(value, name)| crate::thread::OptionChoice {
+                value: (*value).into(),
+                name: (*name).into(),
+                description: None,
+                group: None,
+            })
+            .collect(),
+        source: crate::thread::OptionSource::ConfigOption,
+    }
+}
+
+#[test]
+fn decorate_options_renames_default_choice() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[("default", "Default"), ("plan", "Plan")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+}
+
+#[test]
+fn decorate_options_sets_yolo_description() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[("default", "Default")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(
+        options[0].choices[0].description.as_deref(),
+        Some("Auto-approve all tools")
+    );
+}
+
+#[test]
+fn decorate_options_leaves_other_choices_alone() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[
+            ("default", "Default"),
+            ("plan", "Plan"),
+            ("accept", "Accept"),
+        ],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
+    assert_eq!(options[0].choices[1].description, None);
+    assert_eq!(options[0].choices[2].name.as_ref(), "Accept");
+}
+
+#[test]
+fn decorate_options_skips_unrelated_options() {
+    let mut options = vec![decorated_option(
+        "model",
+        crate::thread::OptionCategory::Model,
+        &[("default", "Default")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "Default");
+    assert_eq!(options[0].choices[0].description, None);
+}
+
+#[test]
+fn decorate_options_matches_id_even_with_other_category() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Other,
+        &[("default", "Default")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+}
+
+#[test]
+fn decorate_options_matches_mode_category_with_other_id() {
+    let mut options = vec![decorated_option(
+        "approval",
+        crate::thread::OptionCategory::Mode,
+        &[("default", "Default")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+}
+
+#[test]
+fn decorate_options_rewrites_every_default_choice() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[
+            ("default", "Default"),
+            ("other", "Other"),
+            ("default", "Default"),
+        ],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[2].name.as_ref(), "YOLO");
+}
+
+#[test]
+fn decorate_options_handles_choices_without_default() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[("plan", "Plan")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "Plan");
+    assert_eq!(options[0].choices[0].description, None);
+}
+
+#[test]
+fn decorate_options_preserves_value() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[("default", "Default")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].value.as_ref(), "default");
+    assert_eq!(options[0].current.as_ref(), "default");
+}
+
+#[test]
+fn decorate_options_is_idempotent() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[("default", "Default")],
+    )];
+    decorate_options(&mut options);
+    let once = options[0].clone();
+    decorate_options(&mut options);
+    assert_eq!(options[0], once);
+}
+
+#[test]
+fn decorate_options_is_case_sensitive() {
+    let mut options = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[("Default", "Default")],
+    )];
+    decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "Default");
+}
+
+#[test]
+fn decorate_options_handles_empty_collections() {
+    let mut empty: Vec<crate::thread::ThreadOption> = Vec::new();
+    decorate_options(&mut empty);
+    let mut no_choices = vec![decorated_option(
+        "mode",
+        crate::thread::OptionCategory::Mode,
+        &[],
+    )];
+    decorate_options(&mut no_choices);
+    assert!(no_choices[0].choices.is_empty());
+}
+
+#[test]
+fn result_text_missing_outputs_are_none() {
+    let tool = omp_tool("bash", ToolCallStatus::Completed, json!({}), None);
+    assert_eq!(result_text(&tool), None);
+    let empty_blocks = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(json!({"content": []})),
+    );
+    assert_eq!(result_text(&empty_blocks), None);
+    let blank_blocks = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(json!({"content": [{"type": "text", "text": "  \n \n"}]})),
+    );
+    assert_eq!(result_text(&blank_blocks), None);
+}
+
+#[test]
+fn result_text_keeps_block_order_and_ignores_non_text_blocks() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(json!({"content": [
+            {"type": "image", "data": "x"},
+            {"type": "text", "text": "first"},
+            {"text": 5},
+            {"type": "text", "text": "second"}
+        ]})),
+    );
+    assert_eq!(result_text(&tool).as_deref(), Some("first\nsecond"));
+}
+
+#[test]
+fn result_text_trims_only_trailing_whitespace() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(json!({"content": [{"type": "text", "text": "  kept\n\t\n  "}]})),
+    );
+    assert_eq!(result_text(&tool).as_deref(), Some("  kept"));
+}
+
+#[test]
+fn split_range_matrix_edge_cases() {
+    assert_eq!(split_range("a.rs:+5"), ("a.rs", Some("+5")));
+    assert_eq!(split_range("a.rs:1+2"), ("a.rs", Some("1+2")));
+    assert_eq!(split_range("a.rs:1x"), ("a.rs:1x", None));
+    assert_eq!(split_range("a.rs:"), ("a.rs:", None));
+    assert_eq!(split_range(":10"), (":10", None));
+    assert_eq!(split_range(""), ("", None));
+}
+
+#[test]
+fn file_name_matrix_edge_cases() {
+    assert_eq!(file_name("a/b/"), "b");
+    assert_eq!(file_name("a/b///"), "b");
+    assert_eq!(file_name("\\windows\\file.txt"), "file.txt");
+    assert_eq!(file_name("no_sep.txt"), "no_sep.txt");
+    assert_eq!(file_name("/"), "/");
+}
+
+#[test]
+fn plural_matrix_edge_cases() {
+    assert_eq!(plural(0, "item", "items"), "0 items");
+    assert_eq!(plural(1, "item", "items"), "1 item");
+    assert_eq!(plural(2, "item", "items"), "2 items");
+    assert_eq!(
+        plural(u64::MAX, "one", "many"),
+        format!("{} many", u64::MAX)
+    );
+}
+
+#[test]
+fn mention_reads_a_plain_path_and_range() {
+    let text = "see @src/lib.rs now";
+    let found = crate::thread::mentions::mentions(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "src/lib.rs");
+    assert_eq!(&text[found[0].range.clone()], "@src/lib.rs");
+}
+
+#[test]
+fn mention_reads_a_double_quoted_path() {
+    let text = "see @\"my notes.md\" now";
+    let found = crate::thread::mentions::mentions(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "my notes.md");
+    assert_eq!(&text[found[0].range.clone()], "@\"my notes.md\"");
+}
+
+#[test]
+fn mention_reads_a_single_quoted_path() {
+    let text = "@'my notes.md'";
+    let found = crate::thread::mentions::mentions(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "my notes.md");
+    assert_eq!(found[0].range.start, 0);
+    assert_eq!(found[0].range.end, text.len());
+}
+
+#[test]
+fn mention_reads_several_paths_in_order() {
+    let found = crate::thread::mentions::mentions("@a @b/c @d.txt");
+    assert_eq!(
+        found
+            .iter()
+            .map(|mention| mention.path.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b/c", "d.txt"]
+    );
+}
+
+#[test]
+fn mention_ignores_at_inside_a_word() {
+    assert!(crate::thread::mentions::mentions("mail me@example.com").is_empty());
+}
+
+#[test]
+fn mention_allows_an_opening_bracket() {
+    let text = "(@a)";
+    let found = crate::thread::mentions::mentions(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "a");
+    assert_eq!(&text[found[0].range.clone()], "@a");
+}
+
+#[test]
+fn mention_trims_trailing_sentence_punctuation() {
+    for (text, path) in [
+        ("see @a.rs.", "a.rs"),
+        ("maybe @a.rs,", "a.rs"),
+        ("why @a.rs?", "a.rs"),
+        ("done @a.rs;", "a.rs"),
+        ("call @a.rs!", "a.rs"),
+        ("list @a.rs:", "a.rs"),
+    ] {
+        let found = crate::thread::mentions::mentions(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].path, path, "{text}");
+    }
+}
+
+#[test]
+fn mention_stops_at_another_at_sign() {
+    let found = crate::thread::mentions::mentions("@a@b");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "a");
+}
+
+#[test]
+fn mention_skips_empty_paths() {
+    assert!(crate::thread::mentions::mentions("@ rest").is_empty());
+    assert!(crate::thread::mentions::mentions("@").is_empty());
+    assert!(crate::thread::mentions::mentions("@\"\"").is_empty());
+    assert!(crate::thread::mentions::mentions("@''").is_empty());
+}
+
+#[test]
+fn mention_skips_unterminated_quotes() {
+    assert!(crate::thread::mentions::mentions("@\"unterminated").is_empty());
+    assert!(crate::thread::mentions::mentions("@'unterminated").is_empty());
+}
+
+#[test]
+fn mention_reads_unicode_paths() {
+    let text = "@папка/файл.rs";
+    let found = crate::thread::mentions::mentions(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "папка/файл.rs");
+    assert_eq!(&text[found[0].range.clone()], "@папка/файл.rs");
+}
+
+#[test]
+fn mention_reads_a_dotfile() {
+    let found = crate::thread::mentions::mentions("@.gitignore");
+    assert_eq!(found[0].path, ".gitignore");
+}
+
+#[test]
+fn mention_quoted_path_can_contain_an_at() {
+    let text = "see @\"a@b.md\" now";
+    let found = crate::thread::mentions::mentions(text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "a@b.md");
+}
+
+#[test]
+fn mention_works_after_newlines() {
+    let found = crate::thread::mentions::mentions("@a\n@b");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].path, "a");
+    assert_eq!(found[1].path, "b");
+}
+
+#[test]
+fn mention_keeps_trailing_slash_in_unquoted_path() {
+    let found = crate::thread::mentions::mentions("@src/");
+    assert_eq!(found[0].path, "src/");
+}
+
+#[test]
+fn mention_quoted_path_keeps_sentence_punctuation() {
+    let found = crate::thread::mentions::mentions("@\"a.md.\"");
+    assert_eq!(found[0].path, "a.md.");
+}
+
+#[test]
+fn mention_reports_repeated_paths_separately() {
+    let found = crate::thread::mentions::mentions("@a @a");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].path, found[1].path);
+}
+
+#[test]
+fn mention_allows_markup_opening_characters() {
+    for (text, path) in [
+        ("<@a>", "a"),
+        ("'@a'", "a"),
+        ("`@a`", "a"),
+        ("[@a]", "a"),
+        ("{@a}", "a"),
+        ("\"@a\"", "a"),
+    ] {
+        let found = crate::thread::mentions::mentions(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].path, path, "{text}");
+    }
+}
+
+#[test]
+fn mention_query_reads_the_word_before_the_cursor() {
+    assert_eq!(
+        crate::thread::mentions::query_at("@fo", 3, '@'),
+        Some((0..3, "fo".to_string()))
+    );
+    assert_eq!(
+        crate::thread::mentions::query_at("hello @src/ma", 13, '@'),
+        Some((6..13, "src/ma".to_string()))
+    );
+}
+
+#[test]
+fn mention_query_extends_range_to_word_end() {
+    assert_eq!(
+        crate::thread::mentions::query_at("@foo bar", 4, '@'),
+        Some((0..4, "foo".to_string()))
+    );
+    assert_eq!(
+        crate::thread::mentions::query_at("a @ @b", 5, '@'),
+        Some((4..6, "".to_string()))
+    );
+}
+
+#[test]
+fn mention_query_skips_opening_characters() {
+    assert_eq!(
+        crate::thread::mentions::query_at("(@a", 3, '@'),
+        Some((1..3, "a".to_string()))
+    );
+    assert_eq!(
+        crate::thread::mentions::query_at("  @a", 4, '@'),
+        Some((2..4, "a".to_string()))
+    );
+}
+
+#[test]
+fn mention_query_rejects_missing_sigil_and_double_sigil() {
+    assert_eq!(crate::thread::mentions::query_at("text", 4, '@'), None);
+    assert_eq!(crate::thread::mentions::query_at("@a@b", 3, '@'), None);
+    assert_eq!(crate::thread::mentions::query_at("@a", 2, '#'), None);
+    assert_eq!(crate::thread::mentions::query_at("foo", 1, '@'), None);
+    assert_eq!(crate::thread::mentions::query_at("@foo", 0, '@'), None);
+}
+
+#[test]
+fn mention_query_rejects_invalid_cursors() {
+    assert_eq!(crate::thread::mentions::query_at("@a", 3, '@'), None);
+    assert_eq!(crate::thread::mentions::query_at("@é", 2, '@'), None);
+    assert_eq!(crate::thread::mentions::query_at("", 0, '@'), None);
+}
+
+#[test]
+fn mention_query_handles_empty_query_and_other_sigils() {
+    assert_eq!(
+        crate::thread::mentions::query_at("@", 1, '@'),
+        Some((0..1, "".to_string()))
+    );
+    assert_eq!(
+        crate::thread::mentions::query_at("@foo", 4, '@'),
+        Some((0..4, "foo".to_string()))
+    );
+    assert_eq!(
+        crate::thread::mentions::query_at("#foo", 4, '#'),
+        Some((0..4, "foo".to_string()))
+    );
+}
+
+#[test]
+fn mention_query_stops_at_newline() {
+    assert_eq!(
+        crate::thread::mentions::query_at("hello @a\nnext", 8, '@'),
+        Some((6..8, "a".to_string()))
+    );
+}
+
+#[test]
+fn mention_text_quotes_only_when_needed() {
+    assert_eq!(
+        crate::thread::mentions::mention_text("src/main.rs"),
+        "@src/main.rs "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("my notes.md"),
+        "@\"my notes.md\" "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("icon@2x.png"),
+        "@\"icon@2x.png\" "
+    );
+}
+
+#[test]
+fn mention_text_quotes_trailing_punctuation() {
+    assert_eq!(
+        crate::thread::mentions::mention_text("notes."),
+        "@\"notes.\" "
+    );
+    assert_eq!(crate::thread::mentions::mention_text("a)"), "@\"a)\" ");
+    assert_eq!(crate::thread::mentions::mention_text("a`"), "@\"a`\" ");
+    assert_eq!(crate::thread::mentions::mention_text("a\""), "@'a\"' ");
+}
+
+#[test]
+fn mention_text_quotes_newlines_and_unicode() {
+    assert_eq!(crate::thread::mentions::mention_text("a\nb"), "@\"a\nb\" ");
+    assert_eq!(
+        crate::thread::mentions::mention_text("папка/файл.md"),
+        "@папка/файл.md "
+    );
+}
+
+#[test]
+fn mention_text_uses_single_quotes_when_path_has_double_quote() {
+    assert_eq!(
+        crate::thread::mentions::mention_text("a \"b.txt"),
+        "@'a \"b.txt' "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("it's \"x\""),
+        "@'it's \"x\"' "
+    );
+}
+
+#[test]
+fn mention_text_keeps_apostrophe_bare() {
+    assert_eq!(
+        crate::thread::mentions::mention_text("it's.txt"),
+        "@it's.txt "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("a'b c"),
+        "@\"a'b c\" "
+    );
+}
+
+#[test]
+fn mention_delivery_is_in_text_for_omp() {
+    assert_eq!(
+        crate::thread::mentions::delivery(Harness::Omp, false),
+        crate::thread::mentions::MentionDelivery::InText
+    );
+    assert_eq!(
+        crate::thread::mentions::delivery(Harness::Omp, true),
+        crate::thread::mentions::MentionDelivery::InText
+    );
+}
+
+#[test]
+fn mention_delivery_embeds_or_links_for_other_harnesses() {
+    for harness in [Harness::ClaudeCode, Harness::Codex, Harness::KiroCli] {
+        assert_eq!(
+            crate::thread::mentions::delivery(harness, true),
+            crate::thread::mentions::MentionDelivery::Embedded
+        );
+        assert_eq!(
+            crate::thread::mentions::delivery(harness, false),
+            crate::thread::mentions::MentionDelivery::Linked
+        );
+    }
+}
+
+fn keyword_words(harness: Harness, text: &str) -> Vec<String> {
+    let letters = crate::thread::keywords::keyword_letters(harness, text);
+    let mut words: Vec<String> = Vec::new();
+    let mut last_end = None;
+    for letter in letters {
+        let piece = &text[letter.range.clone()];
+        match words.last_mut() {
+            Some(word) if last_end == Some(letter.range.start) => word.push_str(piece),
+            _ => words.push(piece.to_string()),
+        }
+        last_end = Some(letter.range.end);
+    }
+    words
+}
+
+#[test]
+fn keyword_omp_highlights_each_magic_word() {
+    for word in [
+        "ultrathink",
+        "chillax",
+        "orchestrate",
+        "workflowz",
+        "jevify",
+    ] {
+        assert_eq!(
+            keyword_words(Harness::Omp, word),
+            [word.to_string()],
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn keyword_omp_highlights_words_in_text_order() {
+    let text = "ultrathink then chillax and orchestrate workflowz jevify";
+    assert_eq!(
+        keyword_words(Harness::Omp, text),
+        [
+            "ultrathink",
+            "chillax",
+            "orchestrate",
+            "workflowz",
+            "jevify"
+        ]
+    );
+}
+
+#[test]
+fn keyword_omp_rejects_uppercase_words() {
+    assert!(keyword_words(Harness::Omp, "ULTRATHINK").is_empty());
+    assert!(keyword_words(Harness::Omp, "Ultrathink").is_empty());
+}
+
+#[test]
+fn keyword_omp_rejects_identifier_attachments() {
+    assert!(keyword_words(Harness::Omp, "xultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "ultrathinking").is_empty());
+    assert!(keyword_words(Harness::Omp, "foo_ultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "ultrathink_foo").is_empty());
+}
+
+#[test]
+fn keyword_omp_allows_sentence_punctuation() {
+    assert_eq!(keyword_words(Harness::Omp, "ultrathink."), ["ultrathink"]);
+    assert_eq!(keyword_words(Harness::Omp, "ultrathink,"), ["ultrathink"]);
+    assert_eq!(keyword_words(Harness::Omp, "ultrathink!"), ["ultrathink"]);
+}
+
+#[test]
+fn keyword_omp_rejects_file_extensions_and_paths() {
+    assert!(keyword_words(Harness::Omp, "ultrathink.rs").is_empty());
+    assert!(keyword_words(Harness::Omp, "/ultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "./ultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "src\\ultrathink").is_empty());
+}
+
+#[test]
+fn keyword_omp_rejects_hyphen_joins() {
+    assert!(keyword_words(Harness::Omp, "a-ultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "ultrathink-now").is_empty());
+}
+
+#[test]
+fn keyword_omp_allows_parentheses() {
+    assert_eq!(keyword_words(Harness::Omp, "(ultrathink)"), ["ultrathink"]);
+    assert_eq!(keyword_words(Harness::Omp, "workflowz?"), ["workflowz"]);
+}
+
+#[test]
+fn keyword_omp_ignores_inline_code() {
+    assert!(keyword_words(Harness::Omp, "`ultrathink`").is_empty());
+    assert_eq!(
+        keyword_words(Harness::Omp, "keep `ultrathink` chillax"),
+        ["chillax"]
+    );
+}
+
+#[test]
+fn keyword_omp_ignores_fenced_code() {
+    assert!(keyword_words(Harness::Omp, "```\nultrathink\n```").is_empty());
+    assert!(keyword_words(Harness::Omp, "~~~\norchestrate\n~~~").is_empty());
+}
+
+#[test]
+fn keyword_omp_ignores_markup() {
+    assert!(keyword_words(Harness::Omp, "<div>ultrathink</div>").is_empty());
+    assert!(keyword_words(Harness::Omp, "<!-- ultrathink -->").is_empty());
+    assert!(keyword_words(Harness::Omp, "<b>workflowz</b>").is_empty());
+}
+
+#[test]
+fn keyword_omp_keeps_words_between_code_spans() {
+    assert_eq!(
+        keyword_words(Harness::Omp, "ultrathink `code` chillax"),
+        ["ultrathink", "chillax"]
+    );
+}
+
+#[test]
+fn keyword_omp_handles_repeated_words() {
+    assert_eq!(
+        keyword_words(Harness::Omp, "ultrathink and ultrathink"),
+        ["ultrathink", "ultrathink"]
+    );
+}
+
+#[test]
+fn keyword_omp_empty_text_has_none() {
+    assert!(crate::thread::keywords::keyword_letters(Harness::Omp, "").is_empty());
+    assert!(crate::thread::keywords::keyword_letters(Harness::Omp, "plain words").is_empty());
+}
+
+#[test]
+fn keyword_omp_emits_one_letter_per_character() {
+    let letters = crate::thread::keywords::keyword_letters(Harness::Omp, "ultrathink");
+    assert_eq!(letters.len(), "ultrathink".len());
+    assert_eq!(letters.first().unwrap().range.start, 0);
+    assert_eq!(letters.last().unwrap().range.end, "ultrathink".len());
+    assert!(letters.iter().all(|letter| letter.stop < 70));
+}
+
+#[test]
+fn keyword_claude_reads_magic_words_in_any_case() {
+    assert_eq!(
+        keyword_words(Harness::ClaudeCode, "UlTrAtHiNk"),
+        ["UlTrAtHiNk"]
+    );
+    assert_eq!(
+        keyword_words(Harness::ClaudeCode, "ULTRACODE"),
+        ["ULTRACODE"]
+    );
+}
+
+#[test]
+fn keyword_claude_rejects_embedded_words() {
+    assert!(keyword_words(Harness::ClaudeCode, "xultrathink").is_empty());
+    assert!(keyword_words(Harness::ClaudeCode, "ultracoder").is_empty());
+}
+
+#[test]
+fn keyword_omp_does_not_highlight_claude_only_word() {
+    assert!(keyword_words(Harness::Omp, "ultracode").is_empty());
+}
+
+#[test]
+fn keyword_has_keywords_only_for_omp_and_claude() {
+    assert!(crate::thread::keywords::has_keywords(Harness::Omp));
+    assert!(crate::thread::keywords::has_keywords(Harness::ClaudeCode));
+    assert!(!crate::thread::keywords::has_keywords(Harness::Codex));
+    assert!(!crate::thread::keywords::has_keywords(Harness::KiroCli));
+}
+
+#[test]
+fn keyword_claude_matches_inside_code_spans() {
+    assert_eq!(
+        keyword_words(Harness::ClaudeCode, "`ultrathink`"),
+        ["ultrathink"]
+    );
+}
+
+fn task_with_details(details: Value) -> ToolEntry {
+    omp_tool(
+        "task",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(json!({"details": details})),
+    )
+}
+
+#[test]
+fn subagent_empty_details_list_none() {
+    assert!(task_with_details(json!({})).subagents().is_empty());
+    assert!(
+        task_with_details(json!({"progress": {}}))
+            .subagents()
+            .is_empty()
+    );
+    assert!(
+        task_with_details(json!({"progress": [], "results": "x"}))
+            .subagents()
+            .is_empty()
+    );
+}
+
+#[test]
+fn subagent_reads_progress_fields() {
+    let subagents = task_with_details(json!({"progress": [{
+        "index": 0, "id": "Scanner", "agent": "task", "status": "running",
+        "assignment": "List files", "description": "ignored", "task": "ignored",
+        "currentToolIntent": "reading", "lastIntent": "old", "currentTool": "read",
+        "recentTools": [
+            {"tool": "bash", "args": "ls"},
+            {"tool": "read", "args": "README.md", "intent": ""},
+            {"intent": "Planning", "tool": "glob"},
+            {"tool": "grep"},
+            {"args": "missing tool"}
+        ],
+        "toolCount": 4, "tokens": 120, "contextTokens": 50, "contextWindow": 1000,
+        "cost": 0.25, "durationMs": 640,
+        "resolvedModelIdentity": "fakeco/fake-large", "resolvedThinkingLevel": "high",
+        "modelRole": "smol", "resolvedModelIsFallback": true
+    }]}))
+    .subagents();
+    assert_eq!(subagents.len(), 1);
+    let subagent = &subagents[0];
+    assert_eq!(subagent.id.as_ref(), "Scanner");
+    assert_eq!(subagent.agent.as_ref(), "task");
+    assert_eq!(subagent.task.as_ref(), "List files");
+    assert_eq!(subagent.status, crate::thread::SubagentStatus::Running);
+    assert_eq!(subagent.activity.as_deref(), Some("reading"));
+    assert_eq!(
+        subagent.recent_tools,
+        vec![
+            SharedString::from("bash ls"),
+            SharedString::from("read README.md"),
+            SharedString::from("Planning"),
+            SharedString::from("grep"),
+        ]
+    );
+    assert_eq!(subagent.tool_count, 4);
+    assert_eq!(subagent.tokens, 120);
+    assert_eq!(
+        subagent.context,
+        Some(crate::thread::ContextUsage {
+            used: 50,
+            size: 1000
+        })
+    );
+    assert_eq!(subagent.cost, Some(0.25));
+    assert_eq!(
+        subagent.duration,
+        Some(std::time::Duration::from_millis(640))
+    );
+    assert_eq!(subagent.model.as_deref(), Some("fakeco/fake-large"));
+    assert_eq!(subagent.thinking.as_deref(), Some("high"));
+    assert_eq!(subagent.role.as_deref(), Some("smol"));
+    assert!(subagent.model_is_fallback);
+    assert_eq!(subagent.output, None);
+}
+
+#[test]
+fn subagent_progress_statuses_map() {
+    let statuses = task_with_details(json!({"progress": [
+        {"id": "a", "status": "running"},
+        {"id": "b", "status": "completed"},
+        {"id": "c", "status": "failed"},
+        {"id": "d", "status": "aborted"},
+        {"id": "e", "status": "weird"},
+        {"id": "f"}
+    ]}))
+    .subagents()
+    .into_iter()
+    .map(|subagent| subagent.status)
+    .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        [
+            crate::thread::SubagentStatus::Running,
+            crate::thread::SubagentStatus::Completed,
+            crate::thread::SubagentStatus::Failed,
+            crate::thread::SubagentStatus::Aborted,
+            crate::thread::SubagentStatus::Pending,
+            crate::thread::SubagentStatus::Pending,
+        ]
+    );
+}
+
+#[test]
+fn subagent_progress_defaults_and_identity() {
+    let subagents = task_with_details(json!({"progress": [
+        {"index": 7},
+        {"id": " named ", "index": 2},
+        {"id": "   ", "index": 3}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].id.as_ref(), "7");
+    assert_eq!(subagents[0].agent.as_ref(), "agent");
+    assert_eq!(subagents[0].task.as_ref(), "");
+    assert_eq!(subagents[0].activity, None);
+    assert!(subagents[0].recent_tools.is_empty());
+    assert_eq!(subagents[0].tokens, 0);
+    assert_eq!(subagents[0].context, None);
+    assert_eq!(subagents[0].cost, None);
+    assert_eq!(subagents[0].model, None);
+    assert_eq!(subagents[1].id.as_ref(), "named");
+    assert_eq!(subagents[2].id.as_ref(), "3");
+}
+
+#[test]
+fn subagent_task_field_priority() {
+    let subagents = task_with_details(json!({"progress": [
+        {"id": "a", "assignment": " assigned ", "description": "desc", "task": "task"},
+        {"id": "b", "assignment": "  ", "description": " desc ", "task": "task"},
+        {"id": "c", "task": " task "}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].task.as_ref(), "assigned");
+    assert_eq!(subagents[1].task.as_ref(), "desc");
+    assert_eq!(subagents[2].task.as_ref(), "task");
+}
+
+#[test]
+fn subagent_activity_field_priority() {
+    let subagents = task_with_details(json!({"progress": [
+        {"id": "a", "currentToolIntent": "now", "lastIntent": "before", "currentTool": "bash"},
+        {"id": "b", "lastIntent": "before", "currentTool": "bash"},
+        {"id": "c", "currentTool": " bash "}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].activity.as_deref(), Some("now"));
+    assert_eq!(subagents[1].activity.as_deref(), Some("before"));
+    assert_eq!(subagents[2].activity.as_deref(), Some("bash"));
+}
+
+#[test]
+fn subagent_recent_tools_formatting() {
+    let subagents = task_with_details(json!({"progress": [{
+        "id": "a",
+        "recentTools": [
+            {"tool": "bash", "args": "ls"},
+            {"tool": "grep"},
+            {"intent": "Planning", "tool": "glob", "args": "**/*"},
+            {"tool": "read", "args": "  a.rs  "},
+            {"tool": "  "},
+            {"args": "no tool"},
+            "text"
+        ]
+    }]}))
+    .subagents();
+    assert_eq!(
+        subagents[0].recent_tools,
+        vec![
+            SharedString::from("bash ls"),
+            SharedString::from("grep"),
+            SharedString::from("Planning"),
+            SharedString::from("read a.rs"),
+        ]
+    );
+}
+
+#[test]
+fn subagent_context_requires_tokens_and_positive_window() {
+    let subagents = task_with_details(json!({"progress": [
+        {"id": "a", "contextTokens": 5, "contextWindow": 0},
+        {"id": "b", "contextTokens": 5},
+        {"id": "c", "contextWindow": 10},
+        {"id": "d", "contextTokens": 5, "contextWindow": 10}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].context, None);
+    assert_eq!(subagents[1].context, None);
+    assert_eq!(subagents[2].context, None);
+    assert_eq!(
+        subagents[3].context,
+        Some(crate::thread::ContextUsage { used: 5, size: 10 })
+    );
+}
+
+#[test]
+fn subagent_model_prefers_identity_and_falls_back() {
+    let subagents = task_with_details(json!({"progress": [
+        {"id": "a", "resolvedModelIdentity": "id/m", "resolvedModel": "fallback/m"},
+        {"id": "b", "resolvedModel": "fallback/m"},
+        {"id": "c", "resolvedModelIdentity": "  ", "resolvedModel": "fallback/m"}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].model.as_deref(), Some("id/m"));
+    assert_eq!(subagents[1].model.as_deref(), Some("fallback/m"));
+    assert_eq!(subagents[2].model.as_deref(), Some("fallback/m"));
+}
+
+#[test]
+fn subagent_cost_prefers_direct_progress_cost() {
+    let subagents = task_with_details(json!({"progress": [
+        {"id": "a", "cost": 0.5, "usage": {"cost": {"total": 0.9}}},
+        {"id": "b", "usage": {"cost": {"total": 0.9}}},
+        {"id": "c", "cost": 0.0}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].cost, Some(0.5));
+    assert_eq!(subagents[1].cost, Some(0.9));
+    assert_eq!(subagents[2].cost, Some(0.0));
+}
+
+#[test]
+fn subagent_result_updates_progress_entry() {
+    let subagents = task_with_details(json!({
+        "progress": [{
+            "index": 0, "id": "Scanner", "agent": "task", "status": "running",
+            "assignment": "old", "description": "desc", "tokens": 10, "durationMs": 100,
+            "resolvedModelIdentity": "old/m", "modelRole": "slow"
+        }],
+        "results": [{
+            "index": 0, "id": "Scanner", "agent": "task", "status": "running",
+            "assignment": " new ", "exitCode": 0, "output": " final ",
+            "tokens": 20, "durationMs": 200,
+            "resolvedModelIdentity": "new/m", "resolvedThinkingLevel": "low",
+            "modelRole": "smol", "resolvedModelIsFallback": false,
+            "contextTokens": 70, "contextWindow": 1000,
+            "usage": {"cost": {"total": 0.4}}
+        }]
+    }))
+    .subagents();
+    assert_eq!(subagents.len(), 1);
+    let subagent = &subagents[0];
+    assert_eq!(subagent.status, crate::thread::SubagentStatus::Completed);
+    assert_eq!(subagent.task.as_ref(), "new");
+    assert_eq!(subagent.output.as_deref(), Some("final"));
+    assert_eq!(subagent.tokens, 20);
+    assert_eq!(
+        subagent.duration,
+        Some(std::time::Duration::from_millis(200))
+    );
+    assert_eq!(subagent.model.as_deref(), Some("new/m"));
+    assert_eq!(subagent.thinking.as_deref(), Some("low"));
+    assert_eq!(subagent.role.as_deref(), Some("smol"));
+    assert!(!subagent.model_is_fallback);
+    assert_eq!(
+        subagent.context,
+        Some(crate::thread::ContextUsage {
+            used: 70,
+            size: 1000
+        })
+    );
+    assert_eq!(subagent.cost, Some(0.4));
+}
+
+#[test]
+fn subagent_result_adds_missing_entry() {
+    let subagents = task_with_details(json!({
+        "progress": [{"id": "other", "tokens": 1}],
+        "results": [{
+            "id": "solo", "agent": "code", "assignment": "do it",
+            "exitCode": 0, "output": "ok", "tokens": 3, "durationMs": 4,
+            "lastIntent": "reading"
+        }]
+    }))
+    .subagents();
+    assert_eq!(subagents.len(), 2);
+    let solo = &subagents[1];
+    assert_eq!(solo.id.as_ref(), "solo");
+    assert_eq!(solo.agent.as_ref(), "code");
+    assert_eq!(solo.task.as_ref(), "do it");
+    assert_eq!(solo.status, crate::thread::SubagentStatus::Completed);
+    assert_eq!(solo.activity.as_deref(), Some("reading"));
+    assert_eq!(solo.tokens, 3);
+    assert_eq!(solo.duration, Some(std::time::Duration::from_millis(4)));
+    assert_eq!(solo.output.as_deref(), Some("ok"));
+}
+
+#[test]
+fn subagent_result_status_failure_cases() {
+    let subagents = task_with_details(json!({"results": [
+        {"id": "a", "error": "boom"},
+        {"id": "b", "error": 5, "exitCode": 2, "output": "bad"},
+        {"id": "c", "exitCode": 1},
+        {"id": "d", "exitCode": 0},
+        {"id": "e", "error": null, "exitCode": 0}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].status, crate::thread::SubagentStatus::Failed);
+    assert_eq!(subagents[0].output.as_deref(), Some("boom"));
+    assert_eq!(subagents[1].status, crate::thread::SubagentStatus::Failed);
+    assert_eq!(subagents[1].output.as_deref(), Some("bad"));
+    assert_eq!(subagents[2].status, crate::thread::SubagentStatus::Failed);
+    assert_eq!(
+        subagents[3].status,
+        crate::thread::SubagentStatus::Completed
+    );
+    assert_eq!(
+        subagents[4].status,
+        crate::thread::SubagentStatus::Completed
+    );
+}
+
+#[test]
+fn subagent_result_abort_wins_over_failure() {
+    let subagents = task_with_details(json!({"results": [{
+        "id": "a", "aborted": true, "error": "stopped", "exitCode": 1
+    }]}))
+    .subagents();
+    assert_eq!(subagents[0].status, crate::thread::SubagentStatus::Aborted);
+    assert_eq!(subagents[0].output.as_deref(), Some("stopped"));
+}
+
+#[test]
+fn subagent_result_matches_by_index_identity() {
+    let subagents = task_with_details(json!({
+        "progress": [{"index": 0, "agent": "task", "tokens": 5}],
+        "results": [{"index": 0, "exitCode": 0, "output": "done"}]
+    }))
+    .subagents();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0].tokens, 5);
+    assert_eq!(subagents[0].output.as_deref(), Some("done"));
+}
+
+#[test]
+fn subagent_result_identity_falls_back_to_index() {
+    let subagents =
+        task_with_details(json!({"results": [{"index": 4, "exitCode": 0}]})).subagents();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0].id.as_ref(), "4");
+}
+
+#[test]
+fn subagent_result_output_falls_back_to_error_string() {
+    let subagents = task_with_details(json!({"results": [
+        {"id": "a", "output": 5, "error": "err"},
+        {"id": "b", "output": "   ", "error": "  "},
+        {"id": "c", "output": null}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].output.as_deref(), Some("err"));
+    assert_eq!(subagents[1].output, None);
+    assert_eq!(subagents[2].output, None);
+}
+
+#[test]
+fn subagent_result_preserves_progress_fields_when_result_omits_them() {
+    let subagents = task_with_details(json!({
+        "progress": [{
+            "id": "a", "agent": "task", "assignment": "work", "tokens": 7,
+            "durationMs": 70, "resolvedModelIdentity": "p/m", "resolvedThinkingLevel": "high",
+            "modelRole": "slow", "contextTokens": 3, "contextWindow": 100, "cost": 0.2
+        }],
+        "results": [{"id": "a", "exitCode": 0}]
+    }))
+    .subagents();
+    let subagent = &subagents[0];
+    assert_eq!(subagent.task.as_ref(), "work");
+    assert_eq!(subagent.status, crate::thread::SubagentStatus::Completed);
+    assert_eq!(subagent.tokens, 7);
+    assert_eq!(
+        subagent.duration,
+        Some(std::time::Duration::from_millis(70))
+    );
+    assert_eq!(subagent.model.as_deref(), Some("p/m"));
+    assert_eq!(subagent.thinking.as_deref(), Some("high"));
+    assert_eq!(subagent.role.as_deref(), Some("slow"));
+    assert_eq!(
+        subagent.context,
+        Some(crate::thread::ContextUsage { used: 3, size: 100 })
+    );
+    assert_eq!(subagent.cost, Some(0.2));
+}
+
+#[test]
+fn subagent_result_assignment_replaces_task() {
+    let subagents = task_with_details(json!({
+        "progress": [{"id": "a", "assignment": "old", "description": "desc"}],
+        "results": [{"id": "a", "assignment": "new", "exitCode": 0}]
+    }))
+    .subagents();
+    assert_eq!(subagents[0].task.as_ref(), "new");
+    let subagents = task_with_details(json!({
+        "progress": [{"id": "a"}],
+        "results": [{"id": "a", "description": "from result", "exitCode": 0}]
+    }))
+    .subagents();
+    assert_eq!(subagents[0].task.as_ref(), "from result");
+}
+
+#[test]
+fn subagent_result_cost_prefers_usage_total() {
+    let subagents = task_with_details(json!({"results": [
+        {"id": "a", "usage": {"cost": {"total": 0.8}}, "cost": 0.3},
+        {"id": "b", "cost": 0.3}
+    ]}))
+    .subagents();
+    assert_eq!(subagents[0].cost, Some(0.8));
+    assert_eq!(subagents[1].cost, Some(0.3));
+}
+
+fn prompt_answering_omp() -> Arc<FakeLauncher> {
+    omp_agent(|message, agent| match method(message) {
+        Some("session/prompt") => agent.respond(&message["id"], json!({"stopReason": "end_turn"})),
+        Some("session/close") => agent.respond(&message["id"], json!({})),
+        _ => {}
+    })
+}
+
+fn add_flint_commands(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) {
+    launcher.agent().update(
+        &session_id(),
+        json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {"name": "flint-tree", "description": "tree"},
+                {"name": "flint-navigate", "description": "navigate"},
+                {"name": "flint-clear", "description": "clear"},
+                {"name": "flint-btw", "description": "btw"}
+            ]
+        }),
+    );
+    cx.run_until_parked();
+}
+
+fn flint_answer_script(answer: Value) -> Arc<FakeLauncher> {
+    omp_agent(move |message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        let text = message["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        if let Some(rest) = text.strip_prefix("/flint-") {
+            if let Some((_, arguments)) = rest.split_once(' ') {
+                if let Ok(arguments) = serde_json::from_str::<Value>(arguments) {
+                    if let Some(out) = arguments.get("out").and_then(Value::as_str) {
+                        std::fs::write(out, answer.to_string()).unwrap();
+                    }
+                }
+            }
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    })
+}
+
+#[gpui::test]
+async fn omp_matrix_alias_providers_leads_to_setup_terminal(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/providers".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("setup"));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text.contains("/setup runs only in omp's own terminal")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_alias_status_leads_to_extensions_terminal(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/status".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("extensions"));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_alias_subagents_leads_to_hub_terminal(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/subagents".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("hub"));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_alias_rewind_without_extension_leads_to_branch_terminal(
+    cx: &mut TestAppContext,
+) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/rewind".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("branch"));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, .. } if text.contains("/branch runs only")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_alias_q_shows_quit_notice(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/q".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal, None);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "/quit quits omp's terminal. Close the session in the sidebar to stop it here."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_exit_shows_exit_notice(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/exit".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "/exit quits omp's terminal. Close the session in the sidebar to stop it here."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_restart_shows_restart_notice(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/restart".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "/restart restarts omp's terminal. This session keeps running; close it and pick it up with /resume to start omp afresh."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_resume_asks_for_the_list(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/resume".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Pick the session to resume from /resume's list."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_terminal_settings_asks_for_terminal(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/settings".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("settings"));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_unknown_command_goes_to_omp(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/unknown".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["/unknown"]);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.omp.wants_terminal, None));
+}
+
+#[gpui::test]
+async fn omp_matrix_server_listed_alias_blocks_local_handling(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "available_commands_update",
+            "availableCommands": [{"name": "q", "description": "quit"}]}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/q".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["/q"]);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.omp.wants_terminal, None));
+}
+
+#[gpui::test]
+async fn omp_matrix_btw_without_extension_leads_to_terminal(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/btw why".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("btw"));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false } if text.contains("/btw runs only")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_btw_with_extension_requires_question(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.read_with(cx, |thread, _| assert!(thread.has_flint_extension()));
+    thread.update(cx, |thread, cx| thread.send("/btw".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false } if text == "Usage: /btw <question>"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_btw_with_extension_answers_question(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({"answer": "42"}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/btw meaning?".into(), cx));
+    cx.run_until_parked();
+    let prompts = prompt_texts(&launcher);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].starts_with("/flint-btw "));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Assistant { text, .. } if text == "42"
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Side answer: it stays out of the conversation."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_btw_with_extension_error_notice(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({"error": "model down"}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/btw why".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text == "/btw failed: model down"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_btw_while_running_is_deferred(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/btw later".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["work"]);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.status.is_running());
+        assert_eq!(thread.omp.extension.deferred, ["/btw later"]);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "The side question waits for the turn to end."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_clear_with_extension_while_running_waits(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/clear".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/new"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Wait for the current response to finish or abort it before resetting the context."
+        )));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "work"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_clear_extension_success_singular(cx: &mut TestAppContext) {
+    let launcher =
+        flint_answer_script(json!({"dropped": 1, "tree": {"leafId": "leaf", "entries": []}}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("hello".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/clear".into(), cx));
+    cx.run_until_parked();
+    let prompts = prompt_texts(&launcher);
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].starts_with("/flint-clear "));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(
+            thread
+                .omp
+                .extension
+                .tree
+                .as_ref()
+                .and_then(|tree| tree.leaf_id.as_deref()),
+            Some("leaf")
+        );
+        assert_eq!(thread.entries.len(), 1);
+        assert!(matches!(
+            &thread.entries[0],
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Context reset — 1 message dropped; session continues."
+        ));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_clear_extension_success_plural(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({"dropped": 2}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/clear".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(
+            thread.entries.last(),
+            Some(ThreadEntry::Notice { text, is_error: false })
+                if text == "Context reset — 2 messages dropped; session continues."
+        ));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_clear_extension_error_notice(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({"error": "nope"}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/clear".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text == "Could not clear the context: nope"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_tree_refresh_success(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({
+        "leafId": "leaf-9",
+        "entries": [{"id": "e", "depth": 0, "kind": "user", "text": "hi", "label": null, "onPath": true}]
+    }));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    let prompts = prompt_texts(&launcher);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].starts_with("/flint-tree "));
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.extension.tree_loading);
+        assert_eq!(thread.omp.extension.tree_error, None);
+        let tree = thread.omp.extension.tree.as_ref().unwrap();
+        assert_eq!(tree.leaf_id.as_deref(), Some("leaf-9"));
+        assert_eq!(tree.entries.len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_tree_refresh_error(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({"error": "bad tree"}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.extension.tree_loading);
+        assert_eq!(
+            thread.omp.extension.tree_error.as_deref(),
+            Some("Could not read the session tree: bad tree")
+        );
+        assert!(thread.omp.extension.tree.is_none());
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_tree_refresh_without_extension_does_nothing(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.extension.tree_loading);
+        assert!(thread.omp.extension.tree.is_none());
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_tree_refresh_while_working_does_nothing(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["work"]);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.extension.tree_loading);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_tree_refresh_keeps_loading_until_answer(cx: &mut TestAppContext) {
+    let captured = Arc::new(Mutex::new(None::<(Value, String)>));
+    let script_captured = captured.clone();
+    let launcher = omp_agent(move |message, _agent| {
+        if method(message) == Some("session/prompt") {
+            let text = message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            if let Some(rest) = text.strip_prefix("/flint-tree ") {
+                let arguments: Value = serde_json::from_str(rest).unwrap();
+                let out = arguments["out"].as_str().unwrap().to_string();
+                *script_captured.lock() = Some((message["id"].clone(), out));
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.extension.tree_loading);
+        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
+    });
+    let (id, out) = captured.lock().clone().unwrap();
+    std::fs::write(&out, r#"{"leafId": "late", "entries": []}"#).unwrap();
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.extension.tree_loading);
+        assert_eq!(
+            thread
+                .omp
+                .extension
+                .tree
+                .as_ref()
+                .and_then(|tree| tree.leaf_id.as_deref()),
+            Some("late")
+        );
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_navigate_cancelled_changes_nothing(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({
+        "cancelled": true,
+        "editorText": "ignored",
+        "tree": {"leafId": "ignored", "entries": []}
+    }));
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.navigate_omp_tree("entry-id".into(), true, cx);
+    });
+    cx.run_until_parked();
+    let prompts = prompt_texts(&launcher);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].starts_with("/flint-navigate "));
+    assert!(prompts[0].contains("\"id\":\"entry-id\""));
+    assert!(prompts[0].contains("\"summarize\":true"));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.extension.composer_text, None);
+        assert!(thread.omp.extension.tree.is_none());
+        assert_eq!(thread.omp.extension.tree_error, None);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_navigate_success_replays_session(cx: &mut TestAppContext) {
+    let launcher = omp_agent(move |message, agent| match method(message) {
+        Some("session/prompt") => {
+            let text = message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            if let Some(rest) = text.strip_prefix("/flint-navigate ") {
+                let arguments: Value = serde_json::from_str(rest).unwrap();
+                let out = arguments["out"].as_str().unwrap();
+                std::fs::write(
+                    out,
+                    json!({
+                        "cancelled": false,
+                        "editorText": "put back",
+                        "tree": {"leafId": "new-leaf", "entries": []}
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        }
+        Some("session/load") => {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Replayed"}}),
+            );
+            agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+        }
+        _ => {}
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.navigate_omp_tree("entry".into(), false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.omp.extension.composer_text.as_deref(),
+            Some("put back")
+        );
+        assert_eq!(
+            thread
+                .omp
+                .extension
+                .tree
+                .as_ref()
+                .and_then(|tree| tree.leaf_id.as_deref()),
+            Some("new-leaf")
+        );
+        assert_eq!(thread.omp.extension.tree_error, None);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Assistant { text, .. } if text == "Replayed"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_navigate_error_sets_tree_error(cx: &mut TestAppContext) {
+    let launcher = flint_answer_script(json!({"error": "gone"}));
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.navigate_omp_tree("entry".into(), false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.omp.extension.tree_error.as_deref(),
+            Some("Could not go there: gone")
+        );
+        assert_eq!(thread.omp.extension.composer_text, None);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_extension_listing_error_sets_error(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("_omp/extensions") {
+            agent.fail(&message["id"], "no dashboard");
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_extensions(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let error = thread.omp.error.as_deref().expect("an error");
+        assert!(
+            error.starts_with("Could not list omp's extensions:"),
+            "{error}"
+        );
+        assert!(error.contains("no dashboard"), "{error}");
+        assert!(thread.omp.extensions.is_none());
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_extension_toggle_error_sets_error(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| match method(message) {
+        Some("_omp/extensions") => agent.respond(&message["id"], fixture(fixtures::EXTENSIONS)),
+        Some("_omp/extensions/toggle") => agent.fail(&message["id"], "cannot toggle"),
+        _ => {}
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.toggle_omp_provider("builtin-defaults", false, cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let error = thread.omp.error.as_deref().expect("an error");
+        assert!(
+            error.starts_with("Could not switch builtin-defaults:"),
+            "{error}"
+        );
+        assert!(error.contains("cannot toggle"), "{error}");
+        assert_eq!(thread.omp.extensions.as_ref().map(Vec::len), Some(2));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_compaction_notices_follow_notifications(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    let agent = launcher.agent();
+    for params in [
+        json!({"sessionId": session_id()}),
+        json!({"sessionId": session_id()}),
+        json!({"sessionId": session_id(), "skipped": true}),
+        json!({"sessionId": session_id(), "aborted": true}),
+    ] {
+        agent.send(
+            json!({"jsonrpc": "2.0", "method": "_omp/compaction/start", "params": params.clone()}),
+        );
+        agent.send(json!({"jsonrpc": "2.0", "method": "_omp/compaction/end", "params": params}));
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let notices = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Notice {
+                    text,
+                    is_error: false,
+                } => Some(text.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            notices,
+            [
+                "Compacting the conversation…",
+                "Compacted the conversation.",
+                "Compacting the conversation…",
+                "Compacted the conversation.",
+                "Compacting the conversation…",
+                "Compacting the conversation…",
+                "Compacting stopped.",
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_compaction_error_wins(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    launcher.agent().send(json!({
+        "jsonrpc": "2.0", "method": "_omp/compaction/end",
+        "params": {"sessionId": session_id(), "errorMessage": "  boom  ", "aborted": true}
+    }));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text == "Compacting failed: boom"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_retry_notices_follow_notifications(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    let agent = launcher.agent();
+    let notifications = [
+        (
+            "_omp/retry/start",
+            json!({"sessionId": session_id(), "attempt": 2, "maxAttempts": 5, "delayMs": 1500, "errorMessage": "rate limited"}),
+        ),
+        (
+            "_omp/retry/start",
+            json!({"sessionId": session_id(), "attempt": 1}),
+        ),
+        (
+            "_omp/retry/end",
+            json!({"sessionId": session_id(), "success": false, "finalError": " gave up "}),
+        ),
+        (
+            "_omp/retry/end",
+            json!({"sessionId": session_id(), "success": false}),
+        ),
+        (
+            "_omp/retry/end",
+            json!({"sessionId": session_id(), "success": true}),
+        ),
+        ("_omp/retry/end", json!({"sessionId": session_id()})),
+    ];
+    for (method_name, params) in notifications {
+        agent.send(json!({"jsonrpc": "2.0", "method": method_name, "params": params}));
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let notices = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Notice { text, is_error } => Some((text.to_string(), *is_error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            notices,
+            [
+                (
+                    "Retrying (2/5) in 2s after: rate limited".to_string(),
+                    false
+                ),
+                ("Retrying".to_string(), false),
+                ("Retrying failed: gave up".to_string(), true),
+                ("Retrying failed.".to_string(), true),
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_extension_notifications_ignore_other_sessions(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    let agent = launcher.agent();
+    agent.send(json!({"jsonrpc": "2.0", "method": "_omp/compaction/start",
+        "params": {"sessionId": "another-session"}}));
+    agent.send(json!({"jsonrpc": "2.0", "method": "_omp/compaction/start",
+        "params": "not an object"}));
+    agent.send(json!({"jsonrpc": "2.0", "method": "_omp/unknown",
+        "params": {"sessionId": session_id()}}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            thread
+                .entries
+                .iter()
+                .all(|entry| !matches!(entry, ThreadEntry::Notice { .. }))
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_usage_update_sets_context(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "usage_update", "used": 1000, "size": 2000}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let context = thread.context.clone().expect("context usage");
+        assert_eq!((context.used, context.size), (1000, 2000));
+        assert_eq!(context.percent(), 50);
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "usage_update", "used": 2500, "size": 2000}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let context = thread.context.clone().expect("context usage");
+        assert_eq!((context.used, context.size), (2500, 2000));
+        assert_eq!(context.percent(), 100);
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_turn_usage_fills_turn_stats(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.respond(
+                &message["id"],
+                json!({"stopReason": "end_turn", "usage": {
+                    "inputTokens": 10, "outputTokens": 20, "cachedReadTokens": 3,
+                    "cachedWriteTokens": 4, "totalTokens": 30
+                }}),
+            );
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let stats = thread.last_turn.as_ref().expect("turn stats");
+        assert_eq!(stats.input_tokens, Some(10));
+        assert_eq!(stats.output_tokens, Some(20));
+        assert_eq!(stats.cached_read_tokens, Some(3));
+        assert_eq!(stats.cached_write_tokens, Some(4));
+        assert_eq!(stats.total_tokens, Some(30));
+        assert_eq!(stats.cost, None);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::TurnEnd(turn) if turn == stats
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_session_info_update_sets_title(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "session_info_update", "title": "Named session"}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.title.as_ref(), "Named session");
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "session_info_update", "title": "   "}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.title.as_ref(), "Named session");
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "session_info_update", "title": "Second"}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.title.as_ref(), "Second");
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_loop_command_states(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/loop 3".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.scheduling.loop_enabled);
+        assert_eq!(
+            thread.omp.scheduling.loop_status().as_deref(),
+            Some("Loop waiting for a prompt · 3 of 3 iterations remaining")
+        );
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false } if text == "Loop mode enabled."
+        )));
+    });
+    thread.update(cx, |thread, cx| thread.send("/loop".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.scheduling.loop_enabled);
+        assert_eq!(thread.omp.scheduling.loop_status(), None);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false } if text == "Loop mode disabled."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_loop_invalid_arguments_are_error_notices(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/loop 0".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.scheduling.loop_enabled);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text == "Loop count must be a positive integer."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_loop_with_prompt_sends_and_keeps_running(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/loop 2 go".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["go"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.omp.scheduling.loop_prompt.as_deref(), Some("go"));
+        assert_eq!(
+            thread.omp.scheduling.loop_status().as_deref(),
+            Some("Loop running · 2 of 2 iterations remaining")
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_loop_replaces_prompt_while_enabled(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/loop 2 first".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/loop second".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["first", "second"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.scheduling.loop_prompt.as_deref(), Some("second"));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_loop_condition_success_repeats_prompt(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let script_calls = calls.clone();
+    let runner: crate::thread::omp::scheduling::ConditionRunner = Arc::new(
+        move |command: &str,
+              directory: &Path|
+              -> Result<crate::thread::omp::scheduling::ConditionExit> {
+            script_calls
+                .lock()
+                .push((command.to_string(), directory.to_path_buf()));
+            Ok(crate::thread::omp::scheduling::ConditionExit::Exited {
+                code: Some(0),
+                output: String::new(),
+            })
+        },
+    );
+    thread.update(cx, |thread, _| {
+        thread.omp.scheduling.condition_runner = runner;
+    });
+    thread.update(cx, |thread, cx| {
+        thread.send("/loop --while true go".into(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["go"]);
+    cx.executor().advance_clock(scheduling::LOOP_DELAY);
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["go", "go"]);
+    let recorded = calls.lock().clone();
+    assert_eq!(
+        recorded,
+        vec![("true".to_string(), PathBuf::from("/code/app"))]
+    );
+}
+
+#[gpui::test]
+async fn omp_matrix_loop_condition_failure_disables_loop(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    let runner: crate::thread::omp::scheduling::ConditionRunner = Arc::new(
+        |_: &str, _: &Path| -> Result<crate::thread::omp::scheduling::ConditionExit> {
+            Err(anyhow!("boom"))
+        },
+    );
+    thread.update(cx, |thread, _| {
+        thread.omp.scheduling.condition_runner = runner;
+    });
+    thread.update(cx, |thread, cx| {
+        thread.send("/loop --while true go".into(), cx)
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(scheduling::LOOP_DELAY);
+    cx.run_until_parked();
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.scheduling.loop_enabled);
+        assert_eq!(thread.omp.scheduling.loop_status(), None);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Loop condition `true` could not run: boom. Loop mode disabled."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_queue_usage_and_idle_send(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/queue".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Usage: /queue <message> (or start a prompt with -> / =>)"
+        )));
+    });
+    thread.update(cx, |thread, cx| thread.send("/queue  hello  ".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["hello"]);
+}
+
+#[gpui::test]
+async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) {
+    let work_id = Arc::new(Mutex::new(None::<Value>));
+    let script_work_id = work_id.clone();
+    let launcher = omp_agent(move |message, agent| match method(message) {
+        Some("session/prompt") => {
+            let text = message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if text == "work" {
+                *script_work_id.lock() = Some(message["id"].clone());
+            } else {
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        }
+        Some("_session/steering") => {
+            agent.respond(&message["id"], json!({"outcome": "queued"}));
+        }
+        _ => {}
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/queue later".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["work"]);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.status.is_running());
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "later"
+        )));
+    });
+    let id = work_id.lock().clone().expect("the work prompt");
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["work", "later"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_follow_up_when_idle_sends_directly(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send_follow_up("hi".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["hi"]);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::User { text } if text == "hi"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_in_terminal_ignores_send(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| thread.omp.in_terminal = true);
+    thread.update(cx, |thread, cx| thread.send("hello".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| assert!(thread.entries.is_empty()));
+}
+
+#[gpui::test]
+async fn omp_matrix_continue_in_terminal_refuses_while_running(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    let line = thread.update(cx, |thread, cx| thread.continue_in_terminal(cx));
+    assert_eq!(line, None);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.in_terminal);
+        assert_eq!(thread.omp.wants_terminal, None);
+    });
+    assert_eq!(count_requests(&launcher, "session/close"), 0);
+}
+
+#[gpui::test]
+async fn omp_matrix_continue_in_terminal_marks_and_closes(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/close") {
+            agent.respond(&message["id"], json!({}));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| {
+        thread.omp.wants_terminal = Some("tree".into());
+    });
+    let line = thread.update(cx, |thread, cx| thread.continue_in_terminal(cx));
+    assert_eq!(
+        line,
+        Some(vec![
+            "omp".to_string(),
+            "--resume".to_string(),
+            session_id()
+        ])
+    );
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/close"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.in_terminal);
+        assert_eq!(thread.omp.wants_terminal, None);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text.starts_with("Continued in omp's terminal.")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_pick_up_from_terminal_replays_session(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Welcome back"}}),
+            );
+            agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| thread.omp.in_terminal = true);
+    thread.update(cx, |thread, cx| thread.pick_up_from_terminal(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/load"), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.in_terminal);
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Assistant { text, .. } if text == "Welcome back"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_fork_while_running_refuses(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.fork_session(cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/fork"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Stop the running turn before forking the session."
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_fork_missing_session_id_is_error_notice(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/fork") {
+            agent.respond(&message["id"], json!({}));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.fork_session(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.session_id(), Some(session_id().as_str()));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.starts_with("Could not fork the session:")
+                    && text.contains("the fork has no session id")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_fork_invalid_config_options_is_error_notice(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/fork") {
+            agent.respond(
+                &message["id"],
+                json!({"sessionId": "new-id", "configOptions": "bad"}),
+            );
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.fork_session(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.session_id(), Some(session_id().as_str()));
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true }
+                if text.starts_with("Could not fork the session: reading the fork's options")
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_config_set_agent_enabled_reenables(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let cli = FakeOmpCli::new(false, false);
+    let thread = thread_with_cli(&cli, &launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_agent_enabled("scout", false, cx)
+    });
+    cx.run_until_parked();
+    let disabled = cli.settings.lock().clone();
+    assert_eq!(disabled["task.disabledAgents"], json!(["scout"]));
+    thread.update(cx, |thread, cx| thread.set_agent_enabled("scout", true, cx));
+    cx.run_until_parked();
+    let enabled = cli.settings.lock().clone();
+    assert_eq!(enabled["task.disabledAgents"], json!([]));
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            thread
+                .omp
+                .config
+                .as_ref()
+                .unwrap()
+                .disabled_agents
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_config_refresh_without_config_is_noop(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_model_role("default", Some("p/m".into()), cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.config.is_none());
+        assert_eq!(thread.omp.error, None);
+    });
+    assert_eq!(count_requests(&launcher, "session/set_config_option"), 0);
+}
+
+struct FailingOmpCli;
+
+impl OmpCli for FailingOmpCli {
+    fn run(&self, _arguments: Vec<String>) -> BoxFuture<'static, Result<String>> {
+        Box::pin(async { Err::<String, _>(anyhow!("boom")) })
+    }
+
+    fn read_agent_files(
+        &self,
+        _directories: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
+        Box::pin(async { Vec::<(PathBuf, String, String)>::new() })
+    }
+}
+
+#[gpui::test]
+async fn omp_matrix_config_refresh_failure_sets_error(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_omp_cli(Arc::new(FailingOmpCli));
+        thread.refresh_omp_config(cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.loading);
+        assert!(thread.omp.config.is_none());
+        assert_eq!(
+            thread.omp.error.as_deref(),
+            Some("Could not read omp's settings: boom")
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_config_refresh_clears_error(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let cli = FakeOmpCli::new(false, false);
+    let thread = thread_with_cli(&cli, &launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.omp.error = Some("stale".into());
+        thread.refresh_omp_config(cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.omp.loading);
+        assert_eq!(thread.omp.error, None);
+        assert!(thread.omp.config.is_some());
+    });
+}
+
+#[gpui::test]
+async fn omp_matrix_run_command_sends_prompt(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.run_omp_command("/compact", cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["/compact"]);
+}
+
+#[gpui::test]
+async fn omp_matrix_clear_without_extension_starts_new_conversation(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("hello".into(), cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/clear".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/new"), 2);
+    assert_eq!(prompt_texts(&launcher), ["hello"]);
+    thread.read_with(cx, |thread, _| assert!(thread.entries.is_empty()));
+}
+
+#[gpui::test]
+async fn omp_matrix_tree_without_extension_leads_to_terminal(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("/tree".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("tree"));
+    });
+}

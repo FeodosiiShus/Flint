@@ -7333,6 +7333,9 @@ fn checkpoint_author_envs() -> HashMap<String, String> {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use std::{
         ffi::{OsStr, OsString},

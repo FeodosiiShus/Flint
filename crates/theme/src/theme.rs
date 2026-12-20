@@ -369,3 +369,6 @@ impl GlobalTheme {
         &cx.global::<Self>().icon_theme
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

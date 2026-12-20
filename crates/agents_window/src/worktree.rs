@@ -376,4 +376,445 @@ mod tests {
             "{worktrees:?}"
         );
     }
+
+    async fn wt_ext_repository(fs: &FakeFs, path: &str) -> FolderRepository {
+        repository_for_folder(fs, Path::new(path), None)
+            .await
+            .unwrap()
+            .expect("folder is inside a repository")
+    }
+
+    #[test]
+    fn wt_ext_checkout_choice_local_is_equal_only_to_itself() {
+        assert_eq!(CheckoutChoice::Local, CheckoutChoice::Local);
+        assert_ne!(
+            CheckoutChoice::Local,
+            CheckoutChoice::ExistingWorktree {
+                path: PathBuf::from("/code/tree")
+            }
+        );
+    }
+
+    #[test]
+    fn wt_ext_checkout_choice_existing_worktree_compares_paths() {
+        let one = CheckoutChoice::ExistingWorktree {
+            path: PathBuf::from("/code/one"),
+        };
+        let same = CheckoutChoice::ExistingWorktree {
+            path: PathBuf::from("/code/one"),
+        };
+        let other = CheckoutChoice::ExistingWorktree {
+            path: PathBuf::from("/code/two"),
+        };
+        assert_eq!(one, same);
+        assert_ne!(one, other);
+    }
+
+    #[test]
+    fn wt_ext_checkout_choice_new_worktree_compares_requests() {
+        let one = CheckoutChoice::NewWorktree(new_branch_request("/trees/a", "a", "main"));
+        let same = CheckoutChoice::NewWorktree(new_branch_request("/trees/a", "a", "main"));
+        let other = CheckoutChoice::NewWorktree(new_branch_request("/trees/b", "b", "main"));
+        assert_eq!(one, same);
+        assert_ne!(one, other);
+    }
+
+    #[test]
+    fn wt_ext_worktree_entry_compares_all_fields() {
+        let entry = WorktreeEntry {
+            path: PathBuf::from("/code/main"),
+            branch: Some("main".into()),
+            is_main: true,
+        };
+        assert_eq!(entry.clone(), entry);
+        assert_ne!(
+            entry,
+            WorktreeEntry {
+                is_main: false,
+                ..entry.clone()
+            }
+        );
+        assert_ne!(
+            entry,
+            WorktreeEntry {
+                branch: None,
+                ..entry.clone()
+            }
+        );
+        assert_ne!(
+            entry,
+            WorktreeEntry {
+                path: PathBuf::from("/code/other"),
+                ..entry.clone()
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_repository_root_has_empty_relative_folder(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        let repository = repository_for_folder(fs.as_ref(), Path::new("/code/app"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repository.work_directory, PathBuf::from("/code/app"));
+        assert!(repository.relative_folder.as_os_str().is_empty());
+        assert_eq!(
+            session_directory(&repository, Path::new("/code/trees/one")),
+            PathBuf::from("/code/trees/one")
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_repository_nested_subfolder_keeps_relative_path(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/app",
+            json!({".git": {}, "packages": {"web": {"index.ts": ""}}}),
+        )
+        .await;
+        let repository =
+            repository_for_folder(fs.as_ref(), Path::new("/code/app/packages/web"), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(repository.work_directory, PathBuf::from("/code/app"));
+        assert_eq!(repository.relative_folder, PathBuf::from("packages/web"));
+        assert_eq!(
+            session_directory(&repository, Path::new("/code/trees/one")),
+            PathBuf::from("/code/trees/one/packages/web")
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_repository_deeply_nested_folder(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/app",
+            json!({".git": {}, "a": {"b": {"c": {"file.rs": ""}}}}),
+        )
+        .await;
+        let repository = repository_for_folder(fs.as_ref(), Path::new("/code/app/a/b/c"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repository.work_directory, PathBuf::from("/code/app"));
+        assert_eq!(repository.relative_folder, PathBuf::from("a/b/c"));
+        assert_eq!(
+            session_directory(&repository, Path::new("/trees/x")),
+            PathBuf::from("/trees/x/a/b/c")
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_repository_uses_nearest_git_directory(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/outer",
+            json!({".git": {}, "inner": {".git": {}, "pkg": {"lib.rs": ""}}}),
+        )
+        .await;
+        let repository = repository_for_folder(fs.as_ref(), Path::new("/outer/inner/pkg"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repository.work_directory, PathBuf::from("/outer/inner"));
+        assert_eq!(repository.relative_folder, PathBuf::from("pkg"));
+    }
+
+    #[gpui::test]
+    async fn wt_ext_repository_missing_folder_is_none(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        for path in ["/gone", "/code/else", "/"] {
+            assert!(
+                repository_for_folder(fs.as_ref(), Path::new(path), None)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{path}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn wt_ext_repository_folder_without_git_ancestor_is_none(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/notes/ideas", json!({"todo.md": ""})).await;
+        assert!(
+            repository_for_folder(fs.as_ref(), Path::new("/notes/ideas"), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_session_directory_joins_unicode_relative_folder(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/проект",
+            json!({".git": {}, "пакеты": {"веб": {"index.ts": ""}}}),
+        )
+        .await;
+        let repository =
+            repository_for_folder(fs.as_ref(), Path::new("/code/проект/пакеты/веб"), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            session_directory(&repository, Path::new("/code/trees/новый")),
+            PathBuf::from("/code/trees/новый/пакеты/веб")
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_list_worktrees_contains_main_first(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let worktrees = list_worktrees(repository.repository.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(worktrees.len(), 1);
+        assert_eq!(worktrees[0].path, PathBuf::from("/code/app"));
+        assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
+        assert!(worktrees[0].is_main);
+    }
+
+    #[gpui::test]
+    async fn wt_ext_create_worktree_adds_entry_with_branch_name(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let request = new_branch_request("/code/trees/feature", "feature", "refs/heads/main");
+        let created = create_worktree(&repository, &request).await.unwrap();
+        assert_eq!(created, PathBuf::from("/code/trees/feature"));
+        let worktrees = list_worktrees(repository.repository.as_ref())
+            .await
+            .unwrap();
+        assert!(worktrees.iter().any(|entry| {
+            entry.path == Path::new("/code/trees/feature")
+                && entry.branch.as_deref() == Some("feature")
+                && !entry.is_main
+        }));
+    }
+
+    #[gpui::test]
+    async fn wt_ext_create_two_worktrees_lists_both(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        for (index, name) in ["one", "two"].into_iter().enumerate() {
+            let path = format!("/code/trees/{index}-{name}");
+            let request = new_branch_request(&path, name, "refs/heads/main");
+            assert_eq!(
+                create_worktree(&repository, &request).await.unwrap(),
+                PathBuf::from(&path)
+            );
+        }
+        let worktrees = list_worktrees(repository.repository.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(worktrees.len(), 3);
+        let names: Vec<_> = worktrees
+            .iter()
+            .filter_map(|entry| entry.branch.clone())
+            .collect();
+        assert!(names.contains(&"one".to_string()));
+        assert!(names.contains(&"two".to_string()));
+        assert!(names.contains(&"main".to_string()));
+    }
+
+    #[gpui::test]
+    async fn wt_ext_duplicate_worktree_path_is_rejected(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let request = new_branch_request("/code/trees/same", "same", "refs/heads/main");
+        create_worktree(&repository, &request).await.unwrap();
+        let error = create_worktree(&repository, &request).await.unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("already exists"), "{message}");
+        assert!(message.contains("/code/trees/same"), "{message}");
+    }
+
+    #[gpui::test]
+    async fn wt_ext_existing_branch_worktree_has_that_branch(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from("/code/app"),
+            path: PathBuf::from("/code/trees/topic"),
+            branch: WorktreeBranch::Existing {
+                name: "topic".to_string(),
+            },
+        };
+        create_worktree(&repository, &request).await.unwrap();
+        let worktrees = list_worktrees(repository.repository.as_ref())
+            .await
+            .unwrap();
+        assert!(worktrees.iter().any(|entry| {
+            entry.path == Path::new("/code/trees/topic") && entry.branch.as_deref() == Some("topic")
+        }));
+    }
+
+    #[gpui::test]
+    async fn wt_ext_missing_existing_branch_reports_branch_name(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from("/code/app"),
+            path: PathBuf::from("/code/trees/nope"),
+            branch: WorktreeBranch::Existing {
+                name: "nope".to_string(),
+            },
+        };
+        let error = create_worktree(&repository, &request).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("creating the worktree of branch nope"),
+            "{error:#}"
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_remote_tracking_branch_is_created_locally(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "origin/feature/x"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let request = NewWorktreeRequest {
+            repository: PathBuf::from("/code/app"),
+            path: PathBuf::from("/code/trees/x"),
+            branch: WorktreeBranch::Tracking {
+                remote: RemoteBranchName::parse("origin/feature/x").unwrap(),
+            },
+        };
+        create_worktree(&repository, &request).await.unwrap();
+        let branches = repository.repository.branches().await.unwrap();
+        assert!(
+            branches
+                .branches
+                .iter()
+                .any(|branch| branch.name() == "feature/x")
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_form_backend_anchors_on_main_worktree(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/app",
+            json!({".git": {}, "packages": {"web": {"index.ts": ""}}}),
+        )
+        .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app/packages/web").await;
+        let request = new_branch_request("/code/trees/backend", "backend", "refs/heads/main");
+        create_worktree(&repository, &request).await.unwrap();
+        let backend = FolderWorktreeFormBackend {
+            fs: fs.clone(),
+            git_binary: None,
+        };
+        let refs = cx
+            .update(|cx| {
+                backend.load_refs(
+                    &WorktreeFormRepository::new(PathBuf::from("/code/app/packages/web")),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(refs.anchor_path, PathBuf::from("/code/app"));
+        assert!(refs.worktrees.iter().any(|worktree| worktree.is_main));
+        assert!(
+            refs.worktrees
+                .iter()
+                .any(|worktree| !worktree.is_main
+                    && worktree.path == Path::new("/code/trees/backend"))
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_form_backend_lists_branches_created_by_worktree(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        let repository = wt_ext_repository(&fs, "/code/app").await;
+        let request = new_branch_request("/code/trees/new", "new-branch", "refs/heads/main");
+        create_worktree(&repository, &request).await.unwrap();
+        let backend = FolderWorktreeFormBackend {
+            fs: fs.clone(),
+            git_binary: None,
+        };
+        let refs = cx
+            .update(|cx| {
+                backend.load_refs(&WorktreeFormRepository::new(PathBuf::from("/code/app")), cx)
+            })
+            .await
+            .unwrap();
+        let mut names: Vec<_> = refs
+            .branches
+            .iter()
+            .map(|branch| branch.name().to_string())
+            .collect();
+        names.sort();
+        assert!(names.contains(&"main".to_string()));
+        assert!(names.contains(&"new-branch".to_string()));
+    }
+
+    #[gpui::test]
+    async fn wt_ext_session_directory_with_empty_relative_folder_is_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code/app", json!({".git": {}, "README.md": ""}))
+            .await;
+        let repository = repository_for_folder(fs.as_ref(), Path::new("/code/app"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            session_directory(&repository, Path::new("/code/trees/one")),
+            PathBuf::from("/code/trees/one")
+        );
+    }
+
+    #[gpui::test]
+    async fn wt_ext_session_directory_with_relative_folder_joins_it(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code/app",
+            json!({".git": {}, "packages": {"web": {"index.ts": ""}}}),
+        )
+        .await;
+        let repository =
+            repository_for_folder(fs.as_ref(), Path::new("/code/app/packages/web"), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            session_directory(&repository, Path::new("/code/trees/one")),
+            PathBuf::from("/code/trees/one/packages/web")
+        );
+    }
 }

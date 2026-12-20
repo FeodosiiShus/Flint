@@ -616,6 +616,9 @@ pub fn parse_numstat(output: &str) -> GitDiffStat {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
 
     use crate::{

@@ -1495,6 +1495,10 @@ async fn open_worktree_workspace(
 }
 
 #[cfg(test)]
+#[path = "worktree_service_tests.rs"]
+mod worktree_service_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fs::Fs;

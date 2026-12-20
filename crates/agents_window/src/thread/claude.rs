@@ -301,4 +301,261 @@ mod tests {
             Some(&serde_json::Value::Bool(true))
         );
     }
+
+    macro_rules! claude_ext_says {
+        ($name:ident, $text:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(says_ultrathink($text), $expected, "{:?}", $text);
+            }
+        };
+    }
+
+    claude_ext_says!(claude_ext_says_plain, "ultrathink", true);
+    claude_ext_says!(claude_ext_says_upper, "ULTRATHINK", true);
+    claude_ext_says!(claude_ext_says_mixed_case, "UltraThink", true);
+    claude_ext_says!(claude_ext_says_period, "ultrathink.", true);
+    claude_ext_says!(claude_ext_says_bang, "ultrathink!", true);
+    claude_ext_says!(claude_ext_says_comma, "ultrathink,", true);
+    claude_ext_says!(claude_ext_says_parens, "(ultrathink)", true);
+    claude_ext_says!(claude_ext_says_brackets, "[ultrathink]", true);
+    claude_ext_says!(claude_ext_says_quotes, "\"ultrathink\"", true);
+    claude_ext_says!(claude_ext_says_backticks, "`ultrathink`", true);
+    claude_ext_says!(claude_ext_says_between_words, "a ultrathink b", true);
+    claude_ext_says!(claude_ext_says_own_line, "line1\nultrathink\nline2", true);
+    claude_ext_says!(claude_ext_says_tab_after, "ultrathink\t", true);
+    claude_ext_says!(claude_ext_says_cyrillic_surround, "ж ultrathink ж", true);
+    claude_ext_says!(claude_ext_says_emoji_surround, "🎉ultrathink🎉", true);
+    claude_ext_says!(
+        claude_ext_says_with_ultracode,
+        "ultrathink? and ultracode",
+        true
+    );
+    claude_ext_says!(claude_ext_says_ellipsis, "prefix ultrathink...", true);
+    claude_ext_says!(claude_ext_says_dash_after, "ultrathink-", true);
+    claude_ext_says!(claude_ext_says_suffix_ing, "ultrathinking", false);
+    claude_ext_says!(claude_ext_says_prefix, "preultrathink", false);
+    claude_ext_says!(claude_ext_says_digit_after, "ultrathink2", false);
+    claude_ext_says!(claude_ext_says_digit_before, "2ultrathink", false);
+    claude_ext_says!(claude_ext_says_underscore_after, "ultrathink_", false);
+    claude_ext_says!(claude_ext_says_underscore_before, "_ultrathink", false);
+    claude_ext_says!(claude_ext_says_space_inside, "ultra think", false);
+    claude_ext_says!(claude_ext_says_hyphen_inside, "ultra-think", false);
+    claude_ext_says!(claude_ext_says_only_ultracode, "ultracode", false);
+    claude_ext_says!(claude_ext_says_empty, "", false);
+    claude_ext_says!(claude_ext_says_blank, "   ", false);
+    claude_ext_says!(
+        claude_ext_says_cyrillic_letter_attached,
+        "ultrathinkа",
+        false
+    );
+
+    macro_rules! claude_ext_level {
+        ($name:ident, $current:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(ultrathink_level(&effort($current)).as_deref(), $expected);
+            }
+        };
+    }
+
+    claude_ext_level!(claude_ext_level_default, "default", Some("xhigh"));
+    claude_ext_level!(claude_ext_level_low, "low", Some("xhigh"));
+    claude_ext_level!(claude_ext_level_medium, "medium", Some("xhigh"));
+    claude_ext_level!(claude_ext_level_high, "high", Some("xhigh"));
+    claude_ext_level!(claude_ext_level_xhigh, "xhigh", None);
+    claude_ext_level!(claude_ext_level_max, "max", None);
+    claude_ext_level!(claude_ext_level_unknown, "turbo", Some("xhigh"));
+    claude_ext_level!(claude_ext_level_unset, "unset", Some("xhigh"));
+
+    #[test]
+    fn claude_ext_level_without_xhigh_does_nothing() {
+        let mut option = effort("low");
+        option.choices.retain(|choice| choice.value != "xhigh");
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_level_requires_exact_xhigh_value() {
+        let mut option = effort("low");
+        for choice in &mut option.choices {
+            if choice.value == "xhigh" {
+                choice.value = "XHIGH".into();
+                choice.name = "XHIGH".into();
+            }
+        }
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_level_ignores_default_row_when_comparing() {
+        let mut option = effort("default");
+        option
+            .choices
+            .retain(|choice| choice.value == "default" || choice.value == "low");
+        option.choices.push(OptionChoice {
+            value: "xhigh".into(),
+            name: "Extra High".into(),
+            description: None,
+            group: None,
+        });
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn claude_ext_level_with_only_xhigh_and_current_xhigh_is_none() {
+        let mut option = effort("xhigh");
+        option.choices.retain(|choice| choice.value == "xhigh");
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_level_with_only_xhigh_and_default_current_raises() {
+        let mut option = effort("default");
+        option.choices.retain(|choice| choice.value == "xhigh");
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn claude_ext_level_uses_choice_value_not_name() {
+        let mut option = effort("low");
+        option.choices[1].value = "renamed".into();
+        option.choices[1].name = "xhigh".into();
+        option.choices.push(OptionChoice {
+            value: "xhigh".into(),
+            name: "Extra High".into(),
+            description: None,
+            group: None,
+        });
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn claude_ext_level_reversed_order_treats_later_rows_as_lower() {
+        let mut option = effort("xhigh");
+        option.choices.reverse();
+        assert_eq!(ultrathink_level(&option), None);
+        option.current = "low".into();
+        assert_eq!(ultrathink_level(&option), None);
+        option.current = "max".into();
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn claude_ext_level_with_duplicate_xhigh_uses_first() {
+        let mut option = effort("low");
+        option.choices.push(OptionChoice {
+            value: "xhigh".into(),
+            name: "Second xhigh".into(),
+            description: None,
+            group: None,
+        });
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+        option.current = "xhigh".into();
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_level_with_empty_choices_is_none() {
+        let mut option = effort("default");
+        option.choices.clear();
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_level_without_default_choice_ignores_default_current() {
+        let mut option = effort("default");
+        option.choices.retain(|choice| choice.value != "default");
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn claude_ext_level_respects_current_below_target_when_reordered() {
+        let mut option = effort("low");
+        option.choices = ["xhigh", "low"]
+            .into_iter()
+            .map(|value| OptionChoice {
+                value: value.into(),
+                name: value.into(),
+                description: None,
+                group: None,
+            })
+            .collect();
+        option.current = "low".into();
+        assert_eq!(ultrathink_level(&option), None);
+        option.current = "xhigh".into();
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_level_max_before_xhigh_is_raised() {
+        let mut option = effort("max");
+        option.choices = ["max", "xhigh", "low"]
+            .into_iter()
+            .map(|value| OptionChoice {
+                value: value.into(),
+                name: value.into(),
+                description: None,
+                group: None,
+            })
+            .collect();
+        option.current = "max".into();
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn claude_ext_level_default_choice_anywhere_is_excluded() {
+        let mut option = effort("low");
+        option.choices = ["low", "default", "xhigh", "max"]
+            .into_iter()
+            .map(|value| OptionChoice {
+                value: value.into(),
+                name: value.into(),
+                description: None,
+                group: None,
+            })
+            .collect();
+        option.current = "low".into();
+        assert_eq!(ultrathink_level(&option).as_deref(), Some("xhigh"));
+        option.current = "max".into();
+        assert_eq!(ultrathink_level(&option), None);
+    }
+
+    #[test]
+    fn claude_ext_client_meta_is_a_fresh_map_each_call() {
+        let mut first = client_meta();
+        first.insert("extra".into(), serde_json::Value::Bool(true));
+        let second = client_meta();
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            second.get("terminal-auth"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert!(second.get("extra").is_none());
+    }
+
+    #[test]
+    fn claude_ext_client_meta_has_no_other_keys() {
+        let meta = client_meta();
+        assert_eq!(
+            meta.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+            ["terminal-auth"]
+        );
+        assert_eq!(
+            serde_json::Value::Object(meta),
+            serde_json::json!({"terminal-auth": true})
+        );
+    }
+
+    #[test]
+    fn claude_ext_says_finds_ultrathink_after_other_keywords() {
+        assert!(says_ultrathink("ultracode then ultrathink"));
+        assert!(says_ultrathink("ultrathink then ultracode"));
+    }
+
+    #[test]
+    fn claude_ext_says_rejects_non_ascii_lookalike() {
+        assert!(!says_ultrathink("ultrаthink"));
+        assert!(says_ultrathink("ultrathink"));
+    }
 }

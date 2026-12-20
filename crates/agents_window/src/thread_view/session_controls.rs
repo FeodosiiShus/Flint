@@ -678,4 +678,281 @@ mod tests {
             assert_eq!(relative_time(time, noon()), None, "{time}");
         }
     }
+
+    #[test]
+    fn filter_trims_surrounding_whitespace_in_query() {
+        let picker = picker(three_sessions(), "  build  ");
+        assert_eq!(picker.rows, [SessionRow::Past(0)]);
+    }
+
+    #[test]
+    fn filter_matches_title_with_mixed_case_query() {
+        let picker = picker(three_sessions(), "Fix The Build");
+        assert_eq!(picker.rows, [SessionRow::Past(0)]);
+    }
+
+    #[test]
+    fn filter_matches_partial_id() {
+        let picker = picker(three_sessions(), "2222");
+        assert_eq!(picker.rows, [SessionRow::Past(1)]);
+    }
+
+    #[test]
+    fn filter_matches_id_without_case() {
+        let picker = picker(three_sessions(), "BBBB");
+        assert_eq!(picker.rows, [SessionRow::Past(1)]);
+    }
+
+    #[test]
+    fn filter_matches_session_word_in_untitled_name() {
+        let picker = picker(three_sessions(), "SESSION");
+        assert_eq!(picker.rows, [SessionRow::Past(2)]);
+    }
+
+    #[test]
+    fn filter_matches_conve_fragment_of_new_conversation() {
+        let rows = picker(three_sessions(), "conve").rows;
+        assert_eq!(rows, [SessionRow::NewConversation]);
+    }
+
+    #[test]
+    fn filter_matches_new_word_in_new_conversation() {
+        let rows = picker(three_sessions(), "NEW").rows;
+        assert!(rows.contains(&SessionRow::NewConversation));
+    }
+
+    #[test]
+    fn filter_excludes_new_conversation_for_other_queries() {
+        let rows = picker(three_sessions(), "build").rows;
+        assert_eq!(rows, [SessionRow::Past(0)]);
+    }
+
+    #[test]
+    fn filter_keeps_new_conversation_when_session_title_also_matches() {
+        let sessions = Some(Ok(vec![past("1", Some("New thing"))]));
+        let rows = picker(sessions, "new").rows;
+        assert_eq!(rows, [SessionRow::NewConversation, SessionRow::Past(0)]);
+    }
+
+    #[test]
+    fn filter_selects_first_past_row_when_query_is_blank() {
+        assert_eq!(picker(three_sessions(), "\t\n").selected_index, 1);
+    }
+
+    #[test]
+    fn filter_selects_zero_when_query_matches_only_past_rows() {
+        let delegate = picker(three_sessions(), "tests");
+        assert_eq!(delegate.rows, [SessionRow::Past(1)]);
+        assert_eq!(delegate.selected_index, 0);
+    }
+
+    #[test]
+    fn filter_selects_new_row_when_query_matches_both_new_and_past() {
+        let sessions = Some(Ok(vec![past("1", Some("New thing"))]));
+        let delegate = picker(sessions, "new");
+        assert_eq!(delegate.rows.first(), Some(&SessionRow::NewConversation));
+        assert_eq!(delegate.selected_index, 0);
+    }
+
+    #[test]
+    fn filter_loading_sessions_keeps_new_row_for_matching_query() {
+        let delegate = picker(None, "new");
+        assert_eq!(delegate.rows, [SessionRow::NewConversation]);
+        assert_eq!(delegate.selected_index, 0);
+    }
+
+    #[test]
+    fn filter_loading_sessions_has_no_rows_for_unmatched_query() {
+        let delegate = picker(None, "build");
+        assert!(delegate.rows.is_empty());
+        assert_eq!(delegate.selected_index, 0);
+    }
+
+    #[test]
+    fn filter_failed_sessions_keep_new_row_for_matching_query() {
+        let delegate = picker(Some(Err("network".into())), "new");
+        assert_eq!(delegate.rows, [SessionRow::NewConversation]);
+    }
+
+    #[test]
+    fn filter_failed_sessions_have_no_rows_for_other_query() {
+        let delegate = picker(Some(Err("network".into())), "build");
+        assert!(delegate.rows.is_empty());
+    }
+
+    #[test]
+    fn filter_empty_sessions_matches_new_row_but_no_past_rows() {
+        let delegate = picker(Some(Ok(Vec::new())), "new");
+        assert_eq!(delegate.rows, [SessionRow::NewConversation]);
+        let delegate = picker(Some(Ok(Vec::new())), "build");
+        assert!(delegate.rows.is_empty());
+    }
+
+    #[test]
+    fn filter_duplicate_titles_keep_both_rows_in_order() {
+        let sessions = Some(Ok(vec![past("1", Some("Same")), past("2", Some("Same"))]));
+        let delegate = picker(sessions, "same");
+        assert_eq!(delegate.rows, [SessionRow::Past(0), SessionRow::Past(1)]);
+        assert_eq!(delegate.selected_index, 0);
+    }
+
+    #[test]
+    fn filter_matches_cyrillic_id_part() {
+        let sessions = Some(Ok(vec![past("сессия-01", None)]));
+        assert_eq!(picker(sessions.clone(), "СЕСС").rows, [SessionRow::Past(0)]);
+        assert_eq!(picker(sessions, "сессия").rows, [SessionRow::Past(0)]);
+    }
+
+    #[test]
+    fn filter_blank_query_keeps_all_past_rows_in_order() {
+        assert_eq!(
+            picker(three_sessions(), "   ").rows,
+            [
+                SessionRow::NewConversation,
+                SessionRow::Past(0),
+                SessionRow::Past(1),
+                SessionRow::Past(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_query_matching_untitled_id_keeps_new_row_absent() {
+        assert_eq!(picker(three_sessions(), "cccc").rows, [SessionRow::Past(2)]);
+    }
+
+    #[test]
+    fn filter_query_with_only_punctuation_matches_nothing() {
+        assert!(picker(three_sessions(), "!!").rows.is_empty());
+    }
+
+    #[test]
+    fn relative_time_59_seconds_is_just_now() {
+        assert_eq!(
+            relative_time("2026-05-10T11:59:01Z", noon()).as_deref(),
+            Some("just now")
+        );
+    }
+
+    #[test]
+    fn relative_time_exactly_60_seconds_is_one_minute() {
+        assert_eq!(
+            relative_time("2026-05-10T11:59:00Z", noon()).as_deref(),
+            Some("1m ago")
+        );
+    }
+
+    #[test]
+    fn relative_time_59_minutes_59_seconds_is_59m() {
+        assert_eq!(
+            relative_time("2026-05-10T11:00:01Z", noon()).as_deref(),
+            Some("59m ago")
+        );
+    }
+
+    #[test]
+    fn relative_time_23_hours_59_minutes_is_hours() {
+        assert_eq!(
+            relative_time("2026-05-09T12:00:01Z", noon()).as_deref(),
+            Some("23h ago")
+        );
+    }
+
+    #[test]
+    fn relative_time_29_days_is_days() {
+        assert_eq!(
+            relative_time("2026-04-11T12:00:00Z", noon()).as_deref(),
+            Some("29d ago")
+        );
+    }
+
+    #[test]
+    fn relative_time_30_days_uses_date() {
+        assert_eq!(
+            relative_time("2026-04-10T12:00:00Z", noon()).as_deref(),
+            Some("Apr 10, 2026")
+        );
+    }
+
+    #[test]
+    fn relative_time_single_digit_day_has_no_padding() {
+        assert_eq!(
+            relative_time("2026-01-02T12:00:00Z", noon()).as_deref(),
+            Some("Jan 2, 2026")
+        );
+    }
+
+    #[test]
+    fn relative_time_previous_year_uses_full_date() {
+        assert_eq!(
+            relative_time("2025-12-31T23:00:00Z", noon()).as_deref(),
+            Some("Dec 31, 2025")
+        );
+    }
+
+    #[test]
+    fn relative_time_leap_day_uses_full_date() {
+        assert_eq!(
+            relative_time("2024-02-29T00:00:00Z", noon()).as_deref(),
+            Some("Feb 29, 2024")
+        );
+    }
+
+    #[test]
+    fn relative_time_offset_zone_boundary() {
+        assert_eq!(
+            relative_time("2026-05-10T14:00:00+03:00", noon()).as_deref(),
+            Some("1h ago")
+        );
+    }
+
+    #[test]
+    fn relative_time_negative_offset_zone() {
+        assert_eq!(
+            relative_time("2026-05-10T07:00:00-05:00", noon()).as_deref(),
+            Some("just now")
+        );
+    }
+
+    #[test]
+    fn relative_time_rejects_missing_timezone() {
+        assert_eq!(relative_time("2026-05-10T12:00:00", noon()), None);
+    }
+
+    #[test]
+    fn session_title_uses_first_eight_chars_of_id() {
+        assert_eq!(
+            session_title(&past("abcdefghij", None)).as_ref(),
+            "Session abcdefgh"
+        );
+    }
+
+    #[test]
+    fn session_title_preserves_some_title_whitespace() {
+        assert_eq!(
+            session_title(&past("abcdefgh", Some("  spaced  "))).as_ref(),
+            "  spaced  "
+        );
+    }
+
+    #[test]
+    fn session_title_unicode_title_is_preserved() {
+        assert_eq!(
+            session_title(&past("1", Some("Починить сборку"))).as_ref(),
+            "Починить сборку"
+        );
+    }
+
+    #[test]
+    fn session_title_emoji_title_is_preserved() {
+        assert_eq!(
+            session_title(&past("1", Some("🚀 Launch"))).as_ref(),
+            "🚀 Launch"
+        );
+    }
+
+    #[test]
+    fn session_title_id_with_spaces_is_not_trimmed_for_short_ids() {
+        assert_eq!(session_title(&past(" ab ", None)).as_ref(), "Session  ab ");
+    }
 }

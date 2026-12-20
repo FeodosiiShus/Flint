@@ -878,4 +878,581 @@ mod tests {
         let cancelled = index.search("file", 10, &cancel, cx.executor()).await;
         assert!(cancelled.len() <= 10);
     }
+
+    macro_rules! men_ext_paths {
+        ($name:ident, $text:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                let expected: &[&str] = &$expected;
+                let found = paths($text);
+                let actual: Vec<&str> = found.iter().map(String::as_str).collect();
+                assert_eq!(actual.as_slice(), expected, "{:?}", $text);
+            }
+        };
+    }
+
+    men_ext_paths!(men_ext_single_path, "@a.rs", ["a.rs"]);
+    men_ext_paths!(men_ext_after_text, "see @a.rs", ["a.rs"]);
+    men_ext_paths!(men_ext_after_space, "see @a.rs now", ["a.rs"]);
+    men_ext_paths!(men_ext_after_at_start, "@a.rs", ["a.rs"]);
+    men_ext_paths!(men_ext_at_inside_word_rejected, "see@a.rs", []);
+    men_ext_paths!(men_ext_after_paren_before_comma, "(@a.rs),", ["a.rs"]);
+    men_ext_paths!(men_ext_inside_brackets, "[@a.rs]", ["a.rs"]);
+    men_ext_paths!(men_ext_inside_braces, "{@b.rs}", ["b.rs"]);
+    men_ext_paths!(men_ext_inside_angles, "<@c.rs>", ["c.rs"]);
+    men_ext_paths!(men_ext_inside_double_quotes, "\"@d.rs\"", ["d.rs"]);
+    men_ext_paths!(men_ext_inside_single_quotes, "'@e.rs'", ["e.rs"]);
+    men_ext_paths!(men_ext_inside_backticks, "`@f.rs`", ["f.rs"]);
+    men_ext_paths!(men_ext_dot_punctuation_trimmed, "@a.rs.", ["a.rs"]);
+    men_ext_paths!(
+        men_ext_colon_punctuation_trimmed,
+        "@src/a.rs:",
+        ["src/a.rs"]
+    );
+    men_ext_paths!(men_ext_exclamation_trimmed, "@a.rs!", ["a.rs"]);
+    men_ext_paths!(men_ext_question_trimmed, "@a.rs?", ["a.rs"]);
+    men_ext_paths!(men_ext_mixed_punctuation_trimmed, "@a.rs,;:!?)", ["a.rs"]);
+    men_ext_paths!(men_ext_dash_inside_kept, "@my-file.rs", ["my-file.rs"]);
+    men_ext_paths!(
+        men_ext_dots_inside_kept,
+        "@src/lib.v2.rs",
+        ["src/lib.v2.rs"]
+    );
+    men_ext_paths!(men_ext_parent_kept, "@../shared/a.rs", ["../shared/a.rs"]);
+    men_ext_paths!(men_ext_trailing_dot_only_trimmed, "@notes.", ["notes"]);
+    men_ext_paths!(
+        men_ext_quoted_space_path,
+        "@\"my notes.md\"",
+        ["my notes.md"]
+    );
+    men_ext_paths!(men_ext_quoted_at_inside, "@\"a@b.md\"", ["a@b.md"]);
+    men_ext_paths!(men_ext_quoted_single, "@'a b.md'", ["a b.md"]);
+    men_ext_paths!(
+        men_ext_quoted_unicode,
+        "@\"мои заметки.md\"",
+        ["мои заметки.md"]
+    );
+    men_ext_paths!(men_ext_quoted_empty_rejected, "@\"\"", []);
+    men_ext_paths!(men_ext_quoted_blank_rejected, "@\"   \"", []);
+    men_ext_paths!(men_ext_unclosed_quote_rejected, "@\"a b", []);
+    men_ext_paths!(men_ext_two_mentions, "@a.rs @b.rs", ["a.rs", "b.rs"]);
+    men_ext_paths!(
+        men_ext_two_mentions_newline,
+        "@a.rs\n@b.rs",
+        ["a.rs", "b.rs"]
+    );
+    men_ext_paths!(men_ext_mention_after_tab, "a\t@b.rs", ["b.rs"]);
+    men_ext_paths!(
+        men_ext_mention_after_ideographic_space,
+        "a\u{3000}@b.rs",
+        ["b.rs"]
+    );
+    men_ext_paths!(men_ext_unicode_path, "@файл/🎉.md", ["файл/🎉.md"]);
+    men_ext_paths!(men_ext_at_only, "@", []);
+    men_ext_paths!(men_ext_at_then_space, "@ a.rs", []);
+    men_ext_paths!(men_ext_mail_address_ignored, "mail@host.com", []);
+    men_ext_paths!(men_ext_mail_then_mention, "mail@host.com @ok.rs", ["ok.rs"]);
+    men_ext_paths!(men_ext_punctuation_only, "@... @,", []);
+    men_ext_paths!(men_ext_two_ats_adjacent, "@@b", []);
+    men_ext_paths!(
+        men_ext_quoted_then_adjacent_mention,
+        "@\"a b\"@c",
+        ["a b", "c"]
+    );
+    men_ext_paths!(men_ext_edge_trailing_quote_kept, "@a\")", ["a"]);
+
+    macro_rules! men_ext_query {
+        ($name:ident, $text:expr, $cursor:expr, $sigil:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(query_at($text, $cursor, $sigil), $expected, "{:?}", $text);
+            }
+        };
+    }
+
+    men_ext_query!(men_ext_query_empty_text, "", 0, '@', None);
+    men_ext_query!(
+        men_ext_query_lone_sigil,
+        "@",
+        1,
+        '@',
+        Some((0..1, String::new()))
+    );
+    men_ext_query!(
+        men_ext_query_empty_query_midword,
+        "@a",
+        1,
+        '@',
+        Some((0..2, String::new()))
+    );
+    men_ext_query!(
+        men_ext_query_complete_word,
+        "@a",
+        2,
+        '@',
+        Some((0..2, "a".into()))
+    );
+    men_ext_query!(
+        men_ext_query_after_paren,
+        "(@a",
+        3,
+        '@',
+        Some((1..3, "a".into()))
+    );
+    men_ext_query!(
+        men_ext_query_range_to_whitespace,
+        "[@a/b]",
+        5,
+        '@',
+        Some((1..6, "a/b".into()))
+    );
+    men_ext_query!(
+        men_ext_query_empty_after_sigil_before_word,
+        "a @b c",
+        3,
+        '@',
+        Some((2..4, String::new()))
+    );
+    men_ext_query!(
+        men_ext_query_typed_letter,
+        "a @b c",
+        4,
+        '@',
+        Some((2..4, "b".into()))
+    );
+    men_ext_query!(
+        men_ext_query_after_tab,
+        "a\t@b",
+        4,
+        '@',
+        Some((2..4, "b".into()))
+    );
+    men_ext_query!(
+        men_ext_query_unicode_word,
+        "ж @п",
+        6,
+        '@',
+        Some((3..6, "п".into()))
+    );
+    men_ext_query!(men_ext_query_past_end, "abc", 4, '@', None);
+    men_ext_query!(men_ext_query_mid_character, "ж", 1, '@', None);
+    men_ext_query!(men_ext_query_word_without_sigil, "abc", 3, '@', None);
+    men_ext_query!(men_ext_query_sigil_in_middle, "a@b", 3, '@', None);
+    men_ext_query!(men_ext_query_second_sigil, "@a@b", 4, '@', None);
+    men_ext_query!(
+        men_ext_query_caret_sigil,
+        "^open",
+        5,
+        '^',
+        Some((0..5, "open".into()))
+    );
+    men_ext_query!(men_ext_query_wrong_sigil, "@open", 5, '^', None);
+    men_ext_query!(
+        men_ext_query_bare_caret,
+        "x ^",
+        3,
+        '^',
+        Some((2..3, String::new()))
+    );
+    men_ext_query!(
+        men_ext_query_slash_sigil,
+        "x /abc tail",
+        6,
+        '/',
+        Some((2..6, "abc".into()))
+    );
+    men_ext_query!(
+        men_ext_query_multiple_openers,
+        "([{@x",
+        5,
+        '@',
+        Some((3..5, "x".into()))
+    );
+    men_ext_query!(
+        men_ext_query_backtick_opener,
+        "`@y",
+        3,
+        '@',
+        Some((1..3, "y".into()))
+    );
+    men_ext_query!(men_ext_query_cursor_before_sigil, " @", 0, '@', None);
+    men_ext_query!(
+        men_ext_query_cursor_right_after_space,
+        " @",
+        2,
+        '@',
+        Some((1..2, String::new()))
+    );
+    men_ext_query!(men_ext_query_sigil_not_at_word_start, "a b@c", 5, '@', None);
+
+    macro_rules! men_ext_mention_text {
+        ($name:ident, $path:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(mention_text($path), $expected);
+                assert_eq!(paths(&mention_text($path)), [$path], "{:?}", $path);
+            }
+        };
+    }
+
+    men_ext_mention_text!(men_ext_text_plain, "a.rs", "@a.rs ");
+    men_ext_mention_text!(men_ext_text_nested, "src/lib.rs", "@src/lib.rs ");
+    men_ext_mention_text!(men_ext_text_space, "a b.rs", "@\"a b.rs\" ");
+    men_ext_mention_text!(men_ext_text_tab, "a\tb", "@\"a\tb\" ");
+    men_ext_mention_text!(men_ext_text_newline, "a\nb", "@\"a\nb\" ");
+    men_ext_mention_text!(men_ext_text_trailing_dot, "a.", "@\"a.\" ");
+    men_ext_mention_text!(men_ext_text_trailing_comma, "a,", "@\"a,\" ");
+    men_ext_mention_text!(men_ext_text_trailing_paren, "a)", "@\"a)\" ");
+    men_ext_mention_text!(men_ext_text_trailing_at, "a@b", "@\"a@b\" ");
+    men_ext_mention_text!(men_ext_text_leading_quote, "\"a", "@'\"a' ");
+    men_ext_mention_text!(men_ext_text_double_quote_inside, "a\"b", "@a\"b ");
+    men_ext_mention_text!(men_ext_text_single_quote_inside, "a'b", "@a'b ");
+    men_ext_mention_text!(men_ext_text_single_quoted_path, "'a'", "@\"'a'\" ");
+    men_ext_mention_text!(men_ext_text_unicode_plain, "ж/файл", "@ж/файл ");
+
+    macro_rules! men_ext_delivery {
+        ($name:ident, $harness:expr, $embedded:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(delivery($harness, $embedded), $expected);
+            }
+        };
+    }
+
+    men_ext_delivery!(
+        men_ext_delivery_omp_embedded,
+        Harness::Omp,
+        true,
+        MentionDelivery::InText
+    );
+    men_ext_delivery!(
+        men_ext_delivery_omp_linked,
+        Harness::Omp,
+        false,
+        MentionDelivery::InText
+    );
+    men_ext_delivery!(
+        men_ext_delivery_claude_embedded,
+        Harness::ClaudeCode,
+        true,
+        MentionDelivery::Embedded
+    );
+    men_ext_delivery!(
+        men_ext_delivery_claude_linked,
+        Harness::ClaudeCode,
+        false,
+        MentionDelivery::Linked
+    );
+    men_ext_delivery!(
+        men_ext_delivery_codex_embedded,
+        Harness::Codex,
+        true,
+        MentionDelivery::Embedded
+    );
+    men_ext_delivery!(
+        men_ext_delivery_codex_linked,
+        Harness::Codex,
+        false,
+        MentionDelivery::Linked
+    );
+    men_ext_delivery!(
+        men_ext_delivery_kiro_embedded,
+        Harness::KiroCli,
+        true,
+        MentionDelivery::Embedded
+    );
+    men_ext_delivery!(
+        men_ext_delivery_kiro_linked,
+        Harness::KiroCli,
+        false,
+        MentionDelivery::Linked
+    );
+
+    macro_rules! men_ext_depth {
+        ($name:ident, $path:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(depth($path), $expected);
+            }
+        };
+    }
+
+    men_ext_depth!(men_ext_depth_root_file, "a.rs", 0);
+    men_ext_depth!(men_ext_depth_one_folder, "src/a.rs", 1);
+    men_ext_depth!(men_ext_depth_two_folders, "src/foo/a.rs", 2);
+    men_ext_depth!(men_ext_depth_three_folders, "a/b/c/d.rs", 3);
+    men_ext_depth!(men_ext_depth_empty, "", 0);
+    men_ext_depth!(men_ext_depth_leading_slash, "/a.rs", 1);
+    men_ext_depth!(men_ext_depth_trailing_slash, "src/", 1);
+    men_ext_depth!(men_ext_depth_double_slash, "src//a.rs", 2);
+
+    #[test]
+    fn men_ext_ranges_include_the_at_and_quotes() {
+        assert_eq!(ranges("see (@a.rs), ok"), ["@a.rs"]);
+        assert_eq!(ranges("see @'b c.rs' ok"), ["@'b c.rs'"]);
+        assert_eq!(ranges("see @доки/🎉.md ok"), ["@доки/🎉.md"]);
+        assert_eq!(ranges("a @b.rs @c.rs"), ["@b.rs", "@c.rs"]);
+    }
+
+    #[gpui::test]
+    async fn men_ext_embedded_deduplicates_repeated_mentions(cx: &mut TestAppContext) {
+        let fs: Arc<dyn Fs> = fake_fs(cx).await;
+        let blocks = prompt_blocks(
+            "compare @src/main.rs and @src/main.rs again",
+            Path::new("/code/app"),
+            MentionDelivery::Embedded,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(&blocks[1], ContentBlock::Resource(_)));
+    }
+
+    #[gpui::test]
+    async fn men_ext_embedded_skips_directories_and_missing_paths(cx: &mut TestAppContext) {
+        let fs: Arc<dyn Fs> = fake_fs(cx).await;
+        let blocks = prompt_blocks(
+            "look at @src and @missing.rs and @target",
+            Path::new("/code/app"),
+            MentionDelivery::Embedded,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 1);
+        assert!(
+            matches!(&blocks[0], ContentBlock::Text(text) if text.text.as_str() == "look at @src and @missing.rs and @target")
+        );
+    }
+
+    #[gpui::test]
+    async fn men_ext_linked_small_file_names_uri_and_size(cx: &mut TestAppContext) {
+        let fs: Arc<dyn Fs> = fake_fs(cx).await;
+        let blocks = prompt_blocks(
+            "read @README.md",
+            Path::new("/code/app"),
+            MentionDelivery::Linked,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 2);
+        let ContentBlock::ResourceLink(link) = &blocks[1] else {
+            panic!("expected a resource link, got {:?}", blocks[1]);
+        };
+        assert_eq!(link.name, "README.md");
+        assert_eq!(link.uri, "file:///code/app/README.md");
+        assert_eq!(link.title.as_deref(), Some("README.md"));
+        assert_eq!(link.size, Some(5));
+    }
+
+    #[gpui::test]
+    async fn men_ext_embedded_embeds_text_contents_and_uri(cx: &mut TestAppContext) {
+        let fs: Arc<dyn Fs> = fake_fs(cx).await;
+        let blocks = prompt_blocks(
+            "read @src/main.rs",
+            Path::new("/code/app"),
+            MentionDelivery::Embedded,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 2);
+        let ContentBlock::Resource(resource) = &blocks[1] else {
+            panic!("expected an embedded resource, got {:?}", blocks[1]);
+        };
+        match &resource.resource {
+            schema::EmbeddedResourceResource::TextResourceContents(contents) => {
+                assert_eq!(contents.uri, "file:///code/app/src/main.rs");
+                assert_eq!(contents.text, "fn main() {}");
+            }
+            other => panic!("expected text contents, got {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    async fn men_ext_oversized_file_is_linked_even_when_embedded(cx: &mut TestAppContext) {
+        let fs: Arc<dyn Fs> = fake_fs(cx).await;
+        let blocks = prompt_blocks(
+            "read @big.log",
+            Path::new("/code/app"),
+            MentionDelivery::Embedded,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 2);
+        let ContentBlock::ResourceLink(link) = &blocks[1] else {
+            panic!("expected a resource link, got {:?}", blocks[1]);
+        };
+        assert_eq!(link.name, "big.log");
+        assert_eq!(link.size, Some(MAX_EMBEDDED_BYTES as i64 + 1));
+    }
+
+    #[gpui::test]
+    async fn men_ext_in_text_delivery_keeps_only_the_prompt_text(cx: &mut TestAppContext) {
+        let fs: Arc<dyn Fs> = fake_fs(cx).await;
+        let text = "read @src/main.rs";
+        let blocks = prompt_blocks(
+            text,
+            Path::new("/code/app"),
+            MentionDelivery::InText,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(&blocks[0], ContentBlock::Text(block) if block.text == text));
+    }
+
+    #[gpui::test]
+    async fn men_ext_no_file_system_keeps_only_the_prompt_text(cx: &mut TestAppContext) {
+        let _ = cx;
+        let text = "read @src/main.rs";
+        for delivery in [
+            MentionDelivery::Embedded,
+            MentionDelivery::Linked,
+            MentionDelivery::InText,
+        ] {
+            let blocks = prompt_blocks(text, Path::new("/code/app"), delivery, None).await;
+            assert_eq!(blocks.len(), 1, "{delivery:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn men_ext_at_most_thirty_two_files_are_attached(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        let files: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|index| (format!("f{index:02}.rs"), json!("x")))
+            .collect();
+        fs.insert_tree("/many", serde_json::Value::Object(files))
+            .await;
+        let fs: Arc<dyn Fs> = fs;
+        let text = (0..40)
+            .map(|index| format!("@f{index:02}.rs"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let blocks = prompt_blocks(
+            &text,
+            Path::new("/many"),
+            MentionDelivery::Embedded,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 1 + 32);
+    }
+
+    #[gpui::test]
+    async fn men_ext_custom_root_links_quoted_unicode_path(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/repo", json!({"мои заметки.md": "hello"}))
+            .await;
+        let fs: Arc<dyn Fs> = fs;
+        let blocks = prompt_blocks(
+            "@\"мои заметки.md\"",
+            Path::new("/repo"),
+            MentionDelivery::Linked,
+            Some(fs),
+        )
+        .await;
+        assert_eq!(blocks.len(), 2);
+        let ContentBlock::ResourceLink(link) = &blocks[1] else {
+            panic!("expected a resource link, got {:?}", blocks[1]);
+        };
+        assert_eq!(link.name, "мои заметки.md");
+        assert_eq!(link.title.as_deref(), Some("мои заметки.md"));
+        assert_eq!(link.size, Some(5));
+        assert!(link.uri.starts_with("file:///repo/"));
+    }
+
+    #[gpui::test]
+    async fn men_ext_index_search_matches_unicode_names(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/repo",
+            json!({"README.md": "", "src": {"файл.rs": ""}, "файл.md": ""}),
+        )
+        .await;
+        let fs: Arc<dyn Fs> = fs;
+        let index = FileIndex::build(fs, PathBuf::from("/repo"), 100).await;
+        let cancel = AtomicBool::new(false);
+        let found = index.search("файл", 10, &cancel, cx.executor()).await;
+        let names = found
+            .iter()
+            .map(|found| found.string.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 2, "{names:?}");
+        assert!(names.contains(&"файл.md"));
+        assert!(names.contains(&"src/файл.rs"));
+        assert!(found.iter().all(|found| !found.positions.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn men_ext_index_empty_query_keeps_shallow_order_and_limit(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/repo",
+            json!({"a.rs": "", "b.rs": "", "dir": {"c.rs": "", "d.rs": ""}}),
+        )
+        .await;
+        let fs: Arc<dyn Fs> = fs;
+        let index = FileIndex::build(fs, PathBuf::from("/repo"), 100).await;
+        let cancel = AtomicBool::new(false);
+        let found = index
+            .search("", 3, &cancel, cx.executor())
+            .await
+            .into_iter()
+            .map(|found| found.string)
+            .collect::<Vec<_>>();
+        assert_eq!(found, ["a.rs", "b.rs", "dir/c.rs"]);
+        assert_eq!(index.len(), 4);
+        assert!(!index.truncated);
+    }
+
+    #[gpui::test]
+    async fn men_ext_index_marks_truncation_at_the_limit(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/repo", json!({"a.rs": "", "b.rs": "", "c.rs": ""}))
+            .await;
+        let fs: Arc<dyn Fs> = fs;
+        let exact = FileIndex::build(fs.clone(), PathBuf::from("/repo"), 3).await;
+        assert_eq!(exact.len(), 3);
+        assert!(!exact.truncated);
+        let short = FileIndex::build(fs, PathBuf::from("/repo"), 2).await;
+        assert_eq!(short.len(), 2);
+        assert!(short.truncated);
+    }
+
+    #[test]
+    fn men_ext_deep_path_is_found_whole() {
+        let path = "a/b/c/файл.md";
+        assert_eq!(paths(&format!("look @{path}")), [path]);
+        assert_eq!(mention_text(path), format!("@{path} "));
+    }
+
+    #[test]
+    fn men_ext_quoted_path_with_apostrophe_reads_back() {
+        let path = "it's here.md";
+        assert_eq!(mention_text(path), "@\"it's here.md\" ");
+        assert_eq!(paths(&mention_text(path)), [path]);
+    }
+
+    #[test]
+    fn men_ext_quoted_path_without_apostrophe_reads_back() {
+        let path = "say \"hi\".txt";
+        assert_eq!(mention_text(path), "@'say \"hi\".txt' ");
+        assert_eq!(paths(&mention_text(path)), [path]);
+    }
+
+    #[test]
+    fn men_ext_query_describes_word_at_each_cursor_offset() {
+        let text = "fix @src/main.rs now";
+        for (cursor, expected) in [
+            (3usize, None),
+            (4, None),
+            (5, Some((4..16, String::new()))),
+            (6, Some((4..16, "s".into()))),
+            (8, Some((4..16, "src".into()))),
+            (12, Some((4..16, "src/mai".into()))),
+            (16, Some((4..16, "src/main.rs".into()))),
+            (17, None),
+        ] {
+            assert_eq!(query_at(text, cursor, '@'), expected, "cursor {cursor}");
+        }
+    }
 }

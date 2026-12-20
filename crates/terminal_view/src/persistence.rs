@@ -540,3 +540,287 @@ impl TerminalDb {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pane(active: bool, active_item: Option<u64>) -> SerializedPane {
+        SerializedPane {
+            active,
+            children: vec![1, 2],
+            active_item,
+            pinned_count: 1,
+        }
+    }
+
+    #[test]
+    fn serialized_axis_horizontal_serializes_as_lowercase_string() {
+        assert_eq!(
+            serde_json::to_string(&SerializedAxis(Axis::Horizontal)).unwrap(),
+            "\"horizontal\""
+        );
+    }
+
+    #[test]
+    fn serialized_axis_vertical_serializes_as_lowercase_string() {
+        assert_eq!(
+            serde_json::to_string(&SerializedAxis(Axis::Vertical)).unwrap(),
+            "\"vertical\""
+        );
+    }
+
+    #[test]
+    fn serialized_axis_deserializes_horizontal() {
+        let axis: SerializedAxis = serde_json::from_str("\"horizontal\"").unwrap();
+        assert_eq!(axis.0, Axis::Horizontal);
+    }
+
+    #[test]
+    fn serialized_axis_deserializes_vertical() {
+        let axis: SerializedAxis = serde_json::from_str("\"vertical\"").unwrap();
+        assert_eq!(axis.0, Axis::Vertical);
+    }
+
+    #[test]
+    fn serialized_axis_rejects_unknown_value() {
+        assert!(serde_json::from_str::<SerializedAxis>("\"diagonal\"").is_err());
+    }
+
+    #[test]
+    fn serialized_axis_rejects_non_string_value() {
+        assert!(serde_json::from_str::<SerializedAxis>("1").is_err());
+    }
+
+    #[test]
+    fn serialized_axis_rejects_wrong_case() {
+        assert!(serde_json::from_str::<SerializedAxis>("\"Horizontal\"").is_err());
+        assert!(serde_json::from_str::<SerializedAxis>("\"VERTICAL\"").is_err());
+    }
+
+    #[test]
+    fn serialized_axis_rejects_empty_string() {
+        assert!(serde_json::from_str::<SerializedAxis>("\"\"").is_err());
+    }
+
+    #[test]
+    fn serialized_pane_round_trips_all_fields() {
+        let serialized = serde_json::to_value(pane(true, Some(2))).unwrap();
+        assert_eq!(
+            serialized,
+            json!({
+                "active": true,
+                "children": [1, 2],
+                "active_item": 2,
+                "pinned_count": 1
+            })
+        );
+        let decoded: SerializedPane = serde_json::from_value(serialized).unwrap();
+        assert!(decoded.active);
+        assert_eq!(decoded.children, vec![1, 2]);
+        assert_eq!(decoded.active_item, Some(2));
+        assert_eq!(decoded.pinned_count, 1);
+    }
+
+    #[test]
+    fn serialized_pane_defaults_missing_pinned_count_to_zero() {
+        let decoded: SerializedPane =
+            serde_json::from_value(json!({"active": false, "children": [5]})).unwrap();
+        assert!(!decoded.active);
+        assert_eq!(decoded.children, vec![5]);
+        assert_eq!(decoded.active_item, None);
+        assert_eq!(decoded.pinned_count, 0);
+    }
+
+    #[test]
+    fn serialized_pane_rejects_missing_required_fields() {
+        assert!(serde_json::from_value::<SerializedPane>(json!({"children": []})).is_err());
+        assert!(serde_json::from_value::<SerializedPane>(json!({"active": true})).is_err());
+    }
+
+    #[test]
+    fn serialized_pane_group_round_trips_single_pane() {
+        let group = SerializedPaneGroup::Pane(pane(false, None));
+        let value = serde_json::to_value(&group).unwrap();
+        assert!(value.get("Pane").is_some());
+        let decoded: SerializedPaneGroup = serde_json::from_value(value).unwrap();
+        match decoded {
+            SerializedPaneGroup::Pane(decoded_pane) => {
+                assert!(!decoded_pane.active);
+                assert_eq!(decoded_pane.children, vec![1, 2]);
+                assert_eq!(decoded_pane.active_item, None);
+            }
+            other => panic!("expected pane, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serialized_pane_group_round_trips_group_with_flexes() {
+        let group = SerializedPaneGroup::Group {
+            axis: SerializedAxis(Axis::Vertical),
+            flexes: Some(vec![1.0, 2.0]),
+            children: vec![
+                SerializedPaneGroup::Pane(pane(true, Some(1))),
+                SerializedPaneGroup::Pane(pane(false, None)),
+            ],
+        };
+        let value = serde_json::to_value(&group).unwrap();
+        assert_eq!(value["Group"]["axis"], "vertical");
+        assert_eq!(value["Group"]["flexes"], json!([1.0, 2.0]));
+        assert_eq!(value["Group"]["children"].as_array().unwrap().len(), 2);
+        let decoded: SerializedPaneGroup = serde_json::from_value(value).unwrap();
+        match decoded {
+            SerializedPaneGroup::Group {
+                axis,
+                flexes,
+                children,
+            } => {
+                assert_eq!(axis.0, Axis::Vertical);
+                assert_eq!(flexes, Some(vec![1.0, 2.0]));
+                assert_eq!(children.len(), 2);
+            }
+            other => panic!("expected group, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serialized_pane_group_round_trips_group_without_flexes() {
+        let group = SerializedPaneGroup::Group {
+            axis: SerializedAxis(Axis::Horizontal),
+            flexes: None,
+            children: vec![],
+        };
+        let value = serde_json::to_value(&group).unwrap();
+        assert_eq!(value["Group"]["flexes"], serde_json::Value::Null);
+        let decoded: SerializedPaneGroup = serde_json::from_value(value).unwrap();
+        match decoded {
+            SerializedPaneGroup::Group {
+                flexes, children, ..
+            } => {
+                assert_eq!(flexes, None);
+                assert!(children.is_empty());
+            }
+            other => panic!("expected group, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serialized_pane_group_rejects_invalid_axis_inside_group() {
+        let value = json!({
+            "Group": {
+                "axis": "diagonal",
+                "flexes": null,
+                "children": []
+            }
+        });
+        assert!(serde_json::from_value::<SerializedPaneGroup>(value).is_err());
+    }
+
+    #[test]
+    fn serialized_items_deserializes_legacy_array_as_no_splits() {
+        let items: SerializedItems = serde_json::from_value(json!([10, 20, 30])).unwrap();
+        match items {
+            SerializedItems::NoSplits(ids) => assert_eq!(ids, vec![10, 20, 30]),
+            other => panic!("expected no splits, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serialized_items_deserializes_object_as_with_splits() {
+        let items: SerializedItems = serde_json::from_value(json!({
+            "Pane": {
+                "active": true,
+                "children": [10],
+                "active_item": 10
+            }
+        }))
+        .unwrap();
+        match items {
+            SerializedItems::WithSplits(SerializedPaneGroup::Pane(decoded)) => {
+                assert!(decoded.active);
+                assert_eq!(decoded.children, vec![10]);
+                assert_eq!(decoded.active_item, Some(10));
+                assert_eq!(decoded.pinned_count, 0);
+            }
+            other => panic!("expected pane with splits, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serialized_items_rejects_malformed_values() {
+        assert!(serde_json::from_value::<SerializedItems>(json!("not items")).is_err());
+        assert!(serde_json::from_value::<SerializedItems>(json!(42)).is_err());
+        assert!(serde_json::from_value::<SerializedItems>(json!({"Unknown": {}})).is_err());
+    }
+
+    #[test]
+    fn serialized_terminal_panel_round_trips_legacy_format() {
+        let value = json!({"items": [1, 2], "active_item_id": 2});
+        let panel: SerializedTerminalPanel = serde_json::from_value(value).unwrap();
+        assert_eq!(panel.active_item_id, Some(2));
+        match panel.items {
+            SerializedItems::NoSplits(ids) => assert_eq!(ids, vec![1, 2]),
+            other => panic!("expected legacy items, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serialized_terminal_panel_round_trips_split_format() {
+        let value = json!({
+            "items": {
+                "Group": {
+                    "axis": "horizontal",
+                    "flexes": [1.0, 1.0],
+                    "children": [
+                        {"Pane": {"active": true, "children": [1], "active_item": 1, "pinned_count": 2}},
+                        {"Pane": {"active": false, "children": [2]}}
+                    ]
+                }
+            },
+            "active_item_id": null
+        });
+        let panel: SerializedTerminalPanel = serde_json::from_value(value).unwrap();
+        assert_eq!(panel.active_item_id, None);
+        match &panel.items {
+            SerializedItems::WithSplits(SerializedPaneGroup::Group { axis, children, .. }) => {
+                assert_eq!(axis.0, Axis::Horizontal);
+                assert_eq!(children.len(), 2);
+            }
+            other => panic!("expected split group, got {other:?}"),
+        }
+        let reserialized = serde_json::to_value(&panel).unwrap();
+        assert_eq!(reserialized["active_item_id"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn serialized_terminal_panel_defaults_missing_active_item_id_to_none() {
+        let panel: SerializedTerminalPanel = serde_json::from_value(json!({"items": [7]})).unwrap();
+        assert_eq!(panel.active_item_id, None);
+    }
+
+    #[test]
+    fn serialized_terminal_panel_rejects_missing_items() {
+        assert!(serde_json::from_value::<SerializedTerminalPanel>(json!({})).is_err());
+    }
+
+    #[test]
+    fn pinned_count_is_preserved_in_nested_groups() {
+        let value = json!({
+            "Pane": {
+                "active": true,
+                "children": [1, 2, 3],
+                "active_item": 2,
+                "pinned_count": 3
+            }
+        });
+        let group: SerializedPaneGroup = serde_json::from_value(value).unwrap();
+        match group {
+            SerializedPaneGroup::Pane(decoded) => {
+                assert_eq!(decoded.pinned_count, 3);
+                assert_eq!(decoded.children.len(), 3);
+            }
+            other => panic!("expected pane, got {other:?}"),
+        }
+    }
+}

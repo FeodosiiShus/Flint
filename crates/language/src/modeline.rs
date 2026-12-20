@@ -778,4 +778,447 @@ mod tests {
         assert_eq!(settings.tab_size, Some(NonZeroU32::new(4).unwrap()));
         assert_eq!(settings.hard_tabs, Some(false));
     }
+
+    macro_rules! emacs_first_line_cases {
+        ($($name:ident: $line:expr => |$settings:ident| $check:block)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    let $settings = parse_modeline(&[$line], &[]).expect("emacs modeline");
+                    $check
+                }
+            )*
+        };
+    }
+
+    emacs_first_line_cases! {
+        emacs_fill_column_maps_preferred_line_length:
+            "// -*- fill-column: 100 -*-" => |settings| {
+                assert_eq!(settings.preferred_line_length, NonZeroU32::new(100));
+            }
+        emacs_c_basic_offset_maps_indent_size:
+            "// -*- c-basic-offset: 3 -*-" => |settings| {
+                assert_eq!(settings.indent_size, NonZeroU32::new(3));
+            }
+        emacs_python_indent_offset_maps_indent_size:
+            "// -*- python-indent-offset: 2 -*-" => |settings| {
+                assert_eq!(settings.indent_size, NonZeroU32::new(2));
+            }
+        emacs_indent_tabs_mode_true_enables_hard_tabs:
+            "// -*- indent-tabs-mode: t -*-" => |settings| {
+                assert_eq!(settings.hard_tabs, Some(true));
+            }
+        emacs_indent_tabs_mode_any_non_nil_is_true:
+            "// -*- indent-tabs-mode: yes -*-" => |settings| {
+                assert_eq!(settings.hard_tabs, Some(true));
+            }
+        emacs_electric_indent_mode_nil_disables_auto_indent:
+            "// -*- electric-indent-mode: nil -*-" => |settings| {
+                assert_eq!(settings.auto_indent, Some(false));
+            }
+        emacs_electric_indent_mode_t_enables_auto_indent:
+            "// -*- electric-indent-mode: t -*-" => |settings| {
+                assert_eq!(settings.auto_indent, Some(true));
+            }
+        emacs_require_final_newline_nil_disables:
+            "// -*- require-final-newline: nil -*-" => |settings| {
+                assert_eq!(settings.ensure_final_newline, Some(false));
+            }
+        emacs_require_final_newline_t_enables:
+            "// -*- require-final-newline: t -*-" => |settings| {
+                assert_eq!(settings.ensure_final_newline, Some(true));
+            }
+        emacs_show_trailing_whitespace_t_enables:
+            "// -*- show-trailing-whitespace: t -*-" => |settings| {
+                assert_eq!(settings.show_trailing_whitespace, Some(true));
+            }
+        emacs_show_trailing_whitespace_nil_disables:
+            "// -*- show-trailing-whitespace: nil -*-" => |settings| {
+                assert_eq!(settings.show_trailing_whitespace, Some(false));
+            }
+        emacs_unknown_variables_are_retained:
+            "// -*- mode: c; fill-column: 80; compile-command: make; -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("c"));
+                assert_eq!(settings.preferred_line_length, NonZeroU32::new(80));
+                assert_eq!(
+                    settings.emacs_extra_variables,
+                    vec![("compile-command".to_string(), "make".to_string())]
+                );
+            }
+        emacs_keys_are_matched_case_insensitively:
+            "// -*- MODE: Rust; TAB-WIDTH: 8 -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("Rust"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(8));
+            }
+        emacs_zero_tab_width_is_ignored:
+            "// -*- mode: rust; tab-width: 0 -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("rust"));
+                assert_eq!(settings.tab_size, None);
+            }
+        emacs_non_numeric_tab_width_is_ignored:
+            "// -*- mode: rust; tab-width: wide -*-" => |settings| {
+                assert_eq!(settings.tab_size, None);
+            }
+        emacs_whitespace_around_keys_and_values_is_trimmed:
+            "// -*-   mode :   python ;  tab-width :   4   -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("python"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(4));
+            }
+        emacs_empty_parts_between_semicolons_are_ignored:
+            "// -*- mode: go;; tab-width: 2;; -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("go"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+            }
+        emacs_bare_mode_is_trimmed:
+            "// -*-   python   -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("python"));
+            }
+        emacs_bare_mode_with_whitespace_stops_parsing_later_lines:
+            "// -*- rust -*-; vim: set ts=8:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("rust"));
+                assert_eq!(settings.tab_size, None);
+            }
+        emacs_mode_with_colon_beats_following_bare_token:
+            "// -*- mode: javascript; js2-basic-offset: 2 -*-" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("javascript"));
+                assert_eq!(
+                    settings.emacs_extra_variables,
+                    vec![("js2-basic-offset".to_string(), "2".to_string())]
+                );
+            }
+        emacs_modeline_inside_comment_prefix_is_found:
+            "# example -*- mode: ruby; fill-column: 120 -*- trailing" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("ruby"));
+                assert_eq!(settings.preferred_line_length, NonZeroU32::new(120));
+            }
+    }
+
+    #[test]
+    fn emacs_modeline_without_closing_marker_returns_none() {
+        assert!(parse_modeline(&["// -*- mode: rust"], &[]).is_none());
+    }
+
+    #[test]
+    fn emacs_modeline_with_empty_body_returns_none() {
+        assert!(parse_modeline(&["// -*-   -*-"], &[]).is_none());
+    }
+
+    macro_rules! local_variables_cases {
+        ($($name:ident: $lines:expr => |$settings:ident| $check:block)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    let lines: Vec<&str> = $lines;
+                    let refs: Vec<&str> = lines.to_vec();
+                    let $settings = parse_modeline(&[], &refs).expect("local variables");
+                    $check
+                }
+            )*
+        };
+    }
+
+    local_variables_cases! {
+        local_variables_block_parses_tab_width:
+            vec!["# Local Variables:", "# tab-width: 3", "# End:"] => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(3));
+            }
+        local_variables_block_parses_mode:
+            vec!["/* Local Variables: */", "/* mode: java */", "/* End: */"] => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("java"));
+            }
+        local_variables_block_parses_fill_column:
+            vec![
+                "// Local Variables:",
+                "// fill-column: 72",
+                "// End:",
+            ] => |settings| {
+                assert_eq!(settings.preferred_line_length, NonZeroU32::new(72));
+            }
+        local_variables_block_parses_boolean_flags:
+            vec![
+                ";; Local Variables:",
+                ";; indent-tabs-mode: nil",
+                ";; electric-indent-mode: t",
+                ";; End:",
+            ] => |settings| {
+                assert_eq!(settings.hard_tabs, Some(false));
+                assert_eq!(settings.auto_indent, Some(true));
+            }
+        local_variables_block_joins_backslash_continuation:
+            vec![
+                "# Local Variables:",
+                "# compile-command: \"cc -c foo.c \\",
+                "#   -DLONG_FLAG=1\"",
+                "# End:",
+            ] => |settings| {
+                assert_eq!(
+                    settings.emacs_extra_variables,
+                    vec![(
+                        "compile-command".to_string(),
+                        "\"cc -c foo.c -DLONG_FLAG=1\"".to_string()
+                    )]
+                );
+            }
+        local_variables_block_stops_at_non_prefixed_line:
+            vec![
+                "# Local Variables:",
+                "# tab-width: 8",
+                "not a variable line",
+                "# fill-column: 90",
+            ] => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(8));
+                assert_eq!(settings.preferred_line_length, None);
+            }
+        local_variables_block_without_end_still_parses_lines:
+            vec!["# Local Variables:", "# tab-width: 6"] => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(6));
+            }
+        local_variables_block_requires_matching_prefix_and_suffix:
+            vec![
+                "/* Local Variables: */",
+                "/* tab-width: 5 */",
+                "  tab-width: 7",
+                "/* End: */",
+            ] => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(5));
+            }
+        local_variables_block_allows_text_around_markers:
+            vec![
+                "prefix Local Variables: suffix",
+                "prefix tab-width: 9 suffix",
+                "prefix End: suffix",
+            ] => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(9));
+            }
+        local_variables_block_skips_empty_values:
+            vec!["# Local Variables:", "# mode: rust", "# tab-width: ", "# End:"] => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("rust"));
+                assert_eq!(settings.tab_size, None);
+            }
+        local_variables_block_treats_vim_line_as_unknown_emacs_variable:
+            vec!["# Local Variables:", "# vim: set ts=4:", "# End:"] => |settings| {
+                assert_eq!(settings.tab_size, None);
+                assert_eq!(
+                    settings.emacs_extra_variables,
+                    vec![("vim".to_string(), "set ts=4:".to_string())]
+                );
+            }
+    }
+
+    #[test]
+    fn local_variables_block_alone_returns_none_when_no_settings() {
+        assert!(parse_modeline(&[], &["# Local Variables:", "# End:"]).is_none());
+    }
+
+    #[test]
+    fn local_variables_block_in_last_lines_parses_even_with_first_lines() {
+        let settings = parse_modeline(
+            &["#!/bin/sh"],
+            &["# Local Variables:", "# tab-width: 2", "# End:"],
+        )
+        .unwrap();
+        assert_eq!(settings.tab_size, NonZeroU32::new(2));
+    }
+
+    macro_rules! vim_first_line_cases {
+        ($($name:ident: $line:expr => |$settings:ident| $check:block)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    let $settings = parse_modeline(&[$line], &[]).expect("vim modeline");
+                    $check
+                }
+            )*
+        };
+    }
+
+    vim_first_line_cases! {
+        vim_set_command_form_parses_filetype:
+            "# vim: set ft=rust ts=4 sw=4 et:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("rust"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(4));
+                assert_eq!(settings.indent_size, NonZeroU32::new(4));
+                assert_eq!(settings.hard_tabs, Some(false));
+            }
+        vim_short_set_command_form_parses_options:
+            "# vim: se filetype=python tabstop=2 shiftwidth=2:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("python"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+                assert_eq!(settings.indent_size, NonZeroU32::new(2));
+            }
+        vim_colon_separated_form_parses_options:
+            "# vim:ft=xml:ts=2:sw=2:et" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("xml"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+                assert_eq!(settings.hard_tabs, Some(false));
+            }
+        vim_capitalized_marker_is_recognized:
+            "# Vim: set ft=go ts=8:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("go"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(8));
+            }
+        vim_vi_marker_is_recognized:
+            "# vi: set ft=sh ts=2 sw=2:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("sh"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+            }
+        vim_ex_marker_requires_leading_whitespace:
+            "  ex: set ft=lua ts=3:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("lua"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(3));
+            }
+        vim_autoindent_and_noautoindent_toggle:
+            "vim: set ai noai:" => |settings| {
+                assert_eq!(settings.auto_indent, Some(false));
+            }
+        vim_noai_followed_by_ai_wins_last:
+            "vim: set noai ai:" => |settings| {
+                assert_eq!(settings.auto_indent, Some(true));
+            }
+        vim_noexpandtab_enables_hard_tabs:
+            "vim: set noet:" => |settings| {
+                assert_eq!(settings.hard_tabs, Some(true));
+            }
+        vim_expandtab_disables_hard_tabs:
+            "vim: set noexpandtab expandtab:" => |settings| {
+                assert_eq!(settings.hard_tabs, Some(false));
+            }
+        vim_eol_and_noeol_toggle_final_newline:
+            "vim: set eol noeol:" => |settings| {
+                assert_eq!(settings.ensure_final_newline, Some(false));
+            }
+        vim_noendofline_then_endofline_wins_last:
+            "vim: set noendofline endofline:" => |settings| {
+                assert_eq!(settings.ensure_final_newline, Some(true));
+            }
+        vim_textwidth_maps_preferred_line_length:
+            "vim: set tw=88:" => |settings| {
+                assert_eq!(settings.preferred_line_length, NonZeroU32::new(88));
+            }
+        vim_textwidth_long_name_maps_preferred_line_length:
+            "vim: set textwidth=99:" => |settings| {
+                assert_eq!(settings.preferred_line_length, NonZeroU32::new(99));
+            }
+        vim_unknown_flag_goes_to_extra_variables_without_value:
+            "vim: set cindent:" => |settings| {
+                assert_eq!(
+                    settings.vim_extra_variables,
+                    vec![("cindent".to_string(), None)]
+                );
+            }
+        vim_unknown_key_value_goes_to_extra_variables_with_value:
+            "vim: set colorcolumn=80:" => |settings| {
+                assert_eq!(
+                    settings.vim_extra_variables,
+                    vec![("colorcolumn".to_string(), Some("80".to_string()))]
+                );
+            }
+        vim_invalid_numeric_values_are_ignored:
+            "vim: set ft=rust ts=0 sw=abc tw=:" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("rust"));
+                assert_eq!(settings.tab_size, None);
+                assert_eq!(settings.indent_size, None);
+                assert_eq!(settings.preferred_line_length, None);
+            }
+        vim_max_nonzero_numeric_values_are_kept:
+            "vim: set ts=100 sw=8:" => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(100));
+                assert_eq!(settings.indent_size, NonZeroU32::new(8));
+            }
+        vim_escaped_colon_stays_in_option_value:
+            "vim: set statusline=a\\:b ts=2:" => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+                assert_eq!(
+                    settings.vim_extra_variables,
+                    vec![("statusline".to_string(), Some("a:b".to_string()))]
+                );
+            }
+        vim_backslash_escapes_space_in_option_value:
+            "vim: set statusline=abc\\ ts=2:" => |settings| {
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+                assert_eq!(
+                    settings.vim_extra_variables,
+                    vec![("statusline".to_string(), Some("abc".to_string()))]
+                );
+            }
+        vim_leading_text_before_marker_is_accepted:
+            "/* some comment vim: set ft=javascript ts=2: */" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("javascript"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(2));
+            }
+        vim_first_form_without_terminating_colon_parses_options:
+            "vim: set ft=rust ts=4" => |settings| {
+                assert_eq!(settings.mode.as_deref(), Some("rust"));
+                assert_eq!(settings.tab_size, NonZeroU32::new(4));
+            }
+    }
+
+    #[test]
+    fn vim_ex_marker_at_line_start_is_ignored() {
+        assert!(parse_modeline(&["ex: set ft=lua ts=3:"], &[]).is_none());
+    }
+
+    #[test]
+    fn vim_modeline_with_only_empty_options_returns_none() {
+        assert!(parse_modeline(&["vim: set :"], &[]).is_none());
+    }
+
+    #[test]
+    fn vim_first_form_with_only_spaces_is_ignored() {
+        assert!(parse_modeline(&["vim:   :"], &[]).is_none());
+    }
+
+    #[test]
+    fn parse_modeline_reads_last_lines_for_vim_when_first_lines_have_none() {
+        let settings = parse_modeline(&["plain text"], &["# vim: set ft=rust ts=8:"]).unwrap();
+        assert_eq!(settings.mode.as_deref(), Some("rust"));
+        assert_eq!(settings.tab_size, NonZeroU32::new(8));
+    }
+
+    #[test]
+    fn emacs_first_line_settings_prevent_last_line_vim_parsing() {
+        let settings =
+            parse_modeline(&["# -*- mode: python -*-"], &["# vim: set ft=rust ts=8:"]).unwrap();
+        assert_eq!(settings.mode.as_deref(), Some("python"));
+        assert_eq!(settings.tab_size, None);
+    }
+
+    #[test]
+    fn last_lines_are_ignored_when_first_lines_already_have_vim_settings() {
+        let settings = parse_modeline(&["# vim: set ts=2:"], &["# vim: set ts=8:"]).unwrap();
+        assert_eq!(settings.tab_size, NonZeroU32::new(2));
+    }
+
+    #[test]
+    fn multiple_first_lines_stop_checking_vim_after_emacs_match() {
+        let settings = parse_modeline(
+            &[
+                "#!/usr/bin/env python3",
+                "# -*- mode: python; tab-width: 4 -*-",
+                "# vim: set ts=8:",
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(settings.mode.as_deref(), Some("python"));
+        assert_eq!(settings.tab_size, NonZeroU32::new(4));
+    }
+
+    #[test]
+    fn multiple_first_lines_check_vim_after_lines_without_modeline() {
+        let settings =
+            parse_modeline(&["line one", "line two", "# vim: set ft=c ts=4:"], &[]).unwrap();
+        assert_eq!(settings.mode.as_deref(), Some("c"));
+        assert_eq!(settings.tab_size, NonZeroU32::new(4));
+    }
+
+    #[test]
+    fn parse_modeline_with_empty_inputs_returns_none() {
+        assert!(parse_modeline(&[], &[]).is_none());
+    }
+
+    #[test]
+    fn parse_modeline_ignores_plain_comment_mentions() {
+        assert!(parse_modeline(&["// modeline: rust", "// not a directive"], &[]).is_none());
+    }
 }

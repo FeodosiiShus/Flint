@@ -181,4 +181,144 @@ mod tests {
             ["data-1"]
         );
     }
+
+    #[test]
+    fn marker_names_four_digits() {
+        assert_eq!(image_marker(1000), "[Image #1000]");
+    }
+
+    #[test]
+    fn marker_has_no_padding() {
+        assert_eq!(image_marker(7), "[Image #7]");
+    }
+
+    #[test]
+    fn next_number_after_non_contiguous_numbers() {
+        assert_eq!(next_image_number(&[pasted(9), pasted(2), pasted(4)]), 10);
+    }
+
+    #[test]
+    fn next_number_after_single_image() {
+        assert_eq!(next_image_number(&[pasted(4)]), 5);
+    }
+
+    #[test]
+    fn next_number_with_max_and_max_minus_one() {
+        assert_eq!(
+            next_image_number(&[pasted(usize::MAX), pasted(usize::MAX - 1)]),
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn images_still_marked_keeps_all_when_all_markers_present() {
+        let images = vec![pasted(1), pasted(2)];
+        assert_eq!(
+            data(images_still_marked(images, "[Image #1] [Image #2]")),
+            ["data-1", "data-2"]
+        );
+    }
+
+    #[test]
+    fn images_still_marked_drops_first_when_only_later_marker() {
+        let images = vec![pasted(1), pasted(2)];
+        assert_eq!(data(images_still_marked(images, "[Image #2]")), ["data-2"]);
+    }
+
+    #[test]
+    fn images_still_marked_drops_later_when_only_first_marker() {
+        let images = vec![pasted(1), pasted(2)];
+        assert_eq!(data(images_still_marked(images, "[Image #1]")), ["data-1"]);
+    }
+
+    #[test]
+    fn images_still_marked_does_not_confuse_double_digit_markers() {
+        let images = vec![pasted(1), pasted(11)];
+        assert_eq!(
+            data(images_still_marked(images, "[Image #11]")),
+            ["data-11"]
+        );
+    }
+
+    #[test]
+    fn images_still_marked_does_not_match_extra_digits() {
+        let images = vec![pasted(1)];
+        assert!(images_still_marked(images, "[Image #10]").is_empty());
+    }
+
+    #[test]
+    fn images_still_marked_does_not_match_inside_longer_number() {
+        let images = vec![pasted(12)];
+        assert!(images_still_marked(images, "[Image #123]").is_empty());
+    }
+
+    #[test]
+    fn images_still_marked_ignores_spaced_marker() {
+        let images = vec![pasted(1)];
+        assert!(images_still_marked(images, "[Image # 1]").is_empty());
+    }
+
+    #[test]
+    fn images_still_marked_ignores_trailing_space_in_marker() {
+        let images = vec![pasted(1)];
+        assert!(images_still_marked(images, "[Image #1 ]").is_empty());
+    }
+
+    #[test]
+    fn images_still_marked_with_marker_before_text() {
+        let images = vec![pasted(1)];
+        assert_eq!(
+            data(images_still_marked(images, "[Image #1] look at this")),
+            ["data-1"]
+        );
+    }
+
+    #[test]
+    fn images_still_marked_with_marker_on_own_line() {
+        let images = vec![pasted(2)];
+        assert_eq!(
+            data(images_still_marked(images, "first\n[Image #2]\nlast")),
+            ["data-2"]
+        );
+    }
+
+    #[test]
+    fn images_still_marked_keeps_paste_order_not_number_order() {
+        let images = vec![pasted(3), pasted(1), pasted(2)];
+        assert_eq!(
+            data(images_still_marked(
+                images,
+                "[Image #1] [Image #2] [Image #3]"
+            )),
+            ["data-3", "data-1", "data-2"]
+        );
+    }
+
+    #[test]
+    fn images_still_marked_empty_text_returns_empty() {
+        let images = vec![pasted(1), pasted(2)];
+        assert!(images_still_marked(images, "").is_empty());
+    }
+
+    #[test]
+    fn images_still_marked_empty_images_with_text_returns_empty() {
+        assert!(images_still_marked(Vec::new(), "[Image #1]").is_empty());
+    }
+
+    #[test]
+    fn images_still_marked_keeps_image_content_metadata() {
+        let image = PastedImage {
+            number: 1,
+            content: schema::ImageContent::new("abc", "image/jpeg"),
+        };
+        let images = images_still_marked(vec![image], "[Image #1]");
+        assert_eq!(images, [schema::ImageContent::new("abc", "image/jpeg")]);
+    }
+
+    #[test]
+    fn pasted_image_equality_compares_number_and_content() {
+        let first = pasted(1);
+        assert_eq!(first.clone(), pasted(1));
+        assert_ne!(first, pasted(2));
+    }
 }

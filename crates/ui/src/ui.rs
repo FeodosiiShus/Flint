@@ -20,3 +20,6 @@ pub use components::*;
 pub use prelude::*;
 pub use styles::*;
 pub use traits::animation_ext::*;
+
+#[cfg(test)]
+mod coverage_tests;

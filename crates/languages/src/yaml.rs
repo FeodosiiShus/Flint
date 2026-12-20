@@ -222,3 +222,41 @@ async fn get_cached_server_binary(
     .await
     .log_err()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use language::LspAdapter as _;
+
+    #[test]
+    fn server_binary_arguments_place_script_then_stdio() {
+        let arguments = server_binary_arguments(Path::new("/server/yaml.js"));
+        assert_eq!(
+            arguments,
+            vec![OsString::from("/server/yaml.js"), OsString::from("--stdio")]
+        );
+    }
+
+    #[test]
+    fn server_path_targets_yaml_language_server_package() {
+        assert!(SERVER_PATH.ends_with("yaml-language-server"));
+        assert!(SERVER_PATH.contains("node_modules"));
+    }
+
+    #[test]
+    fn adapter_reports_server_name() {
+        let adapter = YamlLspAdapter::new(NodeRuntime::unavailable());
+        assert_eq!(adapter.name(), YamlLspAdapter::SERVER_NAME);
+        assert_eq!(
+            adapter.name(),
+            LanguageServerName::new_static("yaml-language-server")
+        );
+    }
+
+    #[test]
+    fn adapter_constructor_keeps_node_runtime() {
+        let adapter = YamlLspAdapter::new(NodeRuntime::unavailable());
+        assert_eq!(adapter.name().0.as_ref(), "yaml-language-server");
+        assert_eq!(YamlLspAdapter::PACKAGE_NAME, "yaml-language-server");
+    }
+}

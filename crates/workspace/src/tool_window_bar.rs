@@ -1252,3 +1252,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tool_window_bar_tests.rs"]
+mod tool_window_bar_tests;

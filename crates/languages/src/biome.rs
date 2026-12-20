@@ -352,4 +352,80 @@ mod tests {
         assert!(kinds.contains(&CodeActionKind::new("source.fixAll.biome")));
         assert!(kinds.contains(&CodeActionKind::new("source.organizeImports.biome")));
     }
+
+    #[test]
+    fn extension_setting_names_map_to_biome_camel_case() {
+        for (input, expected) in [
+            ("require_config_file", "requireConfiguration"),
+            ("config_path", "configurationPath"),
+            ("configuration_path", "configurationPath"),
+            ("inline_config", "inlineConfig"),
+            ("goto_definition", "goToDefinition"),
+            ("go_to_definition", "goToDefinition"),
+        ] {
+            assert_eq!(server_setting_name(input), expected);
+        }
+    }
+
+    #[test]
+    fn unknown_setting_names_pass_through_unchanged() {
+        assert_eq!(
+            server_setting_name("requireConfiguration"),
+            "requireConfiguration"
+        );
+        assert_eq!(server_setting_name("linter"), "linter");
+        assert_eq!(server_setting_name(""), "");
+        assert_eq!(server_setting_name("CONFIG_PATH"), "CONFIG_PATH");
+    }
+
+    #[test]
+    fn workspace_configuration_treats_non_object_settings_as_empty() {
+        assert_eq!(
+            workspace_configuration_for(Some(json!(null))),
+            json!({"biome": {}})
+        );
+        assert_eq!(
+            workspace_configuration_for(Some(json!(["inlineConfig"]))),
+            json!({"biome": {}})
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_passes_unknown_settings_through_both_shapes() {
+        assert_eq!(
+            workspace_configuration_for(Some(json!({"custom": 7}))),
+            json!({"custom": 7, "biome": {"custom": 7}})
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_handles_empty_object() {
+        assert_eq!(
+            workspace_configuration_for(Some(json!({}))),
+            json!({"biome": {}})
+        );
+    }
+
+    #[test]
+    fn workspace_configuration_does_not_alias_multiple_copies() {
+        let mut configuration =
+            workspace_configuration_for(Some(json!({"inline_config": {"a": 1}})));
+        configuration["biome"]["inlineConfig"]["a"] = json!(2);
+        assert_eq!(configuration["inlineConfig"]["a"], 1);
+    }
+
+    #[gpui::test]
+    fn biome_adapter_reports_name_and_project_formatting(cx: &mut TestAppContext) {
+        let adapter = BiomeLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert_eq!(adapter.name(), LanguageServerName::new_static("biome"));
+        assert!(adapter.formats_projects_without_prettier());
+    }
+
+    #[test]
+    fn biome_constants_describe_package_and_configuration_section() {
+        assert_eq!(PROJECT_PACKAGE, "@biomejs/biome");
+        assert_eq!(CONFIGURATION_SECTION, "biome");
+        assert!(NOT_INSTALLED.contains("npm install"));
+        assert!(NOT_INSTALLED.contains(PROJECT_PACKAGE));
+    }
 }

@@ -491,6 +491,9 @@ fn unquote_git_path(value: &str) -> String {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 

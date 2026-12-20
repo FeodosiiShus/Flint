@@ -1364,7 +1364,10 @@ impl MultiBuffer {
 
     pub fn as_singleton(&self) -> Option<Entity<Buffer>> {
         if self.singleton {
-            Some(self.buffers.values().next().unwrap().buffer.clone())
+            self.buffers
+                .values()
+                .next()
+                .map(|state| state.buffer.clone())
         } else {
             None
         }
@@ -1860,6 +1863,7 @@ impl MultiBuffer {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.sync_mut(cx);
+        self.singleton = false;
         let removed_buffer_ids = std::mem::take(&mut self.buffers).into_keys().collect();
         self.diffs.clear();
         let MultiBufferSnapshot {
@@ -1872,7 +1876,7 @@ impl MultiBuffer {
             has_deleted_file,
             has_conflict,
             has_inverted_diff,
-            singleton: _,
+            singleton,
             trailing_excerpt_update_count,
             all_diff_hunks_expanded: _,
             show_deleted_hunks: _,
@@ -1891,6 +1895,7 @@ impl MultiBuffer {
         *has_deleted_file = false;
         *has_conflict = false;
         *has_inverted_diff = false;
+        *singleton = false;
 
         let edits = Self::sync_diff_transforms(
             self.snapshot.get_mut(),

@@ -2999,3 +2999,598 @@ async fn listing_sessions_left_unanswered_does_not_keep_the_agent_running(cx: &m
     let error = listing.await.unwrap_err();
     assert_eq!(format!("{error:#}"), "The agent stopped.");
 }
+
+fn thread_ext_rate(milliseconds: u64, chars: u64) -> Option<f64> {
+    live_token_rate(Duration::from_millis(milliseconds), chars)
+}
+
+macro_rules! thread_ext_rate_case {
+    ($name:ident, $ms:expr, $chars:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(thread_ext_rate($ms, $chars), $expected);
+        }
+    };
+}
+
+thread_ext_rate_case!(thread_ext_rate_too_early, 0, 100, None);
+thread_ext_rate_case!(thread_ext_rate_just_under_min_elapsed, 249, 100, None);
+thread_ext_rate_case!(thread_ext_rate_too_few_chars, 250, 3, None);
+thread_ext_rate_case!(thread_ext_rate_zero_chars, 1000, 0, None);
+thread_ext_rate_case!(thread_ext_rate_minimum, 250, 4, Some(4.0));
+thread_ext_rate_case!(thread_ext_rate_one_second, 1000, 40, Some(10.0));
+thread_ext_rate_case!(thread_ext_rate_half_second, 500, 40, Some(20.0));
+thread_ext_rate_case!(thread_ext_rate_two_seconds, 2000, 8, Some(1.0));
+thread_ext_rate_case!(thread_ext_rate_quarter_second, 250, 100, Some(100.0));
+
+fn thread_ext_mode_option(current: &str, choices: &[(&str, &str)]) -> ThreadOption {
+    ThreadOption {
+        id: "mode".into(),
+        name: "Mode".into(),
+        category: OptionCategory::Mode,
+        current: current.to_string().into(),
+        choices: choices
+            .iter()
+            .map(|(value, name)| choice_named(value, name))
+            .collect(),
+        source: OptionSource::ConfigOption,
+    }
+}
+
+#[test]
+fn thread_ext_preferred_mode_moves_restrictive_current_to_first_candidate() {
+    let option =
+        thread_ext_mode_option("ask", &[("ask", "Ask"), ("auto", "Auto"), ("code", "Code")]);
+    assert_eq!(
+        preferred_mode_choice(&option, &["auto", "code"], &["ask"]).as_deref(),
+        Some("auto")
+    );
+}
+
+#[test]
+fn thread_ext_preferred_mode_skips_missing_candidates() {
+    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("code", "Code")]);
+    assert_eq!(
+        preferred_mode_choice(&option, &["missing", "code"], &["ask"]).as_deref(),
+        Some("code")
+    );
+}
+
+#[test]
+fn thread_ext_preferred_mode_leaves_safe_current_alone() {
+    let option = thread_ext_mode_option(
+        "auto",
+        &[("ask", "Ask"), ("auto", "Auto"), ("code", "Code")],
+    );
+    assert_eq!(
+        preferred_mode_choice(&option, &["auto", "code"], &["ask"]),
+        None
+    );
+}
+
+#[test]
+fn thread_ext_preferred_mode_compares_current_case_insensitively() {
+    let option = thread_ext_mode_option("ASK", &[("ask", "Ask"), ("auto", "Auto")]);
+    assert_eq!(
+        preferred_mode_choice(&option, &["auto"], &["ask"]).as_deref(),
+        Some("auto")
+    );
+}
+
+#[test]
+fn thread_ext_preferred_mode_checks_restrictive_choice_name() {
+    let option = thread_ext_mode_option("Think", &[("plan", "Think"), ("auto", "Auto")]);
+    assert_eq!(
+        preferred_mode_choice(&option, &["auto"], &["plan"]).as_deref(),
+        Some("auto")
+    );
+}
+
+#[test]
+fn thread_ext_preferred_mode_matches_candidate_name() {
+    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("auto", "Auto")]);
+    assert_eq!(
+        preferred_mode_choice(&option, &["AUTO"], &["ask"]).as_deref(),
+        Some("auto")
+    );
+}
+
+#[test]
+fn thread_ext_preferred_mode_without_candidates_is_none() {
+    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("auto", "Auto")]);
+    assert_eq!(preferred_mode_choice(&option, &[], &["ask"]), None);
+}
+
+#[test]
+fn thread_ext_preferred_mode_without_choices_is_none() {
+    let option = thread_ext_mode_option("ask", &[]);
+    assert_eq!(preferred_mode_choice(&option, &["auto"], &["ask"]), None);
+}
+
+#[test]
+fn thread_ext_preferred_mode_unknown_current_is_not_restrictive() {
+    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("auto", "Auto")]);
+    let mut unknown = option.clone();
+    unknown.current = "other".into();
+    assert_eq!(preferred_mode_choice(&unknown, &["auto"], &["ask"]), None);
+}
+
+fn thread_ext_path(path: &str) -> PathBuf {
+    filesystem_path(PathBuf::from(path))
+}
+
+macro_rules! thread_ext_fs_path {
+    ($name:ident, $path:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(thread_ext_path($path), PathBuf::from($expected));
+        }
+    };
+}
+
+thread_ext_fs_path!(thread_ext_fs_plain_absolute, "/a/b.rs", "/a/b.rs");
+thread_ext_fs_path!(thread_ext_fs_relative, "a/b.rs", "a/b.rs");
+thread_ext_fs_path!(
+    thread_ext_fs_file_url,
+    "file:///code/app/a.rs",
+    "/code/app/a.rs"
+);
+thread_ext_fs_path!(
+    thread_ext_fs_file_url_spaces,
+    "file:///code/app/a%20b.rs",
+    "/code/app/a b.rs"
+);
+thread_ext_fs_path!(
+    thread_ext_fs_file_url_unicode,
+    "file:///code/%D0%BF.rs",
+    "/code/п.rs"
+);
+thread_ext_fs_path!(
+    thread_ext_fs_http_url,
+    "https://example.com/a",
+    "https://example.com/a"
+);
+thread_ext_fs_path!(thread_ext_fs_not_url, "not a url", "not a url");
+thread_ext_fs_path!(thread_ext_fs_empty, "", "");
+thread_ext_fs_path!(
+    thread_ext_fs_remote_host,
+    "file://host/code/a.rs",
+    "file://host/code/a.rs"
+);
+
+#[test]
+fn thread_ext_preferred_mode_returns_value_not_name_of_candidate() {
+    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("plan", "Think")]);
+    assert_eq!(
+        preferred_mode_choice(&option, &["THINK"], &["ask"]).as_deref(),
+        Some("plan")
+    );
+}
+
+#[test]
+fn thread_ext_slash_command_invocations_preserve_odd_names() {
+    let command = |name: &str| SlashCommand {
+        name: name.to_string().into(),
+        description: "".into(),
+        hint: None,
+    };
+    assert_eq!(command("/x").invocation(), "//x");
+    assert_eq!(command("$").invocation(), "$");
+    assert_eq!(command("/").invocation(), "//");
+    assert_eq!(command("a b").invocation(), "/a b");
+}
+
+#[test]
+fn thread_ext_option_current_name_uses_first_matching_choice() {
+    let option = option_with(
+        "same",
+        vec![
+            choice_named("same", "First"),
+            choice_named("same", "Second"),
+        ],
+    );
+    assert_eq!(option.current_name().as_ref(), "First");
+}
+
+#[test]
+fn thread_ext_option_current_name_can_be_empty_choice_name() {
+    let option = option_with("v", vec![choice_named("v", "")]);
+    assert_eq!(option.current_name().as_ref(), "");
+}
+
+#[test]
+fn thread_ext_context_percent_tiny_fraction_rounds_down() {
+    assert_eq!(
+        ContextUsage {
+            used: 1,
+            size: u64::MAX
+        }
+        .percent(),
+        0
+    );
+    assert_eq!(
+        ContextUsage {
+            used: 99,
+            size: 100
+        }
+        .percent(),
+        99
+    );
+    assert_eq!(
+        ContextUsage {
+            used: 101,
+            size: 100
+        }
+        .percent(),
+        100
+    );
+    assert_eq!(
+        ContextUsage {
+            used: 1000,
+            size: 2000
+        }
+        .percent(),
+        50
+    );
+}
+
+#[test]
+fn thread_ext_turn_stats_ignores_other_token_counts() {
+    let stats = TurnStats {
+        duration: Duration::from_secs(2),
+        input_tokens: Some(999),
+        output_tokens: Some(5),
+        cached_read_tokens: Some(999),
+        cached_write_tokens: Some(999),
+        total_tokens: Some(999),
+        cost: Some(1.0),
+        credits: None,
+    };
+    assert_eq!(stats.tokens_per_second(), Some(2.5));
+}
+
+#[test]
+fn thread_ext_turn_stats_subsecond_rate_keeps_fraction() {
+    let stats = TurnStats {
+        duration: Duration::from_millis(300),
+        output_tokens: Some(1),
+        ..TurnStats::default()
+    };
+    let rate = stats.tokens_per_second().unwrap();
+    assert!((rate - (1.0 / 0.3)).abs() < 1e-9, "{rate}");
+}
+
+#[test]
+fn thread_ext_subagents_progress_task_falls_back_to_task_field() {
+    let subagent =
+        &task_tool(json!({"progress": [{"id": "p", "task": "From task"}]})).subagents()[0];
+    assert_eq!(subagent.task.as_ref(), "From task");
+}
+
+#[test]
+fn thread_ext_subagents_result_assignment_replaces_progress_task() {
+    let subagent = &task_tool(json!({
+        "progress": [{"id": "p", "assignment": "Old task"}],
+        "results": [{"id": "p", "assignment": "New task", "output": "done"}]
+    }))
+    .subagents()[0];
+    assert_eq!(subagent.task.as_ref(), "New task");
+    assert_eq!(subagent.output.as_deref(), Some("done"));
+}
+
+#[test]
+fn thread_ext_subagents_result_description_fills_empty_task() {
+    let subagent = &task_tool(json!({
+        "progress": [{"id": "p"}],
+        "results": [{"id": "p", "description": "Described"}]
+    }))
+    .subagents()[0];
+    assert_eq!(subagent.task.as_ref(), "Described");
+}
+
+#[test]
+fn thread_ext_subagents_result_matches_progress_by_index() {
+    let subagents = task_tool(json!({
+        "progress": [{"index": 2, "agent": "worker"}],
+        "results": [{"index": 2, "output": "finished", "exitCode": 0}]
+    }))
+    .subagents();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0].id.as_ref(), "2");
+    assert_eq!(subagents[0].status, SubagentStatus::Completed);
+    assert_eq!(subagents[0].output.as_deref(), Some("finished"));
+}
+
+#[test]
+fn thread_ext_subagents_result_without_id_gets_index_zero() {
+    let subagent = &task_tool(json!({"results": [{"description": "Only one"}]})).subagents()[0];
+    assert_eq!(subagent.id.as_ref(), "0");
+    assert_eq!(subagent.agent.as_ref(), "agent");
+    assert_eq!(subagent.task.as_ref(), "Only one");
+    assert_eq!(subagent.status, SubagentStatus::Completed);
+}
+
+#[test]
+fn thread_ext_subagents_later_result_overrides_earlier_one() {
+    let subagent = &task_tool(json!({"results": [
+        {"id": "x", "output": "first", "exitCode": 0},
+        {"id": "x", "error": "second", "exitCode": 1}
+    ]}))
+    .subagents()[0];
+    assert_eq!(subagent.status, SubagentStatus::Failed);
+    assert_eq!(subagent.output.as_deref(), Some("second"));
+}
+
+#[test]
+fn thread_ext_subagents_result_overwrites_tokens_and_model() {
+    let subagent = &task_tool(json!({
+        "progress": [{"id": "x", "tokens": 10, "resolvedModel": "a/old", "durationMs": 5}],
+        "results": [{"id": "x", "tokens": 20, "resolvedModel": "b/new", "durationMs": 9}]
+    }))
+    .subagents()[0];
+    assert_eq!(subagent.tokens, 20);
+    assert_eq!(subagent.model.as_deref(), Some("b/new"));
+    assert_eq!(subagent.duration, Some(Duration::from_millis(9)));
+}
+
+#[test]
+fn thread_ext_subagents_result_fills_thinking_role_context_and_cost() {
+    let subagent = &task_tool(json!({
+        "results": [{
+            "id": "x",
+            "resolvedThinkingLevel": " high ",
+            "modelRole": " slow ",
+            "contextTokens": 7,
+            "contextWindow": 70,
+            "usage": {"cost": {"total": 1.25}},
+            "cost": 9.0
+        }]
+    }))
+    .subagents()[0];
+    assert_eq!(subagent.thinking.as_deref(), Some("high"));
+    assert_eq!(subagent.role.as_deref(), Some("slow"));
+    assert_eq!(subagent.context, Some(ContextUsage { used: 7, size: 70 }));
+    assert_eq!(subagent.cost, Some(1.25));
+}
+
+#[test]
+fn thread_ext_subagents_progress_cost_falls_back_to_usage_total() {
+    let subagent = &task_tool(json!({"progress": [{
+        "id": "x", "usage": {"cost": {"total": 0.75}}
+    }]}))
+    .subagents()[0];
+    assert_eq!(subagent.cost, Some(0.75));
+}
+
+#[test]
+fn thread_ext_subagents_progress_direct_cost_wins() {
+    let subagent = &task_tool(json!({"progress": [{
+        "id": "x", "cost": 0.25, "usage": {"cost": {"total": 9.0}}
+    }]}))
+    .subagents()[0];
+    assert_eq!(subagent.cost, Some(0.25));
+}
+
+#[test]
+fn thread_ext_subagents_recent_tools_format_name_and_args() {
+    let subagent = &task_tool(json!({"progress": [{"id": "x", "recentTools": [
+        {"tool": "grep", "args": "TODO"},
+        {"tool": "  "},
+        {"intent": "Read"},
+        {"tool": "bash", "args": 4}
+    ]}]}))
+    .subagents()[0];
+    assert_eq!(
+        subagent.recent_tools,
+        vec![
+            SharedString::from("grep TODO"),
+            SharedString::from("Read"),
+            SharedString::from("bash"),
+        ]
+    );
+}
+
+#[test]
+fn thread_ext_subagents_result_clears_fallback_flag_when_false() {
+    let subagent = &task_tool(json!({
+        "progress": [{"id": "x", "resolvedModelIsFallback": true}],
+        "results": [{"id": "x", "resolvedModelIsFallback": false}]
+    }))
+    .subagents()[0];
+    assert!(!subagent.model_is_fallback);
+}
+
+#[test]
+fn thread_ext_subagents_non_array_progress_and_results_are_empty() {
+    assert!(
+        task_tool(json!({"progress": {"id": "x"}}))
+            .subagents()
+            .is_empty()
+    );
+    assert!(task_tool(json!({"results": "none"})).subagents().is_empty());
+}
+
+#[test]
+fn thread_ext_subagents_result_with_zero_index_overrides_progress() {
+    let subagents = task_tool(json!({
+        "progress": [{"index": 0, "agent": "a"}],
+        "results": [{"index": 0, "output": "done"}]
+    }))
+    .subagents();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0].output.as_deref(), Some("done"));
+}
+
+#[test]
+fn thread_ext_computed_diff_deferred_small_matches_new() {
+    let file = file_diff(Some("a\n"), "b\nc\n");
+    let deferred = ComputedDiff::deferred(file.clone());
+    let immediate = ComputedDiff::new(file);
+    assert_eq!(deferred.state, DiffState::Ready);
+    assert_eq!(deferred.added, immediate.added);
+    assert_eq!(deferred.removed, immediate.removed);
+    assert_eq!(deferred.lines, immediate.lines);
+    assert_eq!(deferred.path(), Path::new("/code/a.rs"));
+}
+
+#[test]
+fn thread_ext_computed_diff_deferred_boundary_is_ready() {
+    let file = FileDiff {
+        path: PathBuf::from("/code/big.txt"),
+        old_text: None,
+        new_text: "a".repeat(IMMEDIATE_DIFF_BYTES),
+    };
+    let computed = ComputedDiff::deferred(file);
+    assert_eq!(computed.state, DiffState::Ready);
+    assert!(computed.added >= 1);
+}
+
+#[test]
+fn thread_ext_computed_diff_deferred_over_boundary_is_pending() {
+    let file = FileDiff {
+        path: PathBuf::from("/code/big.txt"),
+        old_text: None,
+        new_text: "a".repeat(IMMEDIATE_DIFF_BYTES + 1),
+    };
+    let computed = ComputedDiff::deferred(file);
+    assert_eq!(computed.state, DiffState::Pending);
+    assert_eq!(computed.added, 0);
+    assert_eq!(computed.removed, 0);
+    assert_eq!(computed.lines.len(), 1);
+    assert!(matches!(&computed.lines[0], DiffLine::Hunk(note) if note.as_str() == "Comparing…"));
+    assert_eq!(computed.path(), Path::new("/code/big.txt"));
+}
+
+#[test]
+fn thread_ext_computed_diff_deferred_counts_old_and_new_text() {
+    let old = "a".repeat(IMMEDIATE_DIFF_BYTES / 2 + 1);
+    let new = "b".repeat(IMMEDIATE_DIFF_BYTES / 2);
+    let file = FileDiff {
+        path: PathBuf::from("/code/big.txt"),
+        old_text: Some(old.clone()),
+        new_text: new.clone(),
+    };
+    let computed = ComputedDiff::deferred(file);
+    assert_eq!(computed.state, DiffState::Pending);
+    assert!(computed.has_texts(Some(old.as_str()), new.as_str()));
+}
+
+#[test]
+fn thread_ext_computed_diff_deferred_exactly_max_is_pending() {
+    let file = FileDiff {
+        path: PathBuf::from("/code/max.txt"),
+        old_text: None,
+        new_text: "a".repeat(MAX_DIFF_BYTES),
+    };
+    let computed = ComputedDiff::deferred(file);
+    assert_eq!(computed.state, DiffState::Pending);
+    assert!(matches!(&computed.lines[0], DiffLine::Hunk(note) if note.as_str() == "Comparing…"));
+}
+
+#[test]
+fn thread_ext_computed_diff_deferred_over_max_is_too_large() {
+    let file = FileDiff {
+        path: PathBuf::from("/code/huge.txt"),
+        old_text: None,
+        new_text: "a".repeat(MAX_DIFF_BYTES + 1),
+    };
+    let computed = ComputedDiff::deferred(file);
+    assert_eq!(computed.state, DiffState::TooLarge);
+    assert_eq!(computed.added, 0);
+    assert_eq!(computed.removed, 0);
+    assert_eq!(computed.lines.len(), 1);
+    assert!(matches!(
+        &computed.lines[0],
+        DiffLine::Hunk(note) if note.as_str() == "Too large to compare line by line (3 MB)"
+    ));
+}
+
+#[test]
+fn thread_ext_computed_diff_empty_files_are_ready_with_no_lines() {
+    let computed = ComputedDiff::deferred(FileDiff {
+        path: PathBuf::from("/code/empty.txt"),
+        old_text: Some(String::new()),
+        new_text: String::new(),
+    });
+    assert_eq!(computed.state, DiffState::Ready);
+    assert!(computed.lines.is_empty());
+    assert_eq!((computed.added, computed.removed), (0, 0));
+}
+
+#[test]
+fn thread_ext_provider_groups_leave_mixed_routes_alone() {
+    let choices = vec![choice_named("a/x", "AX"), choice_named("plain", "Plain")];
+    assert!(
+        with_provider_groups(choices)
+            .iter()
+            .all(|choice| choice.group.is_none())
+    );
+}
+
+#[test]
+fn thread_ext_provider_groups_keep_existing_groups() {
+    let mut grouped = choice_named("a/x", "AX");
+    grouped.group = Some("Given".into());
+    let choices = vec![grouped, choice_named("b/y", "BY")];
+    let result = with_provider_groups(choices);
+    assert_eq!(result[0].group.as_deref(), Some("Given"));
+    assert_eq!(result[1].group, None);
+}
+
+#[test]
+fn thread_ext_provider_groups_need_both_sides() {
+    for value in ["/x", "x/", "/"] {
+        let choices = vec![choice_named(value, "N")];
+        assert_eq!(with_provider_groups(choices)[0].group, None, "{value}");
+    }
+}
+
+#[test]
+fn thread_ext_legacy_models_need_string_current_model_id() {
+    assert!(
+        legacy_models(&json!({"models": {
+            "currentModelId": 7,
+            "availableModels": [{"modelId": "a"}]
+        }}))
+        .is_none()
+    );
+    assert!(
+        legacy_models(&json!({"models": {
+            "currentModelId": "a",
+            "availableModels": {"modelId": "a"}
+        }}))
+        .is_none()
+    );
+}
+
+#[test]
+fn thread_ext_legacy_models_skip_non_object_entries() {
+    let option = legacy_models(&json!({"models": {
+        "currentModelId": "a",
+        "availableModels": [null, 4, "text", {"modelId": "a", "description": "  "}]
+    }}))
+    .unwrap();
+    assert_eq!(option.choices.len(), 1);
+    assert_eq!(option.choices[0].value.as_ref(), "a");
+    assert_eq!(option.choices[0].description, None);
+}
+
+#[test]
+fn thread_ext_legacy_models_unknown_current_shows_current_value() {
+    let option = legacy_models(&json!({"models": {
+        "currentModelId": "missing",
+        "availableModels": [{"modelId": "a", "name": "A"}]
+    }}))
+    .unwrap();
+    assert_eq!(option.current_name().as_ref(), "missing");
+}
+
+#[test]
+fn thread_ext_legacy_models_trim_current_model_id() {
+    let option = legacy_models(&json!({"models": {
+        "currentModelId": " a ",
+        "availableModels": [{"modelId": "a"}]
+    }}))
+    .unwrap();
+    assert_eq!(option.current.as_ref(), " a ");
+}

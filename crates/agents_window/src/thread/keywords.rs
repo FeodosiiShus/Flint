@@ -804,4 +804,497 @@ mod tests {
             proptest::prop_assert!(covered(&letters, start..start + keyword.len()), "{:?}", text);
         }
     }
+
+    macro_rules! kw_ext_omp_words {
+        ($name:ident, $text:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                let expected: &[&str] = &$expected;
+                let found = words(Harness::Omp, $text);
+                let actual: Vec<&str> = found.iter().map(String::as_str).collect();
+                assert_eq!(actual.as_slice(), expected);
+            }
+        };
+    }
+
+    kw_ext_omp_words!(kw_ext_omp_prose_ultrathink, "ultrathink", ["ultrathink"]);
+    kw_ext_omp_words!(kw_ext_omp_prose_chillax, "chillax", ["chillax"]);
+    kw_ext_omp_words!(kw_ext_omp_prose_orchestrate, "orchestrate", ["orchestrate"]);
+    kw_ext_omp_words!(kw_ext_omp_prose_workflowz, "workflowz", ["workflowz"]);
+    kw_ext_omp_words!(kw_ext_omp_prose_jevify, "jevify", ["jevify"]);
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_all_five,
+        "ultrathink chillax orchestrate workflowz jevify",
+        [
+            "ultrathink",
+            "chillax",
+            "orchestrate",
+            "workflowz",
+            "jevify"
+        ]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_punctuation_each,
+        "ultrathink, chillax; orchestrate! workflowz? jevify:",
+        [
+            "ultrathink",
+            "chillax",
+            "orchestrate",
+            "workflowz",
+            "jevify"
+        ]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_brackets,
+        "(ultrathink) [chillax] {orchestrate}",
+        ["ultrathink", "chillax", "orchestrate"]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_quotes,
+        "\"ultrathink\" 'chillax'",
+        ["ultrathink", "chillax"]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_tabs_and_newlines,
+        "ultrathink\tchillax\norchestrate",
+        ["ultrathink", "chillax", "orchestrate"]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_blank_line_between,
+        "ultrathink\n\nchillax",
+        ["ultrathink", "chillax"]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_prose_repeated_three_times,
+        "ultrathink chillax ultrathink",
+        ["ultrathink", "chillax", "ultrathink"]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_right_punctuation_exclamation,
+        "ultrathink!?",
+        ["ultrathink"]
+    );
+    kw_ext_omp_words!(
+        kw_ext_omp_right_punctuation_dot,
+        "ultrathink.",
+        ["ultrathink"]
+    );
+    kw_ext_omp_words!(kw_ext_omp_uppercase_mixed_rejected, "ULTRAthink", []);
+    kw_ext_omp_words!(kw_ext_omp_uppercase_title_rejected, "UltraThink", []);
+    kw_ext_omp_words!(kw_ext_omp_suffix_word_rejected, "ultrathinking", []);
+    kw_ext_omp_words!(kw_ext_omp_suffix_digit_rejected, "ultrathink2", []);
+    kw_ext_omp_words!(kw_ext_omp_prefix_digit_rejected, "2ultrathink", []);
+    kw_ext_omp_words!(kw_ext_omp_prefix_underscore_rejected, "_ultrathink", []);
+    kw_ext_omp_words!(kw_ext_omp_suffix_underscore_rejected, "ultrathink_", []);
+    kw_ext_omp_words!(kw_ext_omp_prefix_dash_rejected, "-ultrathink", []);
+    kw_ext_omp_words!(kw_ext_omp_suffix_dash_rejected, "ultrathink-mode", []);
+    kw_ext_omp_words!(kw_ext_omp_left_slash_rejected, "dir/ultrathink", []);
+    kw_ext_omp_words!(kw_ext_omp_right_slash_rejected, "ultrathink/dir", []);
+    kw_ext_omp_words!(kw_ext_omp_file_extension_rejected, "ultrathink.rs", []);
+    kw_ext_omp_words!(kw_ext_omp_scope_rejected, "crate::ultrathink", []);
+    kw_ext_omp_words!(kw_ext_omp_call_rejected, "ultrathink()", []);
+    kw_ext_omp_words!(kw_ext_omp_leading_dot_rejected, ".ultrathink", []);
+    kw_ext_omp_words!(kw_ext_omp_inline_code_hidden, "`ultrathink`", []);
+    kw_ext_omp_words!(kw_ext_omp_fenced_code_hidden, "```\nchillax\n```", []);
+    kw_ext_omp_words!(kw_ext_omp_markup_content_hidden, "<b>ultrathink</b>", []);
+    kw_ext_omp_words!(kw_ext_omp_comment_hidden, "<!-- jevify -->", []);
+
+    macro_rules! kw_ext_claude_words {
+        ($name:ident, $text:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                let expected: &[&str] = &$expected;
+                let found = words(Harness::ClaudeCode, $text);
+                let actual: Vec<&str> = found.iter().map(String::as_str).collect();
+                assert_eq!(actual.as_slice(), expected);
+            }
+        };
+    }
+
+    kw_ext_claude_words!(kw_ext_claude_ultrathink_lower, "ultrathink", ["ultrathink"]);
+    kw_ext_claude_words!(kw_ext_claude_ultrathink_upper, "ULTRATHINK", ["ULTRATHINK"]);
+    kw_ext_claude_words!(kw_ext_claude_ultracode_mixed, "uLtRaCoDe", ["uLtRaCoDe"]);
+    kw_ext_claude_words!(kw_ext_claude_ultracode_lower, "ultracode", ["ultracode"]);
+    kw_ext_claude_words!(
+        kw_ext_claude_both_words,
+        "ultrathink ultracode",
+        ["ultrathink", "ultracode"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_reversed_words,
+        "ultracode then ultrathink",
+        ["ultracode", "ultrathink"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_comma_and_dot,
+        "ultrathink, ultracode.",
+        ["ultrathink", "ultracode"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_exclamation_and_question,
+        "ultrathink! ultracode?",
+        ["ultrathink", "ultracode"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_brackets,
+        "(ultrathink) [ultracode]",
+        ["ultrathink", "ultracode"]
+    );
+    kw_ext_claude_words!(kw_ext_claude_suffix_word_rejected, "ultrathinking", []);
+    kw_ext_claude_words!(kw_ext_claude_suffix_digit_rejected, "ultrathink2", []);
+    kw_ext_claude_words!(kw_ext_claude_prefix_digit_rejected, "2ultrathink", []);
+    kw_ext_claude_words!(kw_ext_claude_suffix_underscore_rejected, "ultrathink_", []);
+    kw_ext_claude_words!(kw_ext_claude_prefix_underscore_rejected, "_ultrathink", []);
+    kw_ext_claude_words!(kw_ext_claude_plural_rejected, "ultracodes", []);
+    kw_ext_claude_words!(kw_ext_claude_other_keyword_rejected, "chillax", []);
+    kw_ext_claude_words!(
+        kw_ext_claude_inline_code_matches,
+        "`ultrathink`",
+        ["ultrathink"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_path_matches,
+        "src/ultracode.rs",
+        ["ultracode"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_hyphen_before,
+        "pre-ultrathink",
+        ["ultrathink"]
+    );
+    kw_ext_claude_words!(
+        kw_ext_claude_hyphen_between,
+        "ultrathink-ultracode",
+        ["ultrathink", "ultracode"]
+    );
+    kw_ext_claude_words!(kw_ext_claude_emoji_around, "🎉ultrathink🎉", ["ultrathink"]);
+    kw_ext_claude_words!(kw_ext_claude_space_inside_rejected, "ultra think", []);
+    kw_ext_claude_words!(kw_ext_claude_cyrillic_attached_rejected, "ёultrathinkё", []);
+
+    macro_rules! kw_ext_left_boundary {
+        ($name:ident, $before:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(omp_left_boundary($before), $expected, "{:?}", $before);
+            }
+        };
+    }
+
+    kw_ext_left_boundary!(kw_ext_left_empty, "", true);
+    kw_ext_left_boundary!(kw_ext_left_space, " ", true);
+    kw_ext_left_boundary!(kw_ext_left_newline, "\n", true);
+    kw_ext_left_boundary!(kw_ext_left_open_paren, "(", true);
+    kw_ext_left_boundary!(kw_ext_left_quote, "\"", true);
+    kw_ext_left_boundary!(kw_ext_left_single_quote, "'", true);
+    kw_ext_left_boundary!(kw_ext_left_brace, "{", true);
+    kw_ext_left_boundary!(kw_ext_left_comma, ",", true);
+    kw_ext_left_boundary!(kw_ext_left_single_colon, ":", true);
+    kw_ext_left_boundary!(kw_ext_left_letter, "a", false);
+    kw_ext_left_boundary!(kw_ext_left_digit, "0", false);
+    kw_ext_left_boundary!(kw_ext_left_underscore, "_", false);
+    kw_ext_left_boundary!(kw_ext_left_cyrillic, "ж", false);
+    kw_ext_left_boundary!(kw_ext_left_dot, ".", false);
+    kw_ext_left_boundary!(kw_ext_left_slash, "/", false);
+    kw_ext_left_boundary!(kw_ext_left_backslash, "\\", false);
+    kw_ext_left_boundary!(kw_ext_left_dash, "-", false);
+    kw_ext_left_boundary!(kw_ext_left_scope, "foo::", false);
+    kw_ext_left_boundary!(kw_ext_left_space_scope, " foo::", false);
+
+    macro_rules! kw_ext_right_boundary {
+        ($name:ident, $after:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(omp_right_boundary($after), $expected, "{:?}", $after);
+            }
+        };
+    }
+
+    kw_ext_right_boundary!(kw_ext_right_empty, "", true);
+    kw_ext_right_boundary!(kw_ext_right_space, " ", true);
+    kw_ext_right_boundary!(kw_ext_right_newline, "\n", true);
+    kw_ext_right_boundary!(kw_ext_right_comma, ",", true);
+    kw_ext_right_boundary!(kw_ext_right_semicolon, ";", true);
+    kw_ext_right_boundary!(kw_ext_right_bang, "!", true);
+    kw_ext_right_boundary!(kw_ext_right_question, "?", true);
+    kw_ext_right_boundary!(kw_ext_right_close_paren, ")", true);
+    kw_ext_right_boundary!(kw_ext_right_close_bracket, "]", true);
+    kw_ext_right_boundary!(kw_ext_right_close_brace, "}", true);
+    kw_ext_right_boundary!(kw_ext_right_colon, ":", true);
+    kw_ext_right_boundary!(kw_ext_right_dot_sentence, ". Next", true);
+    kw_ext_right_boundary!(kw_ext_right_double_dot, "..", true);
+    kw_ext_right_boundary!(kw_ext_right_letter, "a", false);
+    kw_ext_right_boundary!(kw_ext_right_digit, "0", false);
+    kw_ext_right_boundary!(kw_ext_right_underscore, "_", false);
+    kw_ext_right_boundary!(kw_ext_right_cyrillic, "ж", false);
+    kw_ext_right_boundary!(kw_ext_right_slash, "/", false);
+    kw_ext_right_boundary!(kw_ext_right_backslash, "\\", false);
+    kw_ext_right_boundary!(kw_ext_right_dash, "-", false);
+    kw_ext_right_boundary!(kw_ext_right_open_paren, "(", false);
+    kw_ext_right_boundary!(kw_ext_right_dot_letter, ".a", false);
+    kw_ext_right_boundary!(kw_ext_right_dot_digit, ".1", false);
+    kw_ext_right_boundary!(kw_ext_right_dot_dash, ".-x", false);
+    kw_ext_right_boundary!(kw_ext_right_dot_underscore, "._", false);
+
+    macro_rules! kw_ext_masked {
+        ($name:ident, $text:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(mask_non_prose($text).len(), $text.len());
+                assert!(words(Harness::Omp, $text).is_empty(), "{:?}", $text);
+            }
+        };
+    }
+
+    kw_ext_masked!(kw_ext_mask_inline_single_ticks, "a `ultrathink` b");
+    kw_ext_masked!(kw_ext_mask_inline_double_ticks, "a ``ultrathink`` b");
+    kw_ext_masked!(kw_ext_mask_backtick_fence, "```rust\nultrathink\n```");
+    kw_ext_masked!(kw_ext_mask_tilde_fence, "~~~sh\nchillax\n~~~");
+    kw_ext_masked!(kw_ext_mask_fence_then_prose, "```\nultrathink\n```\nafter");
+    kw_ext_masked!(kw_ext_mask_open_tag_element, "<note>ultrathink</note>");
+    kw_ext_masked!(kw_ext_mask_bold_element, "<b>chillax</b>");
+    kw_ext_masked!(kw_ext_mask_html_comment, "a <!-- orchestrate --> b");
+    kw_ext_masked!(kw_ext_mask_custom_tag_pair, "<tag>jevify</tag>");
+    kw_ext_masked!(kw_ext_mask_two_tag_pairs, "<x>ultrathink</x><y>chillax</y>");
+    kw_ext_masked!(kw_ext_mask_two_code_spans, "`code` then `ultrathink`");
+    kw_ext_masked!(kw_ext_mask_tag_with_attribute, "<a href='x'>chillax</a>");
+    kw_ext_masked!(kw_ext_mask_mixed_unicode_with_code, "ёж `workflowz` 🎉");
+    kw_ext_masked!(kw_ext_mask_leading_comment, "<!-- jevify -->");
+    kw_ext_masked!(
+        kw_ext_mask_comment_between_text,
+        "before <!-- chillax --> after"
+    );
+
+    macro_rules! kw_ext_has_keywords {
+        ($name:ident, $harness:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(has_keywords($harness), $expected);
+            }
+        };
+    }
+
+    kw_ext_has_keywords!(kw_ext_has_omp, Harness::Omp, true);
+    kw_ext_has_keywords!(kw_ext_has_claude, Harness::ClaudeCode, true);
+    kw_ext_has_keywords!(kw_ext_has_codex, Harness::Codex, false);
+    kw_ext_has_keywords!(kw_ext_has_kiro, Harness::KiroCli, false);
+
+    #[test]
+    fn kw_ext_omp_ultrathink_ranges_cover_each_character() {
+        let text = "ultrathink";
+        let letters = keyword_letters(Harness::Omp, text);
+        assert_eq!(letters.len(), text.len());
+        for (index, letter) in letters.iter().enumerate() {
+            assert_eq!(letter.range, index..index + 1);
+            assert_eq!(letter.range.len(), 1);
+        }
+    }
+
+    #[test]
+    fn kw_ext_omp_ultrathink_stops_increase_within_keyword() {
+        let letters = keyword_letters(Harness::Omp, "ultrathink");
+        assert!(letters.windows(2).all(|pair| pair[0].stop < pair[1].stop));
+        assert_eq!(letters.first().map(|letter| letter.stop), Some(0));
+        assert!(letters.iter().all(|letter| letter.stop < MAX_STOPS));
+        assert_eq!(letters[4].stop, 5);
+        assert_eq!(letters[9].stop, 12);
+    }
+
+    #[test]
+    fn kw_ext_omp_ultrathink_first_color_is_pure_red() {
+        let letters = keyword_letters(Harness::Omp, "ultrathink");
+        assert_eq!(letters[0].color, hsla(0., 0.9, 0.62, 1.));
+        let last = letters.last().map(|letter| letter.color).unwrap();
+        assert!(last.h < 1. && last.h > 0.7);
+        assert_eq!(last.s, 0.9);
+        assert_eq!(last.l, 0.62);
+    }
+
+    #[test]
+    fn kw_ext_omp_chillax_gradient_dims_toward_violet() {
+        let letters = keyword_letters(Harness::Omp, "chillax");
+        assert_eq!(letters.len(), 7);
+        let first = letters[0].color;
+        let last = letters[6].color;
+        assert!((first.h - 0.5).abs() < 1e-5);
+        assert!(first.l > last.l);
+        assert!((last.l - 0.4743).abs() < 1e-3);
+        assert!(last.h > first.h);
+        assert!(letters.iter().all(|letter| letter.stop >= OMP_STOPS));
+    }
+
+    #[test]
+    fn kw_ext_omp_keywords_have_separate_stop_bands() {
+        let text = "ultrathink chillax orchestrate workflowz jevify";
+        let letters = keyword_letters(Harness::Omp, text);
+        for index in 0..OMP_KEYWORDS.len() {
+            let word = OMP_KEYWORDS[index].word;
+            let start = text.find(word).unwrap();
+            let in_word: Vec<_> = letters
+                .iter()
+                .filter(|letter| {
+                    letter.range.start >= start && letter.range.end <= start + word.len()
+                })
+                .collect();
+            assert_eq!(in_word.len(), word.chars().count(), "{word}");
+            assert!(
+                in_word.iter().all(|letter| letter.stop >= index * OMP_STOPS
+                    && letter.stop < (index + 1) * OMP_STOPS)
+            );
+        }
+    }
+
+    #[test]
+    fn kw_ext_omp_jevify_hue_stays_in_range() {
+        let letters = keyword_letters(Harness::Omp, "jevify");
+        assert_eq!(letters.len(), 6);
+        assert!(letters.iter().all(|letter| letter.color.h <= 1.));
+        assert!(letters.iter().all(|letter| letter.color.a == 1.));
+    }
+
+    #[test]
+    fn kw_ext_omp_orchestrate_and_workflowz_colors_differ() {
+        let orchestrate = keyword_letters(Harness::Omp, "orchestrate");
+        let workflowz = keyword_letters(Harness::Omp, "workflowz");
+        assert_eq!(orchestrate.len(), 11);
+        assert_eq!(workflowz.len(), 9);
+        assert_ne!(orchestrate[0].color, workflowz[0].color);
+        assert_ne!(orchestrate[0].stop, workflowz[0].stop);
+    }
+
+    #[test]
+    fn kw_ext_claude_ultrathink_uses_the_seven_color_rainbow() {
+        let letters = keyword_letters(Harness::ClaudeCode, "ultrathink");
+        assert_eq!(letters.len(), 10);
+        let stops: Vec<usize> = letters.iter().map(|letter| letter.stop).collect();
+        assert_eq!(stops, [0, 1, 2, 3, 4, 5, 6, 0, 1, 2]);
+        for (index, letter) in letters.iter().enumerate() {
+            assert_eq!(
+                letter.color,
+                Hsla::from(rgb(CLAUDE_RAINBOW[index % CLAUDE_RAINBOW.len()]))
+            );
+            assert_eq!(letter.range, index..index + 1);
+        }
+    }
+
+    #[test]
+    fn kw_ext_claude_ultracode_uses_the_same_rainbow() {
+        let letters = keyword_letters(Harness::ClaudeCode, "ultracode");
+        assert_eq!(letters.len(), 9);
+        let stops: Vec<usize> = letters.iter().map(|letter| letter.stop).collect();
+        assert_eq!(stops, [0, 1, 2, 3, 4, 5, 6, 0, 1]);
+        assert_eq!(letters[0].color, Hsla::from(rgb(CLAUDE_RAINBOW[0])));
+        assert_eq!(letters[8].color, Hsla::from(rgb(CLAUDE_RAINBOW[1])));
+    }
+
+    #[test]
+    fn kw_ext_claude_preserves_case_ranges() {
+        let text = "UlTrAtHiNk";
+        let letters = keyword_letters(Harness::ClaudeCode, text);
+        assert_eq!(letters.len(), 10);
+        let rebuilt: String = letters
+            .iter()
+            .map(|letter| &text[letter.range.clone()])
+            .collect::<Vec<_>>()
+            .concat();
+        assert_eq!(rebuilt, text);
+    }
+
+    #[test]
+    fn kw_ext_ranges_are_valid_character_boundaries_in_unicode() {
+        for harness in [Harness::Omp, Harness::ClaudeCode] {
+            let text = "ёж 🎉 ultrathink chillax ultracode ж";
+            for letter in keyword_letters(harness, text) {
+                assert!(text.is_char_boundary(letter.range.start));
+                assert!(text.is_char_boundary(letter.range.end));
+                assert_eq!(
+                    text[letter.range.clone()].chars().count(),
+                    1,
+                    "{harness:?} {:?}",
+                    letter.range
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kw_ext_letters_are_ordered_and_never_overlap() {
+        for (harness, text) in [
+            (
+                Harness::Omp,
+                "workflowz jevify ultrathink chillax orchestrate",
+            ),
+            (Harness::ClaudeCode, "ultracode text ULTRATHINK ULTRACODE"),
+        ] {
+            let letters = keyword_letters(harness, text);
+            assert!(
+                letters
+                    .windows(2)
+                    .all(|pair| pair[0].range.end <= pair[1].range.start)
+            );
+        }
+    }
+
+    #[test]
+    fn kw_ext_omp_long_prose_with_all_keywords_is_scanned() {
+        let text = "one two three ultrathink four chillax five orchestrate six workflowz seven jevify eight";
+        assert_eq!(
+            words(Harness::Omp, text),
+            [
+                "ultrathink",
+                "chillax",
+                "orchestrate",
+                "workflowz",
+                "jevify"
+            ]
+        );
+    }
+
+    #[test]
+    fn kw_ext_claude_mixed_case_repeated_words() {
+        let text = "UltraThink ULTRACODE ultrathink ultracode ULTRATHINK";
+        assert_eq!(
+            words(Harness::ClaudeCode, text),
+            [
+                "UltraThink",
+                "ULTRACODE",
+                "ultrathink",
+                "ultracode",
+                "ULTRATHINK"
+            ]
+        );
+    }
+
+    #[test]
+    fn kw_ext_omp_masks_only_inside_fenced_block() {
+        let text = "before\n```\nultrathink\n```\nchillax after";
+        assert_eq!(words(Harness::Omp, text), ["chillax"]);
+    }
+
+    #[test]
+    fn kw_ext_omp_still_matches_after_a_closed_markup_tag() {
+        assert_eq!(words(Harness::Omp, "<b>x</b> ultrathink"), ["ultrathink"]);
+        assert_eq!(words(Harness::Omp, "<!-- c --> chillax"), ["chillax"]);
+    }
+
+    #[test]
+    fn kw_ext_omp_inline_code_delimiters_mask_each_span_separately() {
+        let text = "`one` chillax `two` workflowz `three`";
+        assert_eq!(words(Harness::Omp, text), ["chillax", "workflowz"]);
+    }
+
+    #[test]
+    fn kw_ext_claude_matches_markup_and_code_alike() {
+        assert_eq!(
+            words(Harness::ClaudeCode, "`ultrathink` <b>ultracode</b>"),
+            ["ultrathink", "ultracode"]
+        );
+    }
+
+    #[test]
+    fn kw_ext_max_stops_covers_all_omp_keywords() {
+        assert_eq!(MAX_STOPS, 70);
+        let letters = keyword_letters(Harness::Omp, "orchestrate");
+        assert!(letters.iter().all(|letter| letter.stop >= 2 * OMP_STOPS));
+        assert!(letters.iter().all(|letter| letter.stop < 3 * OMP_STOPS));
+    }
 }

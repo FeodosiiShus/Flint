@@ -31,6 +31,9 @@ impl FromStr for RemoteUrl {
 }
 
 #[cfg(test)]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 

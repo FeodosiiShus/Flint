@@ -1173,6 +1173,9 @@ impl Component for Switch {
 }
 
 #[cfg(test)]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext};

@@ -2330,6 +2330,46 @@ mod window {
             assert_eq!(this.sessions[1].id, first, "the asking session stays");
         });
     }
+
+    #[gpui::test]
+    async fn session_timeline_starts_below_the_header_with_review_open(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::ClaudeCode, "verify ui", &mut cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.run_until_parked();
+        let session_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        session_view.update_in(&mut cx, |view, window, cx| view.show_panel(window, cx));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        let header = cx
+            .debug_bounds("agents-session-header")
+            .expect("the session header shows");
+        let timeline = cx
+            .debug_bounds("thread-timeline")
+            .expect("the timeline shows");
+        let inspector = cx
+            .debug_bounds("agents-inspector")
+            .expect("the review panel shows");
+        assert!(
+            timeline.top() + px(1.) >= header.bottom(),
+            "timeline should clip below the header: {timeline:?} vs {header:?}"
+        );
+        assert!(inspector.top() + px(1.) >= header.bottom());
+        assert!(timeline.right() <= inspector.left() + px(2.));
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
@@ -3470,4 +3510,194 @@ mod keyboard {
             "start draft"
         );
     }
+}
+
+#[test]
+fn missing_harness_message_names_harness_and_install_hint() {
+    for harness in Harness::ALL {
+        let message = missing_harness_message(harness).to_string();
+        assert!(message.contains(harness.name()), "{message}");
+        assert!(message.contains(harness.install_hint()), "{message}");
+        assert!(message.contains("was not found on PATH"), "{message}");
+    }
+}
+
+#[test]
+fn folder_name_uses_last_path_component() {
+    assert_eq!(folder_name(Path::new("/code/app")).as_ref(), "app");
+    assert_eq!(folder_name(Path::new("/code/app/")).as_ref(), "app");
+}
+
+#[test]
+fn folder_name_keeps_unicode_component() {
+    assert_eq!(
+        folder_name(Path::new("/код/приложение")).as_ref(),
+        "приложение"
+    );
+}
+
+#[test]
+fn folder_name_falls_back_for_root_path() {
+    assert_eq!(folder_name(Path::new("/")).as_ref(), "/");
+}
+
+#[test]
+fn folder_name_handles_relative_path() {
+    assert_eq!(folder_name(Path::new("src/app")).as_ref(), "app");
+}
+
+#[test]
+fn worktree_label_shows_branch_and_path() {
+    let worktree = WorktreeEntry {
+        path: PathBuf::from("/code/app-feature"),
+        branch: Some("feature-x".into()),
+        is_main: false,
+    };
+    assert_eq!(
+        worktree_label(&worktree).as_ref(),
+        "feature-x — /code/app-feature"
+    );
+}
+
+#[test]
+fn worktree_label_says_detached_without_branch() {
+    let worktree = WorktreeEntry {
+        path: PathBuf::from("/code/app"),
+        branch: None,
+        is_main: true,
+    };
+    assert_eq!(worktree_label(&worktree).as_ref(), "detached — /code/app");
+}
+
+#[test]
+fn worktree_label_keeps_unicode_paths() {
+    let worktree = WorktreeEntry {
+        path: PathBuf::from("/код/ветка"),
+        branch: Some("ветка".into()),
+        is_main: false,
+    };
+    assert_eq!(worktree_label(&worktree).as_ref(), "ветка — /код/ветка");
+}
+
+fn simple_tool() -> thread::ToolEntry {
+    thread::ToolEntry {
+        id: "t".into(),
+        title: "Tool".into(),
+        kind: agent_client_protocol_schema::v1::ToolKind::Other,
+        status: agent_client_protocol_schema::v1::ToolCallStatus::Completed,
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_output: None,
+        raw_input: None,
+        tool_name: None,
+    }
+}
+
+#[test]
+fn unanswered_prompt_is_none_for_empty_entries() {
+    assert_eq!(unanswered_prompt(&[]), None);
+}
+
+#[test]
+fn unanswered_prompt_returns_the_first_user_message() {
+    let entries = [thread::ThreadEntry::User {
+        text: "fix the build".into(),
+    }];
+    assert_eq!(
+        unanswered_prompt(&entries).as_deref(),
+        Some("fix the build")
+    );
+}
+
+#[test]
+fn unanswered_prompt_skips_leading_notices_for_the_user_message() {
+    let entries = [
+        thread::ThreadEntry::Notice {
+            text: "starting".into(),
+            is_error: false,
+        },
+        thread::ThreadEntry::User {
+            text: "run tests".into(),
+        },
+    ];
+    assert_eq!(unanswered_prompt(&entries).as_deref(), Some("run tests"));
+}
+
+#[test]
+fn unanswered_prompt_keeps_only_the_first_user_message() {
+    let entries = [
+        thread::ThreadEntry::User {
+            text: "first".into(),
+        },
+        thread::ThreadEntry::User {
+            text: "second".into(),
+        },
+    ];
+    assert_eq!(unanswered_prompt(&entries).as_deref(), Some("first"));
+}
+
+#[test]
+fn unanswered_prompt_is_none_once_a_tool_ran() {
+    let entries = [
+        thread::ThreadEntry::User { text: "fix".into() },
+        thread::ThreadEntry::Tool(simple_tool()),
+    ];
+    assert_eq!(unanswered_prompt(&entries), None);
+}
+
+#[test]
+fn unanswered_prompt_is_none_once_a_thought_streamed() {
+    let entries = [
+        thread::ThreadEntry::User { text: "fix".into() },
+        thread::ThreadEntry::Thought {
+            text: "thinking".into(),
+            started: std::time::Instant::now(),
+            duration: None,
+        },
+    ];
+    assert_eq!(unanswered_prompt(&entries), None);
+}
+
+#[test]
+fn unanswered_prompt_is_none_once_a_turn_ended() {
+    let entries = [
+        thread::ThreadEntry::User { text: "fix".into() },
+        thread::ThreadEntry::TurnEnd(thread::TurnStats::default()),
+    ];
+    assert_eq!(unanswered_prompt(&entries), None);
+}
+
+#[test]
+fn unanswered_prompt_is_none_once_a_subagent_started() {
+    let entries = [
+        thread::ThreadEntry::User { text: "fix".into() },
+        thread::ThreadEntry::Subagent("child".into()),
+    ];
+    assert_eq!(unanswered_prompt(&entries), None);
+}
+
+#[test]
+fn unanswered_prompt_is_none_with_only_notices() {
+    let entries = [thread::ThreadEntry::Notice {
+        text: "error".into(),
+        is_error: true,
+    }];
+    assert_eq!(unanswered_prompt(&entries), None);
+}
+
+#[test]
+fn is_alive_reports_running_and_idle_sessions() {
+    assert!(is_alive(&thread::ThreadStatus::Starting));
+    assert!(is_alive(&thread::ThreadStatus::Idle));
+    assert!(is_alive(&thread::ThreadStatus::NeedsApproval));
+    assert!(is_alive(&thread::ThreadStatus::Working {
+        since: std::time::Instant::now()
+    }));
+}
+
+#[test]
+fn is_alive_reports_failed_and_closed_sessions_dead() {
+    assert!(!is_alive(&thread::ThreadStatus::Failed("boom".into())));
+    assert!(!is_alive(&thread::ThreadStatus::Closed("bye".into())));
 }

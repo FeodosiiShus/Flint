@@ -2449,6 +2449,10 @@ pub fn new_worktree_action() -> Box<dyn Action> {
 }
 
 #[cfg(test)]
+#[path = "worktree_dialog_tests.rs"]
+mod worktree_dialog_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;

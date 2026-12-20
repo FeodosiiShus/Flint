@@ -1102,6 +1102,252 @@ async fn project_panel_tree_is_inset_below_a_header_hairline(cx: &mut TestAppCon
     }
 }
 
+#[test]
+fn within_accepts_exact_matches() {
+    assert!(within(px(12.), px(12.)));
+}
+
+#[test]
+fn within_accepts_positive_tolerance_boundary() {
+    assert!(within(px(10.5), px(10.)));
+}
+
+#[test]
+fn within_accepts_negative_tolerance_boundary() {
+    assert!(within(px(9.5), px(10.)));
+}
+
+#[test]
+fn within_rejects_values_beyond_positive_tolerance() {
+    assert!(!within(px(10.51), px(10.)));
+}
+
+#[test]
+fn within_rejects_values_beyond_negative_tolerance() {
+    assert!(!within(px(9.49), px(10.)));
+}
+
+#[test]
+fn within_is_symmetric_around_the_expected_value() {
+    assert_eq!(within(px(20.5), px(20.)), within(px(19.5), px(20.)));
+    assert!(within(px(20.25), px(20.75)));
+}
+
+#[test]
+fn ui_standard_lists_every_surface_kind_once() {
+    let selectors = ui::SurfaceKind::ALL
+        .into_iter()
+        .map(|kind| kind.debug_selector())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selectors,
+        vec![
+            "SURFACE-Popup",
+            "SURFACE-Dialog",
+            "SURFACE-Balloon",
+            "SURFACE-Tooltip",
+        ]
+    );
+    let mut unique = selectors.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), selectors.len());
+}
+
+#[test]
+fn popup_standard_is_twelve_pixel_glass_with_eight_pixel_margin() {
+    let standard = ui::SurfaceKind::Popup.standard();
+    assert_eq!(standard.corner_radius, px(12.));
+    assert_eq!(standard.border_width, px(1.));
+    assert_eq!(standard.viewport_margin, px(8.));
+    assert_eq!(standard.material, ui::SurfaceMaterial::Glass);
+}
+
+#[test]
+fn dialog_standard_is_sixteen_pixel_glass_with_wide_margin() {
+    let standard = ui::SurfaceKind::Dialog.standard();
+    assert_eq!(standard.corner_radius, px(16.));
+    assert_eq!(standard.border_width, px(1.));
+    assert_eq!(standard.content_inset, px(12.));
+    assert_eq!(standard.viewport_margin, px(32.));
+    assert_eq!(standard.material, ui::SurfaceMaterial::Glass);
+}
+
+#[test]
+fn balloon_standard_follows_balloon_metrics() {
+    let standard = ui::SurfaceKind::Balloon.standard();
+    assert_eq!(standard.corner_radius, BALLOON_METRICS.corner_radius);
+    assert_eq!(standard.border_width, BALLOON_METRICS.border_stroke_width);
+    assert_eq!(standard.content_inset, BALLOON_METRICS.window_inset);
+    assert_eq!(standard.viewport_margin, BALLOON_METRICS.window_inset);
+    assert_eq!(standard.material, ui::SurfaceMaterial::Glass);
+}
+
+#[test]
+fn tooltip_standard_is_opaque_with_popup_margin() {
+    let standard = ui::SurfaceKind::Tooltip.standard();
+    assert_eq!(standard.material, ui::SurfaceMaterial::Opaque);
+    assert_eq!(standard.border_width, px(1.));
+    assert_eq!(standard.viewport_margin, px(8.));
+    assert!(standard.corner_radius > px(0.));
+}
+
+#[test]
+fn popup_fits_to_viewport_keeping_its_margin() {
+    let fitted = ui::SurfaceKind::Popup.fit_to_viewport(
+        gpui::size(px(2000.), px(1000.)),
+        gpui::size(px(800.), px(600.)),
+    );
+    assert_eq!(fitted.width, px(784.));
+    assert_eq!(fitted.height, px(584.));
+}
+
+#[test]
+fn fitted_surface_does_not_grow_beyond_preferred_size() {
+    let fitted = ui::SurfaceKind::Popup.fit_to_viewport(
+        gpui::size(px(200.), px(100.)),
+        gpui::size(px(800.), px(600.)),
+    );
+    assert_eq!(fitted.width, px(200.));
+    assert_eq!(fitted.height, px(100.));
+}
+
+#[test]
+fn fitted_surface_clamps_to_zero_for_a_tiny_viewport() {
+    let fitted = ui::SurfaceKind::Dialog
+        .fit_to_viewport(gpui::size(px(200.), px(100.)), gpui::size(px(10.), px(10.)));
+    assert_eq!(fitted.width, px(0.));
+    assert_eq!(fitted.height, px(0.));
+}
+
+#[test]
+fn fitted_surface_rounds_to_whole_pixels() {
+    let fitted = ui::SurfaceKind::Popup.fit_to_viewport(
+        gpui::size(px(100.4), px(50.6)),
+        gpui::size(px(800.), px(600.)),
+    );
+    assert_eq!(fitted.width, px(100.));
+    assert_eq!(fitted.height, px(51.));
+}
+
+#[test]
+fn dialog_fit_uses_the_wider_dialog_margin() {
+    let fitted = ui::SurfaceKind::Dialog.fit_to_viewport(
+        gpui::size(px(200.), px(200.)),
+        gpui::size(px(100.), px(100.)),
+    );
+    assert_eq!(fitted.width, px(36.));
+    assert_eq!(fitted.height, px(36.));
+}
+
+#[test]
+fn popup_max_content_width_is_balanced_for_eliding_rows() {
+    assert_eq!(POPUP_MAX_CONTENT_WIDTH, px(560.));
+}
+
+#[test]
+fn header_close_button_is_a_twenty_pixel_circle() {
+    let metrics = ui::CloseButtonSize::Header.metrics();
+    assert_eq!(metrics.box_side, px(20.));
+    assert_eq!(metrics.icon_side, px(16.));
+    assert_eq!(metrics.hover_radius, px(10.));
+}
+
+#[test]
+fn inline_close_button_is_a_sixteen_pixel_circle() {
+    let metrics = ui::CloseButtonSize::Inline.metrics();
+    assert_eq!(metrics.box_side, px(16.));
+    assert_eq!(metrics.icon_side, px(16.));
+    assert_eq!(metrics.hover_radius, px(8.));
+}
+
+#[test]
+fn close_button_hover_alpha_matches_the_new_ui() {
+    assert_eq!(ui::CLOSE_BUTTON_HOVER_ALPHA, 0.13);
+}
+
+#[test]
+fn dialog_width_small_medium_large_pixels() {
+    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(480.));
+    assert_eq!(ui::DialogWidth::Medium.pixels(px(16.)), px(576.));
+    assert_eq!(ui::DialogWidth::Large.pixels(px(16.)), px(768.));
+}
+
+#[test]
+fn dialog_width_rounds_pixels_for_fractional_rem_sizes() {
+    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(399.));
+    assert_eq!(ui::DialogWidth::Medium.pixels(px(13.3)), px(479.));
+}
+
+#[test]
+fn concentric_radius_subtracts_the_inset() {
+    assert_eq!(ui::concentric_radius(px(16.), px(12.)), px(4.));
+    assert_eq!(ui::concentric_radius(px(12.), px(12.)), px(0.));
+}
+
+#[test]
+fn concentric_radius_never_goes_negative() {
+    assert_eq!(ui::concentric_radius(px(8.), px(12.)), px(0.));
+    assert_eq!(ui::concentric_radius(px(0.), px(4.)), px(0.));
+}
+
+#[test]
+fn concentric_radius_with_zero_inset_is_the_outer_radius() {
+    assert_eq!(ui::concentric_radius(px(16.), px(0.)), px(16.));
+}
+
+#[test]
+fn dialog_metrics_keep_button_groups_and_title_spacing() {
+    let metrics = ui::DIALOG_METRICS;
+    assert_eq!(metrics.padding_x, px(11.));
+    assert_eq!(metrics.header_padding_top, px(11.));
+    assert_eq!(metrics.header_padding_bottom, px(8.));
+    assert_eq!(metrics.section_gap, px(8.));
+}
+
+#[test]
+fn dialog_metrics_keep_footer_and_button_gaps() {
+    let metrics = ui::DIALOG_METRICS;
+    assert_eq!(metrics.footer_padding_top, px(12.));
+    assert_eq!(metrics.footer_padding_bottom, px(11.));
+    assert_eq!(metrics.button_gap, px(12.));
+    assert_eq!(metrics.button_group_gap, px(20.));
+    assert_eq!(metrics.title_icon_gap, px(8.));
+}
+
+#[test]
+fn tooltip_cursor_offset_clears_the_pointer() {
+    assert_eq!(ui::TOOLTIP_CURSOR_OFFSET, px(17.));
+}
+
+#[test]
+fn ui_test_configurations_cover_default_and_compact_density() {
+    assert!(
+        CONFIGURATIONS
+            .iter()
+            .any(|(_, _, density)| *density == UiDensity::Default)
+    );
+    assert!(
+        CONFIGURATIONS
+            .iter()
+            .any(|(_, _, density)| *density == UiDensity::Compact)
+    );
+}
+
+#[test]
+fn ui_test_configurations_use_positive_font_sizes_and_scales() {
+    for (font_size, scale, _) in CONFIGURATIONS {
+        assert!(font_size > 0.);
+        assert!(scale > 0.);
+    }
+}
+
+#[test]
+fn ui_test_configurations_include_non_retina_and_retina_displays() {
+    assert!(CONFIGURATIONS.iter().any(|(_, scale, _)| *scale == 1.));
+    assert!(CONFIGURATIONS.iter().any(|(_, scale, _)| *scale == 2.));
+}
+
 #[gpui::test]
 async fn the_tool_window_bar_has_an_inward_hairline_and_stays_glass(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;

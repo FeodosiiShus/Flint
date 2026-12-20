@@ -8280,3 +8280,364 @@ fn set_file_scan_depth(cx: &mut TestAppContext, depth: Option<u32>) {
         });
     });
 }
+
+fn extra_gitignore(root: &str, lines: &[&str]) -> Arc<ignore::gitignore::Gitignore> {
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+    for line in lines {
+        builder.add_line(None, line).unwrap();
+    }
+    Arc::new(builder.build().unwrap())
+}
+
+#[test]
+fn extra_ignore_none_matches_nothing() {
+    let stack = worktree::IgnoreStack::none();
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/src/main.rs"), false));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/src"), true));
+}
+
+#[test]
+fn extra_ignore_none_still_ignores_git_directory() {
+    let stack = worktree::IgnoreStack::none();
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/.git"), true));
+    assert!(stack.is_abs_path_ignored(Path::new(".git"), true));
+}
+
+#[test]
+fn extra_ignore_none_does_not_ignore_git_file() {
+    let stack = worktree::IgnoreStack::none();
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/.git"), false));
+}
+
+#[test]
+fn extra_ignore_all_matches_every_file() {
+    let stack = worktree::IgnoreStack::all();
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/src/main.rs"), false));
+    assert!(stack.is_abs_path_ignored(Path::new("/elsewhere/file"), false));
+}
+
+#[test]
+fn extra_ignore_all_matches_every_directory() {
+    let stack = worktree::IgnoreStack::all();
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/src"), true));
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/.git"), true));
+}
+
+#[test]
+fn extra_ignore_global_matches_root_log() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let mut stack = worktree::IgnoreStack::global(ignore);
+    stack.global_ignore_root = Some(Arc::from(Path::new("/repo")));
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/app.log"), false));
+}
+
+#[test]
+fn extra_ignore_global_matches_root_named_file() {
+    let ignore = extra_gitignore("/repo", &["secret.txt"]);
+    let mut stack = worktree::IgnoreStack::global(ignore);
+    stack.global_ignore_root = Some(Arc::from(Path::new("/repo")));
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/secret.txt"), false));
+}
+
+#[test]
+fn extra_ignore_global_unmatched_file() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let mut stack = worktree::IgnoreStack::global(ignore);
+    stack.global_ignore_root = Some(Arc::from(Path::new("/repo")));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/src/main.rs"), false));
+}
+
+#[test]
+fn extra_ignore_global_path_outside_ignore_root() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let mut stack = worktree::IgnoreStack::global(ignore);
+    stack.global_ignore_root = Some(Arc::from(Path::new("/repo")));
+    assert!(!stack.is_abs_path_ignored(Path::new("/other/app.log"), false));
+}
+
+#[test]
+fn extra_ignore_global_path_outside_ignore_root_still_ignores_git_dir() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let mut stack = worktree::IgnoreStack::global(ignore);
+    stack.global_ignore_root = Some(Arc::from(Path::new("/repo")));
+    assert!(stack.is_abs_path_ignored(Path::new("/other/.git"), true));
+}
+
+#[test]
+fn extra_ignore_repo_exclude_matches_inside_work_directory() {
+    let exclude = extra_gitignore("/repo/inner", &["build", "*.tmp"]);
+    let stack = worktree::IgnoreStack::none().append(worktree::IgnoreKind::RepoExclude, exclude);
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/build"), true));
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/src/scratch.tmp"), false));
+}
+
+#[test]
+fn extra_ignore_repo_exclude_unmatched_inside_work_directory() {
+    let exclude = extra_gitignore("/repo/inner", &["build", "*.tmp"]);
+    let stack = worktree::IgnoreStack::none().append(worktree::IgnoreKind::RepoExclude, exclude);
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/inner/src/main.rs"), false));
+}
+
+#[test]
+fn extra_ignore_repo_exclude_does_not_match_outside_work_directory() {
+    let exclude = extra_gitignore("/repo/inner", &["build", "*.tmp"]);
+    let stack = worktree::IgnoreStack::none().append(worktree::IgnoreKind::RepoExclude, exclude);
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/build"), true));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/other/file.tmp"), false));
+}
+
+#[test]
+fn extra_ignore_repo_exclude_falls_back_to_outer_exclude() {
+    let outer = extra_gitignore("/repo", &["build"]);
+    let inner = extra_gitignore("/repo/inner", &["build"]);
+    let stack = worktree::IgnoreStack::none()
+        .append(worktree::IgnoreKind::RepoExclude, outer)
+        .append(worktree::IgnoreKind::RepoExclude, inner);
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/build"), true));
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/build"), true));
+}
+
+#[test]
+fn extra_ignore_repo_exclude_falls_back_to_outer_no_match() {
+    let outer = extra_gitignore("/repo", &["build"]);
+    let inner = extra_gitignore("/repo/inner", &["*.log"]);
+    let stack = worktree::IgnoreStack::none()
+        .append(worktree::IgnoreKind::RepoExclude, outer)
+        .append(worktree::IgnoreKind::RepoExclude, inner);
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/inner/src/main.rs"), false));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/src/main.rs"), false));
+}
+
+#[test]
+fn extra_ignore_repo_exclude_whitelist_overrides_same_exclude() {
+    let exclude = extra_gitignore("/repo/inner", &["*.log", "!keep.log"]);
+    let stack = worktree::IgnoreStack::none().append(worktree::IgnoreKind::RepoExclude, exclude);
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/a.log"), false));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/inner/keep.log"), false));
+}
+
+#[test]
+fn extra_ignore_gitignore_matches_relative_path() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let stack = worktree::IgnoreStack::none().append(
+        worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo"))),
+        ignore,
+    );
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/app.log"), false));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/app.rs"), false));
+}
+
+#[test]
+fn extra_ignore_nested_gitignore_falls_back_to_parent() {
+    let outer = extra_gitignore("/repo", &["*.rs"]);
+    let inner = extra_gitignore("/repo/inner", &["*.log"]);
+    let stack = worktree::IgnoreStack::none()
+        .append(
+            worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo"))),
+            outer,
+        )
+        .append(
+            worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo/inner"))),
+            inner,
+        );
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/a.log"), false));
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/a.rs"), false));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/inner/a.txt"), false));
+}
+
+#[test]
+fn extra_ignore_nested_gitignore_whitelist_stops_parent_lookup() {
+    let outer = extra_gitignore("/repo", &["*.rs"]);
+    let inner = extra_gitignore("/repo/inner", &["*.rs", "!keep.rs"]);
+    let stack = worktree::IgnoreStack::none()
+        .append(
+            worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo"))),
+            outer,
+        )
+        .append(
+            worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo/inner"))),
+            inner,
+        );
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/inner/drop.rs"), false));
+    assert!(!stack.is_abs_path_ignored(Path::new("/repo/inner/keep.rs"), false));
+}
+
+#[test]
+fn extra_ignore_append_on_all_remains_all() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let stack = worktree::IgnoreStack::all().append(
+        worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo"))),
+        ignore,
+    );
+    assert!(stack.is_abs_path_ignored(Path::new("/repo/main.rs"), false));
+}
+
+#[test]
+fn extra_ignore_append_preserves_roots() {
+    let ignore = extra_gitignore("/repo", &["*.log"]);
+    let mut stack = worktree::IgnoreStack::none();
+    stack.repo_root = Some(Arc::from(Path::new("/repo")));
+    stack.global_ignore_root = Some(Arc::from(Path::new("/repo")));
+    let stack = stack.append(
+        worktree::IgnoreKind::Gitignore(Arc::from(Path::new("/repo"))),
+        ignore,
+    );
+    assert_eq!(stack.repo_root, Some(Arc::from(Path::new("/repo"))));
+    assert_eq!(
+        stack.global_ignore_root,
+        Some(Arc::from(Path::new("/repo")))
+    );
+}
+
+#[test]
+fn extra_work_directory_in_project_contains_itself() {
+    let directory = worktree::WorkDirectory::InProject {
+        relative_path: Arc::from(RelPath::new(Path::new("src"), PathStyle::local()).unwrap()),
+    };
+    assert!(directory.directory_contains(rel_path("src")));
+}
+
+#[test]
+fn extra_work_directory_in_project_contains_child() {
+    let directory = worktree::WorkDirectory::InProject {
+        relative_path: Arc::from(RelPath::new(Path::new("src"), PathStyle::local()).unwrap()),
+    };
+    assert!(directory.directory_contains(rel_path("src/lib.rs")));
+}
+
+#[test]
+fn extra_work_directory_in_project_rejects_sibling() {
+    let directory = worktree::WorkDirectory::InProject {
+        relative_path: Arc::from(RelPath::new(Path::new("src"), PathStyle::local()).unwrap()),
+    };
+    assert!(!directory.directory_contains(rel_path("srcs/lib.rs")));
+    assert!(!directory.directory_contains(rel_path("lib.rs")));
+}
+
+#[test]
+fn extra_work_directory_nested_in_project() {
+    let directory = worktree::WorkDirectory::InProject {
+        relative_path: Arc::from(RelPath::new(Path::new("a/b"), PathStyle::local()).unwrap()),
+    };
+    assert!(directory.directory_contains(rel_path("a/b")));
+    assert!(directory.directory_contains(rel_path("a/b/c")));
+    assert!(!directory.directory_contains(rel_path("a")));
+    assert!(!directory.directory_contains(rel_path("a/bc")));
+}
+
+#[test]
+fn extra_work_directory_empty_in_project_contains_everything() {
+    let directory = worktree::WorkDirectory::default();
+    assert!(directory.directory_contains(RelPath::empty()));
+    assert!(directory.directory_contains(rel_path("any/path.rs")));
+}
+
+#[test]
+fn extra_work_directory_above_project_contains_everything() {
+    let directory = worktree::WorkDirectory::AboveProject {
+        absolute_path: Arc::from(Path::new("/repo")),
+        location_in_repo: Arc::from(Path::new("sub")),
+    };
+    assert!(directory.directory_contains(RelPath::empty()));
+    assert!(directory.directory_contains(rel_path("any/path.rs")));
+}
+
+#[test]
+fn extra_work_directory_default_is_empty_in_project() {
+    assert_eq!(
+        worktree::WorkDirectory::default(),
+        worktree::WorkDirectory::InProject {
+            relative_path: Arc::from(RelPath::empty())
+        }
+    );
+}
+
+#[test]
+fn extra_entry_kind_unloaded_dir() {
+    assert!(EntryKind::UnloadedDir.is_dir());
+    assert!(EntryKind::UnloadedDir.is_unloaded());
+    assert!(!EntryKind::UnloadedDir.is_file());
+}
+
+#[test]
+fn extra_entry_kind_pending_dir() {
+    assert!(EntryKind::PendingDir.is_dir());
+    assert!(!EntryKind::PendingDir.is_unloaded());
+    assert!(!EntryKind::PendingDir.is_file());
+}
+
+#[test]
+fn extra_entry_kind_dir() {
+    assert!(EntryKind::Dir.is_dir());
+    assert!(!EntryKind::Dir.is_unloaded());
+    assert!(!EntryKind::Dir.is_file());
+}
+
+#[test]
+fn extra_entry_kind_file() {
+    assert!(!EntryKind::File.is_dir());
+    assert!(!EntryKind::File.is_unloaded());
+    assert!(EntryKind::File.is_file());
+}
+
+#[test]
+fn extra_entry_kind_distinguishes_directories() {
+    assert_ne!(EntryKind::UnloadedDir, EntryKind::PendingDir);
+    assert_ne!(EntryKind::PendingDir, EntryKind::Dir);
+    assert_ne!(EntryKind::Dir, EntryKind::File);
+}
+
+#[gpui::test]
+fn extra_for_local_worktree_applies_ide_excluded_directories(cx: &mut TestAppContext) {
+    init_test(cx);
+    let root = path!("/root");
+    cx.update(|cx| {
+        let mut excluded = IdeExcludedDirectories::default();
+        excluded.set_for_worktree(Arc::from(Path::new(root)), vec!["generated".to_string()]);
+        cx.set_global(excluded);
+        let location = settings::SettingsLocation {
+            worktree_id: WorktreeId::from_proto(1),
+            path: RelPath::empty(),
+        };
+        let settings =
+            worktree::WorktreeSettings::for_local_worktree(location, Path::new(root), cx);
+        assert!(settings.is_directory_excluded(rel_path("generated")));
+        assert!(!settings.is_directory_excluded(rel_path("other")));
+    });
+}
+
+#[gpui::test]
+fn extra_for_local_worktree_ignores_exclusions_for_other_root(cx: &mut TestAppContext) {
+    init_test(cx);
+    let root = path!("/root");
+    cx.update(|cx| {
+        let mut excluded = IdeExcludedDirectories::default();
+        excluded.set_for_worktree(Arc::from(Path::new(root)), vec!["generated".to_string()]);
+        cx.set_global(excluded);
+        let location = settings::SettingsLocation {
+            worktree_id: WorktreeId::from_proto(1),
+            path: RelPath::empty(),
+        };
+        let settings = worktree::WorktreeSettings::for_local_worktree(
+            location,
+            Path::new(path!("/other")),
+            cx,
+        );
+        assert!(!settings.is_directory_excluded(rel_path("generated")));
+    });
+}
+
+#[gpui::test]
+fn extra_for_local_worktree_without_global_exclusions(cx: &mut TestAppContext) {
+    init_test(cx);
+    let root = path!("/root");
+    cx.update(|cx| {
+        let location = settings::SettingsLocation {
+            worktree_id: WorktreeId::from_proto(1),
+            path: RelPath::empty(),
+        };
+        let settings =
+            worktree::WorktreeSettings::for_local_worktree(location, Path::new(root), cx);
+        assert!(!settings.is_directory_excluded(rel_path("generated")));
+    });
+}

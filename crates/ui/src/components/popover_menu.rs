@@ -506,3 +506,6 @@ impl<M: ManagedView> IntoElement for PopoverMenu<M> {
         self
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

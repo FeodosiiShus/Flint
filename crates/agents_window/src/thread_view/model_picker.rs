@@ -648,4 +648,449 @@ mod tests {
             "\"Опус\" is eight bytes long"
         );
     }
+
+    #[test]
+    fn candidate_text_for_grouped_choice_includes_desc() {
+        let choice = OptionChoice {
+            value: "p/id".into(),
+            name: "Name".into(),
+            description: None,
+            group: Some("provider".into()),
+        };
+        assert_eq!(candidate_text(&choice), "Name provider p/id");
+    }
+
+    #[test]
+    fn candidate_text_for_ungrouped_choice_has_empty_group() {
+        let choice = OptionChoice {
+            value: "p/id".into(),
+            name: "Name".into(),
+            description: None,
+            group: None,
+        };
+        assert_eq!(candidate_text(&choice), "Name  p/id");
+    }
+
+    #[test]
+    fn grouped_entries_single_group_has_one_header() {
+        let choices = [
+            choice("a/1", "One", Some("a")),
+            choice("a/2", "Two", Some("a")),
+            choice("a/3", "Three", Some("a")),
+        ];
+        assert_eq!(
+            grouped_entries(&choices),
+            [
+                ModelEntry::Header("a".into()),
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 2,
+                    positions: Vec::new()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_entries_indices_follow_choice_order() {
+        let choices = [
+            choice("b/1", "B1", Some("b")),
+            choice("a/2", "A2", Some("a")),
+            choice("b/3", "B3", Some("b")),
+        ];
+        let indices = grouped_entries(&choices)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                ModelEntry::Choice { index, .. } => Some(index),
+                ModelEntry::Header(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(indices, [0, 1, 2]);
+    }
+
+    #[test]
+    fn grouped_entries_none_group_between_groups_reopens_header() {
+        let choices = [
+            choice("a/1", "One", Some("a")),
+            choice("plain", "Plain", None),
+            choice("a/2", "Two", Some("a")),
+        ];
+        assert_eq!(
+            grouped_entries(&choices),
+            [
+                ModelEntry::Header("a".into()),
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new()
+                },
+                ModelEntry::Header("a".into()),
+                ModelEntry::Choice {
+                    index: 2,
+                    positions: Vec::new()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_entries_ungrouped_then_grouped_adds_header_after() {
+        let choices = [
+            choice("plain1", "P1", None),
+            choice("plain2", "P2", None),
+            choice("g/1", "G1", Some("g")),
+        ];
+        assert_eq!(grouped_entries(&choices)[2], ModelEntry::Header("g".into()));
+    }
+
+    #[test]
+    fn grouped_entries_empty_group_string_is_a_header() {
+        let choices = [choice("x", "X", Some(""))];
+        assert_eq!(
+            grouped_entries(&choices),
+            [
+                ModelEntry::Header("".into()),
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_entries_unicode_group_header() {
+        let choices = [choice("x", "X", Some("провайдер"))];
+        assert_eq!(
+            grouped_entries(&choices)[0],
+            ModelEntry::Header("провайдер".into())
+        );
+    }
+
+    #[test]
+    fn matched_entries_filters_position_at_name_length() {
+        let choices = [choice("p/abc", "Abc", None)];
+        let entries = matched_entries(
+            &choices,
+            vec![StringMatch {
+                candidate_id: 0,
+                score: 1.,
+                positions: vec![0, 2, 3],
+                string: String::new(),
+            }],
+        );
+        assert_eq!(
+            entries,
+            [ModelEntry::Choice {
+                index: 0,
+                positions: vec![0, 2]
+            }]
+        );
+    }
+
+    #[test]
+    fn matched_entries_empty_name_has_no_highlight_positions() {
+        let choices = [choice("p/empty", "", None)];
+        let entries = matched_entries(
+            &choices,
+            vec![StringMatch {
+                candidate_id: 0,
+                score: 1.,
+                positions: vec![0, 1],
+                string: String::new(),
+            }],
+        );
+        assert_eq!(
+            entries,
+            [ModelEntry::Choice {
+                index: 0,
+                positions: Vec::new()
+            }]
+        );
+    }
+
+    #[test]
+    fn matched_entries_keeps_position_order() {
+        let choices = [choice("p/abcd", "Abcd", None)];
+        let entries = matched_entries(
+            &choices,
+            vec![StringMatch {
+                candidate_id: 0,
+                score: 1.,
+                positions: vec![3, 0, 2],
+                string: String::new(),
+            }],
+        );
+        assert_eq!(
+            entries,
+            [ModelEntry::Choice {
+                index: 0,
+                positions: vec![3, 0, 2]
+            }]
+        );
+    }
+
+    #[test]
+    fn matched_entries_skips_out_of_range_candidate() {
+        let choices = [choice("a", "A", None)];
+        let entries = matched_entries(
+            &choices,
+            vec![StringMatch {
+                candidate_id: 5,
+                score: 1.,
+                positions: vec![0],
+                string: String::new(),
+            }],
+        );
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn matched_entries_mixed_valid_and_invalid_ids() {
+        let choices = [choice("a", "A", None), choice("b", "B", None)];
+        let entries = matched_entries(
+            &choices,
+            vec![
+                StringMatch {
+                    candidate_id: 1,
+                    score: 1.,
+                    positions: Vec::new(),
+                    string: String::new(),
+                },
+                StringMatch {
+                    candidate_id: 9,
+                    score: 1.,
+                    positions: Vec::new(),
+                    string: String::new(),
+                },
+            ],
+        );
+        assert_eq!(
+            entries,
+            [ModelEntry::Choice {
+                index: 1,
+                positions: Vec::new()
+            }]
+        );
+    }
+
+    #[test]
+    fn matched_entries_preserves_match_input_order() {
+        let choices = [
+            choice("a", "A", None),
+            choice("b", "B", None),
+            choice("c", "C", None),
+        ];
+        let found = |id: usize| StringMatch {
+            candidate_id: id,
+            score: 1.,
+            positions: Vec::new(),
+            string: String::new(),
+        };
+        assert_eq!(
+            matched_entries(&choices, vec![found(2), found(0)]),
+            [
+                ModelEntry::Choice {
+                    index: 2,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn matched_entries_empty_matches_is_empty() {
+        let choices = [choice("a", "A", None)];
+        assert!(matched_entries(&choices, Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn current_entry_finds_current_after_headers() {
+        let choices = [
+            choice("a/1", "One", Some("a")),
+            choice("b/2", "Two", Some("b")),
+            choice("b/3", "Three", Some("b")),
+        ];
+        let entries = grouped_entries(&choices);
+        assert_eq!(current_entry(&entries, &choices, "b/3"), 4);
+    }
+
+    #[test]
+    fn current_entry_duplicate_values_uses_first_occurrence() {
+        let choices = [
+            choice("same", "First", None),
+            choice("same", "Second", None),
+        ];
+        let entries = grouped_entries(&choices);
+        assert_eq!(current_entry(&entries, &choices, "same"), 0);
+    }
+
+    #[test]
+    fn current_entry_all_headers_falls_to_zero() {
+        let entries = [
+            ModelEntry::Header("a".into()),
+            ModelEntry::Header("b".into()),
+        ];
+        assert_eq!(current_entry(&entries, &[], "x"), 0);
+    }
+
+    #[test]
+    fn first_choice_skips_any_number_of_headers() {
+        let entries = [
+            ModelEntry::Header("a".into()),
+            ModelEntry::Header("b".into()),
+            ModelEntry::Choice {
+                index: 0,
+                positions: Vec::new(),
+            },
+        ];
+        assert_eq!(first_choice(&entries), Some(2));
+    }
+
+    #[test]
+    fn first_choice_returns_first_when_no_headers() {
+        let entries = [
+            ModelEntry::Choice {
+                index: 0,
+                positions: Vec::new(),
+            },
+            ModelEntry::Choice {
+                index: 1,
+                positions: Vec::new(),
+            },
+        ];
+        assert_eq!(first_choice(&entries), Some(0));
+    }
+
+    #[test]
+    fn delegate_entries_group_models_and_mark_current() {
+        let choices = vec![
+            choice("a/1", "One", Some("a")),
+            choice("a/2", "Two", Some("a")),
+            choice("b/3", "Three", Some("b")),
+        ];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("a/2", choices));
+        assert_eq!(delegate.match_count(), 5);
+        assert_eq!(delegate.selected_index(), 2);
+        assert_eq!(selected_value(&delegate), Some("a/2"));
+        assert_eq!(
+            <ModelPickerDelegate as picker::PickerDelegate>::name(),
+            "agent session model picker"
+        );
+    }
+
+    #[test]
+    fn delegate_selected_index_lands_on_choice_not_header() {
+        let choices = vec![
+            choice("a/1", "One", Some("a")),
+            choice("b/2", "Two", Some("b")),
+        ];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("b/2", choices));
+        assert!(matches!(
+            delegate.entries.get(delegate.selected_index),
+            Some(ModelEntry::Choice { index: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn delegate_unknown_current_selects_first_model() {
+        let choices = vec![
+            choice("a/1", "One", Some("a")),
+            choice("a/2", "Two", Some("a")),
+        ];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("gone", choices));
+        assert_eq!(delegate.selected_index(), 1);
+        assert_eq!(selected_value(&delegate), Some("a/1"));
+    }
+
+    #[test]
+    fn delegate_empty_choices_has_no_entries_or_selection() {
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("x", Vec::new()));
+        assert_eq!(delegate.match_count(), 0);
+        assert_eq!(delegate.selected_index(), 0);
+        assert_eq!(selected_value(&delegate), None);
+    }
+
+    #[test]
+    fn delegate_picking_overrides_current_and_keeps_entries() {
+        let choices = vec![
+            choice("a/1", "One", Some("a")),
+            choice("b/2", "Two", Some("b")),
+        ];
+        let option = model_option("a/1", choices);
+        let picking = ModelPickerDelegate::picking(&option, "b/2".into(), Rc::new(|_, _, _| {}));
+        assert_eq!(picking.current.as_ref(), "b/2");
+        assert_eq!(selected_value(&picking), Some("b/2"));
+        assert_eq!(picking.entries, grouped_entries(&option.choices));
+        assert!(picking.on_pick.is_some());
+    }
+
+    #[test]
+    fn delegate_new_has_no_on_pick_callback() {
+        let choices = vec![choice("a/1", "One", Some("a"))];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("a/1", choices));
+        assert!(delegate.on_pick.is_none());
+    }
+
+    #[test]
+    fn delegate_candidates_join_name_group_and_value() {
+        let choices = vec![
+            choice("a/1", "One", Some("a")),
+            choice("auto", "Auto", None),
+        ];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("a/1", choices));
+        let texts = delegate
+            .candidates
+            .iter()
+            .map(|candidate| candidate.string.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["One a a/1", "Auto  auto"]);
+    }
+
+    #[test]
+    fn delegate_options_with_all_ungrouped_models_have_no_headers() {
+        let choices = vec![choice("1", "One", None), choice("2", "Two", None)];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("2", choices));
+        assert!(
+            delegate
+                .entries
+                .iter()
+                .all(|entry| matches!(entry, ModelEntry::Choice { .. }))
+        );
+        assert_eq!(delegate.selected_index(), 1);
+    }
+
+    #[test]
+    fn delegate_candidates_count_matches_choices_even_with_headers() {
+        let choices = vec![
+            choice("a/1", "One", Some("a")),
+            choice("b/2", "Two", Some("b")),
+            choice("c/3", "Three", Some("c")),
+        ];
+        let delegate =
+            ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("c/3", choices));
+        assert_eq!(delegate.candidates.len(), 3);
+        assert_eq!(delegate.choices.len(), 3);
+    }
 }

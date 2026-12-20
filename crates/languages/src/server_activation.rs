@@ -550,4 +550,180 @@ mod server_activation_tests {
             "build output is not the project"
         );
     }
+
+    macro_rules! activation_match_cases {
+        ($($name:ident: $server:expr, $path:expr, $expected:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_eq!(
+                        matches($server, $path),
+                        $expected,
+                        "{} for {}",
+                        $server,
+                        $path
+                    );
+                }
+            )*
+        };
+    }
+
+    activation_match_cases! {
+        biome_matches_nested_jsonc_config: "biome", "packages/ui/.biome.jsonc", true;
+        biome_matches_nested_root_biome_config: "biome", "services/api/biome.json", true;
+        biome_rejects_backup_suffix: "biome", "biome.jsonc.bak", false;
+        biome_rejects_js_config_file: "biome", "biome.config.js", false;
+        eslint_matches_typescript_flat_config: "eslint", "apps/web/eslint.config.ts", true;
+        eslint_matches_cts_flat_config: "eslint", "eslint.config.cts", true;
+        eslint_matches_mts_flat_config: "eslint", "packages/x/eslint.config.mts", true;
+        eslint_matches_cjs_flat_config: "eslint", "eslint.config.cjs", true;
+        eslint_matches_legacy_eslintrc_variants: "eslint", "packages/x/.eslintrc.yaml", true;
+        eslint_rejects_eslintrc_similar_names: "eslint", "src/my.eslintrc.js", false;
+        eslint_rejects_non_javascript_flat_config: "eslint", "eslint.config.txt", false;
+        oxlint_matches_nested_typescript_config: "oxlint", "packages/web/oxlint.config.ts", true;
+        oxlint_matches_mts_config: "oxlint", "oxlint.config.mts", true;
+        oxlint_rejects_tsx_config: "oxlint", "oxlint.config.tsx", false;
+        oxlint_rejects_js_config: "oxlint", "oxlint.config.js", false;
+        oxlint_matches_nested_jsonc_rc: "oxlint", "apps/web/.oxlintrc.jsonc", true;
+        roslyn_matches_nested_csproj: "roslyn", "src/App/App.csproj", true;
+        roslyn_matches_slnx_solution: "roslyn", "App.slnx", true;
+        roslyn_rejects_visual_basic_project: "roslyn", "src/App/App.vbproj", false;
+        roslyn_rejects_proj_extension_only: "roslyn", "csproj", false;
+        jdtls_matches_nested_pom: "jdtls", "services/api/pom.xml", true;
+        jdtls_matches_nested_gradle_settings: "jdtls", "apps/android/settings.gradle.kts", true;
+        jdtls_rejects_pom_backup: "jdtls", "pom.xml.bak", false;
+        jdtls_rejects_classpath_backup: "jdtls", ".classpath.bak", false;
+        gradle_ls_matches_nested_build: "gradle-language-server", "app/build.gradle", true;
+        gradle_ls_matches_nested_kts_settings: "gradle-language-server", "app/settings.gradle.kts", true;
+        gradle_ls_rejects_gradle_wrapper: "gradle-language-server", "gradlew", false;
+        marksman_matches_obsidian_directory_path: "marksman", ".obsidian", true;
+        marksman_rejects_obsidian_minor_files: "marksman", ".obsidian/config.json", false;
+        marksman_matches_inside_obsidian_vault: "marksman", "vault/notes/.balances", false;
+        marksman_matches_nested_book: "marksman", "books/guide/book.toml", true;
+        marksman_matches_nested_mkdocs: "marksman", "docs/mkdocs.yaml", true;
+        marksman_rejects_mkdocs_backup: "marksman", "docs/mkdocs.yaml.bak", false;
+        basedpyright_matches_root_requirements_glob: "basedpyright", "requirements-test.txt", true;
+        basedpyright_matches_requirements_subdirectory_glob: "basedpyright", "requirements/dev.txt", true;
+        basedpyright_rejects_nested_requirements_file: "basedpyright", "services/api/requirements.txt", false;
+        basedpyright_rejects_pipfile_lock_marker: "basedpyright", "Pipfile.lock", false;
+        basedpyright_rejects_compiled_setup_artifact: "basedpyright", "setup.pyc", false;
+        basedpyright_matches_single_dot_python_version: "basedpyright", ".python-version", true;
+    }
+
+    #[test]
+    fn biome_rule_reads_manifest_package_dependencies_only() {
+        let rule = rule_for("biome");
+        assert!(rule.reads_manifests());
+        assert!(rule.has_package_dependencies());
+        assert_eq!(
+            rule.manifest_activates(r#"{"devDependencies":{"@biomejs/biome":"2.0.0"}}"#),
+            Some(true)
+        );
+        assert_eq!(
+            rule.manifest_activates(r#"{"dependencies":{"prettier":"3.0.0"}}"#),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn eslint_rule_activates_from_manifest_field_not_dependency() {
+        let rule = rule_for("eslint");
+        assert!(rule.reads_manifests());
+        assert!(!rule.has_package_dependencies());
+        assert_eq!(
+            rule.manifest_activates(r#"{"devDependencies":{"eslint":"9.0.0"}}"#),
+            Some(false)
+        );
+        assert_eq!(
+            rule.manifest_activates(r#"{"eslintConfig":{"rules":{}}}"#),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn oxlint_rule_activates_from_dependency_and_rejects_other_linters() {
+        let rule = rule_for("oxlint");
+        assert!(rule.reads_manifests());
+        assert_eq!(
+            rule.manifest_activates(r#"{"dependencies":{"oxlint":"1.0.0"}}"#),
+            Some(true)
+        );
+        assert_eq!(
+            rule.manifest_activates(r#"{"dependencies":{"eslint":"9.0.0"}}"#),
+            Some(false)
+        );
+        assert_eq!(
+            rule.manifest_activates(r#"{"oxlintConfig":{}}"#),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn rules_without_manifest_activation_do_not_claim_to_read_manifests() {
+        for server in [
+            "basedpyright",
+            "roslyn",
+            "jdtls",
+            "gradle-language-server",
+            "marksman",
+        ] {
+            let rule = rule_for(server);
+            assert!(!rule.reads_manifests(), "{server}");
+            assert!(!rule.has_package_dependencies(), "{server}");
+            assert_eq!(
+                rule.manifest_activates(r#"{"dependencies":{"oxlint":"1.0.0"}}"#),
+                Some(false),
+                "{server}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_server_activation_rule_has_workspace_patterns() {
+        for activation in SERVER_ACTIVATIONS {
+            let rule = rule_for(activation.server);
+            assert!(rule.has_workspace_files(), "{}", activation.server);
+            assert!(!rule.matches_workspace_file(""), "{}", activation.server);
+        }
+    }
+
+    #[test]
+    fn server_activation_names_are_unique() {
+        let mut names: Vec<&str> = SERVER_ACTIVATIONS
+            .iter()
+            .map(|activation| activation.server)
+            .collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn basedpyright_activates_only_from_worktree_root_entries() {
+        assert!(!activates_for_worktree(
+            "basedpyright",
+            &["src/requirements.txt", "src/app.py"]
+        ));
+        assert!(activates_for_worktree(
+            "basedpyright",
+            &["requirements.txt", "src/app.py"]
+        ));
+    }
+
+    #[test]
+    fn biome_activation_follows_config_file_entries() {
+        assert!(activates_for_worktree(
+            "biome",
+            &["biome.json", "src/index.ts"]
+        ));
+        assert!(activates_for_worktree(
+            "biome",
+            &["packages/web/biome.jsonc", "src/index.ts"]
+        ));
+        assert!(!activates_for_worktree(
+            "biome",
+            &["package.json", "src/index.ts"]
+        ));
+    }
 }

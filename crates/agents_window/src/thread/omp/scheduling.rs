@@ -1318,4 +1318,1593 @@ mod tests {
             )
         );
     }
+
+    fn cond(until: bool, command: &str) -> LoopCondition {
+        LoopCondition {
+            command: command.to_string(),
+            until,
+        }
+    }
+
+    fn exited(code: Option<i32>, output: &str) -> Result<ConditionExit> {
+        Ok(ConditionExit::Exited {
+            code,
+            output: output.to_string(),
+        })
+    }
+
+    fn local_now() -> DateTime<Local> {
+        Local.with_ymd_and_hms(2026, 3, 10, 13, 0, 0).unwrap()
+    }
+
+    fn local_at(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+        Local
+            .with_ymd_and_hms(2026, 3, day, hour, minute, 0)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn scheduled(id: u64, text: &str, due: DateTime<Utc>) -> ScheduledPrompt {
+        ScheduledPrompt {
+            id,
+            text: text.to_string(),
+            due,
+        }
+    }
+
+    macro_rules! unit_case {
+        ($name:ident, $unit:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(time_unit($unit), $expected, "{:?}", $unit);
+            }
+        };
+    }
+
+    unit_case!(unit_seconds_letter, "s", Some(1));
+    unit_case!(unit_seconds_abbreviation, "sec", Some(1));
+    unit_case!(unit_seconds_plural_abbreviation, "secs", Some(1));
+    unit_case!(unit_second_singular, "second", Some(1));
+    unit_case!(unit_seconds_plural, "seconds", Some(1));
+    unit_case!(unit_minutes_letter, "m", Some(60));
+    unit_case!(unit_minutes_abbreviation, "min", Some(60));
+    unit_case!(unit_minutes_plural_abbreviation, "mins", Some(60));
+    unit_case!(unit_minute_singular, "minute", Some(60));
+    unit_case!(unit_minutes_plural, "minutes", Some(60));
+    unit_case!(unit_hours_letter, "h", Some(3600));
+    unit_case!(unit_hours_abbreviation, "hr", Some(3600));
+    unit_case!(unit_hours_plural_abbreviation, "hrs", Some(3600));
+    unit_case!(unit_hour_singular, "hour", Some(3600));
+    unit_case!(unit_hours_plural, "hours", Some(3600));
+    unit_case!(unit_days_unsupported, "d", None);
+    unit_case!(unit_milliseconds_unsupported, "ms", None);
+    unit_case!(unit_empty_unsupported, "", None);
+    unit_case!(unit_uppercase_unsupported, "S", None);
+    unit_case!(unit_word_days_unsupported, "days", None);
+    unit_case!(unit_word_weeks_unsupported, "weeks", None);
+
+    macro_rules! first_word_case {
+        ($name:ident, $input:expr, $first:expr, $rest:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(split_first_word($input), ($first, $rest));
+            }
+        };
+    }
+
+    first_word_case!(first_word_empty_input, "", "", "");
+    first_word_case!(first_word_without_spaces, "word", "word", "");
+    first_word_case!(first_word_leading_space, "  word rest", "", "word rest");
+    first_word_case!(first_word_splits_once, "one two three", "one", "two three");
+    first_word_case!(
+        first_word_collapses_leading_gap,
+        "one   two  three ",
+        "one",
+        "two  three"
+    );
+    first_word_case!(first_word_tab_separated, "one\ttwo", "one", "two");
+    first_word_case!(first_word_newline_separated, "one\ntwo", "one", "two");
+    first_word_case!(first_word_unicode_words, "привет мир", "привет", "мир");
+    first_word_case!(first_word_trailing_space_only, "word ", "word", "");
+    first_word_case!(first_word_leading_tab, "\tword rest", "", "word rest");
+
+    macro_rules! positive_case {
+        ($name:ident, $digits:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(positive($digits), $expected);
+            }
+        };
+    }
+
+    positive_case!(positive_rejects_zero, "0", None);
+    positive_case!(positive_accepts_one, "1", Some(1));
+    positive_case!(positive_accepts_leading_zero, "007", Some(7));
+    positive_case!(positive_rejects_only_zeros, "000", None);
+    positive_case!(positive_rejects_negative, "-1", None);
+    positive_case!(positive_rejects_decimal, "1.0", None);
+    positive_case!(positive_rejects_whitespace, " 1", None);
+    positive_case!(positive_rejects_suffix_space, "1 ", None);
+    positive_case!(positive_rejects_empty, "", None);
+    positive_case!(positive_rejects_word, "one", None);
+    positive_case!(
+        positive_accepts_maximum,
+        "18446744073709551615",
+        Some(u64::MAX)
+    );
+    positive_case!(positive_rejects_overflow, "18446744073709551616", None);
+
+    macro_rules! compound_duration_case {
+        ($name:ident, $token:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(compound_duration($token), $expected);
+            }
+        };
+    }
+
+    compound_duration_case!(
+        compound_seconds_short,
+        "1s",
+        Some(Ok(Duration::from_secs(1)))
+    );
+    compound_duration_case!(
+        compound_seconds_sec,
+        "2sec",
+        Some(Ok(Duration::from_secs(2)))
+    );
+    compound_duration_case!(
+        compound_seconds_secs,
+        "3secs",
+        Some(Ok(Duration::from_secs(3)))
+    );
+    compound_duration_case!(
+        compound_seconds_word,
+        "4second",
+        Some(Ok(Duration::from_secs(4)))
+    );
+    compound_duration_case!(
+        compound_seconds_plural,
+        "5seconds",
+        Some(Ok(Duration::from_secs(5)))
+    );
+    compound_duration_case!(
+        compound_minutes_short,
+        "2m",
+        Some(Ok(Duration::from_secs(120)))
+    );
+    compound_duration_case!(
+        compound_minutes_min,
+        "2min",
+        Some(Ok(Duration::from_secs(120)))
+    );
+    compound_duration_case!(
+        compound_minutes_mins,
+        "2mins",
+        Some(Ok(Duration::from_secs(120)))
+    );
+    compound_duration_case!(
+        compound_minutes_word,
+        "2minute",
+        Some(Ok(Duration::from_secs(120)))
+    );
+    compound_duration_case!(
+        compound_minutes_plural,
+        "2minutes",
+        Some(Ok(Duration::from_secs(120)))
+    );
+    compound_duration_case!(
+        compound_hours_short,
+        "3h",
+        Some(Ok(Duration::from_secs(10800)))
+    );
+    compound_duration_case!(
+        compound_hours_hr,
+        "3hr",
+        Some(Ok(Duration::from_secs(10800)))
+    );
+    compound_duration_case!(
+        compound_hours_hrs,
+        "3hrs",
+        Some(Ok(Duration::from_secs(10800)))
+    );
+    compound_duration_case!(
+        compound_hours_word,
+        "3hour",
+        Some(Ok(Duration::from_secs(10800)))
+    );
+    compound_duration_case!(
+        compound_hours_plural,
+        "3hours",
+        Some(Ok(Duration::from_secs(10800)))
+    );
+    compound_duration_case!(
+        compound_hours_and_minutes,
+        "1h30m",
+        Some(Ok(Duration::from_secs(5400)))
+    );
+    compound_duration_case!(
+        compound_all_units,
+        "1h30m15s",
+        Some(Ok(Duration::from_secs(5415)))
+    );
+    compound_duration_case!(
+        compound_minutes_and_seconds,
+        "2m3s",
+        Some(Ok(Duration::from_secs(123)))
+    );
+    compound_duration_case!(compound_empty_is_zero, "", Some(Ok(Duration::ZERO)));
+    compound_duration_case!(
+        compound_unknown_unit,
+        "10w",
+        Some(Err(
+            "Loop duration unit must be seconds, minutes, or hours.".to_string()
+        ))
+    );
+    compound_duration_case!(
+        compound_zero_segment,
+        "0s",
+        Some(Err("Loop duration must be positive.".to_string()))
+    );
+    compound_duration_case!(
+        compound_zero_later_segment,
+        "1m0s",
+        Some(Err("Loop duration must be positive.".to_string()))
+    );
+    compound_duration_case!(compound_digits_without_unit, "0", None);
+    compound_duration_case!(compound_unit_without_digits, "m", None);
+    compound_duration_case!(compound_decimal_unsupported, "1.5h", None);
+    compound_duration_case!(compound_uppercase_unsupported, "1H", None);
+    compound_duration_case!(compound_whitespace_unsupported, "1m 2s", None);
+    compound_duration_case!(
+        compound_milliseconds_unit,
+        "1ms",
+        Some(Err(
+            "Loop duration unit must be seconds, minutes, or hours.".to_string()
+        ))
+    );
+    compound_duration_case!(
+        compound_day_unit,
+        "1h1d",
+        Some(Err(
+            "Loop duration unit must be seconds, minutes, or hours.".to_string()
+        ))
+    );
+    compound_duration_case!(
+        compound_maximum_seconds,
+        "18446744073709551615s",
+        Some(Ok(Duration::from_secs(u64::MAX)))
+    );
+    compound_duration_case!(
+        compound_overflowing_seconds,
+        "18446744073709551616s",
+        Some(Err("Loop duration must be positive.".to_string()))
+    );
+
+    macro_rules! loop_case {
+        ($name:ident, $input:expr, $limit:expr, $condition:expr, $prompt:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(
+                    parse_loop_arguments($input),
+                    Ok(LoopArguments {
+                        limit: $limit,
+                        condition: $condition,
+                        prompt: $prompt,
+                    }),
+                    "{:?}",
+                    $input
+                );
+            }
+        };
+    }
+
+    macro_rules! loop_error {
+        ($name:ident, $input:expr, $error:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(
+                    parse_loop_arguments($input),
+                    Err($error.to_string()),
+                    "{:?}",
+                    $input
+                );
+            }
+        };
+    }
+
+    loop_case!(loop_arguments_empty, "", None, None, None);
+    loop_case!(loop_arguments_whitespace, "   \t ", None, None, None);
+    loop_case!(
+        loop_arguments_single_count,
+        "1",
+        Some(LoopLimit::Iterations(1)),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_padded_count,
+        "007",
+        Some(LoopLimit::Iterations(7)),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_count_with_prompt,
+        "10 go now",
+        Some(LoopLimit::Iterations(10)),
+        None,
+        Some("go now".to_string())
+    );
+    loop_case!(
+        loop_arguments_count_with_numeric_prompt,
+        "10 5",
+        Some(LoopLimit::Iterations(10)),
+        None,
+        Some("5".to_string())
+    );
+    loop_case!(
+        loop_arguments_trimmed_prompt,
+        " 3  do it ",
+        Some(LoopLimit::Iterations(3)),
+        None,
+        Some("do it".to_string())
+    );
+    loop_case!(
+        loop_arguments_minutes,
+        "10m",
+        Some(LoopLimit::Duration(Duration::from_secs(600))),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_uppercase_minutes,
+        "10M",
+        Some(LoopLimit::Duration(Duration::from_secs(600))),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_spaced_unit,
+        "10 m",
+        Some(LoopLimit::Duration(Duration::from_secs(600))),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_word_unit,
+        "10 minutes",
+        Some(LoopLimit::Duration(Duration::from_secs(600))),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_word_unit_prompt,
+        "10 minutes go now",
+        Some(LoopLimit::Duration(Duration::from_secs(600))),
+        None,
+        Some("go now".to_string())
+    );
+    loop_case!(
+        loop_arguments_hours_and_minutes,
+        "1h30m",
+        Some(LoopLimit::Duration(Duration::from_secs(5400))),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_uppercase_compound,
+        "1H30M",
+        Some(LoopLimit::Duration(Duration::from_secs(5400))),
+        None,
+        None
+    );
+    loop_case!(
+        loop_arguments_seconds_with_prompt,
+        "30s do",
+        Some(LoopLimit::Duration(Duration::from_secs(30))),
+        None,
+        Some("do".to_string())
+    );
+    loop_case!(
+        loop_arguments_prompt_only,
+        "hello world",
+        None,
+        None,
+        Some("hello world".to_string())
+    );
+    loop_case!(
+        loop_arguments_while_flag,
+        "--while true",
+        None,
+        Some(cond(false, "true")),
+        None
+    );
+    loop_case!(
+        loop_arguments_until_quoted,
+        "--until 'bun test'",
+        None,
+        Some(cond(true, "bun test")),
+        None
+    );
+    loop_case!(
+        loop_arguments_while_equals,
+        "--while=\"make check\" go",
+        None,
+        Some(cond(false, "make check")),
+        Some("go".to_string())
+    );
+    loop_case!(
+        loop_arguments_until_equals_quoted,
+        "--until='a b' go now",
+        None,
+        Some(cond(true, "a b")),
+        Some("go now".to_string())
+    );
+    loop_case!(
+        loop_arguments_count_and_while,
+        "2 --while true go",
+        Some(LoopLimit::Iterations(2)),
+        Some(cond(false, "true")),
+        Some("go".to_string())
+    );
+    loop_case!(
+        loop_arguments_duration_and_until,
+        "1m --until 'sleep 1'",
+        Some(LoopLimit::Duration(Duration::from_secs(60))),
+        Some(cond(true, "sleep 1")),
+        None
+    );
+    loop_case!(
+        loop_arguments_condition_multiline_command,
+        "--while 'echo\nhi' go",
+        None,
+        Some(cond(false, "echo\nhi")),
+        Some("go".to_string())
+    );
+    loop_case!(
+        loop_arguments_condition_with_spaces,
+        "5 --while \"test -f a b\" fix",
+        Some(LoopLimit::Iterations(5)),
+        Some(cond(false, "test -f a b")),
+        Some("fix".to_string())
+    );
+    loop_case!(
+        loop_arguments_prompt_mentions_flag_later,
+        "fix --while true",
+        None,
+        None,
+        Some("fix --while true".to_string())
+    );
+    loop_case!(
+        loop_arguments_while_after_prompt_word,
+        "--while echo rest",
+        None,
+        Some(cond(false, "echo")),
+        Some("rest".to_string())
+    );
+    loop_case!(
+        loop_arguments_until_value_quoted_tail,
+        "--until 'ok'   done  now",
+        None,
+        Some(cond(true, "ok")),
+        Some("done  now".to_string())
+    );
+    loop_case!(
+        loop_arguments_flag_equals_unquoted_multiple,
+        "--while=echo rest words",
+        None,
+        Some(cond(false, "echo")),
+        Some("rest words".to_string())
+    );
+
+    loop_error!(loop_arguments_signed_count_is_usage, "+5", LOOP_USAGE);
+    loop_error!(loop_arguments_negative_count_is_usage, "-3", LOOP_USAGE);
+    loop_error!(loop_arguments_decimal_duration_is_usage, "1.5", LOOP_USAGE);
+    loop_error!(loop_arguments_exponent_is_usage, "1e3", LOOP_USAGE);
+    loop_error!(
+        loop_arguments_zero_count,
+        "0",
+        "Loop count must be a positive integer."
+    );
+    loop_error!(
+        loop_arguments_zero_duration,
+        "0m",
+        "Loop duration must be positive."
+    );
+    loop_error!(
+        loop_arguments_zero_compound_duration,
+        "0s",
+        "Loop duration must be positive."
+    );
+    loop_error!(
+        loop_arguments_zero_unit_duration,
+        "0 seconds",
+        "Loop duration must be positive."
+    );
+    loop_error!(
+        loop_arguments_unknown_unit,
+        "10w",
+        "Loop duration unit must be seconds, minutes, or hours."
+    );
+    loop_error!(
+        loop_arguments_milliseconds_unit,
+        "10ms",
+        "Loop duration unit must be seconds, minutes, or hours."
+    );
+    loop_error!(
+        loop_arguments_missing_condition_command,
+        "--until",
+        "--until needs a shell command. Quote it when it contains spaces: /loop --until 'bun test'."
+    );
+    loop_error!(
+        loop_arguments_missing_while_command,
+        "--while",
+        "--while needs a shell command. Quote it when it contains spaces: /loop --while 'bun test'."
+    );
+    loop_error!(
+        loop_arguments_empty_equals_command,
+        "--while=",
+        "--while needs a shell command. Quote it when it contains spaces: /loop --while 'bun test'."
+    );
+    loop_error!(
+        loop_arguments_empty_quoted_command,
+        "--while ''",
+        "--while needs a shell command. Quote it when it contains spaces: /loop --while 'bun test'."
+    );
+    loop_error!(
+        loop_arguments_dash_command,
+        "--while -",
+        "--while needs a shell command. Quote it when it contains spaces: /loop --while 'bun test'."
+    );
+    loop_error!(
+        loop_arguments_flaglike_command,
+        "--while --x",
+        "--while needs a shell command. Quote it when it contains spaces: /loop --while 'bun test'."
+    );
+    loop_error!(
+        loop_arguments_unterminated_single_quote,
+        "--while 'oops",
+        "--while has an unterminated quote."
+    );
+    loop_error!(
+        loop_arguments_unterminated_double_quote,
+        "--until \"oops",
+        "--until has an unterminated quote."
+    );
+    loop_error!(
+        loop_arguments_two_conditions,
+        "--while true --until false",
+        "Use only one of --while or --until."
+    );
+    loop_error!(
+        loop_arguments_repeated_condition,
+        "--while true --while false",
+        "Use only one of --while or --until."
+    );
+    loop_error!(
+        loop_arguments_unknown_long_flag,
+        "--forever go",
+        format!("Unknown /loop flag --forever. {LOOP_USAGE}")
+    );
+    loop_error!(
+        loop_arguments_unknown_bare_flag,
+        "--",
+        format!("Unknown /loop flag --. {LOOP_USAGE}")
+    );
+    loop_error!(
+        loop_arguments_unknown_equals_flag,
+        "--bad=x go",
+        format!("Unknown /loop flag --bad. {LOOP_USAGE}")
+    );
+    loop_error!(
+        loop_arguments_unknown_attached_flag,
+        "--badX go",
+        format!("Unknown /loop flag --badX. {LOOP_USAGE}")
+    );
+    loop_error!(
+        loop_arguments_condition_before_unknown_flag,
+        "--while true --bad",
+        format!("Unknown /loop flag --bad. {LOOP_USAGE}")
+    );
+
+    macro_rules! shell_word_case {
+        ($name:ident, $input:expr, $value:expr, $rest:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(
+                    read_shell_word($input),
+                    Some(Ok(($value.to_string(), $rest.to_string()))),
+                    "{:?}",
+                    $input
+                );
+            }
+        };
+    }
+
+    macro_rules! shell_word_error {
+        ($name:ident, $input:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(read_shell_word($input), Some(Err(())), "{:?}", $input);
+            }
+        };
+    }
+
+    macro_rules! shell_word_none {
+        ($name:ident, $input:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(read_shell_word($input), None, "{:?}", $input);
+            }
+        };
+    }
+
+    shell_word_case!(shell_word_plain, "abc rest", "abc", "rest");
+    shell_word_case!(shell_word_trailing_spaces, "abc   ", "abc", "");
+    shell_word_case!(shell_word_leading_spaces, "   abc", "abc", "");
+    shell_word_case!(shell_word_tab_separator, "a\tb", "a", "b");
+    shell_word_case!(shell_word_newline_separator, "a\nb", "a", "b");
+    shell_word_case!(shell_word_crlf_separator, "a\r\nb", "a", "b");
+    shell_word_case!(shell_word_single_quotes_join, "a'b c'd", "ab cd", "");
+    shell_word_case!(shell_word_double_quotes_join, "a\"b c\"d", "ab cd", "");
+    shell_word_case!(shell_word_empty_single_quotes, "'' rest", "", "rest");
+    shell_word_case!(shell_word_empty_double_quotes, "\"\" x", "", "x");
+    shell_word_case!(shell_word_adjacent_quotes, "a''b", "ab", "");
+    shell_word_case!(shell_word_escaped_space, r"a\ b", "a b", "");
+    shell_word_case!(shell_word_escaped_space_rest, r"a\ b c", "a b", "c");
+    shell_word_case!(shell_word_trailing_backslash, r#"a\"#, "a\\", "");
+    shell_word_case!(
+        shell_word_escaped_double_quote,
+        r#""say \"hi\"""#,
+        "say \"hi\"",
+        ""
+    );
+    shell_word_case!(shell_word_escaped_backslash, r#""a\\b" x"#, "a\\b", "x");
+    shell_word_case!(shell_word_escaped_dollar, r#""\$HOME" x"#, "$HOME", "x");
+    shell_word_case!(shell_word_escaped_backtick, r#""\`x\`" y"#, "`x`", "y");
+    shell_word_case!(shell_word_unknown_double_escape, r#""\n" x"#, "\\n", "x");
+    shell_word_case!(shell_word_single_keeps_backslash, "a'\\n'b", "a\\nb", "");
+    shell_word_case!(shell_word_apostrophe_inside_double, r#""it's""#, "it's", "");
+    shell_word_case!(shell_word_double_quote_inside_single, "'a\"b'", "a\"b", "");
+    shell_word_case!(shell_word_unicode_words, "привет мир", "привет", "мир");
+    shell_word_case!(shell_word_quoted_unicode, "'«a b»' x", "«a b»", "x");
+    shell_word_case!(shell_word_double_quoted_unicode, "\"дом 🏠\"", "дом 🏠", "");
+    shell_word_case!(shell_word_rest_starts_quote, "'a'   'b'", "a", "'b'");
+    shell_word_case!(shell_word_keeps_inner_spaces, "a'  b  ' c", "a  b  ", "c");
+    shell_word_case!(shell_word_quoted_spaces_only, "\"  \"", "  ", "");
+    shell_word_case!(
+        shell_word_rest_keeps_quoted_spaces,
+        "a \"b c\"  d",
+        "a",
+        "\"b c\"  d"
+    );
+    shell_word_case!(shell_word_double_inside_single, "'a\"b'", "a\"b", "");
+    shell_word_error!(shell_word_unterminated_single, "'abc");
+    shell_word_error!(shell_word_unterminated_double, "\"abc");
+    shell_word_error!(shell_word_unterminated_after_content, "a'b");
+    shell_word_error!(shell_word_unterminated_escaped_quote, r#""abc\""#);
+    shell_word_none!(shell_word_empty, "");
+    shell_word_none!(shell_word_spaces, "   ");
+    shell_word_none!(shell_word_whitespace_mix, "\t\n\r ");
+    shell_word_none!(shell_word_only_tabs, "\t\t");
+
+    macro_rules! verdict_case {
+        ($name:ident, $condition:expr, $exit:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                let condition = $condition;
+                let exit: Result<ConditionExit> = $exit;
+                assert_eq!(condition_verdict(&condition, &exit), $expected);
+            }
+        };
+    }
+
+    verdict_case!(
+        verdict_until_continues_while_failing,
+        cond(true, "bun test"),
+        exited(Some(1), ""),
+        Ok(())
+    );
+    verdict_case!(
+        verdict_until_stops_when_satisfied,
+        cond(true, "bun test"),
+        exited(Some(0), ""),
+        Err("Loop condition `bun test` is now satisfied. Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_until_other_failure,
+        cond(true, "bun test"),
+        exited(Some(2), ""),
+        Err("Loop condition `bun test` failed (exit 2). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_until_signal_exit,
+        cond(true, "bun test"),
+        exited(None, ""),
+        Err("Loop condition `bun test` failed (no exit status). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_while_continues_on_success,
+        cond(false, "bun test"),
+        exited(Some(0), ""),
+        Ok(())
+    );
+    verdict_case!(
+        verdict_while_stops_on_one,
+        cond(false, "bun test"),
+        exited(Some(1), ""),
+        Err("Loop condition `bun test` no longer holds. Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_while_other_failure,
+        cond(false, "bun test"),
+        exited(Some(127), ""),
+        Err("Loop condition `bun test` failed (exit 127). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_while_negative_exit,
+        cond(false, "bun test"),
+        exited(Some(-1), ""),
+        Err("Loop condition `bun test` failed (exit -1). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_while_signal_exit,
+        cond(false, "bun test"),
+        exited(None, ""),
+        Err("Loop condition `bun test` failed (no exit status). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_until_timed_out,
+        cond(true, "bun test"),
+        Ok(ConditionExit::TimedOut),
+        Err("Loop condition `bun test` timed out after 30s. Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_while_timed_out,
+        cond(false, "bun test"),
+        Ok(ConditionExit::TimedOut),
+        Err("Loop condition `bun test` timed out after 30s. Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_output_first_nonempty_line,
+        cond(false, "bun test"),
+        exited(Some(2), "\n  first line  \nsecond"),
+        Err(
+            "Loop condition `bun test` failed (exit 2): first line. Loop mode disabled."
+                .to_string()
+        )
+    );
+    verdict_case!(
+        verdict_output_ignores_blank_lines,
+        cond(false, "bun test"),
+        exited(Some(3), "   \n\n  only  "),
+        Err("Loop condition `bun test` failed (exit 3): only. Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_output_whitespace_only_has_no_detail,
+        cond(false, "bun test"),
+        exited(Some(3), " \n\t"),
+        Err("Loop condition `bun test` failed (exit 3). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_runner_error,
+        cond(false, "bun test"),
+        Err(anyhow::anyhow!("boom")),
+        Err("Loop condition `bun test` could not run: boom. Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_runner_error_collapses_lines,
+        cond(true, "bun test"),
+        Err(anyhow::anyhow!("first\n  second  \nthird")),
+        Err(
+            "Loop condition `bun test` could not run: first second third. Loop mode disabled."
+                .to_string()
+        )
+    );
+    verdict_case!(
+        verdict_command_preview_wraps,
+        cond(false, "  cargo   test  --all  "),
+        exited(Some(2), ""),
+        Err("Loop condition `cargo test --all` failed (exit 2). Loop mode disabled.".to_string())
+    );
+    verdict_case!(
+        verdict_until_does_not_require_empty_output,
+        cond(true, "bun test"),
+        exited(Some(1), "noisy output\nmore"),
+        Ok(())
+    );
+
+    #[test]
+    fn verdict_truncates_long_failure_output() {
+        let condition = cond(false, "bun test");
+        let output = format!("{} extra", "x".repeat(100));
+        let error = condition_verdict(&condition, &exited(Some(2), &output)).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Loop condition `bun test` failed (exit 2): {}…. Loop mode disabled.",
+                "x".repeat(79)
+            )
+        );
+    }
+
+    #[test]
+    fn verdict_truncates_long_runner_error() {
+        let condition = cond(false, "bun test");
+        let exit: Result<ConditionExit> = Err(anyhow::anyhow!("{} tail", "e".repeat(100)));
+        let error = condition_verdict(&condition, &exit).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Loop condition `bun test` could not run: {}…. Loop mode disabled.",
+                "e".repeat(79)
+            )
+        );
+    }
+
+    #[test]
+    fn budgets_start_full_and_consume_iterations() {
+        let now = Instant::now();
+        let mut budget = LoopBudget::new(LoopLimit::Iterations(3), now);
+        assert_eq!(budget.describe(), "3 of 3 iterations remaining");
+        assert!(!budget.is_exhausted(now));
+        assert!(budget.consume(now));
+        assert_eq!(budget.describe(), "2 of 3 iterations remaining");
+        assert!(budget.consume(now));
+        assert!(budget.consume(now));
+        assert_eq!(budget.describe(), "0 of 3 iterations remaining");
+        assert!(budget.is_exhausted(now));
+        assert!(!budget.consume(now));
+    }
+
+    #[test]
+    fn budgets_describe_single_iteration() {
+        let now = Instant::now();
+        let budget = LoopBudget::new(LoopLimit::Iterations(1), now);
+        assert_eq!(budget.describe(), "1 of 1 iteration remaining");
+    }
+
+    #[test]
+    fn duration_budgets_expire_at_deadline() {
+        let now = Instant::now();
+        let mut budget = LoopBudget::new(LoopLimit::Duration(Duration::from_secs(10)), now);
+        assert!(!budget.is_exhausted(now));
+        assert!(budget.consume(now + Duration::from_secs(9)));
+        assert!(!budget.consume(now + Duration::from_secs(10)));
+        assert!(budget.is_exhausted(now + Duration::from_secs(10)));
+        assert!(budget.is_exhausted(now + Duration::from_secs(11)));
+    }
+
+    #[test]
+    fn duration_budget_describes_seconds() {
+        let now = Instant::now();
+        assert_eq!(
+            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(1)), now).describe(),
+            "1 second limit"
+        );
+        assert_eq!(
+            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(90)), now).describe(),
+            "90 seconds limit"
+        );
+    }
+
+    #[test]
+    fn duration_budget_describes_minutes() {
+        let now = Instant::now();
+        assert_eq!(
+            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(60)), now).describe(),
+            "1 minute limit"
+        );
+        assert_eq!(
+            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(120)), now).describe(),
+            "2 minutes limit"
+        );
+    }
+
+    #[test]
+    fn duration_budget_describes_hours() {
+        let now = Instant::now();
+        assert_eq!(
+            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(3600)), now).describe(),
+            "1 hour limit"
+        );
+        assert_eq!(
+            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(7200)), now).describe(),
+            "2 hours limit"
+        );
+    }
+
+    macro_rules! schedule_command_case {
+        ($name:ident, $input:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(parse_schedule_command($input), $expected, "{:?}", $input);
+            }
+        };
+    }
+
+    schedule_command_case!(schedule_command_empty_is_list, "", ScheduleCommand::List);
+    schedule_command_case!(
+        schedule_command_whitespace_is_list,
+        "   ",
+        ScheduleCommand::List
+    );
+    schedule_command_case!(schedule_command_list_word, "list", ScheduleCommand::List);
+    schedule_command_case!(
+        schedule_command_uppercase_list,
+        "LIST",
+        ScheduleCommand::List
+    );
+    schedule_command_case!(
+        schedule_command_list_ignores_arguments,
+        "list anything",
+        ScheduleCommand::List
+    );
+    schedule_command_case!(
+        schedule_command_cancel_id,
+        "cancel 3",
+        ScheduleCommand::Cancel("3".into())
+    );
+    schedule_command_case!(
+        schedule_command_cancel_uppercase,
+        "CANCEL all",
+        ScheduleCommand::Cancel("all".into())
+    );
+    schedule_command_case!(
+        schedule_command_cancel_empty_target,
+        "cancel",
+        ScheduleCommand::Cancel("".into())
+    );
+    schedule_command_case!(
+        schedule_command_cancel_hash,
+        "  cancel   #4  ",
+        ScheduleCommand::Cancel("#4".into())
+    );
+    schedule_command_case!(
+        schedule_command_add_duration,
+        "2h30m check it",
+        ScheduleCommand::Add {
+            when: "2h30m".into(),
+            text: "check it".into()
+        }
+    );
+    schedule_command_case!(
+        schedule_command_add_clock,
+        "14:05 stand up",
+        ScheduleCommand::Add {
+            when: "14:05".into(),
+            text: "stand up".into()
+        }
+    );
+    schedule_command_case!(
+        schedule_command_add_without_text,
+        "reset",
+        ScheduleCommand::Add {
+            when: "reset".into(),
+            text: "".into()
+        }
+    );
+    schedule_command_case!(
+        schedule_command_add_keeps_newlines,
+        "  1h line one\nline two  ",
+        ScheduleCommand::Add {
+            when: "1h".into(),
+            text: "line one\nline two".into()
+        }
+    );
+    schedule_command_case!(
+        schedule_command_cancel_requires_word,
+        "cancelled 1",
+        ScheduleCommand::Add {
+            when: "cancelled".into(),
+            text: "1".into()
+        }
+    );
+    schedule_command_case!(
+        schedule_command_list_prefixed_is_add,
+        "listed 1",
+        ScheduleCommand::Add {
+            when: "listed".into(),
+            text: "1".into()
+        }
+    );
+
+    macro_rules! schedule_duration_case {
+        ($name:ident, $token:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(schedule_duration($token), $expected, "{:?}", $token);
+            }
+        };
+    }
+
+    schedule_duration_case!(schedule_duration_seconds, "10s", Some(10));
+    schedule_duration_case!(schedule_duration_minutes, "10m", Some(600));
+    schedule_duration_case!(schedule_duration_hours, "1h", Some(3600));
+    schedule_duration_case!(schedule_duration_days, "1d", Some(86400));
+    schedule_duration_case!(schedule_duration_all_units, "1d2h3m4s", Some(93784));
+    schedule_duration_case!(schedule_duration_two_days, "2d", Some(172800));
+    schedule_duration_case!(schedule_duration_zero_seconds, "0s", Some(0));
+    schedule_duration_case!(schedule_duration_zero_minutes, "0m", Some(0));
+    schedule_duration_case!(schedule_duration_leading_zeros, "01h", Some(3600));
+    schedule_duration_case!(schedule_duration_missing_unit, "1", None);
+    schedule_duration_case!(schedule_duration_missing_digits, "s", None);
+    schedule_duration_case!(schedule_duration_weeks_unsupported, "1w", None);
+    schedule_duration_case!(schedule_duration_out_of_order, "1m1h", None);
+    schedule_duration_case!(schedule_duration_repeated_unit, "1d1d", None);
+    schedule_duration_case!(schedule_duration_uppercase_unit, "1H", None);
+    schedule_duration_case!(schedule_duration_trailing_digits, "1h30", None);
+    schedule_duration_case!(schedule_duration_milliseconds, "1ms", None);
+    schedule_duration_case!(schedule_duration_decimal, "1.5h", None);
+    schedule_duration_case!(schedule_duration_whitespace, " 1h", None);
+    schedule_duration_case!(schedule_duration_trailing_space, "1h ", None);
+    schedule_duration_case!(schedule_duration_empty, "", None);
+    schedule_duration_case!(
+        schedule_duration_maximum_seconds,
+        "18446744073709551615s",
+        Some(u64::MAX)
+    );
+    schedule_duration_case!(
+        schedule_duration_overflowing_parse,
+        "18446744073709551616s",
+        None
+    );
+    schedule_duration_case!(
+        schedule_duration_overflowing_add,
+        "18446744073709551615s1s",
+        None
+    );
+    schedule_duration_case!(
+        schedule_duration_overflowing_multiply,
+        "9999999999999999999d",
+        None
+    );
+
+    macro_rules! schedule_clock_case {
+        ($name:ident, $token:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(schedule_clock($token), $expected, "{:?}", $token);
+            }
+        };
+    }
+
+    schedule_clock_case!(
+        schedule_clock_hour_minute,
+        "14:05",
+        Some((14, Some(5), None))
+    );
+    schedule_clock_case!(
+        schedule_clock_single_digit_hour,
+        "2pm",
+        Some((2, None, Some("pm")))
+    );
+    schedule_clock_case!(
+        schedule_clock_with_space,
+        "2 pm",
+        Some((2, None, Some("pm")))
+    );
+    schedule_clock_case!(schedule_clock_hour_only, "14", Some((14, None, None)));
+    schedule_clock_case!(
+        schedule_clock_midnight_am,
+        "12am",
+        Some((12, None, Some("am")))
+    );
+    schedule_clock_case!(schedule_clock_noon_pm, "12pm", Some((12, None, Some("pm"))));
+    schedule_clock_case!(schedule_clock_zero_hour, "0", Some((0, None, None)));
+    schedule_clock_case!(
+        schedule_clock_zero_padded,
+        "01:05",
+        Some((1, Some(5), None))
+    );
+    schedule_clock_case!(
+        schedule_clock_zero_minutes,
+        "00:00",
+        Some((0, Some(0), None))
+    );
+    schedule_clock_case!(
+        schedule_clock_minute_with_meridiem,
+        "1:00am",
+        Some((1, Some(0), Some("am")))
+    );
+    schedule_clock_case!(
+        schedule_clock_out_of_range_hour_still_parses,
+        "24:00",
+        Some((24, Some(0), None))
+    );
+    schedule_clock_case!(schedule_clock_three_digits_rejected, "123", None);
+    schedule_clock_case!(schedule_clock_empty_rejected, "", None);
+    schedule_clock_case!(schedule_clock_single_minute_digit_rejected, "14:5", None);
+    schedule_clock_case!(schedule_clock_seconds_rejected, "14:05:06", None);
+    schedule_clock_case!(schedule_clock_bad_minutes_rejected, "14:xx", None);
+    schedule_clock_case!(schedule_clock_missing_minutes_rejected, "14:", None);
+    schedule_clock_case!(schedule_clock_uppercase_meridiem_rejected, "2PM", None);
+    schedule_clock_case!(schedule_clock_trailing_space_rejected, "2 pm ", None);
+    schedule_clock_case!(schedule_clock_leading_space_rejected, " 2pm", None);
+    schedule_clock_case!(schedule_clock_junk_meridiem_rejected, "2pmx", None);
+    schedule_clock_case!(schedule_clock_bad_minute_pair, "2:5pm", None);
+    schedule_clock_case!(schedule_clock_four_digit_hour_rejected, "128:00", None);
+    schedule_clock_case!(schedule_clock_trailing_minute_digit, "1:000", None);
+
+    macro_rules! resolve_ok_case {
+        ($name:ident, $when:expr, $day:expr, $hour:expr, $minute:expr) => {
+            #[test]
+            fn $name() {
+                let now = local_now();
+                assert_eq!(
+                    resolve_schedule_time($when, now, None),
+                    Ok(local_at($day, $hour, $minute)),
+                    "{:?}",
+                    $when
+                );
+            }
+        };
+    }
+
+    macro_rules! resolve_duration_case {
+        ($name:ident, $when:expr, $seconds:expr) => {
+            #[test]
+            fn $name() {
+                let now = local_now();
+                assert_eq!(
+                    resolve_schedule_time($when, now, None),
+                    Ok(now.with_timezone(&Utc) + chrono::Duration::seconds($seconds)),
+                    "{:?}",
+                    $when
+                );
+            }
+        };
+    }
+
+    macro_rules! resolve_err_case {
+        ($name:ident, $when:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                let now = local_now();
+                assert_eq!(
+                    resolve_schedule_time($when, now, None),
+                    Err($expected.to_string()),
+                    "{:?}",
+                    $when
+                );
+            }
+        };
+    }
+
+    resolve_ok_case!(resolve_afternoon_clock, "14:05", 10, 14, 5);
+    resolve_ok_case!(resolve_pm_clock, "2pm", 10, 14, 0);
+    resolve_ok_case!(resolve_next_morning, "9am", 11, 9, 0);
+    resolve_ok_case!(resolve_passed_clock_moves_tomorrow, "12:00", 11, 12, 0);
+    resolve_ok_case!(resolve_midnight_moves_tomorrow, "00:00", 11, 0, 0);
+    resolve_ok_case!(resolve_passed_late_morning, "11:59", 11, 11, 59);
+    resolve_ok_case!(resolve_same_clock_moves_tomorrow, "13:00", 11, 13, 0);
+    resolve_ok_case!(resolve_one_minute_ahead, "13:01", 10, 13, 1);
+    resolve_ok_case!(resolve_twelve_am, "12am", 11, 0, 0);
+    resolve_ok_case!(resolve_twelve_thirty_am, "12:30am", 11, 0, 30);
+    resolve_ok_case!(resolve_twelve_pm, "12pm", 11, 12, 0);
+    resolve_ok_case!(resolve_afternoon_with_minutes, "2:30pm", 10, 14, 30);
+    resolve_ok_case!(resolve_trimmed_uppercase_pm, " 2PM ", 10, 14, 0);
+    resolve_ok_case!(resolve_early_morning_moves_tomorrow, "01:05", 11, 1, 5);
+    resolve_ok_case!(resolve_midnight_without_colon, "0:00", 11, 0, 0);
+    resolve_ok_case!(resolve_late_evening, "23:59", 10, 23, 59);
+    resolve_ok_case!(resolve_noon_with_meridiem, "12:00pm", 11, 12, 0);
+    resolve_ok_case!(resolve_midnight_with_meridiem, "12:00am", 11, 0, 0);
+    resolve_ok_case!(
+        resolve_one_pm_same_minute_moves_tomorrow,
+        "1:00pm",
+        11,
+        13,
+        0
+    );
+    resolve_ok_case!(resolve_pm_with_space, "2 pm", 10, 14, 0);
+
+    resolve_duration_case!(resolve_seconds_duration, "30s", 30);
+    resolve_duration_case!(resolve_minutes_duration, "5m", 300);
+    resolve_duration_case!(resolve_hours_duration, "1h", 3600);
+    resolve_duration_case!(resolve_days_duration, "1d", 86400);
+    resolve_duration_case!(resolve_compound_duration, "1d2h3m4s", 93784);
+    resolve_duration_case!(resolve_zero_hours_minutes, "0h1m", 60);
+    resolve_duration_case!(resolve_trimmed_duration, " 2h ", 7200);
+    resolve_duration_case!(resolve_uppercase_duration, "2H", 7200);
+    resolve_duration_case!(resolve_zero_minutes_seconds, "1m0s", 60);
+
+    resolve_err_case!(
+        resolve_zero_seconds,
+        "0s",
+        "A duration must be longer than zero."
+    );
+    resolve_err_case!(
+        resolve_zero_minutes,
+        "0m",
+        "A duration must be longer than zero."
+    );
+    resolve_err_case!(
+        resolve_zero_days,
+        "0d",
+        "A duration must be longer than zero."
+    );
+    resolve_err_case!(
+        resolve_weeks_unknown,
+        "1w",
+        "Unknown time \"1w\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_negative_unknown,
+        "-1m",
+        "Unknown time \"-1m\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_bare_number_unknown,
+        "5",
+        "Unknown time \"5\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_empty_unknown,
+        "",
+        "Unknown time \"\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_single_minute_digit_unknown,
+        "14:5",
+        "Unknown time \"14:5\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_extra_words_unknown,
+        "2pm extra",
+        "Unknown time \"2pm extra\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_clock_hour_only_without_minutes,
+        "14",
+        "Unknown time \"14\". Use a duration (2h30m), a clock time (14:05) or reset."
+    );
+    resolve_err_case!(
+        resolve_invalid_hour,
+        "24:00",
+        "\"24:00\" is not a valid clock time."
+    );
+    resolve_err_case!(
+        resolve_invalid_minute,
+        "23:60",
+        "\"23:60\" is not a valid clock time."
+    );
+    resolve_err_case!(
+        resolve_invalid_midnight_pm,
+        "0pm",
+        "\"0pm\" is not a valid clock time."
+    );
+    resolve_err_case!(
+        resolve_invalid_thirteen_pm,
+        "13pm",
+        "\"13pm\" is not a valid clock time."
+    );
+    resolve_err_case!(
+        resolve_invalid_evening_am,
+        "13am",
+        "\"13am\" is not a valid clock time."
+    );
+    resolve_err_case!(
+        resolve_invalid_meridiem_hour_in_compound,
+        "12:75pm",
+        "\"12:75pm\" is not a valid clock time."
+    );
+
+    #[test]
+    fn reset_schedule_time_waits_for_the_limit_to_lift() {
+        let now = local_now();
+        let utc_now = now.with_timezone(&Utc);
+        let reset = utc_now + chrono::Duration::hours(2);
+        assert_eq!(
+            resolve_schedule_time("reset", now, Some(reset)),
+            Ok(reset + chrono::Duration::seconds(30))
+        );
+        assert_eq!(
+            resolve_schedule_time("Limit", now, Some(reset)),
+            Ok(reset + chrono::Duration::seconds(30))
+        );
+        assert_eq!(
+            resolve_schedule_time(" RESET ", now, Some(reset)),
+            Ok(reset + chrono::Duration::seconds(30))
+        );
+    }
+
+    #[test]
+    fn reset_schedule_time_requires_a_future_reset() {
+        let now = local_now();
+        let utc_now = now.with_timezone(&Utc);
+        let expected: Result<DateTime<Utc>, String> = Err(
+            "omp does not know when the current provider's rate limit resets. Use a duration (2h30m) or a clock time (14:05)."
+                .to_string(),
+        );
+        assert_eq!(resolve_schedule_time("reset", now, None), expected);
+        assert_eq!(resolve_schedule_time("reset", now, Some(utc_now)), expected);
+        assert_eq!(
+            resolve_schedule_time("reset", now, Some(utc_now - chrono::Duration::seconds(1))),
+            expected
+        );
+    }
+
+    #[test]
+    fn countdown_seconds_round_up() {
+        assert_eq!(countdown(Duration::ZERO), "0s");
+        assert_eq!(countdown(Duration::from_millis(1)), "1s");
+        assert_eq!(countdown(Duration::from_millis(999)), "1s");
+        assert_eq!(countdown(Duration::from_millis(1000)), "1s");
+        assert_eq!(countdown(Duration::from_millis(1001)), "2s");
+        assert_eq!(countdown(Duration::from_millis(1500)), "2s");
+        assert_eq!(countdown(Duration::from_millis(59_999)), "60s");
+        assert_eq!(countdown(Duration::from_secs(59)), "59s");
+    }
+
+    #[test]
+    fn countdown_minutes_round_up() {
+        assert_eq!(countdown(Duration::from_secs(60)), "1m");
+        assert_eq!(countdown(Duration::from_millis(60_001)), "2m");
+        assert_eq!(countdown(Duration::from_secs(120)), "2m");
+        assert_eq!(countdown(Duration::from_secs(121)), "3m");
+    }
+
+    #[test]
+    fn countdown_hours_and_minutes() {
+        assert_eq!(countdown(Duration::from_secs(3600)), "1h");
+        assert_eq!(countdown(Duration::from_secs(3601)), "1h1m");
+        assert_eq!(countdown(Duration::from_secs(5400)), "1h30m");
+        assert_eq!(countdown(Duration::from_secs(7200)), "2h");
+        assert_eq!(countdown(Duration::from_millis(3_599_999)), "1h");
+        assert_eq!(countdown(Duration::from_secs(86_340)), "23h59m");
+    }
+
+    #[test]
+    fn countdown_days() {
+        assert_eq!(countdown(Duration::from_secs(86_400)), "1d");
+        assert_eq!(countdown(Duration::from_millis(86_399_999)), "1d");
+        assert_eq!(countdown(Duration::from_secs(90_000)), "1d1h");
+        assert_eq!(countdown(Duration::from_secs(93_600)), "1d2h");
+        assert_eq!(countdown(Duration::from_secs(86_400 + 60)), "1d");
+        assert_eq!(
+            countdown(Duration::from_secs(2 * 86_400 + 3 * 3600 + 4 * 60)),
+            "2d3h"
+        );
+    }
+
+    #[test]
+    fn preview_collapses_whitespace() {
+        assert_eq!(preview(""), "");
+        assert_eq!(preview("   "), "");
+        assert_eq!(preview("hello"), "hello");
+        assert_eq!(preview("  hello   world  "), "hello world");
+        assert_eq!(preview("a\nb\tc"), "a b c");
+        assert_eq!(preview("a\r\nb"), "a b");
+        assert_eq!(preview("\n\nfirst\n\nsecond\n"), "first second");
+    }
+
+    #[test]
+    fn preview_truncates_to_seventy_nine_characters_plus_ellipsis() {
+        let exact = "a".repeat(PREVIEW_LENGTH);
+        assert_eq!(preview(&exact), exact);
+        let longer = "a".repeat(PREVIEW_LENGTH + 1);
+        assert_eq!(
+            preview(&longer),
+            format!("{}…", "a".repeat(PREVIEW_LENGTH - 1))
+        );
+        let much_longer = "b".repeat(200);
+        assert_eq!(preview(&much_longer).chars().count(), PREVIEW_LENGTH);
+    }
+
+    #[test]
+    fn preview_counts_unicode_characters_not_bytes() {
+        let unicode = "я".repeat(PREVIEW_LENGTH + 10);
+        let result = preview(&unicode);
+        assert_eq!(result.chars().count(), PREVIEW_LENGTH);
+        assert_eq!(result, format!("{}…", "я".repeat(PREVIEW_LENGTH - 1)));
+        let emoji = "😀".repeat(PREVIEW_LENGTH);
+        assert_eq!(preview(&emoji), emoji);
+        let longer_emoji = "😀".repeat(PREVIEW_LENGTH + 1);
+        assert_eq!(
+            preview(&longer_emoji),
+            format!("{}…", "😀".repeat(PREVIEW_LENGTH - 1))
+        );
+    }
+
+    #[test]
+    fn preview_collapses_before_measuring_length() {
+        let padded = format!("  {}  {}", "a".repeat(38), "b".repeat(38));
+        let collapsed = format!("{} {}", "a".repeat(38), "b".repeat(38));
+        assert_eq!(preview(&padded), collapsed);
+        assert_eq!(preview(&padded).chars().count(), 77);
+    }
+
+    #[test]
+    fn when_label_shows_countdown_and_sending() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let clock = (now + chrono::Duration::seconds(30))
+            .with_timezone(&Local)
+            .format("%H:%M")
+            .to_string();
+        let prompt = scheduled(1, "x", now + chrono::Duration::seconds(30));
+        assert_eq!(when_label(&prompt, now), format!("{clock} (in 30s)"));
+        let due_now = scheduled(1, "x", now);
+        assert_eq!(when_label(&due_now, now), "sending");
+        let past = scheduled(1, "x", now - chrono::Duration::seconds(5));
+        assert_eq!(when_label(&past, now), "sending");
+    }
+
+    #[test]
+    fn clock_label_switches_to_weekday_beyond_twenty_hours() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let soon = now + chrono::Duration::hours(20);
+        assert_eq!(
+            clock_label(soon, now),
+            soon.with_timezone(&Local).format("%H:%M").to_string()
+        );
+        let later = now + chrono::Duration::hours(21);
+        assert_eq!(
+            clock_label(later, now),
+            later.with_timezone(&Local).format("%a %H:%M").to_string()
+        );
+        let past = now - chrono::Duration::hours(1);
+        assert_eq!(
+            clock_label(past, now),
+            past.with_timezone(&Local).format("%H:%M").to_string()
+        );
+    }
+
+    #[test]
+    fn schedule_list_formats_single_prompt() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let due = now + chrono::Duration::minutes(90);
+        let clock = due.with_timezone(&Local).format("%H:%M").to_string();
+        let prompts = [scheduled(7, "check the build", due)];
+        assert_eq!(
+            format_schedule_list(&prompts, now),
+            format!(
+                "#7  {clock} (in 1h30m)  check the build\n\nCancel one with /schedule cancel <id>, or all with /schedule cancel all."
+            )
+        );
+    }
+
+    #[test]
+    fn schedule_list_preserves_order_and_ids() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let prompts = [
+            scheduled(2, "second", now + chrono::Duration::seconds(30)),
+            scheduled(1, "first", now),
+        ];
+        let list = format_schedule_list(&prompts, now);
+        assert!(list.starts_with("#2  "));
+        assert!(list.contains("  second\n#1  sending  first\n"));
+        assert!(list.ends_with(
+            "\nCancel one with /schedule cancel <id>, or all with /schedule cancel all."
+        ));
+    }
+
+    #[test]
+    fn schedule_list_previews_prompt_text() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let prompts = [scheduled(1, &format!("{}\nmore", "x".repeat(90)), now)];
+        let list = format_schedule_list(&prompts, now);
+        assert!(list.starts_with("#1  sending  "));
+        assert!(list.contains(&"x".repeat(79)));
+        assert!(list.contains("…\n"));
+        assert!(!list.contains("more"));
+    }
+
+    #[test]
+    fn schedule_list_marks_future_weekday() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let due = now + chrono::Duration::hours(30);
+        let clock = due.with_timezone(&Local).format("%a %H:%M").to_string();
+        let list = format_schedule_list(&[scheduled(3, "later", due)], now);
+        assert!(list.contains(&format!("#3  {clock} (in 1d6h)  later")));
+    }
+
+    #[test]
+    fn scheduling_state_starts_idle() {
+        let state = SchedulingState::default();
+        assert!(!state.loop_enabled);
+        assert!(!state.loop_paused);
+        assert_eq!(state.loop_prompt, None);
+        assert_eq!(state.loop_condition, None);
+        assert!(state.scheduled.is_empty());
+        assert_eq!(state.loop_status(), None);
+        assert_eq!(state.schedule_status(Utc::now()), None);
+    }
+
+    #[test]
+    fn loop_status_distinguishes_waiting_running_and_paused() {
+        let mut state = SchedulingState::default();
+        state.loop_enabled = true;
+        assert_eq!(
+            state.loop_status().as_deref(),
+            Some("Loop waiting for a prompt")
+        );
+        state.loop_prompt = Some("go".to_string());
+        assert_eq!(state.loop_status().as_deref(), Some("Loop running"));
+        state.loop_paused = true;
+        assert_eq!(state.loop_status().as_deref(), Some("Loop paused"));
+        state.loop_enabled = false;
+        assert_eq!(state.loop_status(), None);
+    }
+
+    #[test]
+    fn loop_status_shows_iteration_budget_and_condition() {
+        let now = Instant::now();
+        let mut state = SchedulingState::default();
+        state.loop_enabled = true;
+        state.loop_prompt = Some("go".to_string());
+        state.loop_budget = Some(LoopBudget::new(LoopLimit::Iterations(2), now));
+        assert_eq!(
+            state.loop_status().as_deref(),
+            Some("Loop running · 2 of 2 iterations remaining")
+        );
+        state.loop_condition = Some(cond(true, "bun test"));
+        assert_eq!(
+            state.loop_status().as_deref(),
+            Some("Loop running · 2 of 2 iterations remaining · until `bun test` succeeds")
+        );
+    }
+
+    #[test]
+    fn loop_status_shows_duration_budget_and_while_condition() {
+        let now = Instant::now();
+        let mut state = SchedulingState::default();
+        state.loop_enabled = true;
+        state.loop_budget = Some(LoopBudget::new(
+            LoopLimit::Duration(Duration::from_secs(600)),
+            now,
+        ));
+        state.loop_condition = Some(cond(false, "make check"));
+        assert_eq!(
+            state.loop_status().as_deref(),
+            Some("Loop waiting for a prompt · 10 minutes limit · while `make check` succeeds")
+        );
+    }
+
+    #[test]
+    fn loop_status_previews_long_conditions() {
+        let mut state = SchedulingState::default();
+        state.loop_enabled = true;
+        state.loop_condition = Some(cond(false, &"a ".repeat(100)));
+        let status = state.loop_status().unwrap();
+        assert!(status.contains("while `"));
+        assert!(status.contains('…'));
+        assert!(status.ends_with("` succeeds"));
+    }
+
+    #[test]
+    fn schedule_status_shows_the_next_prompt() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let clock = (now + chrono::Duration::seconds(30))
+            .with_timezone(&Local)
+            .format("%H:%M")
+            .to_string();
+        let single = format!("Scheduled {clock} (in 30s)");
+        let multiple = format!("2 scheduled · next {clock} (in 30s)");
+        let mut state = SchedulingState::default();
+        state.scheduled = vec![scheduled(1, "one", now + chrono::Duration::seconds(30))];
+        assert_eq!(state.schedule_status(now).as_deref(), Some(single.as_str()));
+        state
+            .scheduled
+            .push(scheduled(2, "two", now + chrono::Duration::minutes(5)));
+        assert_eq!(
+            state.schedule_status(now).as_deref(),
+            Some(multiple.as_str())
+        );
+    }
+
+    #[test]
+    fn schedule_status_uses_loaded_prompt_due_order() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let mut state = SchedulingState::default();
+        state.scheduled = vec![scheduled(2, "later", now + chrono::Duration::minutes(10))];
+        assert!(state.schedule_status(now).unwrap().contains("(in 10m)"));
+        state.scheduled[0].due = now;
+        assert!(
+            state
+                .schedule_status(now)
+                .unwrap()
+                .contains("Scheduled sending")
+        );
+    }
 }

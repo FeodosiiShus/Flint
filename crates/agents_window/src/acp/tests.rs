@@ -869,3 +869,467 @@ async fn a_request_outlives_its_connection_and_fails_with_it(cx: &mut TestAppCon
     let error = response.await.unwrap_err();
     assert_eq!(format!("{error:#}"), "The agent stopped.");
 }
+
+macro_rules! acp_ext_timeout {
+    ($name:ident, $method:expr, $seconds:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(
+                request_timeout($method).map(|limit| limit.as_secs()),
+                $seconds
+            );
+        }
+    };
+}
+
+acp_ext_timeout!(acp_ext_timeout_initialize, "initialize", Some(60));
+acp_ext_timeout!(acp_ext_timeout_session_new, "session/new", Some(60));
+acp_ext_timeout!(acp_ext_timeout_session_load, "session/load", Some(120));
+acp_ext_timeout!(acp_ext_timeout_session_resume, "session/resume", Some(120));
+acp_ext_timeout!(acp_ext_timeout_session_list, "session/list", Some(20));
+acp_ext_timeout!(acp_ext_timeout_omp_usage, "_omp/usage", Some(20));
+acp_ext_timeout!(acp_ext_timeout_prompt, "session/prompt", None);
+acp_ext_timeout!(acp_ext_timeout_cancel, "session/cancel", None);
+acp_ext_timeout!(acp_ext_timeout_set_mode, "session/set_mode", None);
+acp_ext_timeout!(acp_ext_timeout_set_model, "session/set_model", None);
+acp_ext_timeout!(
+    acp_ext_timeout_set_config_option,
+    "session/set_config_option",
+    None
+);
+acp_ext_timeout!(acp_ext_timeout_session_close, "session/close", None);
+acp_ext_timeout!(acp_ext_timeout_authenticate, "authenticate", None);
+acp_ext_timeout!(acp_ext_timeout_empty, "", None);
+acp_ext_timeout!(acp_ext_timeout_unknown, "session/fork", None);
+acp_ext_timeout!(acp_ext_timeout_uppercase, "INITIALIZE", None);
+acp_ext_timeout!(acp_ext_timeout_prefix, "_omp/usage/more", None);
+
+macro_rules! acp_ext_error_message {
+    ($name:ident, $error:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(error_message(&$error), $expected, "{:?}", $error);
+        }
+    };
+}
+
+acp_ext_error_message!(
+    acp_ext_error_message_plain,
+    json!({"message": "failed"}),
+    "failed"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_details,
+    json!({"message": "failed", "data": {"details": "because"}}),
+    "failed: because"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_data_message,
+    json!({"message": "failed", "data": {"message": "because"}}),
+    "failed: because"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_details_win,
+    json!({"message": "failed", "data": {"details": "first", "message": "second"}}),
+    "failed: first"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_trimmed,
+    json!({"message": "  failed  ", "data": {"details": "  because  "}}),
+    "failed: because"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_details_repeat,
+    json!({"message": "failed", "data": {"details": " failed "}}),
+    "failed"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_details_blank,
+    json!({"message": "failed", "data": {"details": "  "}}),
+    "failed"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_details_non_string,
+    json!({"message": "failed", "data": {"details": ["a"]}}),
+    "failed"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_data_string,
+    json!({"message": "failed", "data": "details"}),
+    "failed"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_no_message_with_details,
+    json!({"data": {"message": "why"}}),
+    "the agent reported an error: why"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_missing_message,
+    json!({}),
+    "the agent reported an error"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_blank_message,
+    json!({"message": " \t "}),
+    "the agent reported an error"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_numeric_message,
+    json!({"message": 7}),
+    "the agent reported an error"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_unicode,
+    json!({"message": "Ошибка", "data": {"details": "нет доступа 🔒"}}),
+    "Ошибка: нет доступа 🔒"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_null_data,
+    json!({"message": "failed", "data": null}),
+    "failed"
+);
+acp_ext_error_message!(
+    acp_ext_error_message_data_details_and_same_message,
+    json!({"message": "x", "data": {"details": "x", "message": "y"}}),
+    "x"
+);
+
+macro_rules! acp_ext_closed_reason {
+    ($name:ident, $lines:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(closed_reason(&stderr($lines)), $expected);
+        }
+    };
+}
+
+acp_ext_closed_reason!(acp_ext_closed_empty, &[], "The agent stopped.");
+acp_ext_closed_reason!(acp_ext_closed_one_blank, &[""], "The agent stopped.");
+acp_ext_closed_reason!(
+    acp_ext_closed_whitespace,
+    &["  ", "\t"],
+    "The agent stopped."
+);
+acp_ext_closed_reason!(acp_ext_closed_one, &["only"], "The agent stopped:\nonly");
+acp_ext_closed_reason!(
+    acp_ext_closed_two,
+    &["one", "two"],
+    "The agent stopped:\none\ntwo"
+);
+acp_ext_closed_reason!(
+    acp_ext_closed_three,
+    &["one", "two", "three"],
+    "The agent stopped:\none\ntwo\nthree"
+);
+acp_ext_closed_reason!(
+    acp_ext_closed_keeps_last_three,
+    &["one", "two", "three", "four"],
+    "The agent stopped:\ntwo\nthree\nfour"
+);
+acp_ext_closed_reason!(
+    acp_ext_closed_skips_blanks,
+    &["one", "", "two", "  ", ""],
+    "The agent stopped:\none\ntwo"
+);
+acp_ext_closed_reason!(
+    acp_ext_closed_unicode,
+    &["ошибка 🎉"],
+    "The agent stopped:\nошибка 🎉"
+);
+acp_ext_closed_reason!(
+    acp_ext_closed_keeps_trailing_spaces,
+    &["one  "],
+    "The agent stopped:\none  "
+);
+
+#[test]
+fn acp_ext_protocol_version_three_names_both_versions() {
+    let response =
+        serde_json::from_value::<schema::InitializeResponse>(json!({"protocolVersion": 3}))
+            .unwrap();
+    let error = ensure_supported_protocol(&response).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the agent speaks protocol version 3, and Flint speaks version 1"
+    );
+}
+
+#[test]
+fn acp_ext_initialize_response_with_capabilities_checks_protocol() {
+    let response = serde_json::from_value::<schema::InitializeResponse>(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}}
+    }))
+    .unwrap();
+    assert!(ensure_supported_protocol(&response).is_ok());
+}
+
+#[test]
+fn acp_ext_routing_answers_supported_request_with_pending_response() {
+    let routing = Routing::new();
+    let mut waiting = routing.wait_for(42);
+    routing.handle(json!({"id": 42, "result": {"values": [1, 2, 3]}}));
+    assert_eq!(
+        waiting.try_recv().unwrap(),
+        Some(Ok(json!({"values": [1, 2, 3]})))
+    );
+}
+
+#[test]
+fn acp_ext_routing_error_with_null_fails_request() {
+    let routing = Routing::new();
+    let mut waiting = routing.wait_for(1);
+    routing.handle(json!({"id": 1, "error": null, "result": "ignored"}));
+    assert_eq!(
+        waiting.try_recv().unwrap(),
+        Some(Err(RpcError {
+            code: -32603,
+            message: "the agent reported an error".into()
+        }))
+    );
+}
+
+#[test]
+fn acp_ext_routing_positive_and_large_error_codes_are_kept() {
+    let routing = Routing::new();
+    let mut positive = routing.wait_for(1);
+    let mut large = routing.wait_for(2);
+    routing.handle(json!({"id": 1, "error": {"code": 500, "message": "server"}}));
+    routing.handle(
+        json!({"id": 2, "error": {"code": 9_223_372_036_854_775_807u64, "message": "big"}}),
+    );
+    assert_eq!(
+        positive.try_recv().unwrap(),
+        Some(Err(RpcError {
+            code: 500,
+            message: "server".into()
+        }))
+    );
+    assert_eq!(
+        large.try_recv().unwrap(),
+        Some(Err(RpcError {
+            code: i64::MAX,
+            message: "big".into()
+        }))
+    );
+}
+
+#[test]
+fn acp_ext_routing_elicitation_request_with_null_id_is_ignored() {
+    let mut routing = Routing::new();
+    routing.handle(json!({"id": null, "method": "elicitation/create", "params": {"mode": "form"}}));
+    assert!(routing.events().is_empty());
+    assert!(routing.sent().is_empty());
+}
+
+#[test]
+fn acp_ext_routing_extension_request_with_zero_id_is_answered_by_window() {
+    let mut routing = Routing::new();
+    routing.handle(
+        json!({"id": 0, "method": "_kiro/openExternalUrl", "params": {"url": "https://x"}}),
+    );
+    let events = routing.events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        AgentEvent::ExtensionRequest { request_id, method, params }
+            if *request_id == json!(0) && method == "_kiro/openExternalUrl" && params["url"] == "https://x"
+    ));
+    assert!(routing.sent().is_empty());
+}
+
+#[test]
+fn acp_ext_routing_extension_notification_without_params_is_null() {
+    let mut routing = Routing::new();
+    routing.handle(json!({"method": "_kiro.dev/metadata"}));
+    let events = routing.events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        AgentEvent::Extension { method, params }
+            if method == "_kiro.dev/metadata" && params.is_null()
+    ));
+}
+
+#[test]
+fn acp_ext_routing_elicitation_complete_without_params_is_extension() {
+    let mut routing = Routing::new();
+    routing.handle(json!({"method": "elicitation/complete"}));
+    let events = routing.events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        AgentEvent::Extension { method, params }
+            if method == "elicitation/complete" && params.is_null()
+    ));
+}
+
+#[test]
+fn acp_ext_routing_valid_permission_request_is_delivered() {
+    let mut routing = Routing::new();
+    routing.handle(json!({
+        "id": "perm",
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "t", "title": "Run"},
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+            ]
+        }
+    }));
+    let events = routing.events();
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        AgentEvent::Permission {
+            request_id,
+            request,
+        } => {
+            assert_eq!(*request_id, json!("perm"));
+            assert_eq!(request.options.len(), 2);
+            assert_eq!(request.session_id.0.as_ref(), "s");
+        }
+        other => panic!("expected a permission request, got {other:?}"),
+    }
+    assert!(routing.sent().is_empty());
+}
+
+#[test]
+fn acp_ext_routing_empty_method_is_refused() {
+    let mut routing = Routing::new();
+    routing.handle(json!({"id": 1, "method": "", "params": {}}));
+    let sent = routing.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["error"]["code"], -32601);
+    assert_eq!(sent[0]["error"]["message"], " is not supported");
+}
+
+#[test]
+fn acp_ext_routing_valid_session_update_reaches_window() {
+    let mut routing = Routing::new();
+    routing.handle(json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "session-9",
+            "update": {"sessionUpdate": "plan", "entries": [
+                {"content": "Step", "priority": "high", "status": "in_progress"}
+            ]}
+        }
+    }));
+    let events = routing.events();
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        AgentEvent::Update(notification) => {
+            assert_eq!(notification.session_id.0.as_ref(), "session-9");
+            assert!(matches!(
+                &notification.update,
+                schema::SessionUpdate::Plan(_)
+            ));
+        }
+        other => panic!("expected an update, got {other:?}"),
+    }
+    assert!(routing.sent().is_empty());
+}
+
+#[test]
+fn acp_ext_routing_error_code_missing_uses_internal() {
+    let routing = Routing::new();
+    let mut waiting = routing.wait_for(5);
+    routing.handle(json!({"id": 5, "error": {"code": null, "message": "boom"}}));
+    assert_eq!(
+        waiting.try_recv().unwrap(),
+        Some(Err(RpcError {
+            code: -32603,
+            message: "boom".into()
+        }))
+    );
+}
+
+#[gpui::test]
+async fn acp_ext_initialize_sends_client_meta(cx: &mut TestAppContext) {
+    let launcher = FakeLauncher::new(|message, agent| {
+        if method(message) == Some("initialize") {
+            agent.respond(&message["id"], json!({"protocolVersion": 1}));
+        }
+    });
+    let (connection, _events) = connect(&launcher, cx);
+    let mut meta = serde_json::Map::new();
+    meta.insert("custom".into(), json!({"flag": true}));
+    connection
+        .initialize("9.9.9".into(), Some(meta))
+        .await
+        .unwrap();
+    let sent = launcher.agent().received.lock()[0].clone();
+    assert_eq!(
+        sent["params"]["clientCapabilities"]["_meta"],
+        json!({"custom": {"flag": true}})
+    );
+    assert_eq!(sent["params"]["clientInfo"]["title"], "Flint");
+}
+
+#[gpui::test]
+async fn acp_ext_initialize_without_meta_has_no_meta(cx: &mut TestAppContext) {
+    let launcher = FakeLauncher::new(|message, agent| {
+        if method(message) == Some("initialize") {
+            agent.respond(&message["id"], json!({"protocolVersion": 1}));
+        }
+    });
+    let (connection, _events) = connect(&launcher, cx);
+    connection.initialize("1.0.0".into(), None).await.unwrap();
+    let sent = launcher.agent().received.lock()[0].clone();
+    let capability = &sent["params"]["clientCapabilities"];
+    assert!(
+        capability
+            .get("_meta")
+            .map(|meta| meta.is_null())
+            .unwrap_or(true)
+    );
+}
+
+#[gpui::test]
+async fn acp_ext_session_list_times_out_after_twenty_seconds(cx: &mut TestAppContext) {
+    let launcher = FakeLauncher::new(|_, _| {});
+    let (connection, _events) = connect(&launcher, cx);
+    let request = cx
+        .executor()
+        .spawn(connection.request::<_, Value>("session/list", json!({})));
+    cx.executor().advance_clock(Duration::from_secs(19));
+    cx.run_until_parked();
+    assert_eq!(connection.pending.lock().len(), 1);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let error = request.await.unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "The agent did not answer session/list within 20 seconds."
+    );
+}
+
+#[gpui::test]
+async fn acp_ext_notify_and_respond_serialize_jsonrpc(cx: &mut TestAppContext) {
+    let launcher = FakeLauncher::new(|_, _| {});
+    let (connection, _events) = connect(&launcher, cx);
+    connection
+        .notify("session/cancel", json!({"sessionId": "s"}))
+        .unwrap();
+    connection
+        .respond(json!("r1"), json!({"ok": true}))
+        .unwrap();
+    connection
+        .respond_error(json!("r2"), -32602, "invalid")
+        .unwrap();
+    cx.run_until_parked();
+    let received = launcher.agent().received.lock().clone();
+    assert_eq!(received.len(), 3);
+    assert_eq!(received[0]["method"], "session/cancel");
+    assert_eq!(received[0]["params"], json!({"sessionId": "s"}));
+    assert_eq!(received[0].get("id"), None);
+    assert_eq!(received[1]["id"], "r1");
+    assert_eq!(received[1]["result"], json!({"ok": true}));
+    assert_eq!(received[2]["id"], "r2");
+    assert_eq!(
+        received[2]["error"],
+        json!({"code": -32602, "message": "invalid"})
+    );
+    assert!(received.iter().all(|message| message["jsonrpc"] == "2.0"));
+}

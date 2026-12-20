@@ -925,4 +925,372 @@ mod tests {
             }
         }
     }
+
+    macro_rules! sess_ext_auth_error {
+        ($name:ident, $reason:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(is_auth_error($reason), $expected, "{:?}", $reason);
+            }
+        };
+    }
+
+    sess_ext_auth_error!(sess_ext_auth_prefix_bare, "Sign-in failed", true);
+    sess_ext_auth_error!(sess_ext_auth_prefix_detail, "Sign-in failed: network", true);
+    sess_ext_auth_error!(sess_ext_auth_snake_case, "auth_required", true);
+    sess_ext_auth_error!(sess_ext_auth_upper_snake, "AUTH_REQUIRED", true);
+    sess_ext_auth_error!(sess_ext_auth_sentence, "Authentication required", true);
+    sess_ext_auth_error!(
+        sess_ext_auth_sentence_lower,
+        "authentication required now",
+        true
+    );
+    sess_ext_auth_error!(sess_ext_auth_logged_out, "not logged in", true);
+    sess_ext_auth_error!(
+        sess_ext_auth_logged_out_upper,
+        "you are NOT LOGGED IN",
+        true
+    );
+    sess_ext_auth_error!(sess_ext_auth_code_with_auth, "(-32000) auth", true);
+    sess_ext_auth_error!(
+        sess_ext_auth_code_around_auth,
+        "x (-32000) authentication y",
+        true
+    );
+    sess_ext_auth_error!(
+        sess_ext_auth_session_new_failed,
+        "session/new failed: auth required (-32000)",
+        true
+    );
+    sess_ext_auth_error!(sess_ext_auth_mixed_case, "Auth_Required", true);
+    sess_ext_auth_error!(sess_ext_auth_empty, "", false);
+    sess_ext_auth_error!(sess_ext_auth_prefix_lowercase, "sign-in failed: x", false);
+    sess_ext_auth_error!(sess_ext_auth_other_code, "AUTH failed (-32603)", false);
+    sess_ext_auth_error!(sess_ext_auth_bare_auth, "auth failed", false);
+    sess_ext_auth_error!(sess_ext_auth_bare_code, "(-32000)", false);
+    sess_ext_auth_error!(sess_ext_auth_partial_logged, "not logged", false);
+    sess_ext_auth_error!(sess_ext_auth_logged_in, "logged in", false);
+    sess_ext_auth_error!(
+        sess_ext_auth_requires_authentication,
+        "requires authentication",
+        false
+    );
+    sess_ext_auth_error!(sess_ext_auth_code_quota, "(-32000) quota", false);
+    sess_ext_auth_error!(sess_ext_auth_unclosed_code, "auth (-32000", false);
+
+    macro_rules! sess_ext_quote {
+        ($name:ident, $word:expr, $quoted:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(shell_quote($word), $quoted);
+            }
+        };
+    }
+
+    sess_ext_quote!(sess_ext_quote_plain, "login", "login");
+    sess_ext_quote!(sess_ext_quote_flag, "--flag=value", "--flag=value");
+    sess_ext_quote!(sess_ext_quote_path, "/usr/local/bin/x", "/usr/local/bin/x");
+    sess_ext_quote!(sess_ext_quote_dots, "a.b-c_d", "a.b-c_d");
+    sess_ext_quote!(
+        sess_ext_quote_email_path,
+        "user@host:path",
+        "user@host:path"
+    );
+    sess_ext_quote!(sess_ext_quote_percent, "50%", "50%");
+    sess_ext_quote!(sess_ext_quote_plus_comma, "a+b,c", "a+b,c");
+    sess_ext_quote!(sess_ext_quote_equals, "a=b", "a=b");
+    sess_ext_quote!(sess_ext_quote_empty, "", "''");
+    sess_ext_quote!(sess_ext_quote_space, "two words", "'two words'");
+    sess_ext_quote!(sess_ext_quote_dollar, "$PATH", "'$PATH'");
+    sess_ext_quote!(sess_ext_quote_double_quote, "a\"b", "'a\"b'");
+    sess_ext_quote!(sess_ext_quote_apostrophe, "it's", "'it'\\''s'");
+    sess_ext_quote!(sess_ext_quote_two_apostrophes, "''", r"''\'''\'''");
+    sess_ext_quote!(sess_ext_quote_cyrillic, "ж", "'ж'");
+    sess_ext_quote!(sess_ext_quote_tab, "tab\there", "'tab\there'");
+    sess_ext_quote!(sess_ext_quote_semicolon, "semi;colon", "'semi;colon'");
+    sess_ext_quote!(sess_ext_quote_pipe, "a|b", "'a|b'");
+    sess_ext_quote!(sess_ext_quote_ampersand, "a&b", "'a&b'");
+    sess_ext_quote!(sess_ext_quote_star, "a*b", "'a*b'");
+    sess_ext_quote!(sess_ext_quote_question, "a?b", "'a?b'");
+    sess_ext_quote!(sess_ext_quote_brackets, "a[b]", "'a[b]'");
+    sess_ext_quote!(sess_ext_quote_braces, "a{b}", "'a{b}'");
+    sess_ext_quote!(sess_ext_quote_tilde, "a~b", "'a~b'");
+    sess_ext_quote!(sess_ext_quote_hash, "a#b", "'a#b'");
+    sess_ext_quote!(sess_ext_quote_bang, "a!b", "'a!b'");
+    sess_ext_quote!(sess_ext_quote_caret, "a^b", "'a^b'");
+    sess_ext_quote!(sess_ext_quote_newline, "a\nb", "'a\nb'");
+
+    #[test]
+    fn sess_ext_quoted_words_read_back_through_shlex() {
+        for word in [
+            "",
+            "login",
+            "two words",
+            "it's",
+            "''",
+            "ж",
+            "a\tb",
+            "a|b;c&d",
+            "$PATH",
+            "a\nb",
+            "C:\\Program Files\\x",
+            "line \"quoted\"",
+        ] {
+            assert_eq!(
+                shlex::split(&shell_quote(word)),
+                Some(vec![word.to_string()]),
+                "{word:?}"
+            );
+        }
+    }
+
+    macro_rules! sess_ext_claude_file {
+        ($name:ident, $file:expr, $path:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!($file.path(), $path);
+            }
+        };
+    }
+
+    sess_ext_claude_file!(sess_ext_file_memory, ClaudeFile::Memory, "CLAUDE.md");
+    sess_ext_claude_file!(sess_ext_file_agents, ClaudeFile::Agents, ".claude/agents");
+    sess_ext_claude_file!(
+        sess_ext_file_settings,
+        ClaudeFile::Settings,
+        ".claude/settings.json"
+    );
+
+    #[test]
+    fn sess_ext_features_default_has_nothing() {
+        let features = AgentFeatures::default();
+        assert!(!features.list);
+        assert!(!features.load);
+        assert!(!features.resume);
+        assert!(!features.close);
+        assert!(features.auth_methods.is_empty());
+        assert_eq!(features, AgentFeatures::default());
+    }
+
+    #[test]
+    fn sess_ext_features_load_alone() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": true}
+        }));
+        assert!(features.load);
+        assert!(!features.list);
+        assert!(!features.resume);
+        assert!(!features.close);
+    }
+
+    #[test]
+    fn sess_ext_features_load_false_with_session_capabilities() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": false,
+                "sessionCapabilities": {"list": {}, "resume": {}, "close": {}}
+            }
+        }));
+        assert!(!features.load);
+        assert!(features.list);
+        assert!(features.resume);
+        assert!(features.close);
+    }
+
+    #[test]
+    fn sess_ext_features_list_only() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"list": {}}}
+        }));
+        assert!(features.list);
+        assert!(!features.load);
+        assert!(!features.resume);
+        assert!(!features.close);
+    }
+
+    #[test]
+    fn sess_ext_features_resume_only() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"resume": {}}}
+        }));
+        assert!(features.resume);
+        assert!(!features.list);
+        assert!(!features.load);
+        assert!(!features.close);
+    }
+
+    #[test]
+    fn sess_ext_features_close_only() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"close": {}}}
+        }));
+        assert!(features.close);
+        assert!(!features.list);
+        assert!(!features.load);
+        assert!(!features.resume);
+    }
+
+    #[test]
+    fn sess_ext_agent_auth_method_has_no_terminal_command() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "authMethods": [{"id": "key", "name": "API Key", "description": "Use a key"}]
+        }));
+        let method = &features.auth_methods[0];
+        assert_eq!(method.id.as_ref(), "key");
+        assert_eq!(method.name.as_ref(), "API Key");
+        assert_eq!(method.description.as_deref(), Some("Use a key"));
+        assert_eq!(method.terminal_command, None);
+    }
+
+    #[test]
+    fn sess_ext_agent_auth_method_description_is_optional() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "authMethods": [{"id": "key", "name": "API Key"}]
+        }));
+        assert_eq!(features.auth_methods[0].description, None);
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_method_keeps_description() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "authMethods": [{
+                "id": "login", "name": "Login", "description": "Browser login",
+                "type": "terminal", "args": ["auth"]
+            }]
+        }));
+        let method = &features.auth_methods[0];
+        assert_eq!(method.description.as_deref(), Some("Browser login"));
+        assert_eq!(method.terminal_command.as_deref(), Some("auth"));
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_quotes_command_with_space() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["ignored"],
+                "_meta": {"terminal-auth": {"command": "C:\\Program Files\\node.exe", "args": ["arg"]}}
+            }))
+            .as_deref(),
+            Some(r"'C:\Program Files\node.exe' arg")
+        );
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_quotes_all_arguments() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": [],
+                "_meta": {"terminal-auth": {
+                    "command": "/usr/bin/node",
+                    "args": ["-e", "a b", "it's", ""]
+                }}
+            }))
+            .as_deref(),
+            Some("/usr/bin/node -e 'a b' 'it'\\''s' ''")
+        );
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_handles_unicode_and_tabs() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "_meta": {"terminal-auth": {"command": "node", "args": ["папка", "a\tb"]}}
+            }))
+            .as_deref(),
+            Some("node 'папка' 'a\tb'")
+        );
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_empty_command_is_quoted() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["fallback"],
+                "_meta": {"terminal-auth": {"command": "", "args": []}}
+            }))
+            .as_deref(),
+            Some("''")
+        );
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_single_command_has_no_arguments() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["fallback"],
+                "_meta": {"terminal-auth": {"command": "node", "args": []}}
+            }))
+            .as_deref(),
+            Some("node")
+        );
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_with_null_args_falls_back() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["real", "arg"],
+                "_meta": {"terminal-auth": {"command": "node", "args": null}}
+            }))
+            .as_deref(),
+            Some("real arg")
+        );
+    }
+
+    #[test]
+    fn sess_ext_terminal_auth_meta_with_null_command_falls_back() {
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["real"],
+                "_meta": {"terminal-auth": {"command": null, "args": ["x"]}}
+            }))
+            .as_deref(),
+            Some("real")
+        );
+    }
+
+    #[test]
+    fn sess_ext_auth_methods_keep_order_and_mix_kinds() {
+        let features = initialize(json!({
+            "protocolVersion": 1,
+            "authMethods": [
+                {"id": "agent", "name": "Agent"},
+                {"id": "terminal", "name": "Terminal", "type": "terminal", "args": ["login"]},
+                {"id": "agent2", "name": "Agent 2", "description": "D"}
+            ]
+        }));
+        assert_eq!(
+            features
+                .auth_methods
+                .iter()
+                .map(|method| (method.id.as_ref(), method.terminal_command.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("agent", None),
+                ("terminal", Some("login")),
+                ("agent2", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn sess_ext_auth_methods_empty_list() {
+        let features = initialize(json!({"protocolVersion": 1, "authMethods": []}));
+        assert!(features.auth_methods.is_empty());
+    }
 }

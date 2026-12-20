@@ -1267,3 +1267,547 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, not(windows)))]
+mod extra_tests {
+    use super::*;
+    use ::fs::FakeFs;
+    use gpui::TestAppContext;
+    use language::LspAdapter as _;
+    use std::path::MAIN_SEPARATOR;
+    use std::str::FromStr as _;
+
+    fn version(text: &str) -> Version {
+        Version::parse(text).expect("valid version")
+    }
+
+    #[test]
+    fn flat_config_names_without_version_are_empty() {
+        assert!(flat_config_file_names(None).is_empty());
+    }
+
+    #[test]
+    fn flat_config_names_for_eslint_8_20_are_empty() {
+        assert!(flat_config_file_names(Some(&version("8.20.0"))).is_empty());
+    }
+
+    #[test]
+    fn flat_config_names_for_eslint_8_21_include_only_js() {
+        assert_eq!(
+            flat_config_file_names(Some(&version("8.21.0"))),
+            &["eslint.config.js"]
+        );
+        assert_eq!(
+            flat_config_file_names(Some(&version("8.56.2"))),
+            &["eslint.config.js"]
+        );
+    }
+
+    #[test]
+    fn flat_config_names_for_eslint_8_57_add_mjs_and_cjs() {
+        assert_eq!(
+            flat_config_file_names(Some(&version("8.57.0"))),
+            &["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs"]
+        );
+    }
+
+    #[test]
+    fn flat_config_names_for_eslint_9_match_8_57() {
+        assert_eq!(
+            flat_config_file_names(Some(&version("9.12.0"))),
+            &["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs"]
+        );
+    }
+
+    #[test]
+    fn flat_config_names_for_eslint_10_include_typescript_configs() {
+        let names = flat_config_file_names(Some(&version("10.0.0")));
+        assert!(names.contains(&"eslint.config.ts"));
+        assert!(names.contains(&"eslint.config.cts"));
+        assert!(names.contains(&"eslint.config.mts"));
+        assert_eq!(names.len(), 6);
+    }
+
+    #[test]
+    fn flat_config_names_for_eslint_11_match_eslint_10() {
+        assert_eq!(
+            flat_config_file_names(Some(&version("11.3.0"))),
+            flat_config_file_names(Some(&version("10.0.0")))
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_without_version_are_empty() {
+        assert_eq!(
+            eslint_settings_overrides_for(None, Some(EslintConfigKind::Flat)),
+            EslintSettingsOverrides::default()
+        );
+        assert_eq!(
+            eslint_settings_overrides_for(None, Some(EslintConfigKind::Legacy)),
+            EslintSettingsOverrides::default()
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_8_20_flat_is_empty() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("8.20.0")), Some(EslintConfigKind::Flat)),
+            EslintSettingsOverrides::default()
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_8_21_flat_sets_experimental_flag() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("8.21.0")), Some(EslintConfigKind::Flat)),
+            EslintSettingsOverrides {
+                use_flat_config: None,
+                experimental_use_flat_config: Some(true),
+            }
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_8_56_flat_sets_experimental_flag() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("8.56.0")), Some(EslintConfigKind::Flat)),
+            EslintSettingsOverrides {
+                use_flat_config: None,
+                experimental_use_flat_config: Some(true),
+            }
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_8_56_legacy_is_empty() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("8.56.0")), Some(EslintConfigKind::Legacy)),
+            EslintSettingsOverrides::default()
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_9_legacy_sets_use_flat_false() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("9.1.0")), Some(EslintConfigKind::Legacy)),
+            EslintSettingsOverrides {
+                use_flat_config: Some(false),
+                experimental_use_flat_config: None,
+            }
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_9_flat_is_empty() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("9.0.0")), Some(EslintConfigKind::Flat)),
+            EslintSettingsOverrides::default()
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_10_legacy_is_empty() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("10.0.0")), Some(EslintConfigKind::Legacy)),
+            EslintSettingsOverrides::default()
+        );
+    }
+
+    #[test]
+    fn eslint_overrides_no_config_kind_is_empty() {
+        assert_eq!(
+            eslint_settings_overrides_for(Some(&version("9.0.0")), None),
+            EslintSettingsOverrides::default()
+        );
+    }
+
+    #[test]
+    fn apply_overrides_without_flags_leaves_configuration_unchanged() {
+        let mut configuration = json!({"rules": {"semi": "error"}});
+        EslintSettingsOverrides::default().apply_to(&mut configuration);
+        assert_eq!(configuration, json!({"rules": {"semi": "error"}}));
+    }
+
+    #[test]
+    fn apply_overrides_sets_use_flat_config_true() {
+        let mut configuration = json!({"existing": true});
+        EslintSettingsOverrides {
+            use_flat_config: Some(true),
+            experimental_use_flat_config: None,
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration["useFlatConfig"], true);
+        assert_eq!(configuration["existing"], true);
+    }
+
+    #[test]
+    fn apply_overrides_sets_use_flat_config_false() {
+        let mut configuration = json!({});
+        EslintSettingsOverrides {
+            use_flat_config: Some(false),
+            experimental_use_flat_config: None,
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration["useFlatConfig"], false);
+    }
+
+    #[test]
+    fn apply_overrides_creates_experimental_section() {
+        let mut configuration = json!({});
+        EslintSettingsOverrides {
+            use_flat_config: None,
+            experimental_use_flat_config: Some(true),
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration["experimental"]["useFlatConfig"], true);
+    }
+
+    #[test]
+    fn apply_overrides_preserves_existing_experimental_keys() {
+        let mut configuration = json!({"experimental": {"other": 1}});
+        EslintSettingsOverrides {
+            use_flat_config: None,
+            experimental_use_flat_config: Some(true),
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration["experimental"]["other"], 1);
+        assert_eq!(configuration["experimental"]["useFlatConfig"], true);
+    }
+
+    #[test]
+    fn apply_overrides_does_not_replace_non_object_experimental_section() {
+        let mut configuration = json!({"experimental": "custom"});
+        EslintSettingsOverrides {
+            use_flat_config: None,
+            experimental_use_flat_config: Some(true),
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration, json!({"experimental": "custom"}));
+    }
+
+    #[test]
+    fn apply_overrides_on_non_object_root_changes_nothing() {
+        let mut configuration = json!([1, 2, 3]);
+        EslintSettingsOverrides {
+            use_flat_config: Some(true),
+            experimental_use_flat_config: Some(true),
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration, json!([1, 2, 3]));
+    }
+
+    #[test]
+    fn apply_overrides_applies_both_flags_together() {
+        let mut configuration = json!({});
+        EslintSettingsOverrides {
+            use_flat_config: Some(false),
+            experimental_use_flat_config: Some(false),
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration["useFlatConfig"], false);
+        assert_eq!(configuration["experimental"]["useFlatConfig"], false);
+    }
+
+    #[test]
+    fn apply_overrides_flags_only_affect_object_roots() {
+        let mut configuration = json!(null);
+        EslintSettingsOverrides {
+            use_flat_config: Some(true),
+            experimental_use_flat_config: Some(true),
+        }
+        .apply_to(&mut configuration);
+        assert_eq!(configuration, json!(null));
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_reports_identity_and_open_file_projects(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert_eq!(adapter.name(), LanguageServerName::new_static("eslint"));
+        assert!(adapter.finds_projects_from_open_files());
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_offers_quick_fixes_and_fix_all(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        let kinds = adapter.code_action_kinds().unwrap_or_default();
+        assert!(kinds.contains(&CodeActionKind::QUICKFIX));
+        assert!(kinds.contains(&CodeActionKind::new("source.fixAll.eslint")));
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_uses_constant_pull_delay(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert_eq!(
+            adapter.diagnostics_pull_delay(),
+            Some(Duration::from_millis(300))
+        );
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_registers_client_file_watchers(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        let watchers = adapter.client_file_watchers();
+        assert_eq!(watchers.len(), CLIENT_FILE_WATCHER_GLOBS.len());
+        for (watcher, glob) in watchers.iter().zip(CLIENT_FILE_WATCHER_GLOBS) {
+            assert_eq!(
+                watcher.glob_pattern,
+                lsp::GlobPattern::String((*glob).to_string())
+            );
+            assert!(watcher.kind.is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_pulls_diagnostics_only_on_save_setting(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert!(adapter.pulls_diagnostics_only_on_save(Some(&json!({"run": "onSave"}))));
+        assert!(!adapter.pulls_diagnostics_only_on_save(Some(&json!({"run": "onType"}))));
+        assert!(!adapter.pulls_diagnostics_only_on_save(None));
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_applies_exec_argv_to_binary(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        let server_path = Path::new("/container/vscode-eslint/server/out/eslintServer.js");
+        let mut binary = LanguageServerBinary {
+            path: PathBuf::from("/node/bin/node"),
+            env: None,
+            arguments: eslint_server_binary_arguments(server_path),
+        };
+        adapter.apply_settings_to_server_binary(
+            &mut binary,
+            Some(&json!({"execArgv": ["--expose-gc"]})),
+        );
+        assert_eq!(
+            binary.arguments,
+            vec![
+                OsString::from("--expose-gc"),
+                server_path.into(),
+                OsString::from("--stdio"),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn eslint_adapter_without_settings_keeps_default_node_arguments(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        let server_path = Path::new("/container/vscode-eslint/server/out/eslintServer.js");
+        let mut binary = LanguageServerBinary {
+            path: PathBuf::from("/node/bin/node"),
+            env: None,
+            arguments: eslint_server_binary_arguments(server_path),
+        };
+        let expected = binary.arguments.clone();
+        adapter.apply_settings_to_server_binary(&mut binary, None);
+        assert_eq!(binary.arguments, expected);
+    }
+
+    #[test]
+    fn eslint_destination_path_includes_current_version() {
+        let path = EsLintLspAdapter::build_destination_path(Path::new("/servers"));
+        assert_eq!(path, PathBuf::from("/servers/vscode-eslint-3.0.24"));
+    }
+
+    #[test]
+    fn ancestor_directories_starts_at_file_parent() {
+        let root = Path::new("/workspace");
+        let file = Path::new("/workspace/packages/web/src/index.ts");
+        let directories: Vec<_> = ancestor_directories(root, Some(file)).collect();
+        assert_eq!(
+            directories,
+            vec![
+                Path::new("/workspace/packages/web/src"),
+                Path::new("/workspace/packages/web"),
+                Path::new("/workspace/packages"),
+                Path::new("/workspace"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ancestor_directories_ignores_file_outside_worktree() {
+        let root = Path::new("/workspace");
+        let file = Path::new("/other/index.ts");
+        let directories: Vec<_> = ancestor_directories(root, Some(file)).collect();
+        assert_eq!(directories, vec![Path::new("/workspace")]);
+    }
+
+    #[test]
+    fn ancestor_directories_without_file_starts_at_root() {
+        let root = Path::new("/workspace");
+        let directories: Vec<_> = ancestor_directories(root, None).collect();
+        assert_eq!(directories, vec![Path::new("/workspace")]);
+    }
+
+    #[test]
+    fn ancestor_directories_includes_root_for_root_file() {
+        let root = Path::new("/workspace");
+        let file = Path::new("/workspace/index.ts");
+        let directories: Vec<_> = ancestor_directories(root, Some(file)).collect();
+        assert_eq!(directories, vec![Path::new("/workspace")]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn normalize_path_separators_keeps_unix_paths_unchanged() {
+        assert_eq!(normalize_path_separators("/a/b/c"), "/a/b/c");
+        assert_eq!(normalize_path_separators("a\\b"), "a\\b");
+    }
+
+    fn make_file_uri(path: &str) -> Uri {
+        Uri::from_file_path(path).expect("file uri")
+    }
+
+    #[test]
+    fn working_directory_mode_item_is_returned_directly() {
+        let uri = make_file_uri("/workspace/packages/foo/src/file.ts");
+        let result = determine_working_directory(
+            uri,
+            vec![WorkingDirectory::ModeItem(ModeItem {
+                mode: ModeEnum::Auto,
+            })],
+            PathBuf::from("/workspace"),
+        );
+        assert!(matches!(
+            result,
+            Some(ResultWorkingDirectory::ModeItem(ModeItem {
+                mode: ModeEnum::Auto
+            }))
+        ));
+    }
+
+    #[test]
+    fn working_directory_mode_item_beats_later_directory_item() {
+        let uri = make_file_uri("/workspace/packages/foo/src/file.ts");
+        let result = determine_working_directory(
+            uri,
+            vec![
+                WorkingDirectory::ModeItem(ModeItem {
+                    mode: ModeEnum::Location,
+                }),
+                WorkingDirectory::String("packages/foo".to_string()),
+            ],
+            PathBuf::from("/workspace"),
+        );
+        match result {
+            Some(ResultWorkingDirectory::DirectoryItem(item)) => {
+                assert_eq!(
+                    item.directory,
+                    format!("/workspace/packages/foo{MAIN_SEPARATOR}")
+                );
+            }
+            other => panic!("expected directory item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn working_directory_longest_matching_directory_wins() {
+        let uri = make_file_uri("/workspace/packages/web/src/file.ts");
+        let result = determine_working_directory(
+            uri,
+            vec![
+                WorkingDirectory::String(format!("packages{MAIN_SEPARATOR}")),
+                WorkingDirectory::String(format!("packages{MAIN_SEPARATOR}web")),
+            ],
+            PathBuf::from("/workspace"),
+        );
+        match result {
+            Some(ResultWorkingDirectory::DirectoryItem(item)) => {
+                assert_eq!(
+                    item.directory,
+                    format!("/workspace/packages{MAIN_SEPARATOR}web{MAIN_SEPARATOR}")
+                );
+                assert_eq!(item.not_cwd, Some(false));
+            }
+            other => panic!("expected directory item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn working_directory_non_matching_directory_returns_none() {
+        let uri = make_file_uri("/workspace/packages/foo/src/file.ts");
+        let result = determine_working_directory(
+            uri,
+            vec![WorkingDirectory::String("other".to_string())],
+            PathBuf::from("/workspace"),
+        );
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn working_directory_empty_pattern_is_ignored() {
+        let uri = make_file_uri("/workspace/packages/foo/src/file.ts");
+        let result = determine_working_directory(
+            uri,
+            vec![WorkingDirectory::PatternItem(PatternItem {
+                pattern: String::new(),
+                not_cwd: None,
+            })],
+            PathBuf::from("/workspace"),
+        );
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn working_directory_absolute_directory_item_keeps_not_cwd() {
+        let uri = make_file_uri("/workspace/packages/foo/src/file.ts");
+        let result = determine_working_directory(
+            uri,
+            vec![WorkingDirectory::DirectoryItem(DirectoryItem {
+                directory: format!(
+                    "{MAIN_SEPARATOR}workspace{MAIN_SEPARATOR}packages{MAIN_SEPARATOR}foo"
+                ),
+                not_cwd: Some(true),
+            })],
+            PathBuf::from("/workspace"),
+        );
+        match result {
+            Some(ResultWorkingDirectory::DirectoryItem(item)) => {
+                assert_eq!(
+                    item.directory,
+                    format!(
+                        "{MAIN_SEPARATOR}workspace{MAIN_SEPARATOR}packages{MAIN_SEPARATOR}foo{MAIN_SEPARATOR}"
+                    )
+                );
+                assert_eq!(item.not_cwd, Some(true));
+            }
+            other => panic!("expected directory item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn working_directory_absolute_pattern_matches_by_glob() {
+        let uri = make_file_uri("/workspace/packages/foo/src/file.ts");
+        let pattern = format!(
+            "{MAIN_SEPARATOR}workspace{MAIN_SEPARATOR}packages{MAIN_SEPARATOR}*{MAIN_SEPARATOR}"
+        );
+        let result = determine_working_directory(
+            uri,
+            vec![WorkingDirectory::PatternItem(PatternItem {
+                pattern,
+                not_cwd: Some(false),
+            })],
+            PathBuf::from("/workspace"),
+        );
+        match result {
+            Some(ResultWorkingDirectory::DirectoryItem(item)) => {
+                assert_eq!(
+                    item.directory,
+                    format!("/workspace/packages/foo{MAIN_SEPARATOR}")
+                );
+            }
+            other => panic!("expected directory item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn working_directory_ignores_directory_items_for_non_file_uris() {
+        let uri = lsp::Uri::from_str("untitled:Untitled-1").expect("untitled uri");
+        let result = determine_working_directory(
+            uri,
+            vec![WorkingDirectory::String("packages/foo".to_string())],
+            PathBuf::from("/workspace"),
+        );
+        assert!(result.is_none());
+    }
+}

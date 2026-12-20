@@ -298,9 +298,8 @@ async fn get_cached_server_binary(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use serde_json::json;
-
-    use super::json_schema_proxy_settings;
 
     #[test]
     fn test_json_schema_proxy_settings_includes_proxy() {
@@ -317,5 +316,52 @@ mod tests {
     #[test]
     fn test_json_schema_proxy_settings_ignores_missing_proxy() {
         assert_eq!(json_schema_proxy_settings(None), None);
+    }
+
+    #[test]
+    fn test_server_binary_arguments_include_script_and_stdio() {
+        let arguments = server_binary_arguments(Path::new("/server/json.js"));
+        assert_eq!(
+            arguments,
+            vec![OsString::from("/server/json.js"), OsString::from("--stdio")]
+        );
+    }
+
+    #[test]
+    fn test_json_schema_proxy_settings_keeps_empty_proxy_as_configured() {
+        assert_eq!(
+            json_schema_proxy_settings(Some(String::new())),
+            Some(json!({"http": {"proxy": ""}}))
+        );
+    }
+
+    #[test]
+    fn test_server_path_points_to_vscode_json_language_server() {
+        assert!(SERVER_PATH.ends_with("vscode-json-language-server"));
+        assert!(SERVER_PATH.contains("node_modules"));
+    }
+
+    #[gpui::test]
+    fn test_json_adapter_reports_identity_and_language_ids(cx: &mut gpui::TestAppContext) {
+        use language::{LanguageName, LanguageRegistry, LspAdapter as _};
+        let languages = std::sync::Arc::new(LanguageRegistry::new(cx.executor()));
+        let adapter = JsonLspAdapter::new(languages, NodeRuntime::unavailable());
+        assert_eq!(
+            adapter.name(),
+            LanguageServerName("json-language-server".into())
+        );
+        assert!(adapter.is_primary_zed_json_schema_adapter());
+        let ids = adapter.language_ids();
+        assert_eq!(
+            ids.get(&LanguageName::new_static("JSON"))
+                .map(String::as_str),
+            Some("json")
+        );
+        assert_eq!(
+            ids.get(&LanguageName::new_static("JSONC"))
+                .map(String::as_str),
+            Some("jsonc")
+        );
+        assert_eq!(ids.len(), 2);
     }
 }

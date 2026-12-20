@@ -313,3 +313,490 @@ impl crate::thread::omp::OmpCli for StaticCli {
         })
     }
 }
+
+use crate::thread::omp::{self as omp_module, AgentSource, OmpConfig, TaskAgent};
+
+#[test]
+fn omp_roles_have_unique_ids() {
+    let mut ids = omp_module::ROLES
+        .iter()
+        .map(|role| role.id)
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), omp_module::ROLES.len());
+}
+
+#[test]
+fn omp_roles_have_non_empty_names() {
+    assert!(
+        omp_module::ROLES
+            .iter()
+            .all(|role| !role.name.is_empty() && !role.id.is_empty())
+    );
+}
+
+#[test]
+fn omp_chat_roles_come_before_non_chat_roles() {
+    let flags = omp_module::ROLES
+        .iter()
+        .map(|role| role.chat)
+        .collect::<Vec<_>>();
+    let first_non_chat = flags.iter().position(|chat| !*chat).unwrap_or(flags.len());
+    assert!(flags[..first_non_chat].iter().all(|chat| *chat));
+    assert!(flags[first_non_chat..].iter().all(|chat| !*chat));
+}
+
+#[test]
+fn omp_default_role_is_first_and_chat() {
+    let role = &omp_module::ROLES[0];
+    assert_eq!(role.id, "default");
+    assert_eq!(role.name, "Default");
+    assert!(role.chat);
+}
+
+#[test]
+fn omp_roles_include_smol_and_slow_names() {
+    let smol = omp_module::ROLES
+        .iter()
+        .find(|role| role.id == "smol")
+        .expect("smol");
+    let slow = omp_module::ROLES
+        .iter()
+        .find(|role| role.id == "slow")
+        .expect("slow");
+    assert_eq!(smol.name, "Fast");
+    assert_eq!(slow.name, "Thinking");
+}
+
+#[test]
+fn omp_thinking_levels_are_the_expected_set() {
+    assert_eq!(
+        omp_module::ROLE_THINKING_LEVELS,
+        ["off", "minimal", "low", "medium", "high", "xhigh"].as_slice()
+    );
+}
+
+#[test]
+fn split_thinking_without_level_leaves_model_whole() {
+    assert_eq!(
+        omp_module::split_thinking("anthropic/claude-sonnet"),
+        ("anthropic/claude-sonnet", None)
+    );
+}
+
+#[test]
+fn split_thinking_reads_known_level() {
+    assert_eq!(
+        omp_module::split_thinking("anthropic/claude-sonnet:low"),
+        ("anthropic/claude-sonnet", Some("low"))
+    );
+}
+
+#[test]
+fn split_thinking_reads_auto_level() {
+    assert_eq!(
+        omp_module::split_thinking("openai/gpt:auto"),
+        ("openai/gpt", Some("auto"))
+    );
+}
+
+#[test]
+fn split_thinking_ignores_unknown_suffix() {
+    assert_eq!(
+        omp_module::split_thinking("provider/model:turbo"),
+        ("provider/model:turbo", None)
+    );
+}
+
+#[test]
+fn split_thinking_is_case_sensitive() {
+    assert_eq!(omp_module::split_thinking("p/m:HIGH"), ("p/m:HIGH", None));
+}
+
+#[test]
+fn split_thinking_uses_last_colon() {
+    assert_eq!(
+        omp_module::split_thinking("provider:model:high"),
+        ("provider:model", Some("high"))
+    );
+}
+
+fn task_agent(name: &str, models: &[&str]) -> TaskAgent {
+    TaskAgent {
+        name: name.to_string().into(),
+        description: None,
+        models: models
+            .iter()
+            .map(|model| (*model).to_string().into())
+            .collect(),
+        thinking: None,
+        source: AgentSource::Bundled,
+    }
+}
+
+#[test]
+fn omp_config_role_reads_string_values() {
+    let config = OmpConfig {
+        roles: json!({"smol": "p/small", "slow": 5})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ..OmpConfig::default()
+    };
+    assert_eq!(config.role("smol"), Some("p/small"));
+    assert_eq!(config.role("slow"), None);
+    assert_eq!(config.role("missing"), None);
+}
+
+#[test]
+fn omp_config_agent_override_reads_string_values() {
+    let config = OmpConfig {
+        agent_models: json!({"scout": "p/scout"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ..OmpConfig::default()
+    };
+    assert_eq!(config.agent_override("scout"), Some("p/scout"));
+    assert_eq!(config.agent_override("other"), None);
+}
+
+#[test]
+fn omp_agent_model_uses_override_before_file_model() {
+    let config = OmpConfig {
+        agent_models: json!({"scout": "p/override"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ..OmpConfig::default()
+    };
+    let agent = task_agent("scout", &["p/file"]);
+    assert_eq!(config.agent_model(&agent).as_deref(), Some("p/override"));
+}
+
+#[test]
+fn omp_agent_model_uses_first_file_model() {
+    let config = OmpConfig::default();
+    let agent = task_agent("scout", &["p/first", "p/second"]);
+    assert_eq!(config.agent_model(&agent).as_deref(), Some("p/first"));
+}
+
+#[test]
+fn omp_agent_model_resolves_at_role() {
+    let config = OmpConfig {
+        roles: json!({"smol": "p/small"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ..OmpConfig::default()
+    };
+    let agent = task_agent("scout", &["@smol"]);
+    assert_eq!(config.agent_model(&agent).as_deref(), Some("p/small"));
+}
+
+#[test]
+fn omp_agent_model_falls_back_to_default_role() {
+    let config = OmpConfig {
+        roles: json!({"default": "p/default"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ..OmpConfig::default()
+    };
+    let agent = task_agent("scout", &["@smol"]);
+    assert_eq!(config.agent_model(&agent).as_deref(), Some("p/default"));
+}
+
+#[test]
+fn omp_agent_model_returns_none_without_model() {
+    let config = OmpConfig::default();
+    let agent = task_agent("scout", &[]);
+    assert_eq!(config.agent_model(&agent), None);
+}
+
+#[test]
+fn parse_agent_file_reads_front_matter_fields() {
+    let agent = omp_module::parse_agent_file(
+        "---\nname: scout\ndescription: Maps code\nmodel: anthropic/claude:high\nthinkingLevel: high\n---\nbody",
+        AgentSource::User,
+    )
+    .expect("an agent");
+    assert_eq!(agent.name.as_ref(), "scout");
+    assert_eq!(agent.description.as_deref(), Some("Maps code"));
+    assert_eq!(agent.models.len(), 1);
+    assert_eq!(agent.models[0].as_ref(), "anthropic/claude:high");
+    assert_eq!(agent.thinking.as_deref(), Some("high"));
+    assert_eq!(agent.source, AgentSource::User);
+}
+
+#[test]
+fn parse_agent_file_requires_opening_fence() {
+    assert!(omp_module::parse_agent_file("name: scout\n", AgentSource::Bundled).is_none());
+}
+
+#[test]
+fn parse_agent_file_requires_name() {
+    assert!(
+        omp_module::parse_agent_file("---\ndescription: x\n---\n", AgentSource::Bundled).is_none()
+    );
+}
+
+#[test]
+fn parse_agent_file_unquotes_string_fields() {
+    let agent = omp_module::parse_agent_file(
+        "---\nname: \"scout\"\ndescription: 'quoted text'\n---\n",
+        AgentSource::Project,
+    )
+    .expect("an agent");
+    assert_eq!(agent.name.as_ref(), "scout");
+    assert_eq!(agent.description.as_deref(), Some("quoted text"));
+}
+
+#[test]
+fn parse_agent_file_reads_dash_model_list() {
+    let agent = omp_module::parse_agent_file(
+        "---\nname: scout\nmodel:\n  - \"@smol\"\n  - provider/model\n---\n",
+        AgentSource::Bundled,
+    )
+    .expect("an agent");
+    let models = agent
+        .models
+        .iter()
+        .map(|model| model.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(models, ["@smol", "provider/model"]);
+}
+
+#[test]
+fn parse_agent_file_reads_inline_bracket_model_list() {
+    let agent = omp_module::parse_agent_file(
+        "---\nname: scout\nmodel: [\"p/a\", 'p/b']\n---\n",
+        AgentSource::Bundled,
+    )
+    .expect("an agent");
+    let models = agent
+        .models
+        .iter()
+        .map(|model| model.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(models, ["p/a", "p/b"]);
+}
+
+#[test]
+fn parse_agent_file_empty_model_lists_no_models() {
+    let agent =
+        omp_module::parse_agent_file("---\nname: scout\nmodel: []\n---\n", AgentSource::Bundled)
+            .expect("an agent");
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn parse_agent_file_ignores_lines_after_closing_fence() {
+    let agent = omp_module::parse_agent_file(
+        "---\nname: scout\n---\ndescription: ignored",
+        AgentSource::Bundled,
+    )
+    .expect("an agent");
+    assert_eq!(agent.description, None);
+}
+
+#[test]
+fn parse_extensions_reads_required_and_optional_fields() {
+    let extensions = omp_module::parse_extensions(&json!({"extensions": [{
+        "id": "  ext-1  ",
+        "kind": "skill",
+        "displayName": "Deploy",
+        "description": "  Ships it  ",
+        "state": "disabled",
+        "source": {"provider": "user", "providerName": "User"}
+    }]}));
+    assert_eq!(extensions.len(), 1);
+    let extension = &extensions[0];
+    assert_eq!(extension.id.as_ref(), "ext-1");
+    assert_eq!(extension.kind.as_ref(), "skill");
+    assert_eq!(extension.name.as_ref(), "Deploy");
+    assert_eq!(extension.description.as_deref(), Some("Ships it"));
+    assert_eq!(extension.provider.as_ref(), "user");
+    assert_eq!(extension.provider_name.as_ref(), "User");
+    assert_eq!(extension.state.as_ref(), "disabled");
+}
+
+#[test]
+fn parse_extensions_defaults_name_provider_name_and_state() {
+    let extensions = omp_module::parse_extensions(&json!({"extensions": [{
+        "id": "x",
+        "name": "Raw Name",
+        "source": {"provider": "project"}
+    }]}));
+    assert_eq!(extensions.len(), 1);
+    assert_eq!(extensions[0].name.as_ref(), "Raw Name");
+    assert_eq!(extensions[0].provider_name.as_ref(), "project");
+    assert_eq!(extensions[0].state.as_ref(), "active");
+    assert_eq!(extensions[0].kind.as_ref(), "");
+}
+
+#[test]
+fn parse_extensions_skips_incomplete_entries() {
+    let extensions = omp_module::parse_extensions(&json!({"extensions": [
+        {"id": "x", "name": "X"},
+        {"id": "y", "name": "Y", "source": {}},
+        {"name": "Z", "source": {"provider": "p"}}
+    ]}));
+    assert!(extensions.is_empty());
+}
+
+#[test]
+fn parse_extensions_handles_missing_array() {
+    assert!(omp_module::parse_extensions(&json!({})).is_empty());
+    assert!(omp_module::parse_extensions(&json!({"extensions": "x"})).is_empty());
+}
+
+#[test]
+fn decorate_options_renames_mode_default_to_yolo() {
+    let mut options = vec![ThreadOption {
+        id: "mode".into(),
+        name: "Mode".into(),
+        category: OptionCategory::Mode,
+        current: "default".into(),
+        choices: vec![
+            crate::thread::OptionChoice {
+                value: "default".into(),
+                name: "Default".into(),
+                description: None,
+                group: None,
+            },
+            crate::thread::OptionChoice {
+                value: "plan".into(),
+                name: "Plan".into(),
+                description: None,
+                group: None,
+            },
+        ],
+        source: crate::thread::OptionSource::ConfigOption,
+    }];
+    omp_module::decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(
+        options[0].choices[0].description.as_deref(),
+        Some("Auto-approve all tools")
+    );
+    assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
+}
+
+#[test]
+fn decorate_options_leaves_model_options_untouched() {
+    let mut options = vec![ThreadOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: OptionCategory::Model,
+        current: "default".into(),
+        choices: vec![crate::thread::OptionChoice {
+            value: "default".into(),
+            name: "Default".into(),
+            description: None,
+            group: None,
+        }],
+        source: crate::thread::OptionSource::ConfigOption,
+    }];
+    omp_module::decorate_options(&mut options);
+    assert_eq!(options[0].choices[0].name.as_ref(), "Default");
+    assert_eq!(options[0].choices[0].description, None);
+}
+
+#[test]
+fn omp_parse_command_reads_space_and_colon_separators() {
+    assert_eq!(
+        omp_module::parse_command("/model haiku"),
+        Some(("model", "haiku"))
+    );
+    assert_eq!(
+        omp_module::parse_command("/model:haiku"),
+        Some(("model", "haiku"))
+    );
+}
+
+#[test]
+fn omp_parse_command_trims_and_requires_name() {
+    assert_eq!(
+        omp_module::parse_command("  /effort   high  "),
+        Some(("effort", "high"))
+    );
+    assert_eq!(omp_module::parse_command("/"), None);
+    assert_eq!(omp_module::parse_command("/   "), None);
+    assert_eq!(omp_module::parse_command("model"), None);
+}
+
+#[test]
+fn omp_parse_command_keeps_colons_in_arguments() {
+    assert_eq!(
+        omp_module::parse_command("/model p/m:high"),
+        Some(("model", "p/m:high"))
+    );
+}
+
+#[test]
+fn omp_local_commands_include_session_and_terminal_commands() {
+    let commands = omp_module::local_commands();
+    let names = commands
+        .iter()
+        .map(|command| command.name.as_ref())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"new"));
+    assert!(names.contains(&"clear"));
+    assert!(names.contains(&"fork"));
+    assert!(names.contains(&"settings"));
+    assert!(names.contains(&"login"));
+    assert_eq!(commands.len(), 39);
+}
+
+#[test]
+fn omp_local_commands_mark_terminal_only_ones() {
+    let commands = omp_module::local_commands();
+    let settings = commands
+        .iter()
+        .find(|command| command.name.as_ref() == "settings")
+        .expect("settings");
+    assert_eq!(
+        settings.description.as_ref(),
+        "Open omp's settings (in omp's terminal)"
+    );
+    let new = commands
+        .iter()
+        .find(|command| command.name.as_ref() == "new")
+        .expect("new");
+    assert_eq!(new.description.as_ref(), "Start a new session");
+}
+
+#[test]
+fn is_command_report_recognizes_report_commands() {
+    let entries = vec![ThreadEntry::User {
+        text: "/context show".into(),
+    }];
+    assert!(omp_module::is_command_report(&entries, 1));
+}
+
+#[test]
+fn is_command_report_ignores_non_report_commands() {
+    let entries = vec![
+        ThreadEntry::User {
+            text: "/compact".into(),
+        },
+        ThreadEntry::User {
+            text: "/Context".into(),
+        },
+    ];
+    assert!(!omp_module::is_command_report(&entries, 1));
+    assert!(!omp_module::is_command_report(&entries, 2));
+}
+
+#[test]
+fn is_command_report_requires_a_user_entry_before() {
+    let entries = vec![ThreadEntry::Notice {
+        text: "hello".into(),
+        is_error: false,
+    }];
+    assert!(!omp_module::is_command_report(&entries, 1));
+    assert!(!omp_module::is_command_report(&entries, 0));
+    assert!(!omp_module::is_command_report(&[], 0));
+}

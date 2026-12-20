@@ -1803,4 +1803,777 @@ mod tests {
         assert_eq!(form.fields().len(), 200);
         assert_eq!(form.fields()[199].key, "field199");
     }
+
+    macro_rules! el_ext_refusal {
+        ($name:ident, $params:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(refusal($params), $expected);
+            }
+        };
+    }
+
+    el_ext_refusal!(
+        el_ext_refuse_unknown_mode,
+        json!({"mode": "device"}),
+        "Flint cannot show a device elicitation"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_upper_mode,
+        json!({"mode": "FORM"}),
+        "Flint cannot show a FORM elicitation"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_missing_schema,
+        json!({"mode": "form"}),
+        "the elicitation has no requestedSchema"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_empty_schema,
+        json!({"requestedSchema": {}}),
+        "the form has no properties"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_empty_properties,
+        json!({"requestedSchema": {"properties": {}}}),
+        "the form asks nothing"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_untyped_field,
+        json!({"requestedSchema": {"properties": {"x": {}}}}),
+        "Flint cannot show the untyped field x"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_object_field,
+        json!({"requestedSchema": {"properties": {"x": {"type": "object"}}}}),
+        "Flint cannot show the object field x"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_null_field,
+        json!({"requestedSchema": {"properties": {"x": {"type": "null"}}}}),
+        "Flint cannot show the null field x"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_array_without_items,
+        json!({"requestedSchema": {"properties": {"x": {"type": "array"}}}}),
+        "the list x offers no options"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_array_without_options,
+        json!({"requestedSchema": {"properties": {"x": {"type": "array", "items": {"type": "string"}}}}}),
+        "the list x offers no options"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_array_empty_options,
+        json!({"requestedSchema": {"properties": {"x": {"type": "array", "items": {"enum": []}}}}}),
+        "the list x offers no options"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_url_without_url,
+        json!({"mode": "url", "message": "sign in"}),
+        "the elicitation has no url"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_url_numeric,
+        json!({"mode": "url", "url": 42}),
+        "the elicitation has no url"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_url_blank,
+        json!({"mode": "url", "url": "   "}),
+        "the elicitation has no url"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_null_params,
+        Value::Null,
+        "the elicitation has no requestedSchema"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_array_params,
+        json!([]),
+        "the elicitation has no requestedSchema"
+    );
+    el_ext_refusal!(
+        el_ext_refuse_blank_url_first_bad_list,
+        json!({"requestedSchema": {"properties": {"b": {"type": "array", "items": {"enum": []}}, "a": {"type": "boolean"}}}}),
+        "the list b offers no options"
+    );
+
+    macro_rules! el_ext_number_format {
+        ($name:ident, $number:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(format_number($number), $expected);
+            }
+        };
+    }
+
+    el_ext_number_format!(el_ext_format_zero, 0.0, "0");
+    el_ext_number_format!(el_ext_format_negative_zero, -0.0, "0");
+    el_ext_number_format!(el_ext_format_negative_integer, -3.0, "-3");
+    el_ext_number_format!(el_ext_format_positive_integer, 42.0, "42");
+    el_ext_number_format!(el_ext_format_fraction, 0.5, "0.5");
+    el_ext_number_format!(el_ext_format_negative_fraction, -0.125, "-0.125");
+    el_ext_number_format!(el_ext_format_small_fraction, 0.001, "0.001");
+    el_ext_number_format!(el_ext_format_large_integer, 1e14, "100000000000000");
+    el_ext_number_format!(el_ext_format_boundary_integer, 1e15, "1000000000000000");
+    el_ext_number_format!(el_ext_format_huge, 1e20, "100000000000000000000");
+
+    macro_rules! el_ext_response {
+        ($name:ident, $response:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(($response).to_json(), $expected);
+            }
+        };
+    }
+
+    el_ext_response!(
+        el_ext_response_opened,
+        ElicitationResponse::Opened,
+        json!({"action": "accept"})
+    );
+    el_ext_response!(
+        el_ext_response_decline,
+        ElicitationResponse::Decline,
+        json!({"action": "decline"})
+    );
+    el_ext_response!(
+        el_ext_response_cancel,
+        ElicitationResponse::Cancel,
+        json!({"action": "cancel"})
+    );
+    el_ext_response!(
+        el_ext_response_accept_empty,
+        ElicitationResponse::Accept(Map::new()),
+        json!({"action": "accept", "content": {}})
+    );
+
+    #[test]
+    fn el_ext_response_accept_keeps_value_types() {
+        let mut content = Map::new();
+        content.insert("text".into(), json!("hi"));
+        content.insert("number".into(), json!(2.5));
+        content.insert("flag".into(), json!(false));
+        content.insert("list".into(), json!(["a", "b"]));
+        content.insert("nothing".into(), Value::Null);
+        assert_eq!(
+            ElicitationResponse::Accept(content).to_json(),
+            json!({
+                "action": "accept",
+                "content": {"text": "hi", "number": 2.5, "flag": false, "list": ["a", "b"], "nothing": null}
+            })
+        );
+    }
+
+    #[test]
+    fn el_ext_non_string_mode_defaults_to_form() {
+        let parsed = Elicitation::parse(
+            json!(1),
+            &json!({"mode": 5, "requestedSchema": {"properties": {"a": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert!(matches!(parsed.kind, ElicitationKind::Form(_)));
+        assert_eq!(parsed.fields().len(), 1);
+    }
+
+    #[test]
+    fn el_ext_url_mode_ignores_requested_schema() {
+        let parsed = Elicitation::parse(
+            json!(1),
+            &json!({
+                "mode": "url",
+                "message": " Sign in ",
+                "url": " https://example.com/login ",
+                "requestedSchema": {"properties": {"bad": {"type": "object"}}},
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.kind,
+            ElicitationKind::Url {
+                url: "https://example.com/login".into(),
+                elicitation_id: None,
+            }
+        );
+        assert_eq!(parsed.message.as_ref(), "Sign in");
+        assert!(parsed.fields().is_empty());
+    }
+
+    #[test]
+    fn el_ext_url_keeps_session_and_tool_call_ids() {
+        let parsed = Elicitation::parse(
+            json!("req"),
+            &json!({
+                "mode": "url",
+                "url": "https://example.com",
+                "sessionId": "session-7",
+                "toolCallId": "tool-9",
+                "elicitationId": "elicit-1",
+            }),
+        )
+        .unwrap();
+        assert_eq!(parsed.request_id, json!("req"));
+        assert_eq!(parsed.session_id.as_deref(), Some("session-7"));
+        assert_eq!(parsed.tool_call_id.as_deref(), Some("tool-9"));
+        assert!(
+            matches!(&parsed.kind, ElicitationKind::Url { elicitation_id: Some(id), .. } if id.as_ref() == "elicit-1")
+        );
+    }
+
+    #[test]
+    fn el_ext_url_ignores_non_string_ids() {
+        let parsed = Elicitation::parse(
+            json!(1),
+            &json!({
+                "mode": "url",
+                "url": "https://example.com",
+                "sessionId": 4,
+                "toolCallId": false,
+                "elicitationId": 9,
+            }),
+        )
+        .unwrap();
+        assert_eq!(parsed.session_id, None);
+        assert_eq!(parsed.tool_call_id, None);
+        assert_eq!(
+            parsed.kind,
+            ElicitationKind::Url {
+                url: "https://example.com".into(),
+                elicitation_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn el_ext_string_enum_with_empty_options_is_text() {
+        let parsed = form(json!({"x": {"type": "string", "enum": []}}));
+        assert!(matches!(parsed.fields()[0].input, FieldInput::Text { .. }));
+    }
+
+    #[test]
+    fn el_ext_empty_one_of_does_not_fall_back_to_enum() {
+        let parsed = form(json!({"x": {"type": "string", "oneOf": [], "enum": ["a"]}}));
+        assert!(matches!(parsed.fields()[0].input, FieldInput::Text { .. }));
+    }
+
+    #[test]
+    fn el_ext_one_of_skips_non_objects_and_non_string_consts() {
+        let parsed = form(json!({"x": {"type": "string", "oneOf": [
+            null, 4, "text", [], {},
+            {"const": "ok", "title": "OK"}
+        ]}}));
+        let FieldInput::Choice { options, .. } = &parsed.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].value, "ok");
+        assert_eq!(options[0].title.as_ref(), "OK");
+    }
+
+    #[test]
+    fn el_ext_enum_names_ignore_non_string_titles() {
+        let parsed = form(
+            json!({"x": {"type": "string", "enum": ["a", "b", "c"], "enumNames": [1, null, "Cee"]}}),
+        );
+        let FieldInput::Choice { options, .. } = &parsed.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.title.as_ref())
+                .collect::<Vec<_>>(),
+            ["a", "b", "Cee"]
+        );
+    }
+
+    #[test]
+    fn el_ext_enum_names_non_array_is_ignored() {
+        let parsed = form(json!({"x": {"type": "string", "enum": ["a", "b"], "enumNames": "A,B"}}));
+        let FieldInput::Choice { options, .. } = &parsed.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.title.as_ref())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+    }
+
+    #[test]
+    fn el_ext_enum_allows_empty_string_value() {
+        let parsed = form(json!({"x": {"type": "string", "enum": [""]}}));
+        let FieldInput::Choice { options, .. } = &parsed.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(options[0].value, "");
+        assert_eq!(options[0].title.as_ref(), "");
+    }
+
+    #[test]
+    fn el_ext_duplicate_enum_values_are_kept() {
+        let parsed = form(json!({"x": {"type": "string", "enum": ["a", "b", "a"]}}));
+        assert_eq!(option_values(&parsed.fields()[0]), ["a", "b", "a"]);
+    }
+
+    #[test]
+    fn el_ext_array_items_one_of_offers_titles() {
+        let parsed = form(json!({"tags": {"type": "array", "items": {"oneOf": [
+            {"const": "a", "title": "Alpha"},
+            {"const": "b", "title": "Beta"}
+        ]}}}));
+        let FieldInput::MultiChoice { options, .. } = &parsed.fields()[0].input else {
+            panic!("expected a multi choice");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.title.as_ref())
+                .collect::<Vec<_>>(),
+            ["Alpha", "Beta"]
+        );
+    }
+
+    #[test]
+    fn el_ext_custom_answer_meta_without_string_question_id_falls_back_to_suffix() {
+        let parsed = form(json!({
+            "pick": {"type": "string", "enum": ["a"]},
+            "pick__other": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": {"questionId": 7}}}
+        }));
+        assert_eq!(parsed.fields().len(), 1);
+        assert_eq!(parsed.fields()[0].other_key.as_deref(), Some("pick__other"));
+    }
+
+    #[test]
+    fn el_ext_option_preview_meta_must_hold_a_string_preview() {
+        let parsed = form(json!({"x": {"type": "string", "oneOf": [
+            {"const": "a", "_meta": {"_claude/askUserQuestionOption": {"preview": 7}}},
+            {"const": "b", "_meta": {"_claude/askUserQuestionOption": "not an object"}},
+            {"const": "c", "_meta": "not an object"}
+        ]}}));
+        let FieldInput::Choice { options, .. } = &parsed.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert!(options.iter().all(|option| option.preview.is_none()));
+    }
+
+    #[test]
+    fn el_ext_required_entries_ignore_duplicates_and_non_strings() {
+        let parsed = form_requiring(
+            json!({"a": {"type": "boolean"}, "b": {"type": "boolean"}}),
+            json!(["a", "a", 4, null, "b"]),
+        );
+        assert!(parsed.fields()[0].required);
+        assert!(parsed.fields()[1].required);
+    }
+
+    #[test]
+    fn el_ext_missing_required_key_marks_nothing_required() {
+        let parsed = form(json!({"a": {"type": "boolean"}}));
+        assert!(!parsed.fields()[0].required);
+    }
+
+    #[test]
+    fn el_ext_number_default_ignores_non_number_values() {
+        let parsed = form(json!({"n": {"type": "number", "default": "5"}}));
+        assert_eq!(parsed.initial_values(), [FieldValue::Text(String::new())]);
+    }
+
+    #[test]
+    fn el_ext_initial_values_cover_all_kinds() {
+        let parsed = form(json!({
+            "pick": {"type": "string", "enum": ["a", "b"], "default": "b"},
+            "tags": {"type": "array", "items": {"enum": ["x", "y"]}, "default": ["y"]},
+            "flag": {"type": "boolean", "default": false},
+            "name": {"type": "string", "default": "Ann"},
+            "ratio": {"type": "number", "default": 2.5},
+            "count": {"type": "integer", "default": 3}
+        }));
+        assert_eq!(
+            parsed.initial_values(),
+            [
+                FieldValue::Choice(Some("b".into())),
+                FieldValue::MultiChoice(vec!["y".into()]),
+                FieldValue::Boolean(Some(false)),
+                FieldValue::Text("Ann".into()),
+                FieldValue::Text("2.5".into()),
+                FieldValue::Text("3".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn el_ext_optional_empty_multi_choice_is_sent_as_empty_list() {
+        let parsed = form(json!({"tags": {"type": "array", "items": {"enum": ["a"]}}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::MultiChoice(Vec::new())]),
+            Ok(json!({"tags": []}))
+        );
+    }
+
+    #[test]
+    fn el_ext_optional_text_keeps_spaces() {
+        let parsed = form(json!({"name": {"type": "string"}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("   ".into())]),
+            Ok(json!({"name": "   "}))
+        );
+    }
+
+    #[test]
+    fn el_ext_required_text_spaces_count_as_an_answer() {
+        let parsed = form_requiring(
+            json!({"name": {"type": "string", "title": "Name", "minLength": 2}}),
+            json!(["name"]),
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("   ".into())]),
+            Ok(json!({"name": "   "}))
+        );
+    }
+
+    #[test]
+    fn el_ext_required_empty_text_skips_limits_and_needs_answer() {
+        let parsed = form_requiring(
+            json!({"name": {"type": "string", "title": "Name", "minLength": 2}}),
+            json!(["name"]),
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text(String::new())]),
+            Err("Name needs an answer".to_string())
+        );
+    }
+
+    #[test]
+    fn el_ext_required_empty_number_needs_answer() {
+        let parsed = form_requiring(json!({"n": {"type": "number", "title": "N"}}), json!(["n"]));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("   ".into())]),
+            Err("N needs an answer".to_string())
+        );
+    }
+
+    #[test]
+    fn el_ext_required_choice_empty_string_is_an_answer() {
+        let parsed = form_requiring(
+            json!({"pick": {"type": "string", "enum": ["", "a"]}}),
+            json!(["pick"]),
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Choice(Some(String::new()))]),
+            Ok(json!({"pick": ""}))
+        );
+    }
+
+    #[test]
+    fn el_ext_required_boolean_false_is_an_answer() {
+        let parsed = form_requiring(
+            json!({"flag": {"type": "boolean", "title": "Flag"}}),
+            json!(["flag"]),
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Boolean(Some(false))]),
+            Ok(json!({"flag": false}))
+        );
+    }
+
+    #[test]
+    fn el_ext_required_choice_accepts_typed_answer_instead() {
+        let parsed = form_requiring(
+            json!({
+                "pick": {"type": "string", "title": "Pick", "enum": ["a"]},
+                "pick__other": {"type": "string"}
+            }),
+            json!(["pick"]),
+        );
+        assert_eq!(
+            parsed
+                .content(&[FieldValue::Choice(None)], &["  mine ".into()])
+                .map(Value::Object),
+            Ok(json!({"pick__other": "mine"}))
+        );
+    }
+
+    #[test]
+    fn el_ext_integer_bounds_are_inclusive() {
+        let parsed =
+            form(json!({"n": {"type": "integer", "title": "N", "minimum": -2, "maximum": 2}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("-2".into())]),
+            Ok(json!({"n": -2}))
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("2".into())]),
+            Ok(json!({"n": 2}))
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("-3".into())]),
+            Err("N is out of range".to_string())
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("3".into())]),
+            Err("N is out of range".to_string())
+        );
+    }
+
+    #[test]
+    fn el_ext_integer_negative_fraction_is_refused() {
+        let parsed = form(json!({"n": {"type": "integer", "title": "N"}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("-1.5".into())]),
+            Err("N needs a whole number".to_string())
+        );
+    }
+
+    #[test]
+    fn el_ext_number_non_finite_spellings_are_refused() {
+        let parsed = form(json!({"n": {"type": "number", "title": "N"}}));
+        for text in ["+inf", "-INF", "Infinity", "1e309", "−1"] {
+            assert_eq!(
+                answer(&parsed, &[FieldValue::Text(text.into())]),
+                Err("N needs a number".to_string()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn el_ext_more_values_than_fields_are_ignored() {
+        let parsed = form(json!({"a": {"type": "boolean"}}));
+        assert_eq!(
+            answer(
+                &parsed,
+                &[
+                    FieldValue::Boolean(Some(true)),
+                    FieldValue::Text("extra".into()),
+                    FieldValue::Boolean(Some(false))
+                ]
+            ),
+            Ok(json!({"a": true}))
+        );
+    }
+
+    #[test]
+    fn el_ext_fewer_values_than_fields_leave_optional_fields_out() {
+        let parsed = form(json!({
+            "a": {"type": "boolean"},
+            "b": {"type": "boolean"}
+        }));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Boolean(Some(true))]),
+            Ok(json!({"a": true}))
+        );
+    }
+
+    #[test]
+    fn el_ext_fewer_values_than_fields_still_checks_later_required() {
+        let parsed = form_requiring(
+            json!({
+                "a": {"type": "boolean", "title": "A"},
+                "b": {"type": "boolean", "title": "B"}
+            }),
+            json!(["b"]),
+        );
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Boolean(Some(true))]),
+            Err("B needs an answer".to_string())
+        );
+    }
+
+    #[test]
+    fn el_ext_extra_typed_answers_do_not_panic() {
+        let parsed = form(json!({"name": {"type": "string"}}));
+        assert_eq!(
+            parsed
+                .content(
+                    &[FieldValue::Text("Ann".into())],
+                    &["a".into(), "b".into(), "c".into()]
+                )
+                .map(Value::Object),
+            Ok(json!({"name": "Ann"}))
+        );
+    }
+
+    #[test]
+    fn el_ext_second_field_error_is_reported_when_first_is_valid() {
+        let parsed = form_requiring(
+            json!({
+                "a": {"type": "string", "title": "A", "minLength": 2},
+                "b": {"type": "string", "title": "B", "maxLength": 2}
+            }),
+            json!(["b"]),
+        );
+        assert_eq!(
+            answer(
+                &parsed,
+                &[
+                    FieldValue::Text("ok".into()),
+                    FieldValue::Text("long".into())
+                ]
+            ),
+            Err("B takes at most 2 characters".to_string())
+        );
+    }
+
+    #[test]
+    fn el_ext_combining_characters_count_as_separate_chars() {
+        let parsed = form(json!({"name": {"type": "string", "title": "Name", "minLength": 2}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("e\u{301}".into())]),
+            Ok(json!({"name": "e\u{301}"}))
+        );
+    }
+
+    #[test]
+    fn el_ext_single_confirmation_keeps_default_and_optionality() {
+        let parsed = form(json!({"ok": {"type": "boolean", "default": true}}));
+        let field = parsed.single_confirmation().unwrap();
+        assert_eq!(field.key, "ok");
+        assert!(!field.required);
+        assert_eq!(
+            field.input,
+            FieldInput::Boolean {
+                default: Some(true)
+            }
+        );
+    }
+
+    #[test]
+    fn el_ext_single_pick_returns_options_with_details() {
+        let parsed = form(json!({"value": {"type": "string", "oneOf": [
+            {"const": "a", "title": "A", "description": "first"},
+            {"const": "b", "title": "B"}
+        ]}}));
+        let (field, options) = parsed.single_pick().unwrap();
+        assert_eq!(field.key, "value");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].description.as_deref(), Some("first"));
+        assert_eq!(options[1].description, None);
+    }
+
+    #[test]
+    fn el_ext_single_pick_with_default_is_still_single_pick() {
+        let parsed = form(json!({"value": {"type": "string", "enum": ["x", "y"], "default": "y"}}));
+        let (field, options) = parsed.single_pick().unwrap();
+        assert_eq!(field.key, "value");
+        assert_eq!(options.len(), 2);
+        assert_eq!(
+            parsed.initial_values(),
+            [FieldValue::Choice(Some("y".into()))]
+        );
+    }
+
+    #[test]
+    fn el_ext_single_pick_with_multi_choice_is_none() {
+        let parsed = form(json!({"value": {"type": "array", "items": {"enum": ["x"]}}}));
+        assert!(parsed.single_pick().is_none());
+    }
+
+    #[test]
+    fn el_ext_single_confirmation_with_choice_is_none() {
+        let parsed = form(json!({"value": {"type": "string", "enum": ["yes", "no"]}}));
+        assert!(parsed.single_confirmation().is_none());
+    }
+
+    #[test]
+    fn el_ext_unicode_field_key_and_required() {
+        let parsed = form_requiring(
+            json!({"цвет": {"type": "string", "title": "Какой цвет?"}}),
+            json!(["цвет"]),
+        );
+        assert_eq!(parsed.fields()[0].key, "цвет");
+        assert!(parsed.fields()[0].required);
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("синий".into())]),
+            Ok(json!({"цвет": "синий"}))
+        );
+    }
+
+    #[test]
+    fn el_ext_numeric_meta_answer_ignored_and_suffix_wins() {
+        let parsed = form(json!({
+            "pick": {"type": "string", "enum": ["a"]},
+            "pick__other": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": 7}}
+        }));
+        assert_eq!(parsed.fields()[0].other_key.as_deref(), Some("pick__other"));
+    }
+
+    #[test]
+    fn el_ext_form_request_id_can_be_an_array() {
+        let parsed = Elicitation::parse(
+            json!(["a", 1]),
+            &json!({"requestedSchema": {"properties": {"ok": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert_eq!(parsed.request_id, json!(["a", 1]));
+    }
+
+    #[test]
+    fn el_ext_empty_text_optional_is_omitted_even_with_limits() {
+        let parsed = form(json!({"name": {"type": "string", "minLength": 5, "maxLength": 10}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text(String::new())]),
+            Ok(json!({}))
+        );
+    }
+
+    #[test]
+    fn el_ext_number_whitespace_only_is_omitted_when_optional() {
+        let parsed = form(json!({"n": {"type": "number"}}));
+        assert_eq!(
+            answer(&parsed, &[FieldValue::Text("\t \n".into())]),
+            Ok(json!({}))
+        );
+    }
+
+    #[test]
+    fn el_ext_number_with_default_round_trips_initial_value() {
+        let parsed = form(json!({"ratio": {"type": "number", "default": 0.75}}));
+        let values = parsed.initial_values();
+        assert_eq!(values, [FieldValue::Text("0.75".into())]);
+        assert_eq!(answer(&parsed, &values), Ok(json!({"ratio": 0.75})));
+    }
+
+    #[test]
+    fn el_ext_optional_choice_none_is_omitted() {
+        let parsed = form(json!({"pick": {"type": "string", "enum": ["a", "b"]}}));
+        assert_eq!(answer(&parsed, &[FieldValue::Choice(None)]), Ok(json!({})));
+    }
+
+    #[test]
+    fn el_ext_url_content_is_always_empty_map() {
+        let parsed = Elicitation::parse(
+            json!(1),
+            &json!({"mode": "url", "url": "https://example.com"}),
+        )
+        .unwrap();
+        assert_eq!(parsed.content(&[], &[]), Ok(Map::new()));
+        assert_eq!(
+            parsed.content(&[FieldValue::Text("x".into())], &["y".into()]),
+            Ok(Map::new())
+        );
+    }
+
+    #[test]
+    fn el_ext_fields_keep_other_property_order_after_owners() {
+        let parsed = form(json!({
+            "pick": {"type": "string", "enum": ["a"]},
+            "pick__other": {"type": "string", "title": "Own"},
+            "unrelated__other": {"type": "string", "title": "Loose"},
+            "flag": {"type": "boolean"}
+        }));
+        assert_eq!(
+            parsed
+                .fields()
+                .iter()
+                .map(|field| field.key.as_str())
+                .collect::<Vec<_>>(),
+            ["pick", "flag", "unrelated__other"]
+        );
+        assert_eq!(parsed.fields()[0].other_key.as_deref(), Some("pick__other"));
+        assert_eq!(parsed.fields()[2].title.as_ref(), "Loose");
+    }
 }

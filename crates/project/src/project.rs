@@ -21,7 +21,17 @@ mod environment;
 use buffer_diff::BufferDiff;
 pub use environment::ProjectEnvironmentEvent;
 use git_store::{Repository, RepositoryId};
+#[cfg(all(test, feature = "test-support"))]
+mod git_store_tests;
+#[cfg(test)]
+mod project_model_tests;
+#[cfg(all(test, feature = "test-support"))]
+mod project_runtime_tests;
 pub mod search_history;
+#[cfg(test)]
+mod search_query_tests;
+#[cfg(test)]
+mod settings_tests;
 pub mod yarn;
 
 use dap::inline_value::{InlineValueLocation, VariableLookupKind, VariableScope};

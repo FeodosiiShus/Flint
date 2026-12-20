@@ -1,4 +1,6 @@
 mod decorated_icon;
+#[cfg(test)]
+mod icon_coverage_tests;
 mod icon_decoration;
 
 use std::path::{Path, PathBuf};

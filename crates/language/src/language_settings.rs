@@ -1169,6 +1169,330 @@ mod tests {
         });
     }
 
+    macro_rules! resolve_language_server_cases {
+        ($($name:ident: [$($configured:expr),*], $available:expr => $expected:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    let configured: Vec<ConfiguredLanguageServer> =
+                        vec![$($configured.into()),*];
+                    assert_eq!(
+                        LanguageSettings::resolve_language_servers(
+                            &configured,
+                            &servers(&$available)
+                        ),
+                        servers(&$expected)
+                    );
+                }
+            )*
+        };
+    }
+
+    resolve_language_server_cases! {
+        resolve_no_configured_servers_yields_nothing:
+            [], ["a", "b"] => [];
+        resolve_ellipsis_with_no_available_servers_yields_nothing:
+            ["..."], [] => [];
+        resolve_ellipsis_alone_keeps_available_order:
+            ["..."], ["a", "b", "c"] => ["a", "b", "c"];
+        resolve_enabled_before_ellipsis_moves_to_front:
+            ["b", "..."], ["a", "b", "c"] => ["b", "a", "c"];
+        resolve_enabled_after_ellipsis_appends:
+            ["...", "b"], ["a", "b", "c"] => ["a", "c", "b"];
+        resolve_enabled_list_without_ellipsis_is_exhaustive:
+            ["b"], ["a", "b", "c"] => ["b"];
+        resolve_disabled_list_without_ellipsis_removes_matches:
+            ["!b"], ["a", "b", "c"] => [];
+        resolve_disabled_with_ellipsis_removes_server:
+            ["!b", "..."], ["a", "b", "c"] => ["a", "c"];
+        resolve_disabling_unknown_server_has_no_effect:
+            ["!missing", "..."], ["a", "b"] => ["a", "b"];
+        resolve_duplicate_enabled_servers_keep_both:
+            ["a", "a"], ["a", "b"] => ["a", "a"];
+        resolve_server_both_enabled_and_disabled_remains_enabled:
+            ["a", "!a"], ["a", "b"] => ["a"];
+        resolve_ellipsis_excludes_explicit_and_disabled_servers:
+            ["...", "a", "!b"], ["a", "b", "c"] => ["c", "a"];
+        resolve_disabled_then_enabled_preserves_enabled:
+            ["!a", "b"], ["a", "b", "c"] => ["b"];
+        resolve_both_enabled_and_disabled_with_ellipsis:
+            ["c", "!c", "..."], ["a", "b", "c"] => ["c", "a", "b"];
+        resolve_repeated_ellipsis_repeats_remaining_servers:
+            ["...", "..."], ["a", "b"] => ["a", "b", "a", "b"];
+        resolve_duplicate_available_servers_are_kept:
+            ["!c", "..."], ["a", "a"] => ["a", "a"];
+        resolve_configured_name_is_not_trimmed:
+            [" a "], ["a"] => [" a "];
+        resolve_literal_star_is_not_a_glob:
+            ["a*"], ["a", "ab"] => ["a*"];
+        resolve_empty_ellipsis_and_available:
+            ["..."], [] => [];
+        resolve_order_of_multiple_enabled_with_ellipsis_in_middle:
+            ["c", "a", "...", "b"], ["a", "b", "c", "d"] => ["c", "a", "d", "b"];
+    }
+
+    #[test]
+    fn inlay_hint_kinds_include_all_enabled_kinds() {
+        let settings = InlayHintSettings {
+            enabled: true,
+            show_value_hints: true,
+            show_type_hints: true,
+            show_parameter_hints: true,
+            show_other_hints: true,
+            show_background: false,
+            edit_debounce_ms: 0,
+            scroll_debounce_ms: 0,
+            toggle_on_modifiers_press: None,
+        };
+        let kinds = settings.enabled_inlay_hint_kinds();
+        assert_eq!(kinds.len(), 3);
+        assert!(kinds.contains(&Some(InlayHintKind::Type)));
+        assert!(kinds.contains(&Some(InlayHintKind::Parameter)));
+        assert!(kinds.contains(&None));
+    }
+
+    #[test]
+    fn inlay_hint_kinds_respect_each_visibility_switch() {
+        let base = InlayHintSettings {
+            enabled: true,
+            show_value_hints: true,
+            show_type_hints: false,
+            show_parameter_hints: false,
+            show_other_hints: false,
+            show_background: false,
+            edit_debounce_ms: 0,
+            scroll_debounce_ms: 0,
+            toggle_on_modifiers_press: None,
+        };
+        assert!(base.enabled_inlay_hint_kinds().is_empty());
+
+        let types = InlayHintSettings {
+            show_type_hints: true,
+            ..base.clone()
+        };
+        assert_eq!(
+            types.enabled_inlay_hint_kinds(),
+            HashSet::from_iter([Some(InlayHintKind::Type)])
+        );
+
+        let parameters = InlayHintSettings {
+            show_parameter_hints: true,
+            ..base.clone()
+        };
+        assert_eq!(
+            parameters.enabled_inlay_hint_kinds(),
+            HashSet::from_iter([Some(InlayHintKind::Parameter)])
+        );
+
+        let others = InlayHintSettings {
+            show_other_hints: true,
+            ..base
+        };
+        assert_eq!(
+            others.enabled_inlay_hint_kinds(),
+            HashSet::from_iter([None])
+        );
+    }
+
+    fn indent_guide_settings(
+        coloring: settings::IndentGuideColoring,
+        line: u32,
+        active: u32,
+    ) -> IndentGuideSettings {
+        IndentGuideSettings {
+            enabled: true,
+            line_width: line,
+            active_line_width: active,
+            coloring,
+            background_coloring: settings::IndentGuideBackgroundColoring::Disabled,
+        }
+    }
+
+    #[test]
+    fn indent_guide_visible_width_is_none_when_coloring_disabled() {
+        let settings = indent_guide_settings(settings::IndentGuideColoring::Disabled, 2, 5);
+        assert_eq!(settings.visible_line_width(false), None);
+        assert_eq!(settings.visible_line_width(true), None);
+    }
+
+    #[test]
+    fn indent_guide_visible_width_clamps_to_bounds() {
+        let settings = indent_guide_settings(settings::IndentGuideColoring::Fixed, 0, 99);
+        assert_eq!(settings.visible_line_width(false), Some(1));
+        assert_eq!(settings.visible_line_width(true), Some(10));
+    }
+
+    #[test]
+    fn indent_guide_visible_width_selects_active_and_inactive_widths() {
+        let settings = indent_guide_settings(settings::IndentGuideColoring::IndentAware, 3, 7);
+        assert_eq!(settings.visible_line_width(false), Some(3));
+        assert_eq!(settings.visible_line_width(true), Some(7));
+    }
+
+    fn default_language_settings(cx: &mut gpui::TestAppContext) -> LanguageSettings {
+        cx.update(|cx| {
+            let mut store = SettingsStore::new(cx, &settings::default_settings());
+            store.register_setting::<AllLanguageSettings>();
+            let mut settings = store
+                .get::<AllLanguageSettings>(None)
+                .defaults
+                .as_ref()
+                .clone();
+            settings.tab_size = NonZeroU32::new(4).unwrap();
+            settings.hard_tabs = false;
+            settings.preferred_line_length = 80;
+            settings.ensure_final_newline_on_save = true;
+            settings.show_whitespaces = ShowWhitespaceSetting::None;
+            settings.auto_indent = AutoIndentMode::SyntaxAware;
+            settings
+        })
+    }
+
+    macro_rules! modeline_merge_cases {
+        ($($name:ident: $settings:ident @ |($modeline:expr)| $check:block)*) => {
+            $(
+                #[gpui::test]
+                fn $name(cx: &mut TestAppContext) {
+                    let mut $settings = default_language_settings(cx);
+                    merge_with_modeline(&mut $settings, &$modeline);
+                    $check
+                }
+            )*
+        };
+    }
+
+    modeline_merge_cases! {
+        modeline_tab_size_overrides_default: settings @ |(crate::ModelineSettings {
+            tab_size: NonZeroU32::new(2),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.tab_size, NonZeroU32::new(2).unwrap());
+        }
+        modeline_hard_tabs_true_overrides_default: settings @ |(crate::ModelineSettings {
+            hard_tabs: Some(true),
+            ..Default::default()
+        })| {
+            assert!(settings.hard_tabs);
+        }
+        modeline_hard_tabs_false_overrides_default: settings @ |(crate::ModelineSettings {
+            hard_tabs: Some(false),
+            ..Default::default()
+        })| {
+            assert!(!settings.hard_tabs);
+        }
+        modeline_preferred_line_length_overrides_default: settings @ |(crate::ModelineSettings {
+            preferred_line_length: NonZeroU32::new(120),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.preferred_line_length, 120);
+        }
+        modeline_auto_indent_true_maps_to_syntax_aware: settings @ |(crate::ModelineSettings {
+            auto_indent: Some(true),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.auto_indent, AutoIndentMode::SyntaxAware);
+        }
+        modeline_auto_indent_false_maps_to_none: settings @ |(crate::ModelineSettings {
+            auto_indent: Some(false),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.auto_indent, AutoIndentMode::None);
+        }
+        modeline_trailing_whitespace_true_maps_to_trailing: settings @ |(crate::ModelineSettings {
+            show_trailing_whitespace: Some(true),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::Trailing);
+        }
+        modeline_trailing_whitespace_false_maps_to_none: settings @ |(crate::ModelineSettings {
+            show_trailing_whitespace: Some(false),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::None);
+        }
+        modeline_final_newline_true_overrides_default: settings @ |(crate::ModelineSettings {
+            ensure_final_newline: Some(true),
+            ..Default::default()
+        })| {
+            assert!(settings.ensure_final_newline_on_save);
+        }
+        modeline_final_newline_false_overrides_default: settings @ |(crate::ModelineSettings {
+            ensure_final_newline: Some(false),
+            ..Default::default()
+        })| {
+            assert!(!settings.ensure_final_newline_on_save);
+        }
+        modeline_multiple_fields_merge_together: settings @ |(crate::ModelineSettings {
+            tab_size: NonZeroU32::new(8),
+            hard_tabs: Some(true),
+            preferred_line_length: NonZeroU32::new(100),
+            auto_indent: Some(false),
+            show_trailing_whitespace: Some(true),
+            ensure_final_newline: Some(false),
+            ..Default::default()
+        })| {
+            assert_eq!(settings.tab_size, NonZeroU32::new(8).unwrap());
+            assert!(settings.hard_tabs);
+            assert_eq!(settings.preferred_line_length, 100);
+            assert_eq!(settings.auto_indent, AutoIndentMode::None);
+            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::Trailing);
+            assert!(!settings.ensure_final_newline_on_save);
+        }
+        modeline_absent_fields_leave_settings_untouched: settings @ |(crate::ModelineSettings::default())| {
+            assert_eq!(settings.tab_size, NonZeroU32::new(4).unwrap());
+            assert!(!settings.hard_tabs);
+            assert_eq!(settings.preferred_line_length, 80);
+            assert_eq!(settings.auto_indent, AutoIndentMode::SyntaxAware);
+            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::None);
+            assert!(settings.ensure_final_newline_on_save);
+        }
+    }
+
+    #[test]
+    fn resolve_language_servers_keeps_enabled_server_names_as_configured() {
+        let configured: Vec<ConfiguredLanguageServer> = vec!["  server  ".into()];
+        let resolved = LanguageSettings::resolve_language_servers(&configured, &[]);
+        assert_eq!(resolved, servers(&["  server  "]));
+    }
+
+    #[test]
+    fn resolve_language_servers_single_ellipsis_matches_available_list_exactly() {
+        let available = servers(&["z", "y", "x"]);
+        let configured: Vec<ConfiguredLanguageServer> = vec!["...".into()];
+        assert_eq!(
+            LanguageSettings::resolve_language_servers(&configured, &available),
+            available
+        );
+    }
+
+    #[test]
+    fn resolve_language_servers_disabled_only_matches_no_servers() {
+        let available = servers(&["a", "b"]);
+        let configured: Vec<ConfiguredLanguageServer> = vec!["!a".into(), "!b".into()];
+        assert!(LanguageSettings::resolve_language_servers(&configured, &available).is_empty());
+    }
+
+    #[test]
+    fn resolve_language_servers_moves_explicit_server_ahead_of_available() {
+        let available = servers(&["a", "b", "c"]);
+        let configured: Vec<ConfiguredLanguageServer> = vec!["c".into(), "...".into()];
+        assert_eq!(
+            LanguageSettings::resolve_language_servers(&configured, &available),
+            servers(&["c", "a", "b"])
+        );
+    }
+
+    #[test]
+    fn resolve_language_servers_exhaustive_explicit_list_ignores_rest() {
+        let available = servers(&["a", "b", "c"]);
+        let configured: Vec<ConfiguredLanguageServer> = vec!["c".into(), "a".into()];
+        assert_eq!(
+            LanguageSettings::resolve_language_servers(&configured, &available),
+            servers(&["c", "a"]),
+            "without an ellipsis the configured servers are the entire list"
+        );
+    }
+
     fn servers(names: &[&str]) -> Vec<LanguageServerName> {
         names
             .iter()
