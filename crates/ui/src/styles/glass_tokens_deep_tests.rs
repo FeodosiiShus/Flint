@@ -90,8 +90,14 @@ fn glass_highlight_is_an_eight_percent_white_inset() {
 
 #[test]
 fn glass_highlight_matches_the_control_rim_alpha() {
-    assert_eq!(glass_highlight().a, ToolbarWidgetColors::glass(true).rim.unwrap().a);
-    assert_eq!(glass_highlight().a, ToolbarWidgetColors::glass(false).rim.unwrap().a);
+    assert_eq!(
+        glass_highlight().a,
+        ToolbarWidgetColors::glass(true).rim.unwrap().a
+    );
+    assert_eq!(
+        glass_highlight().a,
+        ToolbarWidgetColors::glass(false).rim.unwrap().a
+    );
 }
 
 macro_rules! glass_radius_case {
@@ -111,7 +117,11 @@ glass_radius_case!(glass_radius_xlarge_is_sixteen, GLASS_RADIUS_XLARGE, 16.);
 glass_radius_case!(glass_island_inset_is_eight, GLASS_ISLAND_INSET, 8.);
 glass_radius_case!(glass_island_radius_is_xlarge, GLASS_ISLAND_RADIUS, 16.);
 glass_radius_case!(glass_bar_blur_is_twenty, GLASS_BLUR_RADIUS, 20.);
-glass_radius_case!(glass_composer_blur_is_twenty_four, GLASS_COMPOSER_BLUR_RADIUS, 24.);
+glass_radius_case!(
+    glass_composer_blur_is_twenty_four,
+    GLASS_COMPOSER_BLUR_RADIUS,
+    24.
+);
 glass_radius_case!(glass_text_size_is_fifteen, GLASS_TEXT_SIZE, 15.);
 
 #[test]

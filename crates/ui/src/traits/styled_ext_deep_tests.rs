@@ -1,7 +1,5 @@
 use super::*;
-use gpui::{
-    Context, IntoElement, Render, TestAppContext, UpdateGlobal as _, Window, div, px,
-};
+use gpui::{Context, IntoElement, Render, TestAppContext, UpdateGlobal as _, Window, div, px};
 use settings::SettingsStore;
 
 const BAR_W: f32 = 240.;

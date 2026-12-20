@@ -1,7 +1,8 @@
 use super::*;
 use git::status::TrackedSummary;
 use gpui::hsla;
-use settings::{ProjectPanelEntrySpacing, UiDensity};
+use settings::ProjectPanelEntrySpacing;
+use theme::UiDensity;
 use ui::Color;
 
 fn tracked(added: usize, modified: usize, deleted: usize) -> TrackedSummary {
@@ -107,36 +108,55 @@ fn comfortable_tree_rows_match_default() {
 #[test]
 fn compact_comfortable_entry_height_is_22() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.entry_height(ProjectPanelEntrySpacing::Comfortable), px(22.));
+    assert_eq!(
+        metrics.entry_height(ProjectPanelEntrySpacing::Comfortable),
+        px(22.)
+    );
 }
 
 #[test]
 fn compact_standard_entry_height_is_20() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.entry_height(ProjectPanelEntrySpacing::Standard), px(20.));
+    assert_eq!(
+        metrics.entry_height(ProjectPanelEntrySpacing::Standard),
+        px(20.)
+    );
 }
 
 #[test]
 fn default_comfortable_entry_height_is_24() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Default);
-    assert_eq!(metrics.entry_height(ProjectPanelEntrySpacing::Comfortable), px(24.));
+    assert_eq!(
+        metrics.entry_height(ProjectPanelEntrySpacing::Comfortable),
+        px(24.)
+    );
 }
 
 #[test]
 fn default_standard_entry_height_is_22() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Default);
-    assert_eq!(metrics.entry_height(ProjectPanelEntrySpacing::Standard), px(22.));
+    assert_eq!(
+        metrics.entry_height(ProjectPanelEntrySpacing::Standard),
+        px(22.)
+    );
 }
 
 #[test]
 fn comfortable_standard_entry_height_is_22() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Comfortable);
-    assert_eq!(metrics.entry_height(ProjectPanelEntrySpacing::Standard), px(22.));
+    assert_eq!(
+        metrics.entry_height(ProjectPanelEntrySpacing::Standard),
+        px(22.)
+    );
 }
 
 #[test]
 fn standard_entry_spacing_is_always_two_pixels_tighter() {
-    for density in [UiDensity::Compact, UiDensity::Default, UiDensity::Comfortable] {
+    for density in [
+        UiDensity::Compact,
+        UiDensity::Default,
+        UiDensity::Comfortable,
+    ] {
         let metrics = TreeRowMetrics::for_density(density);
         assert_eq!(
             metrics.entry_height(ProjectPanelEntrySpacing::Comfortable)
@@ -159,29 +179,129 @@ macro_rules! control_left_case {
 }
 
 control_left_case!(control_left_compact_root, UiDensity::Compact, 16., 0, 8.);
-control_left_case!(control_left_compact_depth_1, UiDensity::Compact, 16., 1, 24.);
-control_left_case!(control_left_compact_depth_2, UiDensity::Compact, 16., 2, 40.);
-control_left_case!(control_left_compact_depth_3, UiDensity::Compact, 16., 3, 56.);
-control_left_case!(control_left_compact_depth_4, UiDensity::Compact, 16., 4, 72.);
+control_left_case!(
+    control_left_compact_depth_1,
+    UiDensity::Compact,
+    16.,
+    1,
+    24.
+);
+control_left_case!(
+    control_left_compact_depth_2,
+    UiDensity::Compact,
+    16.,
+    2,
+    40.
+);
+control_left_case!(
+    control_left_compact_depth_3,
+    UiDensity::Compact,
+    16.,
+    3,
+    56.
+);
+control_left_case!(
+    control_left_compact_depth_4,
+    UiDensity::Compact,
+    16.,
+    4,
+    72.
+);
 control_left_case!(control_left_default_root, UiDensity::Default, 16., 0, 12.);
-control_left_case!(control_left_default_depth_1, UiDensity::Default, 16., 1, 28.);
-control_left_case!(control_left_default_depth_2, UiDensity::Default, 16., 2, 44.);
-control_left_case!(control_left_default_depth_3, UiDensity::Default, 16., 3, 60.);
-control_left_case!(control_left_default_10px_root, UiDensity::Default, 10., 0, 12.);
-control_left_case!(control_left_default_10px_depth_1, UiDensity::Default, 10., 1, 22.);
-control_left_case!(control_left_default_10px_depth_2, UiDensity::Default, 10., 2, 32.);
-control_left_case!(control_left_default_10px_depth_3, UiDensity::Default, 10., 3, 42.);
-control_left_case!(control_left_default_10px_depth_4, UiDensity::Default, 10., 4, 52.);
-control_left_case!(control_left_default_22px_depth_2, UiDensity::Default, 22., 2, 56.);
-control_left_case!(control_left_default_22px_depth_3, UiDensity::Default, 22., 3, 78.);
-control_left_case!(control_left_comfortable_12px_depth_5, UiDensity::Comfortable, 12., 5, 72.);
-control_left_case!(control_left_compact_fractional_depth, UiDensity::Compact, 7.5, 3, 30.5);
+control_left_case!(
+    control_left_default_depth_1,
+    UiDensity::Default,
+    16.,
+    1,
+    28.
+);
+control_left_case!(
+    control_left_default_depth_2,
+    UiDensity::Default,
+    16.,
+    2,
+    44.
+);
+control_left_case!(
+    control_left_default_depth_3,
+    UiDensity::Default,
+    16.,
+    3,
+    60.
+);
+control_left_case!(
+    control_left_default_10px_root,
+    UiDensity::Default,
+    10.,
+    0,
+    12.
+);
+control_left_case!(
+    control_left_default_10px_depth_1,
+    UiDensity::Default,
+    10.,
+    1,
+    22.
+);
+control_left_case!(
+    control_left_default_10px_depth_2,
+    UiDensity::Default,
+    10.,
+    2,
+    32.
+);
+control_left_case!(
+    control_left_default_10px_depth_3,
+    UiDensity::Default,
+    10.,
+    3,
+    42.
+);
+control_left_case!(
+    control_left_default_10px_depth_4,
+    UiDensity::Default,
+    10.,
+    4,
+    52.
+);
+control_left_case!(
+    control_left_default_22px_depth_2,
+    UiDensity::Default,
+    22.,
+    2,
+    56.
+);
+control_left_case!(
+    control_left_default_22px_depth_3,
+    UiDensity::Default,
+    22.,
+    3,
+    78.
+);
+control_left_case!(
+    control_left_comfortable_12px_depth_5,
+    UiDensity::Comfortable,
+    12.,
+    5,
+    72.
+);
+control_left_case!(
+    control_left_compact_fractional_depth,
+    UiDensity::Compact,
+    7.5,
+    3,
+    30.5
+);
 control_left_case!(control_left_zero_indent, UiDensity::Default, 0., 5, 12.);
 control_left_case!(control_left_deep_depth, UiDensity::Compact, 16., 10, 168.);
 
 #[test]
 fn control_left_advances_one_indent_per_depth() {
-    for density in [UiDensity::Compact, UiDensity::Default, UiDensity::Comfortable] {
+    for density in [
+        UiDensity::Compact,
+        UiDensity::Default,
+        UiDensity::Comfortable,
+    ] {
         let metrics = TreeRowMetrics::for_density(density);
         for indent in [5., 12., 16., 24.] {
             let base = metrics.control_left(px(indent), 0);
@@ -199,7 +319,10 @@ macro_rules! to_renderer_case {
     ($name:ident, $indent:expr, $expected:expr) => {
         #[test]
         fn $name() {
-            assert_eq!(TreeRowMetrics::control_to_renderer(px($indent)), px($expected));
+            assert_eq!(
+                TreeRowMetrics::control_to_renderer(px($indent)),
+                px($expected)
+            );
         }
     };
 }
@@ -220,7 +343,10 @@ macro_rules! gap_case {
     ($name:ident, $indent:expr, $expected:expr) => {
         #[test]
         fn $name() {
-            assert_eq!(TreeRowMetrics::control_to_content_gap(px($indent)), px($expected));
+            assert_eq!(
+                TreeRowMetrics::control_to_content_gap(px($indent)),
+                px($expected)
+            );
         }
     };
 }
@@ -249,28 +375,158 @@ macro_rules! selection_left_case {
     };
 }
 
-selection_left_case!(selection_compact_root_plain, UiDensity::Compact, 16., 0, false, 8.);
-selection_left_case!(selection_compact_root_chevron, UiDensity::Compact, 16., 0, true, 12.);
-selection_left_case!(selection_compact_depth1_plain, UiDensity::Compact, 16., 1, false, 12.);
-selection_left_case!(selection_compact_depth1_chevron, UiDensity::Compact, 16., 1, true, 12.);
-selection_left_case!(selection_compact_depth2_plain, UiDensity::Compact, 16., 2, false, 12.);
-selection_left_case!(selection_compact_depth3_chevron, UiDensity::Compact, 16., 3, true, 12.);
-selection_left_case!(selection_compact_zero_indent_root_plain, UiDensity::Compact, 0., 0, false, 8.);
-selection_left_case!(selection_compact_zero_indent_root_chevron, UiDensity::Compact, 0., 0, true, 12.);
-selection_left_case!(selection_default_root_plain, UiDensity::Default, 16., 0, false, 12.);
-selection_left_case!(selection_default_root_chevron, UiDensity::Default, 16., 0, true, 12.);
-selection_left_case!(selection_default_depth1_plain, UiDensity::Default, 16., 1, false, 12.);
-selection_left_case!(selection_default_depth1_chevron, UiDensity::Default, 16., 1, true, 12.);
-selection_left_case!(selection_default_zero_indent, UiDensity::Default, 0., 0, false, 12.);
-selection_left_case!(selection_default_small_indent, UiDensity::Default, 5., 0, false, 12.);
-selection_left_case!(selection_comfortable_depth2_plain, UiDensity::Comfortable, 16., 2, false, 12.);
-selection_left_case!(selection_comfortable_depth2_chevron, UiDensity::Comfortable, 16., 2, true, 12.);
-selection_left_case!(selection_default_22px_depth2, UiDensity::Default, 22., 2, false, 12.);
-selection_left_case!(selection_compact_10px_depth1, UiDensity::Compact, 10., 1, false, 12.);
+selection_left_case!(
+    selection_compact_root_plain,
+    UiDensity::Compact,
+    16.,
+    0,
+    false,
+    8.
+);
+selection_left_case!(
+    selection_compact_root_chevron,
+    UiDensity::Compact,
+    16.,
+    0,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_compact_depth1_plain,
+    UiDensity::Compact,
+    16.,
+    1,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_compact_depth1_chevron,
+    UiDensity::Compact,
+    16.,
+    1,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_compact_depth2_plain,
+    UiDensity::Compact,
+    16.,
+    2,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_compact_depth3_chevron,
+    UiDensity::Compact,
+    16.,
+    3,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_compact_zero_indent_root_plain,
+    UiDensity::Compact,
+    0.,
+    0,
+    false,
+    8.
+);
+selection_left_case!(
+    selection_compact_zero_indent_root_chevron,
+    UiDensity::Compact,
+    0.,
+    0,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_default_root_plain,
+    UiDensity::Default,
+    16.,
+    0,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_default_root_chevron,
+    UiDensity::Default,
+    16.,
+    0,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_default_depth1_plain,
+    UiDensity::Default,
+    16.,
+    1,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_default_depth1_chevron,
+    UiDensity::Default,
+    16.,
+    1,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_default_zero_indent,
+    UiDensity::Default,
+    0.,
+    0,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_default_small_indent,
+    UiDensity::Default,
+    5.,
+    0,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_comfortable_depth2_plain,
+    UiDensity::Comfortable,
+    16.,
+    2,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_comfortable_depth2_chevron,
+    UiDensity::Comfortable,
+    16.,
+    2,
+    true,
+    12.
+);
+selection_left_case!(
+    selection_default_22px_depth2,
+    UiDensity::Default,
+    22.,
+    2,
+    false,
+    12.
+);
+selection_left_case!(
+    selection_compact_10px_depth1,
+    UiDensity::Compact,
+    10.,
+    1,
+    false,
+    12.
+);
 
 #[test]
 fn selection_left_never_exceeds_twelve_pixels_for_positive_indents() {
-    for density in [UiDensity::Compact, UiDensity::Default, UiDensity::Comfortable] {
+    for density in [
+        UiDensity::Compact,
+        UiDensity::Default,
+        UiDensity::Comfortable,
+    ] {
         let metrics = TreeRowMetrics::for_density(density);
         for indent in [0., 4., 8., 12., 16., 24., 40.] {
             for depth in 0..6 {
@@ -288,7 +544,10 @@ macro_rules! guide_case {
     ($name:ident, $density:expr, $expected:expr) => {
         #[test]
         fn $name() {
-            assert_eq!(TreeRowMetrics::for_density($density).guide_left(), px($expected));
+            assert_eq!(
+                TreeRowMetrics::for_density($density).guide_left(),
+                px($expected)
+            );
         }
     };
 }
@@ -299,9 +558,16 @@ guide_case!(guide_comfortable_is_20, UiDensity::Comfortable, 20.);
 
 #[test]
 fn guide_is_centered_on_the_icon_after_the_row_inset() {
-    for density in [UiDensity::Compact, UiDensity::Default, UiDensity::Comfortable] {
+    for density in [
+        UiDensity::Compact,
+        UiDensity::Default,
+        UiDensity::Comfortable,
+    ] {
         let metrics = TreeRowMetrics::for_density(density);
-        assert_eq!(metrics.guide_left(), metrics.inset_left + TREE_ICON_SIZE / 2.);
+        assert_eq!(
+            metrics.guide_left(),
+            metrics.inset_left + TREE_ICON_SIZE / 2.
+        );
     }
 }
 
@@ -323,7 +589,11 @@ end_slot_case!(end_slot_comfortable_is_4, UiDensity::Comfortable, 4.);
 
 #[test]
 fn end_slot_padding_is_never_less_than_four() {
-    for density in [UiDensity::Compact, UiDensity::Default, UiDensity::Comfortable] {
+    for density in [
+        UiDensity::Compact,
+        UiDensity::Default,
+        UiDensity::Comfortable,
+    ] {
         let metrics = TreeRowMetrics::for_density(density);
         assert!(metrics.end_slot_padding() >= TREE_END_SLOT_PADDING);
         assert_eq!(
@@ -355,10 +625,16 @@ capped_case!(capped_max, usize::MAX, "99+");
 
 #[test]
 fn diagnostic_error_and_warning_caps_are_independent() {
-    let count = DiagnosticCount { error_count: 100, warning_count: 3 };
+    let count = DiagnosticCount {
+        error_count: 100,
+        warning_count: 3,
+    };
     assert_eq!(count.capped_error_count(), "99+");
     assert_eq!(count.capped_warning_count(), "3");
-    let count = DiagnosticCount { error_count: 3, warning_count: 100 };
+    let count = DiagnosticCount {
+        error_count: 3,
+        warning_count: 100,
+    };
     assert_eq!(count.capped_error_count(), "3");
     assert_eq!(count.capped_warning_count(), "99+");
 }
@@ -488,15 +764,39 @@ macro_rules! component_case {
 component_case!(component_three_depth_zero, [1, 2, 3], 0, "a/b/c", Some("c"));
 component_case!(component_three_depth_one, [1, 2, 3], 1, "a/b/c", Some("b"));
 component_case!(component_three_depth_two, [1, 2, 3], 2, "a/b/c", Some("a"));
-component_case!(component_three_depth_three, [1, 2, 3], 3, "a/b/c", Some("a"));
+component_case!(
+    component_three_depth_three,
+    [1, 2, 3],
+    3,
+    "a/b/c",
+    Some("a")
+);
 component_case!(component_three_deep, [1, 2, 3], 99, "a/b/c", Some("a"));
 component_case!(component_single_name, [1], 0, "file.rs", Some("file.rs"));
-component_case!(component_single_name_depth1, [1], 1, "file.rs", Some("file.rs"));
-component_case!(component_single_name_depth2_missing, [1, 2, 3], 0, "file.rs", None);
+component_case!(
+    component_single_name_depth1,
+    [1],
+    1,
+    "file.rs",
+    Some("file.rs")
+);
+component_case!(
+    component_single_name_depth2_missing,
+    [1, 2, 3],
+    0,
+    "file.rs",
+    None
+);
 component_case!(component_empty_ancestors, [], 0, "a/b/c", Some("a"));
 component_case!(component_missing_deep, [], 2, "a/b/c", Some("a"));
-component_case!(component_unicode, [1, 2, 3], 1, "проект/файл.rs", Some("проект"));
-component_case!(component_emoji, [1, 2, 3], 0, "dir/🚀.rs", Some("🚀.rs"));
+component_case!(
+    component_unicode,
+    [1, 2],
+    1,
+    "проект/файл.rs",
+    Some("проект")
+);
+component_case!(component_emoji, [1, 2], 0, "dir/🚀.rs", Some("🚀.rs"));
 
 fn item_colors() -> ItemColors {
     ItemColors {
@@ -585,7 +885,12 @@ fn inactive_selection_falls_back_when_element_matches_panel() {
     let panel = hsla(0.3, 0.5, 0.7, 1.);
     let selection = hsla(0.4, 0.6, 0.8, 1.);
     let result = inactive_selection_color(panel, panel, selection);
-    assert_eq!(result, selection.grayscale().opacity(INACTIVE_SELECTION_FALLBACK_OPACITY));
+    assert_eq!(
+        result,
+        selection
+            .grayscale()
+            .opacity(INACTIVE_SELECTION_FALLBACK_OPACITY)
+    );
 }
 
 #[test]
@@ -682,7 +987,11 @@ fn excluding_multiple_directories_preserves_unrelated_order() {
 #[test]
 fn excluding_from_empty_vector_returns_false() {
     let mut directories = Vec::new();
-    assert!(!set_ide_directory_exclusion(&mut directories, "target", true));
+    assert!(!set_ide_directory_exclusion(
+        &mut directories,
+        "target",
+        true
+    ));
     assert_eq!(directories, vec!["target"]);
 }
 
@@ -695,18 +1004,78 @@ macro_rules! git_indicator_case {
     };
 }
 
-git_indicator_case!(git_indicator_clean, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 0), None);
-git_indicator_case!(git_indicator_conflict, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 1, 0), Some(("!", Color::Conflict)));
-git_indicator_case!(git_indicator_conflict_wins, summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1), Some(("!", Color::Conflict)));
-git_indicator_case!(git_indicator_untracked, summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 1), Some(("U", Color::Created)));
-git_indicator_case!(git_indicator_untracked_wins_over_deleted, summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 1), Some(("U", Color::Created)));
-git_indicator_case!(git_indicator_worktree_deleted, summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 0), Some(("D", Color::Deleted)));
-git_indicator_case!(git_indicator_worktree_modified, summary(TrackedSummary::UNCHANGED, tracked(0, 1, 0), 0, 0), Some(("M", Color::Modified)));
-git_indicator_case!(git_indicator_worktree_deleted_wins_over_modified, summary(TrackedSummary::UNCHANGED, tracked(0, 1, 1), 0, 0), Some(("D", Color::Deleted)));
-git_indicator_case!(git_indicator_worktree_modified_wins_over_index_deleted, summary(tracked(0, 0, 1), tracked(0, 1, 0), 0, 0), Some(("M", Color::Modified)));
-git_indicator_case!(git_indicator_index_deleted, summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 0), Some(("D", Color::Deleted)));
-git_indicator_case!(git_indicator_index_modified, summary(tracked(0, 1, 0), TrackedSummary::UNCHANGED, 0, 0), Some(("M", Color::Modified)));
-git_indicator_case!(git_indicator_index_deleted_wins_over_modified, summary(tracked(0, 1, 1), TrackedSummary::UNCHANGED, 0, 0), Some(("D", Color::Deleted)));
-git_indicator_case!(git_indicator_index_added, summary(tracked(1, 0, 0), TrackedSummary::UNCHANGED, 0, 0), Some(("A", Color::Created)));
-git_indicator_case!(git_indicator_index_modified_wins_over_added, summary(tracked(1, 1, 0), TrackedSummary::UNCHANGED, 0, 0), Some(("M", Color::Modified)));
-git_indicator_case!(git_indicator_worktree_added_not_reported, summary(TrackedSummary::UNCHANGED, tracked(1, 0, 0), 0, 0), None);
+git_indicator_case!(
+    git_indicator_clean,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 0),
+    None
+);
+git_indicator_case!(
+    git_indicator_conflict,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 1, 0),
+    Some(("!", Color::Conflict))
+);
+git_indicator_case!(
+    git_indicator_conflict_wins,
+    summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1),
+    Some(("!", Color::Conflict))
+);
+git_indicator_case!(
+    git_indicator_untracked,
+    summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 1),
+    Some(("U", Color::Created))
+);
+git_indicator_case!(
+    git_indicator_untracked_wins_over_deleted,
+    summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 1),
+    Some(("U", Color::Created))
+);
+git_indicator_case!(
+    git_indicator_worktree_deleted,
+    summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 0),
+    Some(("D", Color::Deleted))
+);
+git_indicator_case!(
+    git_indicator_worktree_modified,
+    summary(TrackedSummary::UNCHANGED, tracked(0, 1, 0), 0, 0),
+    Some(("M", Color::Modified))
+);
+git_indicator_case!(
+    git_indicator_worktree_deleted_wins_over_modified,
+    summary(TrackedSummary::UNCHANGED, tracked(0, 1, 1), 0, 0),
+    Some(("D", Color::Deleted))
+);
+git_indicator_case!(
+    git_indicator_worktree_modified_wins_over_index_deleted,
+    summary(tracked(0, 0, 1), tracked(0, 1, 0), 0, 0),
+    Some(("M", Color::Modified))
+);
+git_indicator_case!(
+    git_indicator_index_deleted,
+    summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 0),
+    Some(("D", Color::Deleted))
+);
+git_indicator_case!(
+    git_indicator_index_modified,
+    summary(tracked(0, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
+    Some(("M", Color::Modified))
+);
+git_indicator_case!(
+    git_indicator_index_deleted_wins_over_modified,
+    summary(tracked(0, 1, 1), TrackedSummary::UNCHANGED, 0, 0),
+    Some(("D", Color::Deleted))
+);
+git_indicator_case!(
+    git_indicator_index_added,
+    summary(tracked(1, 0, 0), TrackedSummary::UNCHANGED, 0, 0),
+    Some(("A", Color::Created))
+);
+git_indicator_case!(
+    git_indicator_index_modified_wins_over_added,
+    summary(tracked(1, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
+    Some(("M", Color::Modified))
+);
+git_indicator_case!(
+    git_indicator_worktree_added_not_reported,
+    summary(TrackedSummary::UNCHANGED, tracked(1, 0, 0), 0, 0),
+    None
+);

@@ -46,10 +46,7 @@ fn local_settings_path_in_worktree_proto_roundtrip() {
     let path = LocalSettingsPath::InWorktree(arc_path("a/b"));
     assert_eq!(path.to_proto(), "a/b");
     assert!(!path.is_outside_worktree());
-    assert_eq!(
-        LocalSettingsPath::from_proto("a/b", false).unwrap(),
-        path
-    );
+    assert_eq!(LocalSettingsPath::from_proto("a/b", false).unwrap(), path);
 }
 
 #[test]
@@ -73,7 +70,9 @@ fn local_settings_path_equality_and_hash_distinguish_variants() {
     use std::collections::HashSet;
     let mut set = HashSet::new();
     set.insert(LocalSettingsPath::InWorktree(arc_path("a")));
-    set.insert(LocalSettingsPath::OutsideWorktree(PathBuf::from("/a").into()));
+    set.insert(LocalSettingsPath::OutsideWorktree(
+        PathBuf::from("/a").into(),
+    ));
     set.insert(LocalSettingsPath::InWorktree(arc_path("a")));
     assert_eq!(set.len(), 2);
 }
@@ -119,7 +118,9 @@ fn settings_parse_result_default_is_success_without_migration() {
 #[test]
 fn settings_parse_result_reports_parse_failure() {
     let result = SettingsParseResult {
-        parse_status: ParseStatus::Failed { error: "bad value".into() },
+        parse_status: ParseStatus::Failed {
+            error: "bad value".into(),
+        },
         migration_status: MigrationStatus::NotNeeded,
     };
     assert!(result.requires_user_action());
@@ -136,18 +137,20 @@ fn settings_parse_result_migration_succeeded_requires_action() {
         migration_status: MigrationStatus::Succeeded,
     };
     assert!(result.requires_user_action());
-    assert_eq!(result.result().unwrap(), true);
     assert_eq!(result.parse_error(), None);
+    assert_eq!(result.result().unwrap(), true);
 }
 
 #[test]
 fn settings_parse_result_migration_failure_is_reported() {
     let result = SettingsParseResult {
         parse_status: ParseStatus::Success,
-        migration_status: MigrationStatus::Failed { error: "migration broke".into() },
+        migration_status: MigrationStatus::Failed {
+            error: "migration broke".into(),
+        },
     };
     assert!(result.requires_user_action());
-    let error = result.clone().result().unwrap_err();
+    let error = result.result().unwrap_err();
     assert!(format!("{error:#}").contains("migration broke"));
 }
 
@@ -165,11 +168,38 @@ fn settings_parse_result_unchanged_is_success() {
 #[test]
 fn invalid_settings_error_display_messages() {
     let cases = [
-        (InvalidSettingsError::LocalSettings { path: arc_path("a"), message: "local".into() }, "local"),
-        (InvalidSettingsError::UserSettings { message: "user".into() }, "user"),
-        (InvalidSettingsError::ServerSettings { message: "server".into() }, "server"),
-        (InvalidSettingsError::DefaultSettings { message: "default".into() }, "default"),
-        (InvalidSettingsError::Editorconfig { path: LocalSettingsPath::InWorktree(arc_path("a")), message: "editor".into() }, "editor"),
+        (
+            InvalidSettingsError::LocalSettings {
+                path: arc_path("a"),
+                message: "local".into(),
+            },
+            "local",
+        ),
+        (
+            InvalidSettingsError::UserSettings {
+                message: "user".into(),
+            },
+            "user",
+        ),
+        (
+            InvalidSettingsError::ServerSettings {
+                message: "server".into(),
+            },
+            "server",
+        ),
+        (
+            InvalidSettingsError::DefaultSettings {
+                message: "default".into(),
+            },
+            "default",
+        ),
+        (
+            InvalidSettingsError::Editorconfig {
+                path: LocalSettingsPath::InWorktree(arc_path("a")),
+                message: "editor".into(),
+            },
+            "editor",
+        ),
     ];
     for (error, expected) in cases {
         assert_eq!(error.to_string(), expected);
@@ -197,7 +227,10 @@ fn editorconfig_invalid_ancestor_config_does_not_block_parent_config() {
             .is_err()
     );
     let properties = store.properties(worktree, rel_path("src/main.rs")).unwrap();
-    assert_eq!(properties.get::<IndentSize>().ok(), Some(IndentSize::Value(4)));
+    assert_eq!(
+        properties.get::<IndentSize>().ok(),
+        Some(IndentSize::Value(4))
+    );
 }
 
 #[test]
@@ -219,7 +252,10 @@ fn editorconfig_internal_root_config_blocks_external_config() {
         )
         .unwrap();
     let properties = store.properties(worktree, rel_path("main.rs")).unwrap();
-    assert_eq!(properties.get::<IndentSize>().ok(), Some(IndentSize::Value(6)));
+    assert_eq!(
+        properties.get::<IndentSize>().ok(),
+        Some(IndentSize::Value(6))
+    );
 }
 
 #[test]
@@ -241,8 +277,16 @@ fn editorconfig_external_root_config_resets_previous_external_properties() {
         )
         .unwrap();
     let properties = store.properties(worktree, rel_path("main.rs")).unwrap();
-    assert_eq!(properties.get::<IndentSize>().ok(), Some(IndentSize::Value(8)));
-    assert!(properties.get_raw_for_key("max_line_length").into_option().is_none());
+    assert_eq!(
+        properties.get::<IndentSize>().ok(),
+        Some(IndentSize::Value(8))
+    );
+    assert!(
+        properties
+            .get_raw_for_key("max_line_length")
+            .into_option()
+            .is_none()
+    );
 }
 
 #[test]
@@ -259,7 +303,10 @@ fn editorconfig_shared_external_config_survives_one_worktree_removal() {
     store.remove_for_worktree(first);
     assert!(store.properties(first, rel_path("main.rs")).is_none());
     let properties = store.properties(second, rel_path("main.rs")).unwrap();
-    assert_eq!(properties.get::<IndentSize>().ok(), Some(IndentSize::Value(3)));
+    assert_eq!(
+        properties.get::<IndentSize>().ok(),
+        Some(IndentSize::Value(3))
+    );
     store.remove_for_worktree(second);
     let (worktrees, external_paths, _) = store.test_state();
     assert!(worktrees.is_empty());
@@ -284,10 +331,20 @@ fn editorconfig_local_editorconfig_settings_lists_external_and_internal() {
             Some("[*]\nindent_size = 4\n"),
         )
         .unwrap();
-    let entries = store.local_editorconfig_settings(worktree).collect::<Vec<_>>();
+    let entries = store
+        .local_editorconfig_settings(worktree)
+        .collect::<Vec<_>>();
     assert_eq!(entries.len(), 2);
-    assert!(entries.iter().any(|(path, _, _)| path.is_outside_worktree()));
-    assert!(entries.iter().any(|(path, _, _)| !path.is_outside_worktree()));
+    assert!(
+        entries
+            .iter()
+            .any(|(path, _, _)| path.is_outside_worktree())
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(path, _, _)| !path.is_outside_worktree())
+    );
 }
 
 #[test]
@@ -295,9 +352,15 @@ fn editorconfig_repeated_same_config_is_accepted_and_cached_content_matches() {
     let mut store = EditorconfigStore::default();
     let worktree = WorktreeId::from_usize(1);
     let path = LocalSettingsPath::InWorktree(arc_path("project"));
-    store.set_configs(worktree, path.clone(), Some("[*]\nindent_size = 2\n")).unwrap();
-    store.set_configs(worktree, path, Some("[*]\nindent_size = 2\n")).unwrap();
-    let entries = store.local_editorconfig_settings(worktree).collect::<Vec<_>>();
+    store
+        .set_configs(worktree, path.clone(), Some("[*]\nindent_size = 2\n"))
+        .unwrap();
+    store
+        .set_configs(worktree, path, Some("[*]\nindent_size = 2\n"))
+        .unwrap();
+    let entries = store
+        .local_editorconfig_settings(worktree)
+        .collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].1, "[*]\nindent_size = 2\n");
 }
@@ -307,7 +370,11 @@ fn editorconfig_remove_missing_config_is_noop() {
     let mut store = EditorconfigStore::default();
     let worktree = WorktreeId::from_usize(1);
     store
-        .set_configs(worktree, LocalSettingsPath::InWorktree(arc_path("project")), None)
+        .set_configs(
+            worktree,
+            LocalSettingsPath::InWorktree(arc_path("project")),
+            None,
+        )
         .unwrap();
     assert!(store.properties(worktree, rel_path("main.rs")).is_none());
 }
@@ -334,7 +401,12 @@ fn editorconfig_root_only_config_yields_some_properties() {
     let properties = store
         .properties(WorktreeId::from_usize(1), rel_path("main.rs"))
         .unwrap();
-    assert!(properties.get_raw_for_key("indent_size").into_option().is_none());
+    assert!(
+        properties
+            .get_raw_for_key("indent_size")
+            .into_option()
+            .is_none()
+    );
 }
 
 #[test]
@@ -364,17 +436,38 @@ fn font_size_and_pixel_setting_into_gpui_preserve_fractional_pixels() {
 
 #[test]
 fn font_style_content_into_gpui_maps_every_variant() {
-    assert_eq!(FontStyleContent::Normal.into_gpui(), gpui::FontStyle::Normal);
-    assert_eq!(FontStyleContent::Italic.into_gpui(), gpui::FontStyle::Italic);
-    assert_eq!(FontStyleContent::Oblique.into_gpui(), gpui::FontStyle::Oblique);
+    assert_eq!(
+        FontStyleContent::Normal.into_gpui(),
+        gpui::FontStyle::Normal
+    );
+    assert_eq!(
+        FontStyleContent::Italic.into_gpui(),
+        gpui::FontStyle::Italic
+    );
+    assert_eq!(
+        FontStyleContent::Oblique.into_gpui(),
+        gpui::FontStyle::Oblique
+    );
 }
 
 #[test]
 fn modifiers_content_into_gpui_preserves_flag_combinations() {
-    let modifiers = ModifiersContent { control: true, alt: false, shift: true, platform: false, function: true };
+    let modifiers = ModifiersContent {
+        control: true,
+        alt: false,
+        shift: true,
+        platform: false,
+        function: true,
+    };
     assert_eq!(
         modifiers.into_gpui(),
-        gpui::Modifiers { control: true, alt: false, shift: true, platform: false, function: true }
+        gpui::Modifiers {
+            control: true,
+            alt: false,
+            shift: true,
+            platform: false,
+            function: true
+        }
     );
 }
 
@@ -432,16 +525,40 @@ fn test_settings_sets_ui_font_fallbacks_in_canonical_key() {
 #[test]
 fn test_settings_font_families_are_platform_specific() {
     let content: SettingsContent = parse_json_with_comments(test_settings()).unwrap();
-    let expected = if cfg!(target_os = "windows") { "Courier New" } else { "Courier" };
-    assert_eq!(content.theme.ui_font_family.as_ref().map(|f| f.0.as_ref()), Some(expected));
-    assert_eq!(content.theme.buffer_font_family.as_ref().map(|f| f.0.as_ref()), Some(expected));
+    let expected = if cfg!(target_os = "windows") {
+        "Courier New"
+    } else {
+        "Courier"
+    };
+    assert_eq!(
+        content.theme.ui_font_family.as_ref().map(|f| f.0.as_ref()),
+        Some(expected)
+    );
+    assert_eq!(
+        content
+            .theme
+            .buffer_font_family
+            .as_ref()
+            .map(|f| f.0.as_ref()),
+        Some(expected)
+    );
 }
 
 #[test]
 fn visual_test_settings_sets_ui_and_buffer_fonts_and_fallbacks() {
     let content: SettingsContent = parse_json_with_comments(&visual_test_settings()).unwrap();
-    assert_eq!(content.theme.ui_font_family.as_ref().map(|f| f.0.as_ref()), Some(".SystemUIFont"));
-    assert_eq!(content.theme.buffer_font_family.as_ref().map(|f| f.0.as_ref()), Some("Menlo"));
+    assert_eq!(
+        content.theme.ui_font_family.as_ref().map(|f| f.0.as_ref()),
+        Some(".SystemUIFont")
+    );
+    assert_eq!(
+        content
+            .theme
+            .buffer_font_family
+            .as_ref()
+            .map(|f| f.0.as_ref()),
+        Some("Menlo")
+    );
     assert_eq!(content.theme.ui_font_fallbacks, Some(Vec::new()));
     assert_eq!(content.theme.buffer_font_fallbacks, Some(Vec::new()));
 }
@@ -450,7 +567,9 @@ fn visual_test_settings_sets_ui_and_buffer_fonts_and_fallbacks() {
 fn visual_test_settings_uses_empty_theme_name() {
     let content: SettingsContent = parse_json_with_comments(&visual_test_settings()).unwrap();
     match content.theme.theme {
-        Some(settings_content::ThemeSelection::Static(name)) => assert_eq!(name.0.as_ref(), EMPTY_THEME_NAME),
+        Some(settings_content::ThemeSelection::Static(name)) => {
+            assert_eq!(name.0.as_ref(), EMPTY_THEME_NAME)
+        }
         other => panic!("unexpected theme selection: {other:?}"),
     }
 }
@@ -474,7 +593,10 @@ fn vscode_import_workspace_flags() {
     assert_eq!(content.workspace.restore_on_file_reopen, Some(true));
     assert_eq!(content.workspace.reveal_if_open, Some(false));
     assert_eq!(content.workspace.use_system_window_tabs, Some(true));
-    assert_eq!(content.workspace.window_title_separator.as_deref(), Some(" — "));
+    assert_eq!(
+        content.workspace.window_title_separator.as_deref(),
+        Some(" — ")
+    );
 }
 
 #[test]
@@ -551,12 +673,26 @@ fn vscode_import_files_exclude_enabled_patterns() {
             }
         }"#,
     );
-    let exclusion = content.project.worktree.file_scan_exclusions.expect("exclusions");
+    let exclusion = content
+        .project
+        .worktree
+        .file_scan_exclusions
+        .expect("exclusions");
     assert!(exclusion.0.contains(&"**/node_modules".to_string()));
     assert!(!exclusion.0.contains(&"**/dist".to_string()));
     assert!(!exclusion.0.contains(&String::new()));
-    assert_eq!(exclusion.0.iter().filter(|p| *p == SplicingVec::REST).count(), 1);
-    assert_eq!(exclusion.0.last().map(String::as_str), Some(SplicingVec::REST));
+    assert_eq!(
+        exclusion
+            .0
+            .iter()
+            .filter(|p| *p == SplicingVec::REST)
+            .count(),
+        1
+    );
+    assert_eq!(
+        exclusion.0.last().map(String::as_str),
+        Some(SplicingVec::REST)
+    );
 }
 
 #[test]
@@ -570,7 +706,10 @@ fn vscode_import_files_readonly_include_imports_patterns() {
     let content = vscode(r#"{ "files.readonlyInclude": { "**/generated/**": true } }"#);
     let patterns = content.project.worktree.read_only_files.expect("patterns");
     assert!(patterns.0.contains(&"**/generated/**".to_string()));
-    assert_eq!(patterns.0.last().map(String::as_str), Some(SplicingVec::REST));
+    assert_eq!(
+        patterns.0.last().map(String::as_str),
+        Some(SplicingVec::REST)
+    );
 }
 
 #[test]
@@ -663,7 +802,11 @@ fn vscode_import_current_line_highlight_modes() {
         ("all", CurrentLineHighlight::All),
     ] {
         let content = vscode(&format!(r#"{{ "editor.renderLineHighlight": "{value}" }}"#));
-        assert_eq!(content.editor.current_line_highlight, Some(expected), "highlight {value}");
+        assert_eq!(
+            content.editor.current_line_highlight,
+            Some(expected),
+            "highlight {value}"
+        );
     }
 }
 
@@ -675,14 +818,27 @@ fn vscode_import_reduce_motion_auto_maps_to_system() {
 
 #[test]
 fn vscode_import_parameter_hints_enabled() {
-    assert_eq!(vscode(r#"{ "editor.parameterHints.enabled": true }"#).editor.auto_signature_help, Some(true));
-    assert_eq!(vscode(r#"{ "editor.parameterHints.enabled": false }"#).editor.auto_signature_help, Some(false));
+    assert_eq!(
+        vscode(r#"{ "editor.parameterHints.enabled": true }"#)
+            .editor
+            .auto_signature_help,
+        Some(true)
+    );
+    assert_eq!(
+        vscode(r#"{ "editor.parameterHints.enabled": false }"#)
+            .editor
+            .auto_signature_help,
+        Some(false)
+    );
 }
 
 #[test]
 fn vscode_import_window_title_unclosed_placeholder_is_kept_verbatim() {
     let content = vscode(r#"{ "window.title": "prefix ${projectName" }"#);
-    assert_eq!(content.workspace.window_title_format.as_deref(), Some("prefix ${projectName"));
+    assert_eq!(
+        content.workspace.window_title_format.as_deref(),
+        Some("prefix ${projectName")
+    );
 }
 
 #[test]
@@ -694,7 +850,14 @@ fn vscode_import_window_title_only_unknown_placeholder_is_ignored() {
 #[test]
 fn vscode_import_font_family_with_unclosed_quote_keeps_single_font() {
     let content = vscode(r#"{ "editor.fontFamily": "My 'Font" }"#);
-    assert_eq!(content.theme.buffer_font_family.as_ref().map(|f| f.0.as_ref()), Some("My Font"));
+    assert_eq!(
+        content
+            .theme
+            .buffer_font_family
+            .as_ref()
+            .map(|f| f.0.as_ref()),
+        Some("My Font")
+    );
 }
 
 #[test]
@@ -708,7 +871,14 @@ struct DeepLineLength(u32);
 
 impl Settings for DeepLineLength {
     fn from_settings(content: &SettingsContent) -> Self {
-        Self(content.project.all_languages.defaults.preferred_line_length.expect("preferred_line_length default"))
+        Self(
+            content
+                .project
+                .all_languages
+                .defaults
+                .preferred_line_length
+                .expect("preferred_line_length default"),
+        )
     }
 }
 
@@ -729,9 +899,18 @@ fn settings_store_removing_local_settings_clears_stale_local_values(cx: &mut App
     let worktree = WorktreeId::from_usize(1);
     let root = LocalSettingsPath::InWorktree(arc_path("root"));
     store
-        .set_local_settings(worktree, root.clone(), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 80}"#), cx)
+        .set_local_settings(
+            worktree,
+            root.clone(),
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 80}"#),
+            cx,
+        )
         .unwrap();
-    let location = SettingsLocation { worktree_id: worktree, path: rel_path("root/file.rs") };
+    let location = SettingsLocation {
+        worktree_id: worktree,
+        path: rel_path("root/file.rs"),
+    };
     assert_eq!(store.get::<DeepLineLength>(Some(location)).0, 80);
     store
         .set_local_settings(worktree, root, LocalSettingsKind::Settings, None, cx)
@@ -748,13 +927,37 @@ fn settings_store_removing_parent_local_settings_keeps_child_override(cx: &mut A
     let worktree = WorktreeId::from_usize(1);
     let root = LocalSettingsPath::InWorktree(arc_path("root"));
     let child = LocalSettingsPath::InWorktree(arc_path("root/sub"));
-    store.set_local_settings(worktree, root.clone(), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 70}"#), cx).unwrap();
-    store.set_local_settings(worktree, child, LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 90}"#), cx).unwrap();
-    let root_file = SettingsLocation { worktree_id: worktree, path: rel_path("root/file.rs") };
-    let child_file = SettingsLocation { worktree_id: worktree, path: rel_path("root/sub/file.rs") };
+    store
+        .set_local_settings(
+            worktree,
+            root.clone(),
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 70}"#),
+            cx,
+        )
+        .unwrap();
+    store
+        .set_local_settings(
+            worktree,
+            child,
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 90}"#),
+            cx,
+        )
+        .unwrap();
+    let root_file = SettingsLocation {
+        worktree_id: worktree,
+        path: rel_path("root/file.rs"),
+    };
+    let child_file = SettingsLocation {
+        worktree_id: worktree,
+        path: rel_path("root/sub/file.rs"),
+    };
     assert_eq!(store.get::<DeepLineLength>(Some(root_file)).0, 70);
     assert_eq!(store.get::<DeepLineLength>(Some(child_file)).0, 90);
-    store.set_local_settings(worktree, root, LocalSettingsKind::Settings, None, cx).unwrap();
+    store
+        .set_local_settings(worktree, root, LocalSettingsKind::Settings, None, cx)
+        .unwrap();
     assert_eq!(store.get::<DeepLineLength>(Some(root_file)).0, default);
     assert_eq!(store.get::<DeepLineLength>(Some(child_file)).0, 90);
     assert_eq!(store.local_settings(worktree).count(), 1);
@@ -766,8 +969,24 @@ fn settings_store_whitespace_local_settings_removes_existing_entry(cx: &mut App)
     store.register_setting::<DeepLineLength>();
     let worktree = WorktreeId::from_usize(1);
     let root = LocalSettingsPath::InWorktree(arc_path("root"));
-    store.set_local_settings(worktree, root.clone(), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 80}"#), cx).unwrap();
-    store.set_local_settings(worktree, root, LocalSettingsKind::Settings, Some("   \n"), cx).unwrap();
+    store
+        .set_local_settings(
+            worktree,
+            root.clone(),
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 80}"#),
+            cx,
+        )
+        .unwrap();
+    store
+        .set_local_settings(
+            worktree,
+            root,
+            LocalSettingsKind::Settings,
+            Some("   \n"),
+            cx,
+        )
+        .unwrap();
     assert_eq!(store.local_settings(worktree).count(), 0);
 }
 
@@ -777,8 +996,19 @@ fn settings_store_clear_local_settings_removes_worktree_entries(cx: &mut App) {
     store.register_setting::<DeepLineLength>();
     let default = store.get::<DeepLineLength>(None).0;
     let worktree = WorktreeId::from_usize(1);
-    store.set_local_settings(worktree, LocalSettingsPath::InWorktree(arc_path("root")), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 70}"#), cx).unwrap();
-    let location = SettingsLocation { worktree_id: worktree, path: rel_path("root/file.rs") };
+    store
+        .set_local_settings(
+            worktree,
+            LocalSettingsPath::InWorktree(arc_path("root")),
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 70}"#),
+            cx,
+        )
+        .unwrap();
+    let location = SettingsLocation {
+        worktree_id: worktree,
+        path: rel_path("root/file.rs"),
+    };
     assert_eq!(store.get::<DeepLineLength>(Some(location)).0, 70);
     store.clear_local_settings(worktree, cx).unwrap();
     assert_eq!(store.get::<DeepLineLength>(Some(location)).0, default);
@@ -791,7 +1021,13 @@ fn settings_store_invalid_local_settings_reports_error_and_keeps_store_unchanged
     let worktree = WorktreeId::from_usize(1);
     let root = LocalSettingsPath::InWorktree(arc_path("root"));
     let error = store
-        .set_local_settings(worktree, root.clone(), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": "wide"}"#), cx)
+        .set_local_settings(
+            worktree,
+            root,
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": "wide"}"#),
+            cx,
+        )
         .unwrap_err();
     assert!(matches!(error, InvalidSettingsError::LocalSettings { .. }));
     assert_eq!(store.local_settings(worktree).count(), 0);
@@ -830,7 +1066,9 @@ fn settings_store_editorconfig_local_settings_reach_properties(cx: &mut App) {
         .unwrap();
     let props = store
         .editorconfig_store
-        .update(cx, |store, _| store.properties(worktree, rel_path("src/main.rs")))
+        .update(cx, |store, _| {
+            store.properties(worktree, rel_path("src/main.rs"))
+        })
         .expect("properties");
     assert_eq!(props.get::<IndentSize>().ok(), Some(IndentSize::Value(2)));
 }
@@ -838,17 +1076,29 @@ fn settings_store_editorconfig_local_settings_reach_properties(cx: &mut App) {
 #[gpui::test]
 fn settings_store_get_value_from_file_and_up_to_file(cx: &mut App) {
     let mut store = SettingsStore::new(cx, &default_settings());
-    store.set_user_settings(r#"{"preferred_line_length": 90}"#, cx).expect("user settings");
+    store
+        .set_user_settings(r#"{"preferred_line_length": 90}"#, cx)
+        .expect("user settings");
     let worktree = WorktreeId::from_usize(1);
     let root = arc_path("root");
     store
-        .set_local_settings(worktree, LocalSettingsPath::InWorktree(root.clone()), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 80}"#), cx)
+        .set_local_settings(
+            worktree,
+            LocalSettingsPath::InWorktree(root.clone()),
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 80}"#),
+            cx,
+        )
         .unwrap();
     let project_file = SettingsFile::Project((worktree, root));
-    let (file, value) = store.get_value_from_file(project_file.clone(), |content| content.project.all_languages.defaults.preferred_line_length);
+    let (file, value) = store.get_value_from_file(project_file.clone(), |content| {
+        content.project.all_languages.defaults.preferred_line_length
+    });
     assert_eq!(file, project_file);
     assert_eq!(value, Some(80));
-    let (file, value) = store.get_value_up_to_file(project_file, |content| content.project.all_languages.defaults.preferred_line_length);
+    let (file, value) = store.get_value_up_to_file(project_file, |content| {
+        content.project.all_languages.defaults.preferred_line_length
+    });
     assert_eq!(file, SettingsFile::User);
     assert_eq!(value, Some(90));
 }
@@ -856,16 +1106,28 @@ fn settings_store_get_value_from_file_and_up_to_file(cx: &mut App) {
 #[gpui::test]
 fn settings_store_reports_all_files_in_precedence_order(cx: &mut App) {
     let mut store = SettingsStore::new(cx, &default_settings());
-    store.set_user_settings(r#"{"vim_mode": true}"#, cx).expect("user settings");
+    store
+        .set_user_settings(r#"{"vim_mode": true}"#, cx)
+        .expect("user settings");
     let worktree = WorktreeId::from_usize(1);
     let root = arc_path("root");
     store
-        .set_local_settings(worktree, LocalSettingsPath::InWorktree(root.clone()), LocalSettingsKind::Settings, Some(r#"{"preferred_line_length": 80}"#), cx)
+        .set_local_settings(
+            worktree,
+            LocalSettingsPath::InWorktree(root.clone()),
+            LocalSettingsKind::Settings,
+            Some(r#"{"preferred_line_length": 80}"#),
+            cx,
+        )
         .unwrap();
     let project_file = SettingsFile::Project((worktree, root));
     assert_eq!(
         store.get_all_files(),
-        vec![project_file.clone(), SettingsFile::User, SettingsFile::Default]
+        vec![
+            project_file.clone(),
+            SettingsFile::User,
+            SettingsFile::Default
+        ]
     );
     assert!(store.get_content_for_file(project_file).is_some());
     assert!(store.get_content_for_file(SettingsFile::User).is_some());
@@ -878,17 +1140,39 @@ fn settings_store_reports_all_files_in_precedence_order(cx: &mut App) {
 #[gpui::test]
 fn settings_store_unchanged_user_and_global_settings_report_unchanged(cx: &mut App) {
     let mut store = SettingsStore::new(cx, &default_settings());
-    assert_eq!(store.set_user_settings(r#"{"vim_mode": true}"#, cx).parse_status, ParseStatus::Success);
-    assert_eq!(store.set_user_settings(r#"{"vim_mode": true}"#, cx).parse_status, ParseStatus::Unchanged);
-    assert_eq!(store.set_global_settings(r#"{"vim_mode": false}"#, cx).parse_status, ParseStatus::Success);
-    assert_eq!(store.set_global_settings(r#"{"vim_mode": false}"#, cx).parse_status, ParseStatus::Unchanged);
+    assert_eq!(
+        store
+            .set_user_settings(r#"{"vim_mode": true}"#, cx)
+            .parse_status,
+        ParseStatus::Success
+    );
+    assert_eq!(
+        store
+            .set_user_settings(r#"{"vim_mode": true}"#, cx)
+            .parse_status,
+        ParseStatus::Unchanged
+    );
+    assert_eq!(
+        store
+            .set_global_settings(r#"{"vim_mode": false}"#, cx)
+            .parse_status,
+        ParseStatus::Success
+    );
+    assert_eq!(
+        store
+            .set_global_settings(r#"{"vim_mode": false}"#, cx)
+            .parse_status,
+        ParseStatus::Unchanged
+    );
 }
 
 #[gpui::test]
 fn settings_store_invalid_user_json_keeps_previous_settings(cx: &mut App) {
     let mut store = SettingsStore::new(cx, &default_settings());
     store.register_setting::<DeepVimMode>();
-    store.set_user_settings(r#"{"vim_mode": true}"#, cx).expect("valid user settings");
+    store
+        .set_user_settings(r#"{"vim_mode": true}"#, cx)
+        .expect("valid user settings");
     let result = store.set_user_settings("{", cx);
     assert!(result.result().is_err());
     assert_eq!(store.get::<DeepVimMode>(None), &DeepVimMode(true));
@@ -934,7 +1218,9 @@ fn settings_store_platform_override_merges_over_user_settings(cx: &mut App) {
     } else {
         "linux"
     };
-    let json = format!(r#"{{"preferred_line_length": 70, "{platform}": {{"preferred_line_length": 85}}}}"#);
+    let json = format!(
+        r#"{{"preferred_line_length": 70, "{platform}": {{"preferred_line_length": 85}}}}"#
+    );
     store.set_user_settings(&json, cx).expect("user settings");
     assert_eq!(store.get::<DeepLineLength>(None).0, 85);
 }

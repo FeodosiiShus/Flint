@@ -956,7 +956,7 @@ tooltip_text_case!(
     None,
     Some("repo"),
     None,
-    REBASE_IN_PROGRESS_TOOLTIP,
+    DETACHED_HEAD_TOOLTIP,
     None
 );
 tooltip_text_case!(

@@ -14,7 +14,10 @@ async fn failed_resume_restores_plan_changes_and_context(cx: &mut TestAppContext
             content: "Keep this plan".into(),
             status: PlanEntryStatus::InProgress,
         }];
-        thread.context = Some(ContextUsage { used: 10, size: 100 });
+        thread.context = Some(ContextUsage {
+            used: 10,
+            size: 100,
+        });
         thread.context_percent = Some(12.5);
         thread.changed_files = vec![ComputedDiff::new(FileDiff {
             path: PathBuf::from("/code/app/kept.rs"),
@@ -40,7 +43,13 @@ async fn failed_resume_restores_plan_changes_and_context(cx: &mut TestAppContext
                 .collect::<Vec<_>>(),
             ["Keep this plan"]
         );
-        assert_eq!(thread.context, Some(ContextUsage { used: 10, size: 100 }));
+        assert_eq!(
+            thread.context,
+            Some(ContextUsage {
+                used: 10,
+                size: 100
+            })
+        );
         assert_eq!(thread.context_percent, Some(12.5));
         assert_eq!(
             thread

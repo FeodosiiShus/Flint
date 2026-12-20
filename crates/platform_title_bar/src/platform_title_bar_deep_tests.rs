@@ -5,8 +5,6 @@ use gpui::{
     WindowButtonLayout, div, point, px, size,
 };
 use settings::SettingsStore;
-use theme::ActiveTheme as _;
-use theme_settings::ThemeSettings;
 use ui::{PlatformStyle, utils::platform_title_bar_height};
 
 fn init_test(cx: &mut TestAppContext) {
@@ -56,8 +54,6 @@ async fn new_title_bar_has_no_overrides(cx: &mut TestAppContext) {
         assert!(bar.button_layout.is_none());
         assert!(bar.multi_workspace.is_none());
         assert!(bar.project_gradient.is_none());
-        #[cfg(target_os = "macos")]
-        assert!(bar.traffic_light_y.is_none());
     });
 }
 
@@ -136,11 +132,7 @@ async fn title_bar_color_without_islands_uses_the_title_bar_background(cx: &mut 
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
-                settings
-                    .workspace
-                    .islands
-                    .get_or_insert_default()
-                    .enabled = Some(false);
+                settings.workspace.islands.get_or_insert_default().enabled = Some(false);
             });
         });
     });
@@ -158,12 +150,16 @@ async fn effective_button_layout_uses_own_layout_on_linux_client_decorations(
     init_test(cx);
     let (bar, cx) = add_title_bar(cx);
     let layout = button_layout();
-    let decorations = Decorations::Client { tiling: Tiling::default() };
+    let decorations = Decorations::Client {
+        tiling: Tiling::default(),
+    };
     bar.update_in(cx, |bar, _window, _cx| {
         bar.platform_style = PlatformStyle::Linux;
         bar.button_layout = Some(layout);
     });
-    let actual = bar.update_in(cx, |bar, _window, cx| bar.effective_button_layout(&decorations, cx));
+    let actual = bar.update_in(cx, |bar, _window, cx| {
+        bar.effective_button_layout(&decorations, cx)
+    });
     assert_eq!(actual, Some(layout));
 }
 
@@ -185,12 +181,16 @@ async fn effective_button_layout_is_none_on_linux_server_decorations(cx: &mut Te
 async fn effective_button_layout_is_none_on_mac_client_decorations(cx: &mut TestAppContext) {
     init_test(cx);
     let (bar, cx) = add_title_bar(cx);
-    let decorations = Decorations::Client { tiling: Tiling::default() };
+    let decorations = Decorations::Client {
+        tiling: Tiling::default(),
+    };
     bar.update_in(cx, |bar, _window, _cx| {
         bar.platform_style = PlatformStyle::Mac;
         bar.button_layout = Some(button_layout());
     });
-    let actual = bar.update_in(cx, |bar, _window, cx| bar.effective_button_layout(&decorations, cx));
+    let actual = bar.update_in(cx, |bar, _window, cx| {
+        bar.effective_button_layout(&decorations, cx)
+    });
     assert_eq!(actual, None);
 }
 
@@ -198,7 +198,9 @@ async fn effective_button_layout_is_none_on_mac_client_decorations(cx: &mut Test
 async fn effective_button_layout_falls_back_to_platform_layout_on_linux(cx: &mut TestAppContext) {
     init_test(cx);
     let (bar, cx) = add_title_bar(cx);
-    let decorations = Decorations::Client { tiling: Tiling::default() };
+    let decorations = Decorations::Client {
+        tiling: Tiling::default(),
+    };
     bar.update_in(cx, |bar, _window, _cx| {
         bar.platform_style = PlatformStyle::Linux;
         bar.button_layout = None;
@@ -263,12 +265,17 @@ async fn project_gradient_overlay_renders_its_debug_selector(cx: &mut TestAppCon
                 .relative()
                 .w(px(200.))
                 .h(px(80.))
-                .child(project_gradient_overlay(gpui::hsla(0.75, 0.6, 0.5, 1.), 0.75))
+                .child(project_gradient_overlay(
+                    gpui::hsla(0.75, 0.6, 0.5, 1.),
+                    0.75,
+                ))
         }
     }
     init_test(cx);
     let (_probe, cx) = cx.add_window_view(|_window, _| GradientProbe);
-    let bounds = cx.debug_bounds("project_gradient").expect("gradient overlay paints");
+    let bounds = cx
+        .debug_bounds("project_gradient")
+        .expect("gradient overlay paints");
     assert_eq!(bounds.size, size(px(200.), px(80.)));
     assert_eq!(bounds.origin, point(px(0.), px(0.)));
 }
@@ -368,11 +375,7 @@ async fn title_bar_color_without_islands_is_stable_on_inactive_window(cx: &mut T
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
-                settings
-                    .workspace
-                    .islands
-                    .get_or_insert_default()
-                    .enabled = Some(false);
+                settings.workspace.islands.get_or_insert_default().enabled = Some(false);
             });
         });
     });

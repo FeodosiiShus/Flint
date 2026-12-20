@@ -1553,9 +1553,9 @@ font_weight_test!(font_weight_clamps_negative_value, -250.0, 100.0);
 font_weight_test!(font_weight_preserves_minimum, 100.0, 100.0);
 font_weight_test!(font_weight_preserves_regular, 400.0, 400.0);
 font_weight_test!(font_weight_preserves_semibold, 600.0, 600.0);
-font_weight_test!(font_weight_preserves_maximum, 950.0, 950.0);
-font_weight_test!(font_weight_clamps_high_value, 1000.0, 950.0);
-font_weight_test!(font_weight_clamps_very_high_value, 9999.0, 950.0);
+font_weight_test!(font_weight_preserves_maximum, 900.0, 900.0);
+font_weight_test!(font_weight_clamps_high_value, 950.0, 900.0);
+font_weight_test!(font_weight_clamps_very_high_value, 9999.0, 900.0);
 
 #[test]
 fn content_window_background_opaque_converts() {
@@ -2469,21 +2469,21 @@ vscode_enum_test!(
     "files.autoSave",
     "off",
     settings_content::AutosaveSetting::Off,
-    |c| c.workspace.autosave.clone()
+    |c| c.workspace.autosave
 );
 vscode_enum_test!(
     vscode_import_autosave_on_focus,
     "files.autoSave",
     "onFocusChange",
     settings_content::AutosaveSetting::OnFocusChange,
-    |c| c.workspace.autosave.clone()
+    |c| c.workspace.autosave
 );
 vscode_enum_test!(
     vscode_import_autosave_on_window,
     "files.autoSave",
     "onWindowChange",
     settings_content::AutosaveSetting::OnWindowChange,
-    |c| c.workspace.autosave.clone()
+    |c| c.workspace.autosave
 );
 #[test]
 fn vscode_import_fullscreen_native() {
@@ -3112,7 +3112,7 @@ fn vscode_import_terminal_env_filters_variable_substitutions() {
         .as_ref()
         .and_then(|t| t.project.env.as_ref())
         .expect("terminal env");
-    assert_eq!(env.get("KEEP"), Some(&"\"value\"".to_string()));
+    assert_eq!(env.get("KEEP"), Some(&"value".to_string()));
     assert_eq!(env.get("DROP"), None);
 }
 

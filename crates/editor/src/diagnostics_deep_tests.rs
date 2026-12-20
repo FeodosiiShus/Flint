@@ -1,7 +1,5 @@
 use crate::{
-    actions::GoToDiagnostic,
-    editor_tests::init_test,
-    test::editor_test_context::EditorTestContext,
+    actions::GoToDiagnostic, editor_tests::init_test, test::editor_test_context::EditorTestContext,
 };
 use gpui::TestAppContext;
 use language::DiagnosticSourceKind;

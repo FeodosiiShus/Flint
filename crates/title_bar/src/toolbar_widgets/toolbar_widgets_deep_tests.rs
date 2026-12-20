@@ -156,8 +156,14 @@ fn toolbar_widget_layout_constants_match_intellij_metrics() {
 
 #[test]
 fn focus_ring_leaves_exactly_ten_and_six_pixels_of_padding() {
-    assert_eq!(TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH, px(8.));
-    assert_eq!(TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH, px(4.));
+    assert_eq!(
+        TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
+        px(8.)
+    );
+    assert_eq!(
+        TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
+        px(4.)
+    );
 }
 
 #[test]
@@ -205,10 +211,8 @@ macro_rules! tracking_case {
         #[test]
         fn $name() {
             let actual = upstream_tracking($ahead, $behind);
-            let expected = $expected.map(|(incoming, outgoing)| UpstreamTracking {
-                incoming,
-                outgoing,
-            });
+            let expected =
+                $expected.map(|(incoming, outgoing)| UpstreamTracking { incoming, outgoing });
             assert_eq!(actual, expected);
         }
     };
@@ -226,14 +230,27 @@ tracking_case!(tracking_both_hundred, 100, 100, Some((true, true)));
 tracking_case!(tracking_ahead_max, u32::MAX, 0, Some((false, true)));
 tracking_case!(tracking_behind_max, 0, u32::MAX, Some((true, false)));
 tracking_case!(tracking_both_max, u32::MAX, u32::MAX, Some((true, true)));
-tracking_case!(tracking_ahead_one_behind_max, 1, u32::MAX, Some((true, true)));
-tracking_case!(tracking_ahead_max_behind_one, u32::MAX, 1, Some((true, true)));
+tracking_case!(
+    tracking_ahead_one_behind_max,
+    1,
+    u32::MAX,
+    Some((true, true))
+);
+tracking_case!(
+    tracking_ahead_max_behind_one,
+    u32::MAX,
+    1,
+    Some((true, true))
+);
 
 #[test]
 fn upstream_tracking_is_only_none_when_both_counts_are_zero() {
     for ahead in [0, 1, 2, 100, u32::MAX] {
         for behind in [0, 1, 2, 100, u32::MAX] {
-            assert_eq!(upstream_tracking(ahead, behind).is_none(), ahead == 0 && behind == 0);
+            assert_eq!(
+                upstream_tracking(ahead, behind).is_none(),
+                ahead == 0 && behind == 0
+            );
         }
     }
 }

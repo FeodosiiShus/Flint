@@ -143,8 +143,14 @@ replacement_case!(replace_alternating, "a\nb\tc\rd", "a⏎b␉c␍d");
 
 #[test]
 fn plain_text_borrows_without_allocation() {
-    assert!(matches!(replace_control_characters("main.rs"), Cow::Borrowed(_)));
-    assert!(matches!(replace_control_characters("日本語"), Cow::Borrowed(_)));
+    assert!(matches!(
+        replace_control_characters("main.rs"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        replace_control_characters("日本語"),
+        Cow::Borrowed(_)
+    ));
     assert!(matches!(replace_control_characters(""), Cow::Borrowed(_)));
 }
 
@@ -156,14 +162,7 @@ fn controlled_text_is_owned() {
 
 #[test]
 fn replacement_preserves_character_count() {
-    for text in [
-        "a\nb",
-        "\r\n\t",
-        "a\x7fb",
-        "é\nü",
-        "🚀\t🚀",
-        "\0\x01\x02",
-    ] {
+    for text in ["a\nb", "\r\n\t", "a\x7fb", "é\nü", "🚀\t🚀", "\0\x01\x02"] {
         assert_eq!(
             replace_control_characters(text).chars().count(),
             text.chars().count()
@@ -183,15 +182,25 @@ fn replacement_removes_all_ascii_control_characters() {
         "café\t日本\n語",
     ] {
         let replaced = replace_control_characters(text).into_owned();
-        assert!(!replaced.chars().any(|character| character.is_ascii_control()), "{text:?}");
+        assert!(
+            !replaced
+                .chars()
+                .any(|character| character.is_ascii_control()),
+            "{text:?}"
+        );
     }
 }
 
 #[test]
-fn replacement_keeps_non_control_bytes_equal() {
+fn replacement_keeps_non_control_characters() {
     for text in ["main.rs", "a\nb", "é\tü", "🚀\r\n🚀"] {
         let replaced = replace_control_characters(text);
-        assert_eq!(replaced.chars().filter(|c| !c.is_ascii_control()).count(), text.chars().filter(|c| !c.is_ascii_control()).count());
+        for ch in text.chars().filter(|c| !c.is_ascii_control()) {
+            assert!(
+                replaced.contains(ch),
+                "{text:?} lost {ch:?} in {replaced:?}"
+            );
+        }
     }
 }
 
@@ -211,7 +220,10 @@ macro_rules! remap_case {
 #[test]
 fn remap_empty_text_returns_none() {
     let mut offsets: Vec<usize> = Vec::new();
-    assert_eq!(replace_control_characters_remapping_offsets("", &mut offsets), None);
+    assert_eq!(
+        replace_control_characters_remapping_offsets("", &mut offsets),
+        None
+    );
     assert!(offsets.is_empty());
 }
 
@@ -231,11 +243,29 @@ remap_case!(remap_single_newline_end, "a\n", [0, 1, 2], "a⏎", [0, 1, 4]);
 remap_case!(remap_single_cr, "\r", [0, 1], "␍", [0, 3]);
 remap_case!(remap_single_nul, "\0", [0, 1], "␀", [0, 3]);
 remap_case!(remap_single_delete, "\x7f", [0, 1], "␡", [0, 3]);
-remap_case!(remap_two_tabs, "a\tb\tc", [0, 1, 2, 4], "a␉b␉c", [0, 1, 4, 8]);
+remap_case!(
+    remap_two_tabs,
+    "a\tb\tc",
+    [0, 1, 2, 4],
+    "a␉b␉c",
+    [0, 1, 4, 8]
+);
 remap_case!(remap_crlf, "\r\n", [0, 1, 2], "␍⏎", [0, 3, 6]);
-remap_case!(remap_unicode_before_tab, "é\tü", [0, 2, 3, 5], "é␉ü", [0, 2, 5, 7]);
+remap_case!(
+    remap_unicode_before_tab,
+    "é\tü",
+    [0, 2, 3, 5],
+    "é␉ü",
+    [0, 2, 5, 7]
+);
 remap_case!(remap_emoji_before_tab, "🚀\t", [0, 4, 5], "🚀␉", [0, 4, 7]);
-remap_case!(remap_emoji_around_newline, "🚀\n🚀", [0, 4, 5, 9], "🚀⏎🚀", [0, 4, 7, 11]);
+remap_case!(
+    remap_emoji_around_newline,
+    "🚀\n🚀",
+    [0, 4, 5, 9],
+    "🚀⏎🚀",
+    [0, 4, 7, 11]
+);
 remap_case!(remap_end_offset, "a\tb", [3], "a␉b", [5]);
 remap_case!(remap_offset_past_end_clamps, "a\tb", [99], "a␉b", [5]);
 remap_case!(remap_empty_offsets, "a\tb", [], "a␉b", []);
@@ -252,28 +282,30 @@ fn remap_c1_only_returns_none() {
 
 #[test]
 fn remapping_moves_every_character_boundary_to_a_boundary() {
-    for text in ["a\nb", "\r\n\t", "é\nü", "🚀\t🚀", "a\x7fb", "café\t日本\n語"] {
+    for text in [
+        "a\nb",
+        "\r\n\t",
+        "é\nü",
+        "🚀\t🚀",
+        "a\x7fb",
+        "café\t日本\n語",
+    ] {
         let mut offsets: Vec<usize> = text.char_indices().map(|(ix, _)| ix).collect();
         offsets.push(text.len());
         let replaced = replace_control_characters_remapping_offsets(text, &mut offsets)
             .expect("text contains a control character");
         for offset in offsets {
-            assert!(replaced.is_char_boundary(offset), "{offset} in {replaced:?}");
+            assert!(
+                replaced.is_char_boundary(offset),
+                "{offset} in {replaced:?}"
+            );
         }
     }
 }
 
 #[test]
 fn remapping_agrees_with_the_borrowing_replacement() {
-    for text in [
-        "main.rs",
-        "a\nb",
-        "\r\n\t",
-        "é\nü",
-        "🚀\t🚀",
-        "a\x7fb",
-        "",
-    ] {
+    for text in ["main.rs", "a\nb", "\r\n\t", "é\nü", "🚀\t🚀", "a\x7fb", ""] {
         let mut offsets = Vec::new();
         let remapped = replace_control_characters_remapping_offsets(text, &mut offsets);
         let replaced = replace_control_characters(text);

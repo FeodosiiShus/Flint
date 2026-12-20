@@ -238,17 +238,17 @@ impl ThreadView {
             OmpTab::Extensions,
         ]
         .into_iter()
-            .map(|each| {
-                Button::new(
-                    SharedString::from(format!("omp-tab-{}", each.label())),
-                    each.label(),
-                )
-                .style(ButtonStyle::Subtle)
-                .size(ButtonSize::Compact)
-                .toggle_state(each == tab)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_omp_tab(each, cx)))
-            })
-            .collect::<Vec<_>>();
+        .map(|each| {
+            Button::new(
+                SharedString::from(format!("omp-tab-{}", each.label())),
+                each.label(),
+            )
+            .style(ButtonStyle::Subtle)
+            .size(ButtonSize::Compact)
+            .toggle_state(each == tab)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_omp_tab(each, cx)))
+        })
+        .collect::<Vec<_>>();
         let notice = if thread.omp.loading && thread.omp.config.is_none() {
             Some(Label::new("Reading omp's settings…").color(Color::Muted))
         } else {

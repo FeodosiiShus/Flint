@@ -135,7 +135,9 @@ async fn deferred_btw_runs_once_after_the_turn_finishes(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["work"]);
     let work = work_id.lock().take().expect("the turn is pending");
-    launcher.agent().respond(&work, json!({"stopReason": "end_turn"}));
+    launcher
+        .agent()
+        .respond(&work, json!({"stopReason": "end_turn"}));
     cx.run_until_parked();
     cx.run_until_parked();
     let texts = prompt_texts(&launcher);

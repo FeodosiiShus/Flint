@@ -2,23 +2,12 @@ use super::{surrounding_filename_in_text, url_token_bounds};
 
 fn url_bounds(text: &str, offset: usize) -> Option<(usize, usize)> {
     assert!(text.is_char_boundary(offset));
-    url_token_bounds(
-        offset,
-        text[..offset].chars().rev(),
-        text[offset..].chars(),
-    )
+    url_token_bounds(offset, text[..offset].chars().rev(), text[offset..].chars())
 }
 
-fn filename(
-    text: &str,
-    offset: usize,
-) -> Option<(usize, usize, String)> {
+fn filename(text: &str, offset: usize) -> Option<(usize, usize, String)> {
     assert!(text.is_char_boundary(offset));
-    surrounding_filename_in_text(
-        offset,
-        text[..offset].chars().rev(),
-        text[offset..].chars(),
-    )
+    surrounding_filename_in_text(offset, text[..offset].chars().rev(), text[offset..].chars())
 }
 
 #[test]

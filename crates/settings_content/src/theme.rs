@@ -67,10 +67,7 @@ impl<'de> Deserialize<'de> for FontFeaturesContent {
                                 feature_map.insert(key, if enable { 1 } else { 0 });
                             }
                             FeatureValue::Number(value) => {
-                                match value
-                                    .as_u64()
-                                    .and_then(|value| u32::try_from(value).ok())
-                                {
+                                match value.as_u64().and_then(|value| u32::try_from(value).ok()) {
                                     Some(value) => {
                                         feature_map.insert(key, value);
                                     }

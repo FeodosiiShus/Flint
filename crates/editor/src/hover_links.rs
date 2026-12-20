@@ -1199,9 +1199,7 @@ fn surrounding_filename_in_text(
             found_start = true;
             break;
         }
-        if (ch == '"' || ch == '\'')
-            && backwards.peek().is_none_or(|prev| prev.is_whitespace())
-        {
+        if (ch == '"' || ch == '\'') && backwards.peek().is_none_or(|prev| prev.is_whitespace()) {
             found_start = true;
             open_quote = Some(ch);
             break;

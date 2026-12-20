@@ -48,7 +48,7 @@ impl CornerSolver {
         if level == 0 {
             return (self.root_radius - self.root_border - self.root_padding).max(Pixels::ZERO);
         }
-        if level >= self.children.len() {
+        if level > self.children.len() {
             return Pixels::ZERO;
         }
         let mut r = (self.root_radius - self.root_border - self.root_padding).max(Pixels::ZERO);

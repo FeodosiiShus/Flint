@@ -26,12 +26,12 @@ fn flint_tree_agent(tree: Value, navigation: Value) -> Arc<FakeLauncher> {
                 agent.update(
                     "session-1",
                     json!({"sessionUpdate": "available_commands_update",
-                        "availableCommands": [
-                            {"name": "flint-tree", "description": "tree"},
-                            {"name": "flint-navigate", "description": "navigate"},
-                            {"name": "flint-clear", "description": "clear"},
-                            {"name": "flint-btw", "description": "btw"}
-                        ]}),
+                    "availableCommands": [
+                        {"name": "flint-tree", "description": "tree"},
+                        {"name": "flint-navigate", "description": "navigate"},
+                        {"name": "flint-clear", "description": "clear"},
+                        {"name": "flint-btw", "description": "btw"}
+                    ]}),
                 );
             }
             Some("session/prompt") => {
@@ -78,10 +78,7 @@ async fn omp_tree_command_opens_panel_and_navigation_restores_composer(cx: &mut 
     });
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
-        assert_eq!(
-            view.omp_tab,
-            Some(super::super::omp_panel::OmpTab::Tree)
-        );
+        assert_eq!(view.omp_tab, Some(super::super::omp_panel::OmpTab::Tree));
         assert!(!view.thread.read(cx).omp.extension.open_tree);
     });
     draw(cx);
@@ -111,10 +108,7 @@ async fn omp_tree_error_is_shown_in_the_tree_panel(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.omp_tab,
-            Some(super::super::omp_panel::OmpTab::Tree)
-        );
+        assert_eq!(view.omp_tab, Some(super::super::omp_panel::OmpTab::Tree));
     });
     draw(cx);
     assert_bounds(cx, "omp-tree-error");
@@ -206,7 +200,9 @@ async fn long_omp_command_output_is_not_clipped_to_a_fixed_height(cx: &mut TestA
         ToolCallStatus::Completed,
         Some("bash"),
         Some(json!({"command": "run"})),
-        Some(json!({"content": [{"type": "text", "text": long_output}], "details": {"wallTimeMs": 10.0}})),
+        Some(
+            json!({"content": [{"type": "text", "text": long_output}], "details": {"wallTimeMs": 10.0}}),
+        ),
     );
     push_entries(&view, cx, vec![ThreadEntry::Tool(tool)]);
     click_at(cx, "thread-tool-0");
@@ -237,7 +233,13 @@ async fn long_kiro_command_output_shows_the_earlier_lines_count(cx: &mut TestApp
         Some(json!({"output": long_output, "exitCode": 0})),
     );
     let view_model = expect_kiro_view(&tool);
-    assert_eq!(view_model.output.as_deref().map(|text| text.lines().count()), Some(450));
+    assert_eq!(
+        view_model
+            .output
+            .as_deref()
+            .map(|text| text.lines().count()),
+        Some(450)
+    );
     push_entries(&view, cx, vec![ThreadEntry::Tool(tool)]);
     click_at(cx, "thread-tool-0");
     let body = assert_bounds(cx, "kiro-command-body");

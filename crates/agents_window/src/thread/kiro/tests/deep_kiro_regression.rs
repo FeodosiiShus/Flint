@@ -45,9 +45,10 @@ async fn compacting_clears_when_the_agent_refuses(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn last_turn_credits_retain_previous_credits_when_a_turn_reports_none(cx: &mut TestAppContext) {
-    let turns = Arc::new(Mutex::new(0usize));
-    let turn_counter = turns.clone();
+async fn last_turn_credits_retain_previous_credits_when_a_turn_reports_none(
+    cx: &mut TestAppContext,
+) {
+    let turn_counter = Arc::new(Mutex::new(0usize));
     let launcher = kiro_agent(move |message, agent| {
         if method(message) != Some("session/prompt") {
             return;
@@ -73,7 +74,10 @@ async fn last_turn_credits_retain_previous_credits_when_a_turn_reports_none(cx: 
     let thread = start(&launcher, cx);
     send(&thread, "first", cx);
     thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.kiro().expect("kiro state").last_turn_credits.len(), 1);
+        assert_eq!(
+            thread.kiro().expect("kiro state").last_turn_credits.len(),
+            1
+        );
     });
     send(&thread, "second", cx);
     thread.read_with(cx, |thread, _| {
@@ -86,21 +90,19 @@ async fn last_turn_credits_retain_previous_credits_when_a_turn_reports_none(cx: 
 async fn rewind_blocks_sending_while_the_fork_is_in_flight(cx: &mut TestAppContext) {
     let fork_id = Arc::new(Mutex::new(None::<Value>));
     let pending_fork = fork_id.clone();
-    let launcher = kiro_agent(move |message, agent| {
-        match method(message) {
-            Some("session/prompt") => {
-                let assigned = fixture(fixtures::PROMPT_FAILED)[0].clone();
-                agent.update(&session_id(), assigned["params"]["update"].clone());
-                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
-            }
-            Some("session/fork") => {
-                *pending_fork.lock() = Some(message["id"].clone());
-            }
-            Some("session/load") => {
-                agent.respond(&message["id"], json!({}));
-            }
-            _ => {}
+    let launcher = kiro_agent(move |message, agent| match method(message) {
+        Some("session/prompt") => {
+            let assigned = fixture(fixtures::PROMPT_FAILED)[0].clone();
+            agent.update(&session_id(), assigned["params"]["update"].clone());
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
         }
+        Some("session/fork") => {
+            *pending_fork.lock() = Some(message["id"].clone());
+        }
+        Some("session/load") => {
+            agent.respond(&message["id"], json!({}));
+        }
+        _ => {}
     });
     let thread = start(&launcher, cx);
     send(&thread, "first", cx);

@@ -16,10 +16,46 @@ macro_rules! standard_field_case {
     };
 }
 
-standard_field_case!(popup_standard_matches_macos_context_menu_glass, SurfaceKind::Popup, 12., 1., 8., 8., SurfaceMaterial::Glass, ElevationIndex::ElevatedSurface);
-standard_field_case!(dialog_standard_matches_macos_window_glass, SurfaceKind::Dialog, 16., 1., 12., 32., SurfaceMaterial::Glass, ElevationIndex::ModalSurface);
-standard_field_case!(balloon_standard_matches_intellij_notification_glass, SurfaceKind::Balloon, 12., 1., 8., 8., SurfaceMaterial::Glass, ElevationIndex::ElevatedSurface);
-standard_field_case!(tooltip_standard_stays_opaque, SurfaceKind::Tooltip, 6., 1., 12., 8., SurfaceMaterial::Opaque, ElevationIndex::ElevatedSurface);
+standard_field_case!(
+    popup_standard_matches_macos_context_menu_glass,
+    SurfaceKind::Popup,
+    12.,
+    1.,
+    8.,
+    8.,
+    SurfaceMaterial::Glass,
+    ElevationIndex::ElevatedSurface
+);
+standard_field_case!(
+    dialog_standard_matches_macos_window_glass,
+    SurfaceKind::Dialog,
+    16.,
+    1.,
+    12.,
+    32.,
+    SurfaceMaterial::Glass,
+    ElevationIndex::ModalSurface
+);
+standard_field_case!(
+    balloon_standard_matches_intellij_notification_glass,
+    SurfaceKind::Balloon,
+    12.,
+    1.,
+    8.,
+    8.,
+    SurfaceMaterial::Glass,
+    ElevationIndex::ElevatedSurface
+);
+standard_field_case!(
+    tooltip_standard_stays_opaque,
+    SurfaceKind::Tooltip,
+    6.,
+    1.,
+    12.,
+    8.,
+    SurfaceMaterial::Opaque,
+    ElevationIndex::ElevatedSurface
+);
 
 macro_rules! selector_case {
     ($name:ident, $kind:expr, $selector:expr) => {
@@ -32,8 +68,16 @@ macro_rules! selector_case {
 
 selector_case!(popup_debug_selector, SurfaceKind::Popup, "SURFACE-Popup");
 selector_case!(dialog_debug_selector, SurfaceKind::Dialog, "SURFACE-Dialog");
-selector_case!(balloon_debug_selector, SurfaceKind::Balloon, "SURFACE-Balloon");
-selector_case!(tooltip_debug_selector, SurfaceKind::Tooltip, "SURFACE-Tooltip");
+selector_case!(
+    balloon_debug_selector,
+    SurfaceKind::Balloon,
+    "SURFACE-Balloon"
+);
+selector_case!(
+    tooltip_debug_selector,
+    SurfaceKind::Tooltip,
+    "SURFACE-Tooltip"
+);
 
 macro_rules! fit_case {
     ($name:ident, $kind:expr, $pw:expr, $ph:expr, $vw:expr, $vh:expr, $ew:expr, $eh:expr) => {
@@ -45,49 +89,409 @@ macro_rules! fit_case {
     };
 }
 
-fit_case!(popup_fits_inside_desktop_viewport, SurfaceKind::Popup, 400., 300., 1440., 900., 400., 300.);
-fit_case!(popup_clamps_width_to_viewport_margin, SurfaceKind::Popup, 2000., 300., 800., 600., 784., 300.);
-fit_case!(popup_clamps_height_to_viewport_margin, SurfaceKind::Popup, 400., 2000., 800., 600., 400., 584.);
-fit_case!(popup_clamps_both_axes, SurfaceKind::Popup, 2000., 2000., 800., 600., 784., 584.);
-fit_case!(popup_clamps_to_zero_on_tiny_width, SurfaceKind::Popup, 400., 300., 10., 600., 0., 300.);
-fit_case!(popup_clamps_to_zero_on_tiny_height, SurfaceKind::Popup, 400., 300., 800., 10., 400., 0.);
-fit_case!(popup_clamps_to_zero_on_both_tiny_axes, SurfaceKind::Popup, 400., 300., 10., 10., 0., 0.);
-fit_case!(popup_rounds_fractional_preferred_size, SurfaceKind::Popup, 400.4, 300.6, 2000., 2000., 400., 301.);
-fit_case!(popup_exact_margin_boundary_is_kept, SurfaceKind::Popup, 784., 584., 800., 600., 784., 584.);
-fit_case!(popup_one_pixel_past_margin_shrinks, SurfaceKind::Popup, 785., 585., 800., 600., 784., 584.);
+fit_case!(
+    popup_fits_inside_desktop_viewport,
+    SurfaceKind::Popup,
+    400.,
+    300.,
+    1440.,
+    900.,
+    400.,
+    300.
+);
+fit_case!(
+    popup_clamps_width_to_viewport_margin,
+    SurfaceKind::Popup,
+    2000.,
+    300.,
+    800.,
+    600.,
+    784.,
+    300.
+);
+fit_case!(
+    popup_clamps_height_to_viewport_margin,
+    SurfaceKind::Popup,
+    400.,
+    2000.,
+    800.,
+    600.,
+    400.,
+    584.
+);
+fit_case!(
+    popup_clamps_both_axes,
+    SurfaceKind::Popup,
+    2000.,
+    2000.,
+    800.,
+    600.,
+    784.,
+    584.
+);
+fit_case!(
+    popup_clamps_to_zero_on_tiny_width,
+    SurfaceKind::Popup,
+    400.,
+    300.,
+    10.,
+    600.,
+    0.,
+    300.
+);
+fit_case!(
+    popup_clamps_to_zero_on_tiny_height,
+    SurfaceKind::Popup,
+    400.,
+    300.,
+    800.,
+    10.,
+    400.,
+    0.
+);
+fit_case!(
+    popup_clamps_to_zero_on_both_tiny_axes,
+    SurfaceKind::Popup,
+    400.,
+    300.,
+    10.,
+    10.,
+    0.,
+    0.
+);
+fit_case!(
+    popup_rounds_fractional_preferred_size,
+    SurfaceKind::Popup,
+    400.4,
+    300.6,
+    2000.,
+    2000.,
+    400.,
+    301.
+);
+fit_case!(
+    popup_exact_margin_boundary_is_kept,
+    SurfaceKind::Popup,
+    784.,
+    584.,
+    800.,
+    600.,
+    784.,
+    584.
+);
+fit_case!(
+    popup_one_pixel_past_margin_shrinks,
+    SurfaceKind::Popup,
+    785.,
+    585.,
+    800.,
+    600.,
+    784.,
+    584.
+);
 
-fit_case!(dialog_fits_inside_desktop_viewport, SurfaceKind::Dialog, 600., 500., 1440., 900., 600., 500.);
-fit_case!(dialog_clamps_width_to_viewport_margin, SurfaceKind::Dialog, 2000., 500., 800., 600., 736., 500.);
-fit_case!(dialog_clamps_height_to_viewport_margin, SurfaceKind::Dialog, 600., 2000., 800., 600., 600., 536.);
-fit_case!(dialog_clamps_both_axes, SurfaceKind::Dialog, 2000., 2000., 800., 600., 736., 536.);
-fit_case!(dialog_clamps_to_zero_on_tiny_width, SurfaceKind::Dialog, 600., 500., 40., 600., 0., 500.);
-fit_case!(dialog_clamps_to_zero_on_tiny_height, SurfaceKind::Dialog, 600., 500., 800., 40., 600., 0.);
-fit_case!(dialog_clamps_to_zero_on_both_tiny_axes, SurfaceKind::Dialog, 600., 500., 40., 40., 0., 0.);
-fit_case!(dialog_rounds_fractional_preferred_size, SurfaceKind::Dialog, 600.49, 500.51, 2000., 2000., 600., 501.);
-fit_case!(dialog_exact_margin_boundary_is_kept, SurfaceKind::Dialog, 736., 536., 800., 600., 736., 536.);
-fit_case!(dialog_one_pixel_past_margin_shrinks, SurfaceKind::Dialog, 737., 537., 800., 600., 736., 536.);
+fit_case!(
+    dialog_fits_inside_desktop_viewport,
+    SurfaceKind::Dialog,
+    600.,
+    500.,
+    1440.,
+    900.,
+    600.,
+    500.
+);
+fit_case!(
+    dialog_clamps_width_to_viewport_margin,
+    SurfaceKind::Dialog,
+    2000.,
+    500.,
+    800.,
+    600.,
+    736.,
+    500.
+);
+fit_case!(
+    dialog_clamps_height_to_viewport_margin,
+    SurfaceKind::Dialog,
+    600.,
+    2000.,
+    800.,
+    600.,
+    600.,
+    536.
+);
+fit_case!(
+    dialog_clamps_both_axes,
+    SurfaceKind::Dialog,
+    2000.,
+    2000.,
+    800.,
+    600.,
+    736.,
+    536.
+);
+fit_case!(
+    dialog_clamps_to_zero_on_tiny_width,
+    SurfaceKind::Dialog,
+    600.,
+    500.,
+    40.,
+    600.,
+    0.,
+    500.
+);
+fit_case!(
+    dialog_clamps_to_zero_on_tiny_height,
+    SurfaceKind::Dialog,
+    600.,
+    500.,
+    800.,
+    40.,
+    600.,
+    0.
+);
+fit_case!(
+    dialog_clamps_to_zero_on_both_tiny_axes,
+    SurfaceKind::Dialog,
+    600.,
+    500.,
+    40.,
+    40.,
+    0.,
+    0.
+);
+fit_case!(
+    dialog_rounds_fractional_preferred_size,
+    SurfaceKind::Dialog,
+    600.49,
+    500.51,
+    2000.,
+    2000.,
+    600.,
+    501.
+);
+fit_case!(
+    dialog_exact_margin_boundary_is_kept,
+    SurfaceKind::Dialog,
+    736.,
+    536.,
+    800.,
+    600.,
+    736.,
+    536.
+);
+fit_case!(
+    dialog_one_pixel_past_margin_shrinks,
+    SurfaceKind::Dialog,
+    737.,
+    537.,
+    800.,
+    600.,
+    736.,
+    536.
+);
 
-fit_case!(balloon_fits_inside_desktop_viewport, SurfaceKind::Balloon, 360., 200., 1440., 900., 360., 200.);
-fit_case!(balloon_clamps_width_to_viewport_margin, SurfaceKind::Balloon, 2000., 200., 800., 600., 784., 200.);
-fit_case!(balloon_clamps_height_to_viewport_margin, SurfaceKind::Balloon, 360., 2000., 800., 600., 360., 584.);
-fit_case!(balloon_clamps_both_axes, SurfaceKind::Balloon, 2000., 2000., 800., 600., 784., 584.);
-fit_case!(balloon_clamps_to_zero_on_tiny_width, SurfaceKind::Balloon, 360., 200., 10., 600., 0., 200.);
-fit_case!(balloon_clamps_to_zero_on_tiny_height, SurfaceKind::Balloon, 360., 200., 800., 10., 360., 0.);
-fit_case!(balloon_clamps_to_zero_on_both_tiny_axes, SurfaceKind::Balloon, 360., 200., 10., 10., 0., 0.);
-fit_case!(balloon_rounds_fractional_preferred_size, SurfaceKind::Balloon, 360.2, 200.7, 2000., 2000., 360., 201.);
-fit_case!(balloon_exact_margin_boundary_is_kept, SurfaceKind::Balloon, 784., 584., 800., 600., 784., 584.);
-fit_case!(balloon_one_pixel_past_margin_shrinks, SurfaceKind::Balloon, 785., 585., 800., 600., 784., 584.);
+fit_case!(
+    balloon_fits_inside_desktop_viewport,
+    SurfaceKind::Balloon,
+    360.,
+    200.,
+    1440.,
+    900.,
+    360.,
+    200.
+);
+fit_case!(
+    balloon_clamps_width_to_viewport_margin,
+    SurfaceKind::Balloon,
+    2000.,
+    200.,
+    800.,
+    600.,
+    784.,
+    200.
+);
+fit_case!(
+    balloon_clamps_height_to_viewport_margin,
+    SurfaceKind::Balloon,
+    360.,
+    2000.,
+    800.,
+    600.,
+    360.,
+    584.
+);
+fit_case!(
+    balloon_clamps_both_axes,
+    SurfaceKind::Balloon,
+    2000.,
+    2000.,
+    800.,
+    600.,
+    784.,
+    584.
+);
+fit_case!(
+    balloon_clamps_to_zero_on_tiny_width,
+    SurfaceKind::Balloon,
+    360.,
+    200.,
+    10.,
+    600.,
+    0.,
+    200.
+);
+fit_case!(
+    balloon_clamps_to_zero_on_tiny_height,
+    SurfaceKind::Balloon,
+    360.,
+    200.,
+    800.,
+    10.,
+    360.,
+    0.
+);
+fit_case!(
+    balloon_clamps_to_zero_on_both_tiny_axes,
+    SurfaceKind::Balloon,
+    360.,
+    200.,
+    10.,
+    10.,
+    0.,
+    0.
+);
+fit_case!(
+    balloon_rounds_fractional_preferred_size,
+    SurfaceKind::Balloon,
+    360.2,
+    200.7,
+    2000.,
+    2000.,
+    360.,
+    201.
+);
+fit_case!(
+    balloon_exact_margin_boundary_is_kept,
+    SurfaceKind::Balloon,
+    784.,
+    584.,
+    800.,
+    600.,
+    784.,
+    584.
+);
+fit_case!(
+    balloon_one_pixel_past_margin_shrinks,
+    SurfaceKind::Balloon,
+    785.,
+    585.,
+    800.,
+    600.,
+    784.,
+    584.
+);
 
-fit_case!(tooltip_fits_inside_desktop_viewport, SurfaceKind::Tooltip, 250., 40., 1440., 900., 250., 40.);
-fit_case!(tooltip_clamps_width_to_viewport_margin, SurfaceKind::Tooltip, 2000., 40., 800., 600., 784., 40.);
-fit_case!(tooltip_clamps_height_to_viewport_margin, SurfaceKind::Tooltip, 250., 2000., 800., 600., 250., 584.);
-fit_case!(tooltip_clamps_both_axes, SurfaceKind::Tooltip, 2000., 2000., 800., 600., 784., 584.);
-fit_case!(tooltip_clamps_to_zero_on_tiny_width, SurfaceKind::Tooltip, 250., 40., 10., 600., 0., 40.);
-fit_case!(tooltip_clamps_to_zero_on_tiny_height, SurfaceKind::Tooltip, 250., 40., 800., 10., 250., 0.);
-fit_case!(tooltip_clamps_to_zero_on_both_tiny_axes, SurfaceKind::Tooltip, 250., 40., 10., 10., 0., 0.);
-fit_case!(tooltip_rounds_fractional_preferred_size, SurfaceKind::Tooltip, 250.4, 40.5, 2000., 2000., 250., 41.);
-fit_case!(tooltip_exact_margin_boundary_is_kept, SurfaceKind::Tooltip, 784., 584., 800., 600., 784., 584.);
-fit_case!(tooltip_one_pixel_past_margin_shrinks, SurfaceKind::Tooltip, 785., 585., 800., 600., 784., 584.);
+fit_case!(
+    tooltip_fits_inside_desktop_viewport,
+    SurfaceKind::Tooltip,
+    250.,
+    40.,
+    1440.,
+    900.,
+    250.,
+    40.
+);
+fit_case!(
+    tooltip_clamps_width_to_viewport_margin,
+    SurfaceKind::Tooltip,
+    2000.,
+    40.,
+    800.,
+    600.,
+    784.,
+    40.
+);
+fit_case!(
+    tooltip_clamps_height_to_viewport_margin,
+    SurfaceKind::Tooltip,
+    250.,
+    2000.,
+    800.,
+    600.,
+    250.,
+    584.
+);
+fit_case!(
+    tooltip_clamps_both_axes,
+    SurfaceKind::Tooltip,
+    2000.,
+    2000.,
+    800.,
+    600.,
+    784.,
+    584.
+);
+fit_case!(
+    tooltip_clamps_to_zero_on_tiny_width,
+    SurfaceKind::Tooltip,
+    250.,
+    40.,
+    10.,
+    600.,
+    0.,
+    40.
+);
+fit_case!(
+    tooltip_clamps_to_zero_on_tiny_height,
+    SurfaceKind::Tooltip,
+    250.,
+    40.,
+    800.,
+    10.,
+    250.,
+    0.
+);
+fit_case!(
+    tooltip_clamps_to_zero_on_both_tiny_axes,
+    SurfaceKind::Tooltip,
+    250.,
+    40.,
+    10.,
+    10.,
+    0.,
+    0.
+);
+fit_case!(
+    tooltip_rounds_fractional_preferred_size,
+    SurfaceKind::Tooltip,
+    250.4,
+    40.5,
+    2000.,
+    2000.,
+    250.,
+    41.
+);
+fit_case!(
+    tooltip_exact_margin_boundary_is_kept,
+    SurfaceKind::Tooltip,
+    784.,
+    584.,
+    800.,
+    600.,
+    784.,
+    584.
+);
+fit_case!(
+    tooltip_one_pixel_past_margin_shrinks,
+    SurfaceKind::Tooltip,
+    785.,
+    585.,
+    800.,
+    600.,
+    784.,
+    584.
+);
 
 macro_rules! concentric_case {
     ($name:ident, $outer:expr, $inset:expr, $expected:expr) => {
@@ -155,12 +559,42 @@ dialog_width_pixels_case!(dialog_large_at_20_rem, DialogWidth::Large, 20., 960.)
 dialog_width_pixels_case!(dialog_small_at_24_rem, DialogWidth::Small, 24., 720.);
 dialog_width_pixels_case!(dialog_medium_at_24_rem, DialogWidth::Medium, 24., 864.);
 dialog_width_pixels_case!(dialog_large_at_24_rem, DialogWidth::Large, 24., 1152.);
-dialog_width_pixels_case!(dialog_small_at_13_5_rem_rounds, DialogWidth::Small, 13.5, 405.);
-dialog_width_pixels_case!(dialog_medium_at_13_5_rem_rounds, DialogWidth::Medium, 13.5, 486.);
-dialog_width_pixels_case!(dialog_large_at_13_5_rem_rounds, DialogWidth::Large, 13.5, 648.);
-dialog_width_pixels_case!(dialog_small_at_15_5_rem_rounds, DialogWidth::Small, 15.5, 465.);
-dialog_width_pixels_case!(dialog_medium_at_15_5_rem_rounds, DialogWidth::Medium, 15.5, 558.);
-dialog_width_pixels_case!(dialog_large_at_15_5_rem_rounds, DialogWidth::Large, 15.5, 744.);
+dialog_width_pixels_case!(
+    dialog_small_at_13_5_rem_rounds,
+    DialogWidth::Small,
+    13.5,
+    405.
+);
+dialog_width_pixels_case!(
+    dialog_medium_at_13_5_rem_rounds,
+    DialogWidth::Medium,
+    13.5,
+    486.
+);
+dialog_width_pixels_case!(
+    dialog_large_at_13_5_rem_rounds,
+    DialogWidth::Large,
+    13.5,
+    648.
+);
+dialog_width_pixels_case!(
+    dialog_small_at_15_5_rem_rounds,
+    DialogWidth::Small,
+    15.5,
+    465.
+);
+dialog_width_pixels_case!(
+    dialog_medium_at_15_5_rem_rounds,
+    DialogWidth::Medium,
+    15.5,
+    558.
+);
+dialog_width_pixels_case!(
+    dialog_large_at_15_5_rem_rounds,
+    DialogWidth::Large,
+    15.5,
+    744.
+);
 
 #[test]
 fn dialog_widths_are_ordered_small_medium_large() {
@@ -172,7 +606,9 @@ fn dialog_widths_are_ordered_small_medium_large() {
 fn dialog_widths_scale_monotonically_with_rem_size() {
     for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
         let mut previous = px(0.);
-        for rem in [8., 10., 11., 12., 13., 14., 15., 16., 17., 18., 20., 24., 32.] {
+        for rem in [
+            8., 10., 11., 12., 13., 14., 15., 16., 17., 18., 20., 24., 32.,
+        ] {
             let pixels = width.pixels(px(rem));
             assert!(pixels > previous, "{width:?} at {rem}");
             previous = pixels;
@@ -193,8 +629,20 @@ macro_rules! close_metrics_case {
     };
 }
 
-close_metrics_case!(header_close_button_metrics, CloseButtonSize::Header, 20., 16., 10.);
-close_metrics_case!(inline_close_button_metrics, CloseButtonSize::Inline, 16., 16., 8.);
+close_metrics_case!(
+    header_close_button_metrics,
+    CloseButtonSize::Header,
+    20.,
+    16.,
+    10.
+);
+close_metrics_case!(
+    inline_close_button_metrics,
+    CloseButtonSize::Inline,
+    16.,
+    16.,
+    8.
+);
 
 #[test]
 fn close_button_default_size_is_header() {
@@ -224,11 +672,23 @@ fn popup_row_heights_add_both_vertical_insets() {
 #[test]
 fn dialog_metrics_keep_content_inset_consistent_with_the_border() {
     let dialog = SurfaceKind::Dialog.standard();
-    assert_eq!(DIALOG_METRICS.padding_x + dialog.border_width, dialog.content_inset);
-    assert_eq!(DIALOG_METRICS.header_padding_top + dialog.border_width, dialog.content_inset);
-    assert_eq!(DIALOG_METRICS.header_padding_bottom + dialog.border_width, px(9.));
+    assert_eq!(
+        DIALOG_METRICS.padding_x + dialog.border_width,
+        dialog.content_inset
+    );
+    assert_eq!(
+        DIALOG_METRICS.header_padding_top + dialog.border_width,
+        dialog.content_inset
+    );
+    assert_eq!(
+        DIALOG_METRICS.header_padding_bottom + dialog.border_width,
+        px(9.)
+    );
     assert_eq!(DIALOG_METRICS.footer_padding_top, px(12.));
-    assert_eq!(DIALOG_METRICS.footer_padding_bottom + dialog.border_width, dialog.content_inset);
+    assert_eq!(
+        DIALOG_METRICS.footer_padding_bottom + dialog.border_width,
+        dialog.content_inset
+    );
 }
 
 #[test]
@@ -316,7 +776,10 @@ fn surface_kinds_all_lists_every_variant() {
 fn only_glass_surfaces_are_affected_by_surface_material() {
     for kind in SurfaceKind::ALL {
         let material = kind.standard().material;
-        assert_eq!(material == SurfaceMaterial::Opaque, kind == SurfaceKind::Tooltip);
+        assert_eq!(
+            material == SurfaceMaterial::Opaque,
+            kind == SurfaceKind::Tooltip
+        );
     }
 }
 

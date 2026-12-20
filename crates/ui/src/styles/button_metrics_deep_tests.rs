@@ -17,21 +17,156 @@ macro_rules! metrics_case {
     };
 }
 
-metrics_case!(default_metrics_compact, ButtonSize::Default, UiDensity::Compact, 22., 22., Some(px(4.)), Some(px(2.)), None);
-metrics_case!(default_metrics_default, ButtonSize::Default, UiDensity::Default, 22., 22., Some(px(4.)), Some(px(2.)), None);
-metrics_case!(default_metrics_comfortable, ButtonSize::Default, UiDensity::Comfortable, 22., 22., Some(px(4.)), Some(px(2.)), None);
-metrics_case!(compact_metrics_compact, ButtonSize::Compact, UiDensity::Compact, 18., 20., Some(px(4.)), Some(px(2.)), None);
-metrics_case!(compact_metrics_default, ButtonSize::Compact, UiDensity::Default, 18., 20., Some(px(4.)), Some(px(2.)), None);
-metrics_case!(compact_metrics_comfortable, ButtonSize::Compact, UiDensity::Comfortable, 18., 20., Some(px(4.)), Some(px(2.)), None);
-metrics_case!(medium_metrics_compact, ButtonSize::Medium, UiDensity::Compact, 24., 24., Some(px(14.)), Some(px(4.)), Some(px(72.)));
-metrics_case!(medium_metrics_default, ButtonSize::Medium, UiDensity::Default, 28., 28., Some(px(14.)), Some(px(4.)), Some(px(72.)));
-metrics_case!(medium_metrics_comfortable, ButtonSize::Medium, UiDensity::Comfortable, 28., 28., Some(px(14.)), Some(px(4.)), Some(px(72.)));
-metrics_case!(large_metrics_compact, ButtonSize::Large, UiDensity::Compact, 32., 32., None, None, None);
-metrics_case!(large_metrics_default, ButtonSize::Large, UiDensity::Default, 32., 32., None, None, None);
-metrics_case!(large_metrics_comfortable, ButtonSize::Large, UiDensity::Comfortable, 32., 32., None, None, None);
-metrics_case!(none_metrics_compact, ButtonSize::None, UiDensity::Compact, 16., 16., Some(px(1.)), None, None);
-metrics_case!(none_metrics_default, ButtonSize::None, UiDensity::Default, 16., 16., Some(px(1.)), None, None);
-metrics_case!(none_metrics_comfortable, ButtonSize::None, UiDensity::Comfortable, 16., 16., Some(px(1.)), None, None);
+metrics_case!(
+    default_metrics_compact,
+    ButtonSize::Default,
+    UiDensity::Compact,
+    22.,
+    22.,
+    Some(px(4.)),
+    Some(px(2.)),
+    None
+);
+metrics_case!(
+    default_metrics_default,
+    ButtonSize::Default,
+    UiDensity::Default,
+    22.,
+    22.,
+    Some(px(4.)),
+    Some(px(2.)),
+    None
+);
+metrics_case!(
+    default_metrics_comfortable,
+    ButtonSize::Default,
+    UiDensity::Comfortable,
+    22.,
+    22.,
+    Some(px(4.)),
+    Some(px(2.)),
+    None
+);
+metrics_case!(
+    compact_metrics_compact,
+    ButtonSize::Compact,
+    UiDensity::Compact,
+    18.,
+    20.,
+    Some(px(4.)),
+    Some(px(2.)),
+    None
+);
+metrics_case!(
+    compact_metrics_default,
+    ButtonSize::Compact,
+    UiDensity::Default,
+    18.,
+    20.,
+    Some(px(4.)),
+    Some(px(2.)),
+    None
+);
+metrics_case!(
+    compact_metrics_comfortable,
+    ButtonSize::Compact,
+    UiDensity::Comfortable,
+    18.,
+    20.,
+    Some(px(4.)),
+    Some(px(2.)),
+    None
+);
+metrics_case!(
+    medium_metrics_compact,
+    ButtonSize::Medium,
+    UiDensity::Compact,
+    24.,
+    24.,
+    Some(px(14.)),
+    Some(px(4.)),
+    Some(px(72.))
+);
+metrics_case!(
+    medium_metrics_default,
+    ButtonSize::Medium,
+    UiDensity::Default,
+    28.,
+    28.,
+    Some(px(14.)),
+    Some(px(4.)),
+    Some(px(72.))
+);
+metrics_case!(
+    medium_metrics_comfortable,
+    ButtonSize::Medium,
+    UiDensity::Comfortable,
+    28.,
+    28.,
+    Some(px(14.)),
+    Some(px(4.)),
+    Some(px(72.))
+);
+metrics_case!(
+    large_metrics_compact,
+    ButtonSize::Large,
+    UiDensity::Compact,
+    32.,
+    32.,
+    None,
+    None,
+    None
+);
+metrics_case!(
+    large_metrics_default,
+    ButtonSize::Large,
+    UiDensity::Default,
+    32.,
+    32.,
+    None,
+    None,
+    None
+);
+metrics_case!(
+    large_metrics_comfortable,
+    ButtonSize::Large,
+    UiDensity::Comfortable,
+    32.,
+    32.,
+    None,
+    None,
+    None
+);
+metrics_case!(
+    none_metrics_compact,
+    ButtonSize::None,
+    UiDensity::Compact,
+    16.,
+    16.,
+    Some(px(1.)),
+    None,
+    None
+);
+metrics_case!(
+    none_metrics_default,
+    ButtonSize::None,
+    UiDensity::Default,
+    16.,
+    16.,
+    Some(px(1.)),
+    None,
+    None
+);
+metrics_case!(
+    none_metrics_comfortable,
+    ButtonSize::None,
+    UiDensity::Comfortable,
+    16.,
+    16.,
+    Some(px(1.)),
+    None,
+    None
+);
 
 macro_rules! icon_button_side_case {
     ($name:ident, $size:expr, $density:expr, $icon:expr, $expected:expr) => {
@@ -42,20 +177,104 @@ macro_rules! icon_button_side_case {
     };
 }
 
-icon_button_side_case!(icon_side_default_small_icon, ButtonSize::Default, UiDensity::Default, 10., 22.);
-icon_button_side_case!(icon_side_default_equal_icon, ButtonSize::Default, UiDensity::Default, 22., 22.);
-icon_button_side_case!(icon_side_default_large_icon, ButtonSize::Default, UiDensity::Default, 40., 40.);
-icon_button_side_case!(icon_side_compact_small_icon, ButtonSize::Compact, UiDensity::Default, 10., 20.);
-icon_button_side_case!(icon_side_compact_equal_icon, ButtonSize::Compact, UiDensity::Default, 20., 20.);
-icon_button_side_case!(icon_side_compact_large_icon, ButtonSize::Compact, UiDensity::Default, 40., 40.);
-icon_button_side_case!(icon_side_medium_small_icon, ButtonSize::Medium, UiDensity::Default, 10., 28.);
-icon_button_side_case!(icon_side_medium_compact_small_icon, ButtonSize::Medium, UiDensity::Compact, 10., 24.);
-icon_button_side_case!(icon_side_medium_compact_large_icon, ButtonSize::Medium, UiDensity::Compact, 40., 40.);
-icon_button_side_case!(icon_side_large_small_icon, ButtonSize::Large, UiDensity::Default, 10., 32.);
-icon_button_side_case!(icon_side_large_large_icon, ButtonSize::Large, UiDensity::Default, 48., 48.);
-icon_button_side_case!(icon_side_none_small_icon, ButtonSize::None, UiDensity::Default, 10., 16.);
-icon_button_side_case!(icon_side_none_large_icon, ButtonSize::None, UiDensity::Default, 24., 24.);
-icon_button_side_case!(icon_side_zero_icon_keeps_box, ButtonSize::Default, UiDensity::Default, 0., 22.);
+icon_button_side_case!(
+    icon_side_default_small_icon,
+    ButtonSize::Default,
+    UiDensity::Default,
+    10.,
+    22.
+);
+icon_button_side_case!(
+    icon_side_default_equal_icon,
+    ButtonSize::Default,
+    UiDensity::Default,
+    22.,
+    22.
+);
+icon_button_side_case!(
+    icon_side_default_large_icon,
+    ButtonSize::Default,
+    UiDensity::Default,
+    40.,
+    40.
+);
+icon_button_side_case!(
+    icon_side_compact_small_icon,
+    ButtonSize::Compact,
+    UiDensity::Default,
+    10.,
+    20.
+);
+icon_button_side_case!(
+    icon_side_compact_equal_icon,
+    ButtonSize::Compact,
+    UiDensity::Default,
+    20.,
+    20.
+);
+icon_button_side_case!(
+    icon_side_compact_large_icon,
+    ButtonSize::Compact,
+    UiDensity::Default,
+    40.,
+    40.
+);
+icon_button_side_case!(
+    icon_side_medium_small_icon,
+    ButtonSize::Medium,
+    UiDensity::Default,
+    10.,
+    28.
+);
+icon_button_side_case!(
+    icon_side_medium_compact_small_icon,
+    ButtonSize::Medium,
+    UiDensity::Compact,
+    10.,
+    24.
+);
+icon_button_side_case!(
+    icon_side_medium_compact_large_icon,
+    ButtonSize::Medium,
+    UiDensity::Compact,
+    40.,
+    40.
+);
+icon_button_side_case!(
+    icon_side_large_small_icon,
+    ButtonSize::Large,
+    UiDensity::Default,
+    10.,
+    32.
+);
+icon_button_side_case!(
+    icon_side_large_large_icon,
+    ButtonSize::Large,
+    UiDensity::Default,
+    48.,
+    48.
+);
+icon_button_side_case!(
+    icon_side_none_small_icon,
+    ButtonSize::None,
+    UiDensity::Default,
+    10.,
+    16.
+);
+icon_button_side_case!(
+    icon_side_none_large_icon,
+    ButtonSize::None,
+    UiDensity::Default,
+    24.,
+    24.
+);
+icon_button_side_case!(
+    icon_side_zero_icon_keeps_box,
+    ButtonSize::Default,
+    UiDensity::Default,
+    0.,
+    22.
+);
 
 macro_rules! exact_size_case {
     ($name:ident, $side:expr, $rem:expr, $expected_rem:expr) => {
@@ -94,12 +313,32 @@ macro_rules! icon_button_icon_size_case {
 }
 
 icon_button_icon_size_case!(small_icon_uses_16_at_rem_16, IconSize::Small, 16., 1.);
-icon_button_icon_size_case!(small_icon_uses_16_at_rem_15, IconSize::Small, 15., 16. / 15.);
-icon_button_icon_size_case!(small_icon_uses_16_at_rem_13, IconSize::Small, 13., 16. / 13.);
+icon_button_icon_size_case!(
+    small_icon_uses_16_at_rem_15,
+    IconSize::Small,
+    15.,
+    16. / 15.
+);
+icon_button_icon_size_case!(
+    small_icon_uses_16_at_rem_13,
+    IconSize::Small,
+    13.,
+    16. / 13.
+);
 icon_button_icon_size_case!(small_icon_uses_16_at_rem_20, IconSize::Small, 20., 0.8);
 icon_button_icon_size_case!(medium_icon_uses_16_at_rem_16, IconSize::Medium, 16., 1.);
-icon_button_icon_size_case!(medium_icon_uses_16_at_rem_15, IconSize::Medium, 15., 16. / 15.);
-icon_button_icon_size_case!(medium_icon_uses_16_at_rem_13, IconSize::Medium, 13., 16. / 13.);
+icon_button_icon_size_case!(
+    medium_icon_uses_16_at_rem_15,
+    IconSize::Medium,
+    15.,
+    16. / 15.
+);
+icon_button_icon_size_case!(
+    medium_icon_uses_16_at_rem_13,
+    IconSize::Medium,
+    13.,
+    16. / 13.
+);
 icon_button_icon_size_case!(medium_icon_uses_16_at_rem_20, IconSize::Medium, 20., 0.8);
 
 #[test]
@@ -151,8 +390,18 @@ icon_button_icon_side_case!(icon_side_medium_at_20, IconSize::Medium, 20., 16.);
 icon_button_icon_side_case!(icon_side_indicator_at_15, IconSize::Indicator, 15., 10.);
 icon_button_icon_side_case!(icon_side_xsmall_at_15, IconSize::XSmall, 15., 12.);
 icon_button_icon_side_case!(icon_side_xlarge_at_15, IconSize::XLarge, 15., 48.);
-icon_button_icon_side_case!(icon_side_custom_2_at_15, IconSize::Custom(rems(2.)), 15., 30.);
-icon_button_icon_side_case!(icon_side_custom_half_at_20, IconSize::Custom(rems(0.5)), 20., 10.);
+icon_button_icon_side_case!(
+    icon_side_custom_2_at_15,
+    IconSize::Custom(rems(2.)),
+    15.,
+    30.
+);
+icon_button_icon_side_case!(
+    icon_side_custom_half_at_20,
+    IconSize::Custom(rems(0.5)),
+    20.,
+    10.
+);
 
 #[test]
 fn default_toolbar_icon_is_sixteen_pixels() {
@@ -213,7 +462,12 @@ fn button_metrics_never_have_a_smaller_icon_button_than_their_height() {
             ButtonSize::None,
         ] {
             let metrics = ButtonMetrics::for_size(size, density);
-            assert_eq!(metrics.icon_button_side, metrics.height);
+            assert!(
+                metrics.icon_button_side >= metrics.height,
+                "icon button side {:?} is smaller than height {:?}",
+                metrics.icon_button_side,
+                metrics.height
+            );
         }
     }
 }
