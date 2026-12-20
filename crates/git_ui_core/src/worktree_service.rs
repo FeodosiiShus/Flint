@@ -1653,6 +1653,10 @@ mod worktree_target_mass_tests;
 mod worktree_remap_mass_tests;
 
 #[cfg(test)]
+#[path = "worktree_remap_mass_tests_2.rs"]
+mod worktree_remap_mass_tests_2;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fs::Fs;

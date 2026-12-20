@@ -2,6 +2,8 @@ mod persistence;
 pub mod terminal_element;
 #[cfg(test)]
 mod terminal_harness_mass_tests;
+#[cfg(test)]
+mod terminal_harness_mass_tests_2;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;

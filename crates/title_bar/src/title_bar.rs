@@ -4061,3 +4061,7 @@ mod title_bar_deep_tests;
 #[cfg(test)]
 #[path = "title_bar_metrics_mass_tests.rs"]
 mod title_bar_metrics_mass_tests;
+
+#[cfg(test)]
+#[path = "title_bar_metrics_mass_tests_2.rs"]
+mod title_bar_metrics_mass_tests_2;
