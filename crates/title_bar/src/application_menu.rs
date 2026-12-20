@@ -629,3 +629,7 @@ mod tests {
         assert_eq!(ApplicationMenu::build_entries(Vec::new()).len(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "application_menu_deep_tests.rs"]
+mod application_menu_deep_tests;

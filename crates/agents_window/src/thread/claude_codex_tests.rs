@@ -1501,6 +1501,8 @@ async fn legacy_modes_use_session_set_mode_before_the_prompt(cx: &mut TestAppCon
     });
 }
 
+mod deep_resume_tests;
+
 #[gpui::test]
 async fn default_claude_and_codex_modes_are_safe_without_requests(cx: &mut TestAppContext) {
     let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), |_, _| false);

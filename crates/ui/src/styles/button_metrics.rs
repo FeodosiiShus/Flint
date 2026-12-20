@@ -274,3 +274,7 @@ mod tests {
         assert_box(cx, "ICON-ChevronDown", 22.);
     }
 }
+
+#[cfg(test)]
+#[path = "button_metrics_deep_tests.rs"]
+mod button_metrics_deep_tests;

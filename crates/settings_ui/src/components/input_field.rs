@@ -105,7 +105,7 @@ impl RenderOnce for SettingsInputField {
                         &editor_focus_handle,
                         window,
                         move |editor, _, window, cx| {
-                            let text = Some(editor.text(cx));
+                            let text = confirmed_value(editor.text(cx));
                             confirm(text, window, cx);
                         },
                     )
@@ -182,7 +182,7 @@ impl RenderOnce for SettingsInputField {
                         editor.set_text(text.clone(), window, cx);
                     });
                     if let Some(confirm) = confirm.as_ref() {
-                        let new_value = (!text.is_empty()).then_some(text);
+                        let new_value = confirmed_value(text);
                         confirm(new_value, window, cx);
                     }
                 }
@@ -215,12 +215,15 @@ impl RenderOnce for SettingsInputField {
                             return;
                         };
                         let new_value = editor.read_with(cx, |editor, cx| editor.text(cx));
-                        let new_value = (!new_value.is_empty()).then_some(new_value);
-                        confirm(new_value, window, cx);
+                        confirm(confirmed_value(new_value), window, cx);
                     }
                 })
             })
     }
+}
+
+pub fn confirmed_value(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
 }
 
 /// Compute the shared accessibility state for a focusable wrapper around a

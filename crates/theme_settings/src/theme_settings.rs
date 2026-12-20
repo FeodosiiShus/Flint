@@ -444,3 +444,6 @@ pub fn decrease_buffer_font_size(cx: &mut App) {
 
 #[cfg(test)]
 mod coverage_tests;
+
+#[cfg(test)]
+mod theme_settings_deep_tests;

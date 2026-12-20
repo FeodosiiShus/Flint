@@ -139,7 +139,7 @@ impl Editor {
                 }
                 let (cursor, goal) = movement::down_by_rows(
                     map,
-                    selection.start,
+                    selection.end,
                     action.lines,
                     selection.goal,
                     false,
@@ -241,7 +241,7 @@ impl Editor {
                 }
                 let (cursor, goal) = movement::up_by_rows(
                     map,
-                    selection.end,
+                    selection.start,
                     row_count,
                     selection.goal,
                     false,
@@ -2556,3 +2556,7 @@ impl Editor {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "navigation_deep_tests.rs"]
+mod navigation_deep_tests;

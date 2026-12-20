@@ -1976,6 +1976,12 @@ mod window {
             );
             assert!(sidebar_backdrop, "the sidebar keeps its blur");
         }
+        if !reduce_transparency {
+            assert!(
+                !expected_sidebar.is_opaque(),
+                "the sidebar glass tint must stay translucent, not an opaque grey slab"
+            );
+        }
     }
 
     #[gpui::test]
@@ -2369,6 +2375,72 @@ mod window {
         );
         assert!(inspector.top() + px(1.) >= header.bottom());
         assert!(timeline.right() <= inspector.left() + px(2.));
+        let (expected_fill, native_glass, reduce_transparency, scale) =
+            cx.update(|window, cx| {
+                use settings::Settings as _;
+                use theme::ActiveTheme as _;
+                let glass = theme_settings::GlassSettings::get_global(cx);
+                let native = cx.supports_native_glass();
+                let reduce = cx.should_reduce_transparency();
+                let fill = cx
+                    .theme()
+                    .colors()
+                    .panel_background
+                    .opacity(glass.tint(native));
+                (fill, native, reduce, window.scale_factor())
+            });
+        if !reduce_transparency {
+            assert!(
+                !expected_fill.is_opaque(),
+                "the review island must use a translucent glass tint"
+            );
+            let close = |left: f32, right: f32| (left - right).abs() < 1.5;
+            let quads = cx.update(|window, _| window.painted_quads());
+            let inspector_quad = quads.iter().any(|quad| {
+                quad.background.as_solid() == Some(expected_fill)
+                    && close(
+                        quad.bounds.origin.x.as_f32() / scale,
+                        inspector.origin.x.as_f32(),
+                    )
+                    && close(
+                        quad.bounds.origin.y.as_f32() / scale,
+                        inspector.origin.y.as_f32(),
+                    )
+                    && close(
+                        quad.bounds.size.width.as_f32() / scale,
+                        inspector.size.width.as_f32(),
+                    )
+                    && close(
+                        quad.bounds.size.height.as_f32() / scale,
+                        inspector.size.height.as_f32(),
+                    )
+            });
+            let backdrops = cx.update(|window, _| window.painted_backdrops());
+            let blurred = backdrops.iter().any(|backdrop| {
+                close(
+                    backdrop.bounds.origin.x.as_f32() / scale,
+                    inspector.origin.x.as_f32(),
+                ) && close(
+                    backdrop.bounds.origin.y.as_f32() / scale,
+                    inspector.origin.y.as_f32(),
+                ) && close(
+                    backdrop.bounds.size.width.as_f32() / scale,
+                    inspector.size.width.as_f32(),
+                )
+            });
+            if native_glass {
+                assert!(
+                    inspector_quad || blurred,
+                    "the review island keeps its glass surface"
+                );
+            } else {
+                assert!(
+                    inspector_quad,
+                    "the review island paints its translucent glass tint, not an opaque fill"
+                );
+                assert!(blurred, "the review island keeps its backdrop blur");
+            }
+        }
     }
 }
 

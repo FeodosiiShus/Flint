@@ -59,3 +59,7 @@ impl CornerSolver {
         r
     }
 }
+
+#[cfg(test)]
+#[path = "corner_solver_deep_tests.rs"]
+mod corner_solver_deep_tests;

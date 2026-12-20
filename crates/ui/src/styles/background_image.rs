@@ -537,3 +537,7 @@ mod tests {
         assert!(empty.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "background_image_deep_tests.rs"]
+mod background_image_deep_tests;

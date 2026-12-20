@@ -12,7 +12,6 @@ fn code_block(cx: &App) -> Div {
     v_flex()
         .w_full()
         .min_w_0()
-        .max_h(px(360.))
         .p_3()
         .gap_1()
         .rounded_md()
@@ -20,7 +19,6 @@ fn code_block(cx: &App) -> Div {
         .font_buffer(cx)
         .text_size(px(13.))
         .line_height(relative(1.45))
-        .overflow_hidden()
 }
 
 /// The body of an omp tool, or `None` when it reads as every agent's.

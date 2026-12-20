@@ -97,8 +97,11 @@ fn take_loop_limit(input: &str) -> Result<(Option<LoopLimit>, String), String> {
         let (unit, after_unit) = split_first_word(rest);
         if let Some(seconds) = time_unit(&unit.to_lowercase()) {
             let duration = positive(&token).ok_or("Loop duration must be positive.")?;
+            let duration = duration
+                .checked_mul(seconds)
+                .ok_or("Loop duration is too long.")?;
             return Ok((
-                Some(LoopLimit::Duration(Duration::from_secs(duration * seconds))),
+                Some(LoopLimit::Duration(Duration::from_secs(duration))),
                 after_unit.to_string(),
             ));
         }
@@ -142,7 +145,13 @@ fn compound_duration(token: &str) -> Option<Result<Duration, String>> {
         let Some(amount) = positive(amount) else {
             return Some(Err("Loop duration must be positive.".to_string()));
         };
-        total += amount * seconds;
+        let Some(amount) = amount.checked_mul(seconds) else {
+            return Some(Err("Loop duration is too long.".to_string()));
+        };
+        let Some(next) = total.checked_add(amount) else {
+            return Some(Err("Loop duration is too long.".to_string()));
+        };
+        total = next;
     }
     Some(Ok(Duration::from_secs(total)))
 }
@@ -370,7 +379,7 @@ impl LoopBudget {
                 remaining: count,
             },
             LoopLimit::Duration(length) => LoopBudget::Until {
-                deadline: now + length,
+                deadline: now.checked_add(length).unwrap_or(now),
                 length,
             },
         }
@@ -472,7 +481,12 @@ pub fn resolve_schedule_time(
         if seconds == 0 {
             return Err("A duration must be longer than zero.".to_string());
         }
-        return Ok(now.with_timezone(&Utc) + chrono::Duration::seconds(seconds as i64));
+        let delta = chrono::Duration::from_std(Duration::from_secs(seconds))
+            .map_err(|_| "That time is too far in the future.".to_string())?;
+        return now
+            .with_timezone(&Utc)
+            .checked_add_signed(delta)
+            .ok_or_else(|| "That time is too far in the future.".to_string());
     }
     if let Some((hour, minute, meridiem)) = schedule_clock(&token)
         && (minute.is_some() || meridiem.is_some())
@@ -553,7 +567,7 @@ fn schedule_clock(token: &str) -> Option<(u32, Option<u32>, Option<&str>)> {
 
 /// Whole minutes above one, whole seconds below, as omp counts down.
 pub fn countdown(remaining: Duration) -> String {
-    let milliseconds = remaining.as_millis() as u64;
+    let milliseconds = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
     if milliseconds >= 60_000 {
         let minutes = milliseconds.div_ceil(60_000);
         let (days, hours, minutes) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
@@ -726,6 +740,12 @@ impl AgentThread {
             return;
         }
         let now = cx.background_executor().now();
+        if let Some(LoopLimit::Duration(length)) = parsed.limit
+            && now.checked_add(length).is_none()
+        {
+            self.push_notice("Loop duration is too long.", true);
+            return;
+        }
         scheduling.loop_enabled = true;
         scheduling.loop_paused = false;
         scheduling.loop_prompt = None;

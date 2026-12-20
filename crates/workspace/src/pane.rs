@@ -11120,3 +11120,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pane_tab_deep_tests.rs"]
+mod pane_tab_deep_tests;

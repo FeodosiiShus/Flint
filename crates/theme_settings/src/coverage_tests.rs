@@ -833,14 +833,14 @@ fn set_mode_without_theme_creates_default_dynamic_selection() {
 }
 
 #[test]
-fn set_mode_converts_static_theme_to_dynamic_with_system_mode() {
+fn set_mode_converts_static_theme_to_dynamic_with_requested_mode() {
     let mut content = SettingsContent::default();
     content.theme.theme = Some(SettingsThemeSelection::Static(ThemeName(Arc::from("Nord"))));
     set_mode(&mut content, ThemeAppearanceMode::Light);
     assert_eq!(
         content.theme.theme,
         Some(SettingsThemeSelection::Dynamic {
-            mode: ThemeAppearanceMode::System,
+            mode: ThemeAppearanceMode::Light,
             light: ThemeName(Arc::from(settings::DEFAULT_LIGHT_THEME)),
             dark: ThemeName(Arc::from(settings::DEFAULT_DARK_THEME)),
         })

@@ -18,7 +18,10 @@ use crate::{
     harness::Harness,
     thread::{
         AgentThread, OptionCategory, ThreadOption,
-        omp::{self, AgentSource, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS, split_thinking},
+        omp::{
+            self, AgentSource, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
+            extension::TreeEntryKind, split_thinking,
+        },
     },
 };
 
@@ -26,6 +29,7 @@ use crate::{
 pub(super) enum OmpTab {
     Roles,
     Agents,
+    Tree,
     Extensions,
 }
 
@@ -34,6 +38,7 @@ impl OmpTab {
         match self {
             OmpTab::Roles => "Model roles",
             OmpTab::Agents => "Task agents",
+            OmpTab::Tree => "Session tree",
             OmpTab::Extensions => "Extensions",
         }
     }
@@ -48,12 +53,64 @@ impl ThreadView {
             cx.notify();
             return;
         }
+        if tab == OmpTab::Tree {
+            let refresh = {
+                let thread = self.thread.read(cx);
+                thread.status == crate::thread::ThreadStatus::Idle && thread.has_flint_extension()
+            };
+            if refresh {
+                self.thread
+                    .update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+            }
+            cx.notify();
+            return;
+        }
         let needs_config = self.thread.read(cx).omp.config.is_none();
         if needs_config {
             self.thread
                 .update(cx, |thread, cx| thread.refresh_omp_config(cx));
         }
         cx.notify();
+    }
+
+    pub(super) fn take_omp_extension_output(
+        &mut self,
+        thread: &gpui::Entity<AgentThread>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (open_tree, composer_text) = thread.read_with(cx, |thread, _| {
+            (
+                thread.omp.extension.open_tree,
+                thread.omp.extension.composer_text.clone(),
+            )
+        });
+        if !open_tree && composer_text.is_none() {
+            return;
+        }
+        let thread = thread.downgrade();
+        cx.defer_in(window, move |this, window, cx| {
+            let Some((open_tree, composer_text)) = thread
+                .update(cx, |thread, _| {
+                    (
+                        std::mem::take(&mut thread.omp.extension.open_tree),
+                        thread.omp.extension.composer_text.take(),
+                    )
+                })
+                .ok()
+            else {
+                return;
+            };
+            if open_tree {
+                this.omp_tab = Some(OmpTab::Tree);
+            }
+            if let Some(text) = composer_text {
+                this.prefill_composer(&text, window, cx);
+            }
+            if open_tree {
+                cx.notify();
+            }
+        });
     }
 
     pub(super) fn render_omp_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -70,7 +127,12 @@ impl ThreadView {
                     let weak_thread = weak_thread.clone();
                     let view = view.clone();
                     Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                        for tab in [OmpTab::Roles, OmpTab::Agents, OmpTab::Extensions] {
+                        for tab in [
+                            OmpTab::Roles,
+                            OmpTab::Agents,
+                            OmpTab::Tree,
+                            OmpTab::Extensions,
+                        ] {
                             let view = view.clone();
                             menu = menu.entry(tab.label(), None, move |_, cx| {
                                 view.update(cx, |view, cx| view.open_omp_tab(tab, cx)).ok();
@@ -169,8 +231,13 @@ impl ThreadView {
         if thread.harness != Harness::Omp {
             return None;
         }
-        let tabs = [OmpTab::Roles, OmpTab::Agents, OmpTab::Extensions]
-            .into_iter()
+        let tabs = [
+            OmpTab::Roles,
+            OmpTab::Agents,
+            OmpTab::Tree,
+            OmpTab::Extensions,
+        ]
+        .into_iter()
             .map(|each| {
                 Button::new(
                     SharedString::from(format!("omp-tab-{}", each.label())),
@@ -195,6 +262,7 @@ impl ThreadView {
         let body = match tab {
             OmpTab::Roles => self.render_roles(model_option, cx),
             OmpTab::Agents => self.render_agents(model_option, cx),
+            OmpTab::Tree => self.render_tree(cx),
             OmpTab::Extensions => self.render_extensions(cx),
         };
         Some(
@@ -216,6 +284,8 @@ impl ThreadView {
                                     this.thread.update(cx, |thread, cx| {
                                         if tab == OmpTab::Extensions {
                                             thread.refresh_omp_extensions(cx)
+                                        } else if tab == OmpTab::Tree {
+                                            thread.refresh_omp_tree(cx)
                                         } else {
                                             thread.refresh_omp_config(cx)
                                         }
@@ -390,6 +460,125 @@ impl ThreadView {
             )
             .children(rows)
             .into_any_element()
+    }
+
+    fn render_tree(&self, cx: &Context<Self>) -> AnyElement {
+        let thread = self.thread.read(cx);
+        if !thread.has_flint_extension() {
+            return Label::new(
+                "The session tree needs Flint's omp extension, which omp did not load.",
+            )
+            .size(LabelSize::Small)
+            .color(Color::Muted)
+            .into_any_element();
+        }
+        let extension = &thread.omp.extension;
+        let colors = cx.theme().colors();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(error) = extension.tree_error.clone() {
+            rows.push(
+                div()
+                    .debug_selector(|| "omp-tree-error".into())
+                    .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                    .into_any_element(),
+            );
+        }
+        if extension.tree_loading {
+            rows.push(
+                Label::new("Reading omp's session tree…")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element(),
+            );
+        }
+        if let Some(tree) = &extension.tree {
+            if tree.entries.is_empty() {
+                rows.push(
+                    Label::new("The session tree is empty.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .into_any_element(),
+                );
+            }
+            for (index, entry) in tree.entries.iter().enumerate() {
+                let id = entry.id.clone();
+                let weak_thread = self.thread.downgrade();
+                let label = entry
+                    .label
+                    .clone()
+                    .filter(|label| !label.trim().is_empty())
+                    .or_else(|| (!entry.text.trim().is_empty()).then(|| entry.text.clone()))
+                    .unwrap_or_else(|| {
+                        match entry.kind {
+                            TreeEntryKind::User => "User message",
+                            TreeEntryKind::Assistant => "Assistant message",
+                            TreeEntryKind::BranchSummary => "Branch summary",
+                            TreeEntryKind::Compaction => "Compaction",
+                        }
+                        .into()
+                    });
+                let (icon, icon_color) = match entry.kind {
+                    TreeEntryKind::User => (IconName::UserGroup, Color::Muted),
+                    TreeEntryKind::Assistant => (IconName::Sparkle, Color::Muted),
+                    TreeEntryKind::BranchSummary => (IconName::GitBranch, Color::Muted),
+                    TreeEntryKind::Compaction => (IconName::Compact, Color::Muted),
+                };
+                let is_current = tree.leaf_id.as_ref() == Some(&entry.id);
+                rows.push(
+                    h_flex()
+                        .id(("omp-tree-entry", index))
+                        .debug_selector(move || format!("omp-tree-entry-{index}"))
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .items_start()
+                        .pl(px(8. + entry.depth.min(16) as f32 * 12.))
+                        .pr_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
+                        .when(entry.on_path, |row| {
+                            row.bg(colors.element_selected.opacity(0.3))
+                        })
+                        .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
+                        .child(
+                            Label::new(label)
+                                .flex_1()
+                                .size(LabelSize::Small)
+                                .color(if entry.on_path {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                })
+                                .truncate(),
+                        )
+                        .when(is_current, |row| {
+                            row.child(
+                                Label::new("current")
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Accent),
+                            )
+                        })
+                        .on_click(move |_, _, cx| {
+                            weak_thread
+                                .update(cx, |thread, cx| {
+                                    thread.navigate_omp_tree(id.clone(), false, cx)
+                                })
+                                .ok();
+                        })
+                        .into_any_element(),
+                );
+            }
+        } else if !extension.tree_loading {
+            rows.push(
+                Label::new("No session tree yet.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element(),
+            );
+        }
+        v_flex().gap_0p5().children(rows).into_any_element()
     }
 
     fn render_agents(

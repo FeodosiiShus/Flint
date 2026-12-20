@@ -1634,8 +1634,28 @@ impl AgentsWindow {
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
-            .debug_selector(|| "agents-window-sidebar".into())
-            .bar_surface(sidebar_surface(cx), cx)
+            .debug_selector(|| "agents-window-sidebar".into());
+        let island = if cx.should_reduce_transparency() {
+            island.bg(sidebar_surface(cx))
+        } else {
+            let glass = theme_settings::GlassSettings::get_global(cx);
+            let fill = sidebar_surface(cx);
+            let native = cx.supports_native_glass();
+            let tint = fill.opacity(glass.tint(native));
+            let surface = if native {
+                island.backdrop_glass(glass.blur_radius, tint)
+            } else {
+                island
+                    .bg(tint)
+                    .backdrop_blur(glass.blur_radius)
+                    .backdrop_lens(glass.refraction)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(1.), ui::glass_highlight()).inset(),
+                    ])
+            };
+            surface.glass_fills(sidebar_glass_fills(cx))
+        };
+        let island = island
             .border_r_1()
             .border_color(cx.theme().colors().border_variant.opacity(0.35))
             .child(div().h(px(TITLEBAR_HEIGHT)).flex_none())
@@ -2443,6 +2463,25 @@ fn render_status(id: SessionId, status: &ThreadStatus) -> impl IntoElement {
 
 fn sidebar_surface(cx: &App) -> gpui::Hsla {
     cx.theme().colors().panel_background
+}
+
+fn sidebar_glass_fills(cx: &App) -> Arc<[Hsla]> {
+    let colors = cx.theme().colors();
+    Arc::from([
+        colors.background,
+        colors.surface_background,
+        colors.elevated_surface_background,
+        colors.panel_background,
+        colors.editor_background,
+        colors.editor_gutter_background,
+        colors.editor_subheader_background,
+        colors.tab_bar_background,
+        colors.toolbar_background,
+        colors.terminal_background,
+        colors.terminal_ansi_background,
+        colors.title_bar_background,
+        colors.status_bar_background,
+    ])
 }
 
 fn content_surface(cx: &App) -> gpui::Hsla {

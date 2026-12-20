@@ -8511,3 +8511,5 @@ async fn omp_matrix_tree_without_extension_leads_to_terminal(cx: &mut TestAppCon
         assert_eq!(thread.omp.wants_terminal.as_deref(), Some("tree"));
     });
 }
+
+mod deep_omp_regression;

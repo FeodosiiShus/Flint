@@ -985,3 +985,9 @@ impl std::str::FromStr for DelayMs {
             .with_context(|| format!("failed to parse delay duration: {s}"))
     }
 }
+
+#[cfg(test)]
+mod settings_content_enum_deep_tests;
+
+#[cfg(test)]
+mod settings_content_behavior_deep_tests;

@@ -8532,3 +8532,7 @@ mod panel_chrome_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "project_panel_deep_tests.rs"]
+mod project_panel_deep_tests;

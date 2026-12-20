@@ -1006,6 +1006,18 @@ fn parse_file_link(link: &str) -> Option<(PathBuf, Option<String>)> {
     Some((path, fragment))
 }
 
+fn line_number_from_fragment(fragment: &str) -> Option<u32> {
+    let mut accum = 0u32;
+    for c in fragment.chars() {
+        if let Some(digit) = c.to_digit(10) {
+            accum = accum.checked_mul(10)?.checked_add(digit)?;
+        } else if accum > 0 {
+            break;
+        }
+    }
+    (accum > 0).then_some(accum)
+}
+
 pub fn open_markdown_url(
     workspace: Option<Entity<Workspace>>,
     link: SharedString,
@@ -1033,18 +1045,9 @@ pub fn open_markdown_url(
                 let Some(fragment) = fragment else {
                     return anyhow::Ok(());
                 };
-                let mut accum = 0u32;
-                for c in fragment.chars() {
-                    if c >= '0' && c <= '9' && accum < u32::MAX / 2 {
-                        accum *= 10;
-                        accum += c as u32 - '0' as u32;
-                    } else if accum > 0 {
-                        break;
-                    }
-                }
-                if accum == 0 {
+                let Some(accum) = line_number_from_fragment(&fragment) else {
                     return Ok(());
-                }
+                };
                 let Some(editor) = cx.update(|_, cx| item.act_as::<Editor>(cx))? else {
                     return Ok(());
                 };
@@ -3358,3 +3361,7 @@ mod tests {
         assert_eq!(parse_file_link("http://example.com/"), None,);
     }
 }
+
+#[cfg(test)]
+#[path = "hover_popover_deep_tests.rs"]
+mod hover_popover_deep_tests;

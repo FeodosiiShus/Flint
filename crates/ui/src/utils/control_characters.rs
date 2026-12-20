@@ -265,3 +265,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "control_characters_deep_tests.rs"]
+mod control_characters_deep_tests;

@@ -853,7 +853,14 @@ impl VsCodeSettings {
             .and_then(|v| v.as_object())
             .map(|v| {
                 v.iter()
-                    .map(|(k, v)| (k.clone(), v.to_string()))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str()
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| v.to_string()),
+                        )
+                    })
                     // zed does not support substitutions, so this can break env vars
                     .filter(|(_, v)| !v.contains('$'))
                     .collect()

@@ -2,8 +2,9 @@
 name: gpui-test
 description: >-
   Use when writing, debugging, or reproducing GPUI tests in Zed, including
-  gpui::test arguments, TestAppContext parameters, scheduler seeds,
-  ITERATIONS/SEED reproduction, parking failures, and pending task traces.
+  action, button and control tests, gpui::test arguments, TestAppContext
+  parameters, scheduler seeds, ITERATIONS/SEED reproduction, parking failures,
+  and pending task traces.
 ---
 
 # GPUI Test Debugging
@@ -68,24 +69,24 @@ Prefer env vars over editing the test when narrowing a reproduction.
 
 ## Reproducing a specific GPUI test
 
-1. Identify the crate/package and test name.
+1. Identify the crate/package and test name. Run every command below through `bash script/local-ci-tests`, which applies the workspace feature-unification prefix and pinned nightly; for the `zed` crate add `--bin flint`.
 
 2. Run the narrowest test filter first, skip to 3. if a failing seed is known.
 
    ```sh
-   cargo -q test -p <crate-name> <test_name> -- --nocapture
+   bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
    ```
 
 3. If the failure mentions a seed, rerun exactly that seed.
 
    ```sh
-   SEED=<seed> cargo -q test -p <crate-name> <test_name> -- --nocapture
+   SEED=<seed> bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
    ```
 
 4. If the failure is flaky and no seed is known, sweep seeds.
 
    ```sh
-   ITERATIONS=100 cargo -q test -p <crate-name> <test_name> -- --nocapture
+   ITERATIONS=100 bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
    ```
 
    When the harness prints `failing seed: <seed>`, switch to `SEED=<seed>` for all future debugging.
@@ -93,13 +94,13 @@ Prefer env vars over editing the test when narrowing a reproduction.
 5. If the failure is `Parking forbidden`, rerun with pending traces.
 
    ```sh
-   PENDING_TRACES=1 cargo -q test -p <crate-name> <test_name> -- --nocapture
+   PENDING_TRACES=1 bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
    ```
 
    If a failing seed was printed or is already known, include it too:
 
    ```sh
-   SEED=<seed> PENDING_TRACES=1 cargo -q test -p <crate-name> <test_name> -- --nocapture
+   SEED=<seed> PENDING_TRACES=1 bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
    ```
 
    Inspect the pending traces for a task that was spawned but not awaited, detached, completed, or intentionally allowed to park.
@@ -158,3 +159,15 @@ Use the failing seed from sweep output. Avoid assuming test order unless the run
 - Use `StdRng` as a test argument when randomized test data should follow the same seed as the scheduler.
 - Use `cx.background_executor().timer(duration).await` for delays/timeouts in GPUI tests.
 - Do not add or increase `retries` while fixing a test unless the user explicitly asks or the test already documents why probabilistic tolerance is intentional. Retries can mask the failure instead of fixing it.
+
+## Testing actions and controls
+
+Buttons, menu items, and keybindings are `Action`s. Test them by reaching the action the way a user does and asserting observable UI state; calling an internal helper directly proves nothing about the button.
+
+- Build a real window (`MultiWorkspace::test_new` for workspace flows) and wrap it: `let cx = &mut VisualTestContext::from_window(window.into(), cx);`.
+- Dispatch: `cx.dispatch_action(SomeAction::default())`. With raw `TestAppContext`, `window.dispatch_action` defers the action, so call `cx.run_until_parked()` before asserting. Examples: `crates/zed/src/zed.rs:3902` (`test_pane_actions`), `crates/diagnostics/src/project_diagnostics_panel_tests.rs:384`.
+- Click: get `cx.debug_bounds("selector")`, then `cx.simulate_click(bounds.center(), Modifiers::none())`. Bounds exist only in debug builds and only for elements that render a debug selector. Example: `crates/project_panel/src/project_panel_tests.rs:12819`.
+- Keys: load the shipped keymaps first (`init_keymap_test` or `bind_shipped_jetbrains_keymaps`), then `cx.simulate_input("...")` and/or `cx.simulate_keystrokes("cmd-shift-p")`. Examples: `crates/command_palette/src/command_palette.rs:998`, `crates/search_everywhere/src/search_everywhere_tests.rs:611`.
+- Focus first: dispatch and keybindings target the focused node and bubble through its ancestors; a nested element's `.on_action` handler does not run when focus is elsewhere. Focus the workspace, editor or panel before acting, e.g. `focus_workspace` in `crates/diagnostics/src/project_diagnostics_panel_tests.rs:74`.
+- Assert observable state through entities: dock or panel open, focused handle, active item text, modal presence, persisted row. For debounced or clock-driven behavior call `cx.background_executor.advance_clock(duration)` then pump; for async setup use deterministic barriers, never sleeps or bounded polling.
+- Input signatures differ: `VisualTestContext::simulate_click(position, modifiers)`, `VisualTestAppContext::simulate_click(window, position, modifiers)`, `TestAppWindow::simulate_click(position, mouse_button)`; `TestAppWindow` has no `dispatch_action`.

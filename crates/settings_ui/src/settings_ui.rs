@@ -1,4 +1,4 @@
-mod components;
+pub mod components;
 mod page_data;
 
 use anyhow::{Context as _, Result};
@@ -3896,14 +3896,21 @@ impl SettingsWindow {
 
         for (page_index, page) in self.pages.iter().enumerate() {
             for (item_index, item) in page.items.iter().enumerate() {
-                let item_json_path = match item {
-                    SettingsPageItem::SettingItem(setting_item) => setting_item.field.json_path(),
-                    SettingsPageItem::DynamicItem(dynamic_item) => {
-                        dynamic_item.discriminant.field.json_path()
+                let found = match item {
+                    SettingsPageItem::SettingItem(setting_item) => {
+                        setting_item.field.json_path() == Some(json_path)
                     }
-                    _ => None,
+                    SettingsPageItem::DynamicItem(dynamic_item) => {
+                        dynamic_item.discriminant.field.json_path() == Some(json_path)
+                            || dynamic_item
+                                .fields
+                                .iter()
+                                .flatten()
+                                .any(|field| field.field.json_path() == Some(json_path))
+                    }
+                    _ => false,
                 };
-                if item_json_path == Some(json_path) {
+                if found {
                     if let Some(navbar_entry_index) = self
                         .navbar_entries
                         .iter()
@@ -4662,7 +4669,7 @@ fn render_icon_theme_picker(
     let current_value = value
         .cloned()
         .map(|theme_name| theme_name.0.into())
-        .unwrap_or_else(|| cx.theme().name.clone());
+        .unwrap_or_else(|| theme::GlobalTheme::icon_theme(cx).name.clone());
 
     let handle = PopoverMenuHandle::default();
     PopoverMenu::new("icon-theme-picker")
@@ -4706,6 +4713,9 @@ fn render_icon_theme_picker(
 
 #[cfg(test)]
 mod settings_ui_extra_tests;
+
+#[cfg(test)]
+mod settings_ui_deep_tests;
 
 #[cfg(test)]
 pub mod test {

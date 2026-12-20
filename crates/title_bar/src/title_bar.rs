@@ -3747,3 +3747,7 @@ mod tests {
 
 #[cfg(test)]
 mod coverage_tests;
+
+#[cfg(test)]
+#[path = "title_bar_deep_tests.rs"]
+mod title_bar_deep_tests;

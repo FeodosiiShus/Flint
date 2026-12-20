@@ -792,48 +792,76 @@ pub fn show_link_definition(
     editor.hovered_link_state = Some(hovered_link_state);
 }
 
+fn url_token_bounds(
+    offset: usize,
+    backwards: impl Iterator<Item = char>,
+    forwards: impl Iterator<Item = char>,
+) -> Option<(usize, usize)> {
+    const LIMIT: usize = 2048;
+
+    let mut token_start = offset;
+    let mut token_end = offset;
+    let mut found_start = false;
+    let mut found_end = false;
+    let mut backwards_bytes = 0usize;
+    let mut exceeded = false;
+
+    for ch in backwards {
+        if backwards_bytes >= LIMIT {
+            break;
+        }
+        if ch.is_whitespace() {
+            found_start = true;
+            break;
+        }
+        let ch_len = ch.len_utf8();
+        if backwards_bytes + ch_len > LIMIT {
+            return None;
+        }
+        backwards_bytes += ch_len;
+        token_start -= ch_len;
+    }
+    if !found_start && token_start != 0 {
+        return None;
+    }
+
+    let remaining = LIMIT - backwards_bytes;
+    let mut forwards_bytes = 0usize;
+    for ch in forwards {
+        if forwards_bytes >= remaining {
+            break;
+        }
+        if ch.is_whitespace() {
+            found_end = true;
+            break;
+        }
+        let ch_len = ch.len_utf8();
+        if forwards_bytes + ch_len > remaining {
+            exceeded = true;
+            break;
+        }
+        forwards_bytes += ch_len;
+        token_end += ch_len;
+    }
+    if exceeded || (!found_end && token_end - token_start >= LIMIT) {
+        return None;
+    }
+
+    Some((token_start, token_end))
+}
+
 pub(crate) fn find_url(
     buffer: &Entity<language::Buffer>,
     position: text::Anchor,
     cx: &AsyncWindowContext,
 ) -> Option<(Range<text::Anchor>, String)> {
-    const LIMIT: usize = 2048;
-
     let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
-
     let offset = position.to_offset(&snapshot);
-    let mut token_start = offset;
-    let mut token_end = offset;
-    let mut found_start = false;
-    let mut found_end = false;
-
-    for ch in snapshot.reversed_chars_at(offset).take(LIMIT) {
-        if ch.is_whitespace() {
-            found_start = true;
-            break;
-        }
-        token_start -= ch.len_utf8();
-    }
-    // Check if we didn't find the starting whitespace or if we didn't reach the start of the buffer
-    if !found_start && token_start != 0 {
-        return None;
-    }
-
-    for ch in snapshot
-        .chars_at(offset)
-        .take(LIMIT - (offset - token_start))
-    {
-        if ch.is_whitespace() {
-            found_end = true;
-            break;
-        }
-        token_end += ch.len_utf8();
-    }
-    // Check if we didn't find the ending whitespace or if we read more or equal than LIMIT
-    // which at this point would happen only if we reached the end of buffer
-    if !found_end && (token_end - token_start >= LIMIT) {
-        return None;
-    }
+    let (token_start, token_end) = url_token_bounds(
+        offset,
+        snapshot.reversed_chars_at(offset),
+        snapshot.chars_at(offset),
+    )?;
 
     let mut finder = LinkFinder::new();
     finder.kinds(&[LinkKind::Url]);
@@ -1132,90 +1160,124 @@ fn link_pattern_file_candidates(candidate: &str) -> Vec<(String, Range<usize>)> 
     candidates
 }
 
-fn surrounding_filename(
-    snapshot: &language::BufferSnapshot,
-    position: text::Anchor,
-) -> Option<(Range<text::Anchor>, String)> {
+fn surrounding_filename_in_text(
+    offset: usize,
+    backwards: impl Iterator<Item = char>,
+    forwards: impl Iterator<Item = char>,
+) -> Option<(usize, usize, String)> {
     const LIMIT: usize = 2048;
 
-    let offset = position.to_offset(&snapshot);
     let mut token_start = offset;
     let mut token_end = offset;
     let mut found_start = false;
     let mut found_end = false;
-    let mut inside_quotes = false;
-
+    let mut open_quote = None;
+    let mut exceeded = false;
+    let mut backwards_bytes = 0usize;
     let mut filename = String::new();
 
-    let mut backwards = snapshot.reversed_chars_at(offset).take(LIMIT).peekable();
+    let mut backwards = backwards.peekable();
     while let Some(ch) = backwards.next() {
-        // Escaped whitespace
+        if backwards_bytes >= LIMIT {
+            break;
+        }
         if ch.is_whitespace() && backwards.peek() == Some(&'\\') {
+            let ch_len = ch.len_utf8();
+            let backslash_len = '\\'.len_utf8();
+            if backwards_bytes + ch_len + backslash_len > LIMIT {
+                exceeded = true;
+                break;
+            }
             filename.push(ch);
-            token_start -= ch.len_utf8();
+            token_start -= ch_len;
             backwards.next();
-            token_start -= '\\'.len_utf8();
+            token_start -= backslash_len;
+            backwards_bytes += ch_len + backslash_len;
             continue;
         }
         if ch.is_whitespace() {
             found_start = true;
             break;
         }
-        // Quote characters open a quoted region that is stripped from the
-        // returned filename. Backticks and parens are NOT treated this way —
-        // they are kept as part of the token so that downstream candidate
-        // generation (link_pattern_file_candidates) can trim them and produce
-        // a tight highlight range via make_range.
-        if (ch == '"' || ch == '\'') && !inside_quotes {
+        if (ch == '"' || ch == '\'')
+            && backwards.peek().is_none_or(|prev| prev.is_whitespace())
+        {
             found_start = true;
-            inside_quotes = true;
+            open_quote = Some(ch);
             break;
         }
 
+        let ch_len = ch.len_utf8();
+        if backwards_bytes + ch_len > LIMIT {
+            exceeded = true;
+            break;
+        }
         filename.push(ch);
-        token_start -= ch.len_utf8();
+        token_start -= ch_len;
+        backwards_bytes += ch_len;
     }
-    if !found_start && token_start != 0 {
+    if exceeded || (!found_start && token_start != 0) {
         return None;
     }
 
     filename = filename.chars().rev().collect();
 
-    let mut forwards = snapshot
-        .chars_at(offset)
-        .take(LIMIT - (offset - token_start))
-        .peekable();
+    let remaining = LIMIT - backwards_bytes;
+    let mut forwards_bytes = 0usize;
+    let mut forwards = forwards.peekable();
     while let Some(ch) = forwards.next() {
-        // Skip escaped whitespace
-        if ch == '\\' && forwards.peek().is_some_and(|ch| ch.is_whitespace()) {
-            token_end += ch.len_utf8();
-            let whitespace = forwards.next().unwrap();
-            token_end += whitespace.len_utf8();
-            filename.push(whitespace);
-            continue;
+        if forwards_bytes >= remaining {
+            break;
+        }
+        if ch == '\\' {
+            if let Some(&next_ch) = forwards.peek() {
+                if next_ch.is_whitespace() {
+                    let ch_len = ch.len_utf8() + next_ch.len_utf8();
+                    if forwards_bytes + ch_len > remaining {
+                        exceeded = true;
+                        break;
+                    }
+                    token_end += ch.len_utf8();
+                    forwards.next();
+                    token_end += next_ch.len_utf8();
+                    filename.push(next_ch);
+                    forwards_bytes += ch_len;
+                    continue;
+                }
+            }
         }
 
         if ch.is_whitespace() {
             found_end = true;
             break;
         }
-        if ch == '"' || ch == '\'' {
-            // If we're inside quotes, we stop when we come across the next quote
-            if inside_quotes {
+        if let Some(quote) = open_quote {
+            if ch == quote {
                 found_end = true;
                 break;
-            } else {
-                // Otherwise, we skip the quote
-                inside_quotes = true;
-                token_end += ch.len_utf8();
-                continue;
             }
+        } else if (ch == '"' || ch == '\'') && token_start == offset && filename.is_empty() {
+            open_quote = Some(ch);
+            let ch_len = ch.len_utf8();
+            if forwards_bytes + ch_len > remaining {
+                exceeded = true;
+                break;
+            }
+            token_end += ch_len;
+            forwards_bytes += ch_len;
+            continue;
+        }
+        let ch_len = ch.len_utf8();
+        if forwards_bytes + ch_len > remaining {
+            exceeded = true;
+            break;
         }
         filename.push(ch);
-        token_end += ch.len_utf8();
+        token_end += ch_len;
+        forwards_bytes += ch_len;
     }
 
-    if !found_end && (token_end - token_start >= LIMIT) {
+    if exceeded || (!found_end && token_end - token_start >= LIMIT) {
         return None;
     }
 
@@ -1223,8 +1285,20 @@ fn surrounding_filename(
         return None;
     }
 
-    let range = snapshot.anchor_before(token_start)..snapshot.anchor_after(token_end);
+    Some((token_start, token_end, filename))
+}
 
+fn surrounding_filename(
+    snapshot: &language::BufferSnapshot,
+    position: text::Anchor,
+) -> Option<(Range<text::Anchor>, String)> {
+    let offset = position.to_offset(snapshot);
+    let (token_start, token_end, filename) = surrounding_filename_in_text(
+        offset,
+        snapshot.reversed_chars_at(offset),
+        snapshot.chars_at(offset),
+    )?;
+    let range = snapshot.anchor_before(token_start)..snapshot.anchor_after(token_end);
     Some((range, filename))
 }
 
@@ -4034,3 +4108,7 @@ Sentence ending file2.rs.
         });
     }
 }
+
+#[cfg(test)]
+#[path = "hover_links_deep_tests.rs"]
+mod hover_links_deep_tests;

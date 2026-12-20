@@ -372,3 +372,9 @@ impl GlobalTheme {
 
 #[cfg(test)]
 mod coverage_tests;
+
+#[cfg(test)]
+mod theme_deep_tests;
+
+#[cfg(test)]
+mod theme_registry_deep_tests;

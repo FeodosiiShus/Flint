@@ -538,6 +538,26 @@ impl Default for KiroState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(in crate::thread) struct KiroSessionSnapshot {
+    breakdown: Option<ContextBreakdown>,
+    context_rules: Vec<ContextRule>,
+    session_credits: Vec<Credits>,
+    last_turn_credits: Vec<Credits>,
+    message_ids: Vec<(usize, SharedString)>,
+    queued_steering: Vec<(SharedString, SharedString)>,
+    turn_error_shown: bool,
+    turn_usage: Option<schema::Usage>,
+    compacting: bool,
+    merge: Option<commands::Merge>,
+    user_timestamps: Vec<(usize, SharedString)>,
+    jobs: Vec<commands::Job>,
+    subtask_tools: HashMap<SharedString, SharedString>,
+    checkpoints: Option<checkpoints::Checkpoints>,
+    previous_checkpoints: Option<checkpoints::Checkpoints>,
+    keep_checkpoints: bool,
+}
+
 /// The `kiro-cli` the terminal's commands run, kept in [`KiroState`].
 #[derive(Clone)]
 pub struct CliHandle(pub std::sync::Arc<dyn commands::KiroCli>);
@@ -576,6 +596,46 @@ impl KiroState {
             .and_then(|kiro| kiro.get("checkpoints"))
             .and_then(Value::as_bool)
             == Some(true);
+    }
+
+    pub(in crate::thread) fn session_snapshot(&self) -> KiroSessionSnapshot {
+        KiroSessionSnapshot {
+            breakdown: self.breakdown.clone(),
+            context_rules: self.context_rules.clone(),
+            session_credits: self.session_credits.clone(),
+            last_turn_credits: self.last_turn_credits.clone(),
+            message_ids: self.message_ids.clone(),
+            queued_steering: self.queued_steering.clone(),
+            turn_error_shown: self.turn_error_shown,
+            turn_usage: self.turn_usage.clone(),
+            compacting: self.compacting,
+            merge: self.merge.clone(),
+            user_timestamps: self.user_timestamps.clone(),
+            jobs: self.jobs.clone(),
+            subtask_tools: self.subtask_tools.clone(),
+            checkpoints: self.checkpoints.clone(),
+            previous_checkpoints: self.previous_checkpoints.clone(),
+            keep_checkpoints: self.keep_checkpoints,
+        }
+    }
+
+    pub(in crate::thread) fn restore_session(&mut self, snapshot: KiroSessionSnapshot) {
+        self.breakdown = snapshot.breakdown;
+        self.context_rules = snapshot.context_rules;
+        self.session_credits = snapshot.session_credits;
+        self.last_turn_credits = snapshot.last_turn_credits;
+        self.message_ids = snapshot.message_ids;
+        self.queued_steering = snapshot.queued_steering;
+        self.turn_error_shown = snapshot.turn_error_shown;
+        self.turn_usage = snapshot.turn_usage;
+        self.compacting = snapshot.compacting;
+        self.merge = snapshot.merge;
+        self.user_timestamps = snapshot.user_timestamps;
+        self.jobs = snapshot.jobs;
+        self.subtask_tools = snapshot.subtask_tools;
+        self.checkpoints = snapshot.checkpoints;
+        self.previous_checkpoints = snapshot.previous_checkpoints;
+        self.keep_checkpoints = snapshot.keep_checkpoints;
     }
 
     fn reset_session(&mut self) {
@@ -1275,10 +1335,14 @@ impl AgentThread {
             "turn_completion" => {
                 kiro.turn_usage = parse_turn_usage(&info);
                 let credits = summed(parse_credits(info.get("promptTurnSummaries"), "usage"));
-                if !credits.is_empty() {
-                    let total: f64 = credits.iter().map(|credit| credit.value).sum();
-                    self.turn_credits = Some(self.turn_credits.unwrap_or(0.) + total);
-                    kiro.last_turn_credits = credits;
+                if info.get("promptTurnSummaries").is_some() {
+                    if !credits.is_empty() {
+                        let total: f64 = credits.iter().map(|credit| credit.value).sum();
+                        self.turn_credits = Some(self.turn_credits.unwrap_or(0.) + total);
+                        kiro.last_turn_credits = credits;
+                    } else {
+                        kiro.last_turn_credits.clear();
+                    }
                 }
             }
             "session_usage" => {
@@ -1780,6 +1844,11 @@ impl AgentThread {
                     Ok(response)
                         if response.get("success").and_then(Value::as_bool) == Some(false) =>
                     {
+                        if method == "_kiro/session/compact"
+                            && let Some(kiro) = this.kiro.as_mut()
+                        {
+                            kiro.compacting = false;
+                        }
                         this.push_notice(
                             text(&response, "message")
                                 .map(|message| message.to_string())
@@ -1788,7 +1857,14 @@ impl AgentThread {
                         );
                     }
                     Ok(response) => then(this, response, cx),
-                    Err(error) => this.push_notice(format!("{error:#}"), true),
+                    Err(error) => {
+                        if method == "_kiro/session/compact"
+                            && let Some(kiro) = this.kiro.as_mut()
+                        {
+                            kiro.compacting = false;
+                        }
+                        this.push_notice(format!("{error:#}"), true)
+                    }
                 }
                 cx.notify();
             })
@@ -2271,6 +2347,9 @@ impl AgentThread {
         else {
             return;
         };
+        self.status = ThreadStatus::Starting;
+        cx.emit(ThreadEvent::StatusChanged);
+        cx.notify();
         let directory = self.directory.clone();
         cx.spawn(async move |this, cx| {
             let response = connection
@@ -2293,6 +2372,7 @@ impl AgentThread {
             this.update(cx, |this, cx| match response {
                 Ok(forked) => {
                     let title = this.title.clone();
+                    this.status = ThreadStatus::Idle;
                     this.reset_kiro_session();
                     this.resume_session(
                         super::sessions::PastSession {
@@ -2305,7 +2385,9 @@ impl AgentThread {
                     );
                 }
                 Err(error) => {
+                    this.status = ThreadStatus::Idle;
                     this.push_notice(format!("Rewind failed: {error:#}"), true);
+                    cx.emit(ThreadEvent::StatusChanged);
                     this.finish_kiro_switch(false, cx);
                     cx.notify();
                 }

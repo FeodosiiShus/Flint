@@ -417,3 +417,7 @@ mod tests {
         assert_eq!(fitted.height, fitted.height.round());
     }
 }
+
+#[cfg(test)]
+#[path = "ui_standard_deep_tests.rs"]
+mod ui_standard_deep_tests;

@@ -223,10 +223,16 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
         if cx.supports_native_glass() {
             self.backdrop_glass(glass.blur_radius, tint)
         } else {
-            self.bg(tint).backdrop_blur(glass.blur_radius)
+            self.bg(tint)
+                .backdrop_blur(glass.blur_radius)
+                .backdrop_lens(glass.refraction)
         }
     }
 }
+
+#[cfg(test)]
+#[path = "styled_ext_deep_tests.rs"]
+mod styled_ext_deep_tests;
 
 impl<E: Styled + InteractiveElement> StyledSurface for E {}
 

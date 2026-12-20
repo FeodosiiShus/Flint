@@ -358,6 +358,10 @@ impl Render for PlatformTitleBar {
 
 impl ParentElement for PlatformTitleBar {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements)
+        self.children.extend(elements);
     }
 }
+
+#[cfg(test)]
+#[path = "platform_title_bar_deep_tests.rs"]
+mod platform_title_bar_deep_tests;

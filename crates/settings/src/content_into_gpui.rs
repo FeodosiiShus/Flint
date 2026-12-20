@@ -30,7 +30,7 @@ impl IntoGpui for FontWeightContent {
     type Output = FontWeight;
 
     fn into_gpui(self) -> Self::Output {
-        FontWeight(self.0.clamp(100., 950.))
+        FontWeight(self.0.clamp(100., 900.))
     }
 }
 

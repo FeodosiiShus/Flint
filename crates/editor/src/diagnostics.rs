@@ -270,9 +270,10 @@ impl Editor {
         let selection = self
             .selections
             .newest::<MultiBufferOffset>(&self.display_snapshot(cx));
+        let cursor = selection.head();
 
-        let before = Self::diagnostics_before_cursor(&buffer, selection.start, severity);
-        let after = Self::diagnostics_after_cursor(&buffer, selection.start, severity);
+        let before = Self::diagnostics_before_cursor(&buffer, cursor, severity);
+        let after = Self::diagnostics_after_cursor(&buffer, cursor, severity);
         let active_group_id = match &self.active_diagnostics {
             ActiveDiagnostic::Group(group) => Some(group.group_id),
             _ => None,
@@ -282,8 +283,8 @@ impl Editor {
         let mut target = None;
 
         for diagnostic in after.chain(before) {
-            let contains_cursor = diagnostic.range.contains(&selection.start)
-                || diagnostic.range.end == selection.head();
+            let contains_cursor =
+                diagnostic.range.contains(&cursor) || diagnostic.range.end == cursor;
 
             if !contains_cursor {
                 continue;
@@ -335,22 +336,23 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cursor = selection.head();
         let mut active_group_id = None;
         if let ActiveDiagnostic::Group(active_group) = &self.active_diagnostics
-            && active_group.active_range.start.to_offset(&buffer) == selection.start
+            && active_group.active_range.start.to_offset(&buffer) == cursor
         {
             active_group_id = Some(active_group.group_id);
         }
 
-        let before = Self::diagnostics_before_cursor(&buffer, selection.start, severity);
-        let after = Self::diagnostics_after_cursor(&buffer, selection.start, severity);
+        let before = Self::diagnostics_before_cursor(&buffer, cursor, severity);
+        let after = Self::diagnostics_after_cursor(&buffer, cursor, severity);
 
         let mut found: Option<DiagnosticEntryRef<MultiBufferOffset>> = None;
         if direction == Direction::Prev {
             'outer: for prev_diagnostics in [before.collect::<Vec<_>>(), after.collect::<Vec<_>>()]
             {
                 for diagnostic in prev_diagnostics.into_iter().rev() {
-                    if diagnostic.range.start != selection.start
+                    if diagnostic.range.start != cursor
                         || active_group_id
                             .is_some_and(|active| diagnostic.diagnostic.group_id < active)
                     {
@@ -361,7 +363,7 @@ impl Editor {
             }
         } else {
             for diagnostic in after.chain(before) {
-                if diagnostic.range.start != selection.start
+                if diagnostic.range.start != cursor
                     || active_group_id.is_some_and(|active| diagnostic.diagnostic.group_id > active)
                 {
                     found = Some(diagnostic);
@@ -1083,3 +1085,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "diagnostics_deep_tests.rs"]
+mod diagnostics_deep_tests;

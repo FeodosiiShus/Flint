@@ -141,6 +141,19 @@ Other entities can then register a callback to handle these events by doing `cx.
 - `cargo sweep --maxsize 100GB .` ([cargo-sweep](https://github.com/holmgr/cargo-sweep)) removes the oldest artifacts once `target/` grows past the cap.
 - Every new test must be reachable from `.github/workflows/checks.yml`, otherwise CI never runs it.
 
+# Verification
+
+A change is done only after the narrowest relevant check has run on the final code and its exit status and summary were observed. Reading the code, "should work", a passing run from before the last edit, or "CI will catch it" is not verification. The reply names each command run and its result; if a check cannot run, name the command and the blocker instead of claiming success.
+
+- Bug fix: add a `#[gpui::test]` (or `#[test]` for non-UI logic) that reproduces the reported bug, watch it fail for the reported reason, then fix the bug in the same change and keep the test.
+- New or changed action, button, menu item, keybinding, panel or dialog behavior: add or extend a `#[gpui::test]` that dispatches the real action (`cx.dispatch_action(...)`) or drives real input (`VisualTestContext::simulate_click` on `debug_bounds`, `simulate_keystrokes`, `simulate_input`) and asserts observable state: dock or panel open, item focused, text changed, modal closed, value saved. Focus the target before acting; a test that never dispatches the action or asserts nothing observable does not cover the control. Keybinding tests load the shipped keymaps. Patterns and pitfalls: `.agents/skills/gpui-test/SKILL.md`.
+- Shared code: after changing a signature, shared helper or behavior, run the tests of every touched crate and of direct callers found through `lsp` references; CI covers the untouched workspace.
+- Never delete, `#[ignore]`, weaken or rewrite an existing assertion to get green. When behavior intentionally changes, update the affected tests and say so in the reply. A red test that predates the change is reported, not silently fixed or blamed on the change.
+- Visual changes are verified on the rendered surface (run the app, or the `ui`/`gpui_apple` visual or pixel tests); compiling or a state-only test is not visual proof.
+- Run local cargo commands with the feature-unification prefix from Build guidelines, or `bash script/local-ci-tests -p <crate> [<filter>]` (add `--bin flint` for `zed`). `bash script/check-static` (the pre-commit hook) runs the no-build gates: fmt, typos, shellcheck, repo convention checks, prettier, protobuf, cargo shear.
+- New tests must be reachable from `.github/workflows/checks.yml` (Build guidelines): `zed` tests run via `--bin flint`, `gpui` via `cargo test --package gpui`, `fs`/`project` integration targets need `test-support` features. A test behind a feature no CI job enables never runs.
+- Keep one change to one behavior or fix. Fix a red check at the root cause and re-run it; do not work around it.
+
 # Rules Hygiene
 
 These `.rules` files are read by every agent session. Keep them high-signal.

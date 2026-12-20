@@ -197,9 +197,10 @@ impl ThreadView {
         );
         timeline.set_follow_mode(FollowMode::Tail);
         let subscriptions = vec![
-            cx.observe(&thread, |this, _, cx| {
+            cx.observe_in(&thread, window, |this, thread, window, cx| {
                 this.sync_timeline(cx);
                 this.take_requested_kiro_tab(cx);
+                this.take_omp_extension_output(&thread, window, cx);
                 // New commands from the agent show in an open list right away.
                 if this
                     .suggestions
@@ -2673,8 +2674,6 @@ fn render_output(output: &str, cx: &App) -> AnyElement {
         .debug_selector(|| "thread-output".into())
         .w_full()
         .min_w_0()
-        .overflow_hidden()
-        .max_h(px(360.))
         .p_3()
         .rounded_md()
         .bg(colors.editor_background.opacity(0.7))
@@ -2923,7 +2922,10 @@ fn kiro_number(value: &Value, keys: &[&str]) -> Option<u64> {
             return Some(number);
         }
         if let Some(number) = field.as_i64() {
-            return u64::try_from(number).ok();
+            if let Ok(number) = u64::try_from(number) {
+                return Some(number);
+            }
+            continue;
         }
         if let Some(number) = field.as_f64().filter(|number| *number >= 0.) {
             return Some(number.round() as u64);
@@ -3060,7 +3062,7 @@ fn kiro_truncate(text: &str, max_chars: usize) -> String {
 }
 
 fn kiro_range_summary(input: &Value) -> Option<SharedString> {
-    let offset = kiro_number(input, &["offset"]);
+    let offset = kiro_number(input, &["offset"]).map(|offset| offset.max(1));
     let limit = kiro_number(input, &["limit"]);
     match (offset, limit) {
         (Some(offset), Some(limit)) if limit > 0 => Some(
@@ -3214,7 +3216,6 @@ fn code_panel(cx: &App) -> Div {
     v_flex()
         .w_full()
         .min_w_0()
-        .max_h(px(360.))
         .p_3()
         .gap_1()
         .rounded_md()
@@ -3222,7 +3223,6 @@ fn code_panel(cx: &App) -> Div {
         .font_buffer(cx)
         .text_size(px(13.))
         .line_height(relative(1.45))
-        .overflow_hidden()
 }
 
 fn render_numbered_code(lines: &[String], start_line: usize, cx: &App) -> AnyElement {
@@ -3287,14 +3287,25 @@ fn render_kiro_tool_body(view: &KiroToolView, cx: &App) -> Option<AnyElement> {
                         .child(div().flex_1().min_w_0().child(command)),
                 );
             if let Some(output) = view.output.clone() {
-                panel = panel.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(colors.text_muted)
-                        .child(output),
-                );
+                let lines = output.lines().collect::<Vec<_>>();
+                let skipped = lines.len().saturating_sub(MAX_SHOWN_LINES);
+                let shown = lines.get(skipped..).unwrap_or_default().join("\n");
+                panel = panel
+                    .when(skipped > 0, |panel| {
+                        panel.child(
+                            div()
+                                .text_color(colors.text_placeholder)
+                                .child(format!("… {skipped} earlier lines")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(colors.text_muted)
+                            .child(shown),
+                    );
             }
             Some(panel.into_any_element())
         }
@@ -3738,6 +3749,9 @@ pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
 
 #[cfg(test)]
 mod composer_tests;
+
+#[cfg(test)]
+mod deep_tests;
 
 #[cfg(test)]
 mod tests {

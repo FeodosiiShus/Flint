@@ -91,7 +91,7 @@ impl ThreadView {
 
     /// Puts `text` in the composer for the user to finish, such as the path
     /// of `/context add`.
-    fn prefill_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prefill_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |editor, cx| {
             editor.set_text(text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);

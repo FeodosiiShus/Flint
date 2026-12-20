@@ -67,15 +67,21 @@ impl<'de> Deserialize<'de> for FontFeaturesContent {
                                 feature_map.insert(key, if enable { 1 } else { 0 });
                             }
                             FeatureValue::Number(value) => {
-                                if value.is_u64() {
-                                    feature_map.insert(key, value.as_u64().unwrap() as u32);
-                                } else {
-                                    log::error!(
-                                        "Incorrect font feature value {} for feature tag {}",
-                                        value,
-                                        key
-                                    );
-                                    continue;
+                                match value
+                                    .as_u64()
+                                    .and_then(|value| u32::try_from(value).ok())
+                                {
+                                    Some(value) => {
+                                        feature_map.insert(key, value);
+                                    }
+                                    None => {
+                                        log::error!(
+                                            "Incorrect font feature value {} for feature tag {}",
+                                            value,
+                                            key
+                                        );
+                                        continue;
+                                    }
                                 }
                             }
                         }

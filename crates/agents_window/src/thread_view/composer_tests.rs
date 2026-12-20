@@ -15,6 +15,8 @@ use settings::KeymapFileLoadResult;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod deep_ui;
+
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
         let app_state = AppState::test(cx);

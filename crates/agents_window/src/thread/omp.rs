@@ -105,10 +105,18 @@ fn plural(count: u64, one: &str, many: &str) -> String {
     }
 }
 
+fn clean_result_text(text: String) -> Option<String> {
+    let lines = text
+        .lines()
+        .filter(|line| !(line.starts_with("[took ") && line.ends_with(']')))
+        .collect::<Vec<_>>();
+    let text = lines.join("\n").trim_end().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 /// The text omp returned to the model, without its `[took …]` notes.
 fn result_text(tool: &ToolEntry) -> Option<String> {
-    let text = tool
-        .raw_output
+    tool.raw_output
         .as_ref()
         .and_then(|output| output.get("content"))
         .and_then(Value::as_array)
@@ -119,13 +127,13 @@ fn result_text(tool: &ToolEntry) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .or_else(|| tool.output.as_ref().map(ToString::to_string))?;
-    let lines = text
-        .lines()
-        .filter(|line| !(line.starts_with("[took ") && line.ends_with(']')))
-        .collect::<Vec<_>>();
-    let text = lines.join("\n").trim_end().to_string();
-    (!text.is_empty()).then_some(text)
+        .and_then(clean_result_text)
+        .or_else(|| {
+            tool.output
+                .as_ref()
+                .map(ToString::to_string)
+                .and_then(clean_result_text)
+        })
 }
 
 /// A path as omp's `read` takes it: `src/main.rs:10-20` reads lines 10 to 20.
@@ -424,7 +432,9 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let error = details.and_then(|details| details.get("error")).is_some();
+            let error = details
+                .and_then(|details| details.get("error"))
+                .is_some_and(|error| !error.is_null());
             let verb = if done {
                 "Searched the web for"
             } else {
@@ -1421,9 +1431,6 @@ impl AgentThread {
             }
             "btw" if has_extension => {
                 if self.status.is_running() {
-                    self.entries.push(super::ThreadEntry::User {
-                        text: text.to_string().into(),
-                    });
                     self.push_notice("The side question waits for the turn to end.", false);
                     self.omp.extension.deferred.push(text.to_string());
                 } else {

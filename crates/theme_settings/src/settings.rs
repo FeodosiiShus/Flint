@@ -297,7 +297,7 @@ pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
         match selection {
             settings::ThemeSelection::Static(_) => {
                 *selection = settings::ThemeSelection::Dynamic {
-                    mode: ThemeAppearanceMode::System,
+                    mode,
                     light: ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
                     dark: ThemeName(settings::DEFAULT_DARK_THEME.into()),
                 };
@@ -461,7 +461,8 @@ impl ThemeSettings {
             base_theme.styles.window_background_appearance =
                 window_background_appearance.into_gpui();
         }
-        let status_color_refinement = status_colors_refinement(&theme_overrides.status);
+        let mut status_color_refinement = status_colors_refinement(&theme_overrides.status);
+        theme::apply_status_color_defaults(&mut status_color_refinement);
 
         let theme_color_refinement = theme_colors_refinement(
             &theme_overrides.colors,

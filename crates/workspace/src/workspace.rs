@@ -21262,3 +21262,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_chrome_deep_tests.rs"]
+mod workspace_chrome_deep_tests;

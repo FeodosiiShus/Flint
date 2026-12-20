@@ -162,3 +162,6 @@ pub fn initial_keymap_content() -> Cow<'static, str> {
 
 #[cfg(test)]
 mod settings_extra_tests;
+
+#[cfg(test)]
+mod settings_deep_tests;

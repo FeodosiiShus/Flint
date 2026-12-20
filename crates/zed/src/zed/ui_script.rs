@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result};
 use collections::HashMap;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, point, px,
 };
 use hdrhistogram::Histogram;
 use serde::Deserialize;
@@ -82,6 +82,14 @@ enum Step {
     Hover {
         x: f32,
         y: f32,
+        #[serde(default)]
+        frames: Option<u32>,
+    },
+    Scroll {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
         #[serde(default)]
         frames: Option<u32>,
     },
@@ -304,6 +312,33 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
                         position: point(px(*x), px(*y)),
                         pressed_button: None,
                         modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            })?;
+            draw_frames_after_input(frames.unwrap_or(FRAMES_AFTER_INPUT), cx).await?;
+        }
+        Step::Scroll {
+            x,
+            y,
+            delta_x,
+            delta_y,
+            frames,
+        } => {
+            active_window(cx)?.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(*x), px(*y)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        position: point(px(*x), px(*y)),
+                        delta: ScrollDelta::Pixels(point(px(*delta_x), px(*delta_y))),
+                        ..Default::default()
                     }),
                     cx,
                 );

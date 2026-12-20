@@ -348,6 +348,9 @@ pub(crate) fn upstream_tracking(ahead: u32, behind: u32) -> Option<UpstreamTrack
 mod coverage_tests;
 
 #[cfg(test)]
+mod toolbar_widgets_deep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};

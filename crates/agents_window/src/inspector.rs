@@ -1010,7 +1010,7 @@ impl Render for Inspector {
             .flex_none()
             .overflow_hidden()
             .rounded(GLASS_ISLAND_RADIUS)
-            .bg(colors.panel_background)
+            .bar_surface(colors.panel_background, cx)
             .child(tab_strip)
             .child(
                 h_flex()

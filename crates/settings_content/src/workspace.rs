@@ -795,7 +795,7 @@ pub enum TextRenderingMode {
 impl OnLastWindowClosed {
     pub fn is_quit_app(&self) -> bool {
         match self {
-            OnLastWindowClosed::PlatformDefault => false,
+            OnLastWindowClosed::PlatformDefault => !cfg!(target_os = "macos"),
             OnLastWindowClosed::QuitApp => true,
         }
     }

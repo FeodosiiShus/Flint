@@ -361,7 +361,9 @@ impl EditorconfigStore {
 
             for ancestor in for_path.ancestors() {
                 if let Some((_, parsed)) = state.internal_configs.get(ancestor) {
-                    let config = parsed.as_ref()?;
+                    let Some(config) = parsed.as_ref() else {
+                        continue;
+                    };
                     internal_configs.push(config);
                     if config.is_root {
                         break;

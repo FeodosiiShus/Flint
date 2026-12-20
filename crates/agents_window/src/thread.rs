@@ -704,6 +704,26 @@ const EVENT_BATCH_SIZE: usize = 256;
 const LIVE_RATE_MIN_ELAPSED: Duration = Duration::from_millis(250);
 const LIVE_RATE_MIN_CHARS: u64 = 4;
 
+pub(in crate::thread) struct TranscriptState {
+    entries: Vec<ThreadEntry>,
+    plan: Vec<PlanItem>,
+    permissions: Vec<PendingPermission>,
+    elicitations: Vec<elicitation::Elicitation>,
+    children: ChildSessions,
+    changed_files: Vec<ComputedDiff>,
+    context: Option<ContextUsage>,
+    context_percent: Option<f64>,
+    last_turn: Option<TurnStats>,
+    queued_prompt: Option<String>,
+    tool_indices: HashMap<SharedString, usize>,
+    thoughts_may_be_open: bool,
+    unrendered_text: Option<(Entity<Markdown>, String)>,
+    assistant_message_id: Option<String>,
+    pending_images: Vec<schema::ImageContent>,
+    turn_credits: Option<f64>,
+    kiro: Option<kiro::KiroSessionSnapshot>,
+}
+
 pub struct AgentThread {
     pub harness: Harness,
     pub directory: PathBuf,
@@ -1228,13 +1248,13 @@ impl AgentThread {
         cx.notify();
         self.refresh_quota(cx);
         self.finish_kiro_turn(merge_outcome, cx);
-        if self.status == ThreadStatus::Idle
+        if self.harness == Harness::Omp {
+            self.run_waiting_work(cx);
+            self.schedule_omp_loop(cx);
+        } else if self.status == ThreadStatus::Idle
             && let Some(prompt) = self.queued_prompt.take()
         {
             self.run_turn(prompt, cx);
-        }
-        if self.harness == Harness::Omp {
-            self.schedule_omp_loop(cx);
         }
     }
 

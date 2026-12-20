@@ -326,7 +326,7 @@ impl AgentThread {
             return;
         };
         let previous_id = self.session_id.clone();
-        let previous_entries = self.reset_transcript();
+        let previous = self.reset_transcript();
         let previous_title = (self.title.clone(), self.has_agent_title);
         let session_id = schema::SessionId::new(session.id.to_string());
         self.session_id = Some(session_id.clone());
@@ -384,7 +384,7 @@ impl AgentThread {
                     }
                     Err(error) => {
                         this.session_id = previous_id;
-                        this.entries = previous_entries;
+                        this.restore_transcript(previous);
                         (this.title, this.has_agent_title) = previous_title;
                         cx.emit(ThreadEvent::TitleChanged);
                         this.push_notice(format!("Could not resume the session: {error:#}"), true);
@@ -418,7 +418,7 @@ impl AgentThread {
         // Kiro starts the new session with the agent, model and effort the old one ran.
         let new_session_meta = self.kiro_new_session_meta();
         let previous_id = self.session_id.take();
-        let previous_entries = self.reset_transcript();
+        let previous = self.reset_transcript();
         let previous_title = (self.title.clone(), self.has_agent_title);
         self.title = UNTITLED.into();
         self.has_agent_title = false;
@@ -460,7 +460,7 @@ impl AgentThread {
                         // The agent goes on with the old session, so the
                         // transcript shows it again.
                         this.session_id = previous_id;
-                        this.entries = previous_entries;
+                        this.restore_transcript(previous);
                         (this.title, this.has_agent_title) = previous_title;
                         cx.emit(ThreadEvent::TitleChanged);
                         this.push_notice(
@@ -531,6 +531,7 @@ impl AgentThread {
                         this.status = ThreadStatus::Idle;
                         cx.emit(ThreadEvent::StatusChanged);
                         this.watch_quota(cx);
+                        this.start_kiro_checkpoints(cx);
                         if let Some(prompt) = this.queued_prompt.take() {
                             this.run_turn(prompt, cx);
                         }
@@ -593,18 +594,50 @@ impl AgentThread {
 
     /// Empties what the transcript shows for a session, returning its
     /// entries.
-    pub(in crate::thread) fn reset_transcript(&mut self) -> Vec<super::ThreadEntry> {
-        self.plan.clear();
-        self.permissions.clear();
-        self.elicitations.clear();
-        self.children.clear();
-        self.changed_files.clear();
-        self.context = None;
-        self.context_percent = None;
-        self.last_turn = None;
-        self.queued_prompt = None;
+    pub(in crate::thread) fn reset_transcript(&mut self) -> super::TranscriptState {
+        let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
-        std::mem::take(&mut self.entries)
+        super::TranscriptState {
+            entries: std::mem::take(&mut self.entries),
+            plan: std::mem::take(&mut self.plan),
+            permissions: std::mem::take(&mut self.permissions),
+            elicitations: std::mem::take(&mut self.elicitations),
+            children: std::mem::take(&mut self.children),
+            changed_files: std::mem::take(&mut self.changed_files),
+            context: self.context.take(),
+            context_percent: self.context_percent.take(),
+            last_turn: self.last_turn.take(),
+            queued_prompt: self.queued_prompt.take(),
+            tool_indices: std::mem::take(&mut self.tool_indices),
+            thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
+            unrendered_text: self.unrendered_text.take(),
+            assistant_message_id: self.assistant_message_id.take(),
+            pending_images: std::mem::take(&mut self.pending_images),
+            turn_credits: self.turn_credits.take(),
+            kiro,
+        }
+    }
+
+    pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
+        self.entries = state.entries;
+        self.plan = state.plan;
+        self.permissions = state.permissions;
+        self.elicitations = state.elicitations;
+        self.children = state.children;
+        self.changed_files = state.changed_files;
+        self.context = state.context;
+        self.context_percent = state.context_percent;
+        self.last_turn = state.last_turn;
+        self.queued_prompt = state.queued_prompt;
+        self.tool_indices = state.tool_indices;
+        self.thoughts_may_be_open = state.thoughts_may_be_open;
+        self.unrendered_text = state.unrendered_text;
+        self.assistant_message_id = state.assistant_message_id;
+        self.pending_images = state.pending_images;
+        self.turn_credits = state.turn_credits;
+        if let (Some(kiro), Some(snapshot)) = (self.kiro.as_mut(), state.kiro) {
+            kiro.restore_session(snapshot);
+        }
     }
 }
 

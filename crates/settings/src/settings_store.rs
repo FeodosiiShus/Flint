@@ -261,6 +261,7 @@ pub trait AnySettingValue: 'static + Send + Sync {
     fn set_global_value(&mut self, value: Box<dyn Any>);
     fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>);
     fn clear_local_values(&mut self, root_id: WorktreeId);
+    fn clear_local_values_at(&mut self, root_id: WorktreeId, path: &RelPath);
 }
 
 /// Parameters that are used when generating some JSON schemas at runtime.
@@ -1034,6 +1035,11 @@ impl SettingsStore {
                     .local_settings
                     .remove(&(root_id, directory_path.clone()))
                     .is_some();
+                if zed_settings_changed {
+                    for setting_value in self.setting_values.values_mut() {
+                        setting_value.clear_local_values_at(root_id, &directory_path);
+                    }
+                }
                 self.file_errors
                     .remove(&SettingsFile::Project((root_id, directory_path)));
             }
@@ -1545,6 +1551,12 @@ impl<T: Settings> AnySettingValue for SettingValue<T> {
     fn clear_local_values(&mut self, root_id: WorktreeId) {
         self.local_values
             .retain(|(worktree_id, _, _)| *worktree_id != root_id);
+    }
+
+    fn clear_local_values_at(&mut self, root_id: WorktreeId, path: &RelPath) {
+        self.local_values.retain(|(worktree_id, settings_path, _)| {
+            *worktree_id != root_id || settings_path.as_ref() != path
+        });
     }
 }
 

@@ -593,7 +593,7 @@ fn appearance_page() -> SettingsPage {
                                 title: "Icon Theme Name",
                                 description: "The name of your selected icon theme.",
                                 field: Box::new(SettingField {
-                                    json_path: Some("icon_theme$string"),
+                                    json_path: Some("icon_theme"),
                                     pick: |settings_content| {
                                         match settings_content.theme.icon_theme.as_ref() {
                                             Some(settings::IconThemeSelection::Static(name)) => Some(name),
@@ -621,7 +621,7 @@ fn appearance_page() -> SettingsPage {
                                 title: "Mode",
                                 description: "Choose whether to use the selected light or dark icon theme or to follow your OS appearance configuration.",
                                 field: Box::new(SettingField {
-                                    json_path: Some("icon_theme"),
+                                    json_path: Some("icon_theme.mode"),
                                     pick: |settings_content| {
                                         match settings_content.theme.icon_theme.as_ref() {
                                             Some(settings::IconThemeSelection::Dynamic { mode, ..}) => Some(mode),

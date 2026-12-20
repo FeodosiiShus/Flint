@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod commands;
+mod deep_kiro_regression;
 mod parsing;
 
 fn fixture(text: &str) -> Value {

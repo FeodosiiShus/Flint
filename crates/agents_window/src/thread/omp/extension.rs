@@ -308,7 +308,7 @@ impl AgentThread {
             .and_then(|text| parse_answer::<ClearAnswer>(&text))
         {
             Ok(answer) => {
-                this.reset_transcript();
+                drop(this.reset_transcript());
                 if let Some(tree) = answer.tree {
                     this.omp.extension.tree = Some(tree);
                 }
