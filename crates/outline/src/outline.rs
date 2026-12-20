@@ -486,6 +486,9 @@ fn render_item<T, M: IntoIterator<Item = Range<usize>>>(
 }
 
 #[cfg(test)]
+mod outline_extra_tests;
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 

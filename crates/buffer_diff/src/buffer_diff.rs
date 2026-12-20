@@ -4403,3 +4403,6 @@ mod tests {
         snapshot.buffer_point_to_base_text_range(Point::new(1, 0), &buffer_snapshot);
     }
 }
+
+#[cfg(test)]
+mod deep_tests;

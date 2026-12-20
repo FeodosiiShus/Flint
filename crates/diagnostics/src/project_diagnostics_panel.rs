@@ -32,6 +32,10 @@ const TAB_UNDERLINE_HEIGHT: Pixels = px(3.);
 const NO_SELECTED_FILE_TEXT: &str = "Open file in editor to see problems";
 const PROBLEMS_FILTERED_OUT_TEXT: &str = "Problems could be filtered out";
 
+#[cfg(test)]
+#[path = "project_diagnostics_panel_extra_tests.rs"]
+mod extra_tests;
+
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
 pub struct ProjectDiagnosticsPanelSettings {
     pub button: bool,

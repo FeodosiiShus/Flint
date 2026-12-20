@@ -749,8 +749,8 @@ mod tests {
         assert_ne!(other, entry);
     }
 
-    #[gpui::test]
-    fn diagnostic_entry_to_lsp_stub_preserves_fields(cx: &mut TestAppContext) {
+    #[test]
+    fn diagnostic_entry_to_lsp_stub_preserves_fields() {
         let mut diag = diagnostic("message", 0, true);
         diag.severity = lsp::DiagnosticSeverity::WARNING;
         diag.source = Some("rustc".to_string());

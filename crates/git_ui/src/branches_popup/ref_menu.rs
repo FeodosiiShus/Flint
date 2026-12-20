@@ -651,6 +651,9 @@ fn create_worktree_from(
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

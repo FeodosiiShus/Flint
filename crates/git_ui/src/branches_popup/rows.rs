@@ -356,6 +356,9 @@ pub fn first_child_index(rows: &[PopupRow], index: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 pub fn summarize(rows: &[PopupRow]) -> Vec<String> {
     rows.iter()
         .map(|row| match row {

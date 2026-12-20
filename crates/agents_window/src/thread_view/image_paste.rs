@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn pasted_image_equality_compares_number_and_content() {
         let first = pasted(1);
-        assert_eq!(first.clone(), pasted(1));
+        assert_eq!(first, pasted(1));
         assert_ne!(first, pasted(2));
     }
 }

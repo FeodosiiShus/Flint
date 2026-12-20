@@ -26,13 +26,6 @@ fn branch(ref_name: &str, is_head: bool, commit_timestamp: i64) -> GitBranch {
     }
 }
 
-fn branch_without_commit(ref_name: &str) -> GitBranch {
-    GitBranch {
-        most_recent_commit: None,
-        ..branch(ref_name, false, 0)
-    }
-}
-
 fn worktree(path: &str, branch: Option<&str>, is_main: bool) -> GitWorktree {
     GitWorktree {
         path: PathBuf::from(path),

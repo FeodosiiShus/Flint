@@ -8468,6 +8468,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
 }
 
 #[cfg(test)]
+mod project_panel_extra_tests;
+#[cfg(test)]
 mod project_panel_layout_tests;
 #[cfg(test)]
 mod project_panel_tests;

@@ -6432,7 +6432,7 @@ mod tests {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
-    use gpui::{Bounds, Hsla, Point as GpuiPoint, point, px, size};
+    use gpui::{Bounds, Hsla, Point as GpuiPoint, px, size};
     use std::io;
 
     macro_rules! normalize_command_cases {

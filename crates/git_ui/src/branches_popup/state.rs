@@ -302,6 +302,9 @@ pub fn save(key: String, state: PersistedPopupState, cx: &App) -> Task<()> {
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tree::{SectionKind, node_id_for_folder, node_id_for_section};

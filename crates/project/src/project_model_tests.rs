@@ -582,7 +582,7 @@ fn resolved_project_path_exposes_project_path() {
         is_dir: false,
     };
     assert_eq!(resolved.project_path(), Some(&expected));
-    assert!(resolved.clone().into_abs_path().is_none());
+    assert!(resolved.into_abs_path().is_none());
 }
 
 #[test]

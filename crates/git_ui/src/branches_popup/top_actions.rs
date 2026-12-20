@@ -185,6 +185,9 @@ pub fn run_top_action(
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

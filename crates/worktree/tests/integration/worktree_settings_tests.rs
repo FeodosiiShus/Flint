@@ -696,7 +696,7 @@ extra_read_only_case!(
 );
 extra_read_only_case!(
     extra_read_only_nested_node_modules,
-    ["node_modules/**"],
+    ["**/node_modules/**"],
     "packages/web/node_modules/react/index.js",
     true
 );
@@ -1337,7 +1337,7 @@ fn extra_ide_excluded_directories_remove_does_not_affect_other_roots() {
     let first: std::sync::Arc<Path> = std::sync::Arc::from(Path::new("/first"));
     let second: std::sync::Arc<Path> = std::sync::Arc::from(Path::new("/second"));
     excluded.set_for_worktree(first.clone(), vec!["a".to_string()]);
-    excluded.set_for_worktree(second.clone(), vec!["b".to_string()]);
+    excluded.set_for_worktree(second, vec!["b".to_string()]);
     excluded.set_for_worktree(first, vec![]);
     assert!(excluded.for_worktree(Path::new("/first")).is_empty());
     assert_eq!(
@@ -1347,11 +1347,11 @@ fn extra_ide_excluded_directories_remove_does_not_affect_other_roots() {
 }
 
 #[test]
-fn extra_default_settings_has_no_scan_depth() {
+fn extra_default_settings_scan_depth_is_five() {
     let content = SettingsContent::parse_json_with_comments(&settings::default_settings())
         .expect("default settings");
     let settings = WorktreeSettings::from_settings(&content);
-    assert_eq!(settings.file_scan_depth, None);
+    assert_eq!(settings.file_scan_depth, Some(5));
 }
 
 #[test]

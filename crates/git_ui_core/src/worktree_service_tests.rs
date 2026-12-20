@@ -545,6 +545,8 @@ fn worktree_creation_scope_clone_preserves_flags() {
     assert!(cloned.check_out_branch);
     assert!(cloned.open_in_new_window);
     assert!(cloned.only_repository.is_none());
+    assert!(scope.check_out_branch);
+    assert!(scope.open_in_new_window);
 }
 
 #[test]

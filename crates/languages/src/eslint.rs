@@ -1273,7 +1273,6 @@ mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
     use gpui::TestAppContext;
-    use language::LspAdapter as _;
     use std::path::MAIN_SEPARATOR;
     use std::str::FromStr as _;
 

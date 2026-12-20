@@ -1635,7 +1635,7 @@ extra_fs_test!(extra_fs_create_dir_assigns_distinct_inodes, |fs| {
     let a = fs.metadata(Path::new("/a")).await.unwrap().unwrap();
     let b = fs.metadata(Path::new("/a/b")).await.unwrap().unwrap();
     assert_ne!(a.inode, b.inode);
-    assert!(a.mtime.bad_is_greater_than(b.mtime) == false);
+    assert!(!a.mtime.bad_is_greater_than(b.mtime));
 });
 
 extra_fs_test!(extra_fs_metadata_missing_returns_none, |fs| {
@@ -2709,7 +2709,8 @@ async fn extra_fs_watch_reports_created_file(executor: BackgroundExecutor) {
         .await;
     let batch = events.next().await.unwrap();
     assert!(batch.iter().any(|event| {
-        event.path == PathBuf::from("/root/file.txt") && event.kind == Some(PathEventKind::Created)
+        event.path.as_path() == Path::new("/root/file.txt")
+            && event.kind == Some(PathEventKind::Created)
     }));
     drop(events);
     drop(watcher);
@@ -2725,7 +2726,8 @@ async fn extra_fs_watch_reports_changed_file(executor: BackgroundExecutor) {
     fs.write(Path::new("/root/file.txt"), b"new").await.unwrap();
     let batch = events.next().await.unwrap();
     assert!(batch.iter().any(|event| {
-        event.path == PathBuf::from("/root/file.txt") && event.kind == Some(PathEventKind::Changed)
+        event.path.as_path() == Path::new("/root/file.txt")
+            && event.kind == Some(PathEventKind::Changed)
     }));
     drop(events);
     drop(watcher);
@@ -2743,7 +2745,8 @@ async fn extra_fs_watch_reports_removed_file(executor: BackgroundExecutor) {
         .unwrap();
     let batch = events.next().await.unwrap();
     assert!(batch.iter().any(|event| {
-        event.path == PathBuf::from("/root/file.txt") && event.kind == Some(PathEventKind::Removed)
+        event.path.as_path() == Path::new("/root/file.txt")
+            && event.kind == Some(PathEventKind::Removed)
     }));
     drop(events);
     drop(watcher);
@@ -2757,7 +2760,7 @@ async fn extra_fs_watch_reports_rescan_on_overflow(executor: BackgroundExecutor)
     fs.simulate_watcher_overflow("/root");
     let batch = events.next().await.unwrap();
     assert!(batch.iter().any(|event| {
-        event.path == PathBuf::from("/root") && event.kind == Some(PathEventKind::Rescan)
+        event.path.as_path() == Path::new("/root") && event.kind == Some(PathEventKind::Rescan)
     }));
     drop(events);
     drop(watcher);
@@ -2793,7 +2796,7 @@ async fn extra_fs_watch_pause_suppresses_buffered_delivery(executor: BackgroundE
     assert!(
         batch
             .iter()
-            .any(|event| event.path == PathBuf::from("/root/file.txt"))
+            .any(|event| event.path.as_path() == Path::new("/root/file.txt"))
     );
     drop(events);
     drop(watcher);

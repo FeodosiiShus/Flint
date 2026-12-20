@@ -1268,7 +1268,7 @@ mod tests {
 
         let types = InlayHintSettings {
             show_type_hints: true,
-            ..base.clone()
+            ..base
         };
         assert_eq!(
             types.enabled_inlay_hint_kinds(),
@@ -1277,7 +1277,7 @@ mod tests {
 
         let parameters = InlayHintSettings {
             show_parameter_hints: true,
-            ..base.clone()
+            ..base
         };
         assert_eq!(
             parameters.enabled_inlay_hint_kinds(),

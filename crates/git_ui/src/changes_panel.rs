@@ -448,6 +448,9 @@ pub fn register(workspace: &mut Workspace) {
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1414,7 +1414,7 @@ fn apply_theme_overrides_applies_theme_specific_overrides_only_to_matching_name(
         appearance: theme::AppearanceContent::Dark,
         style: ThemeStyleContent::default(),
     });
-    let overridden_target = settings.apply_theme_overrides(Arc::new(target.clone()));
+    let overridden_target = settings.apply_theme_overrides(Arc::new(target));
     let overridden_other = settings.apply_theme_overrides(Arc::new(other.clone()));
     assert_eq!(
         overridden_target.styles.colors.text,

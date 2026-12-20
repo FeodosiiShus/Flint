@@ -21,6 +21,8 @@ mod debug_overlay;
 mod element;
 mod elements;
 mod executor;
+#[cfg(test)]
+mod extended_tests;
 mod platform_scheduler;
 pub(crate) use platform_scheduler::PlatformScheduler;
 mod geometry;

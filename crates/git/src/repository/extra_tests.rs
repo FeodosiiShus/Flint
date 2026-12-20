@@ -1170,8 +1170,8 @@ macro_rules! binary_cases {
 binary_cases! {
     binary_empty_is_text: b"" => false,
     binary_plain_text: b"hello world\n" => false,
-    binary_nul_at_start: b"\0hello" => true,
-    binary_nul_in_middle: b"hello\0world" => true,
+    binary_nul_at_start: b"\x00hello" => true,
+    binary_nul_in_middle: b"hello\x00world" => true,
     binary_control_chars_without_nul: b"\x01\x02\x03" => false,
     binary_newlines_and_tabs: b"line1\n\tline2\r\n" => false,
 }
@@ -1853,7 +1853,7 @@ fn delete_branch_flags_match_remote_and_force() {
 
 #[test]
 fn parse_tags_prefers_peeled_commit() {
-    let output = format!("refs/tags/v1\0{TAG_SHA_A}\0{TAG_SHA_B}\n");
+    let output = format!("refs/tags/v1\x00{TAG_SHA_A}\x00{TAG_SHA_B}\n");
     let tags = parse_tags(&output);
     assert_eq!(tags.len(), 1);
     assert_eq!(tags[0].name.as_str(), "v1");
@@ -1862,14 +1862,14 @@ fn parse_tags_prefers_peeled_commit() {
 
 #[test]
 fn parse_tags_uses_object_sha_for_lightweight_tag() {
-    let output = format!("refs/tags/v1\0{TAG_SHA_A}\0\n");
+    let output = format!("refs/tags/v1\x00{TAG_SHA_A}\x00\n");
     let tags = parse_tags(&output);
     assert_eq!(tags[0].commit_sha.as_str(), TAG_SHA_A);
 }
 
 #[test]
 fn parse_tags_handles_missing_peeled_field() {
-    let output = format!("refs/tags/v1\0{TAG_SHA_A}");
+    let output = format!("refs/tags/v1\x00{TAG_SHA_A}");
     let tags = parse_tags(&output);
     assert_eq!(tags[0].commit_sha.as_str(), TAG_SHA_A);
 }
@@ -1877,7 +1877,7 @@ fn parse_tags_handles_missing_peeled_field() {
 #[test]
 fn parse_tags_skips_non_tag_refs() {
     let output =
-        format!("refs/heads/main\0{TAG_SHA_A}\0{TAG_SHA_B}\nrefs/tags/v2\0{TAG_SHA_B}\0\n");
+        format!("refs/heads/main\x00{TAG_SHA_A}\x00{TAG_SHA_B}\nrefs/tags/v2\x00{TAG_SHA_B}\x00\n");
     let tags = parse_tags(&output);
     assert_eq!(tags.len(), 1);
     assert_eq!(tags[0].name.as_str(), "v2");
@@ -1885,7 +1885,7 @@ fn parse_tags_skips_non_tag_refs() {
 
 #[test]
 fn parse_tags_skips_lines_missing_object_sha() {
-    let output = "refs/tags/v1\nrefs/tags/v2\0\nrefs/tags/v3\0abc\0\n";
+    let output = "refs/tags/v1\nrefs/tags/v2\x00\nrefs/tags/v3\x00abc\x00\n";
     let tags = parse_tags(&output);
     assert_eq!(tags.len(), 2);
     assert_eq!(tags[0].name.as_str(), "v2");
@@ -1899,7 +1899,7 @@ fn parse_tags_empty_output() {
 
 #[test]
 fn parse_tags_preserves_slash_names() {
-    let output = format!("refs/tags/release/v1.0\0{TAG_SHA_A}\0\n");
+    let output = format!("refs/tags/release/v1.0\x00{TAG_SHA_A}\x00\n");
     let tags = parse_tags(&output);
     assert_eq!(tags[0].name.as_str(), "release/v1.0");
 }
@@ -1966,7 +1966,7 @@ fn parse_recent_branches_empty_input() {
 }
 
 fn summary_line(sha: &str, subject: &str, timestamp: i64, author: &str, parents: &str) -> String {
-    format!("{sha}\0{subject}\0{timestamp}\0{author}\0{parents}")
+    format!("{sha}\x00{subject}\x00{timestamp}\x00{author}\x00{parents}")
 }
 
 #[test]
@@ -1990,7 +1990,7 @@ fn parse_commit_summaries_parses_root_and_child() {
 
 #[test]
 fn parse_commit_summaries_missing_parents_field_means_no_parent() {
-    let input = "aaaa111\0Subject\0100\0Alice";
+    let input = "aaaa111\x00Subject\x00100\x00Alice";
     let summaries = parse_commit_summaries(input);
     assert_eq!(summaries.len(), 1);
     assert!(!summaries[0].has_parent);
@@ -1998,14 +1998,15 @@ fn parse_commit_summaries_missing_parents_field_means_no_parent() {
 
 #[test]
 fn parse_commit_summaries_whitespace_parents_means_no_parent() {
-    let input = "aaaa111\0Subject\0100\0Alice\0   ";
+    let input = "aaaa111\x00Subject\x00100\x00Alice\x00   ";
     let summaries = parse_commit_summaries(input);
     assert!(!summaries[0].has_parent);
 }
 
 #[test]
 fn parse_commit_summaries_skips_invalid_timestamp() {
-    let input = "aaaa111\0Subject\0not-a-number\0Alice\0parent\nbbbb222\0Good\0200\0Bob\0";
+    let input =
+        "aaaa111\x00Subject\x00not-a-number\x00Alice\x00parent\nbbbb222\x00Good\x00200\x00Bob\x00";
     let summaries = parse_commit_summaries(input);
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].sha.as_str(), "bbbb222");
@@ -2013,7 +2014,7 @@ fn parse_commit_summaries_skips_invalid_timestamp() {
 
 #[test]
 fn parse_commit_summaries_skips_missing_fields() {
-    let input = "aaaa111\0Subject\nbbbb222\0Subject\0100\n";
+    let input = "aaaa111\x00Subject\nbbbb222\x00Subject\x00100\n";
     let summaries = parse_commit_summaries(input);
     assert!(summaries.is_empty());
 }
@@ -2026,7 +2027,7 @@ fn parse_commit_summaries_empty_input() {
 
 #[test]
 fn parse_commit_summaries_preserves_empty_subject() {
-    let input = "aaaa111\0\0100\0Alice\0";
+    let input = "aaaa111\x00\x00100\x00Alice\x00";
     let summaries = parse_commit_summaries(input);
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].subject.as_str(), "");
@@ -2034,7 +2035,7 @@ fn parse_commit_summaries_preserves_empty_subject() {
 
 #[test]
 fn parse_commit_summaries_ignores_extra_fields() {
-    let input = "aaaa111\0Subject\0100\0Alice\0parent\textra";
+    let input = "aaaa111\x00Subject\x00100\x00Alice\x00parent\textra";
     let summaries = parse_commit_summaries(input);
     assert_eq!(summaries.len(), 1);
     assert!(summaries[0].has_parent);
@@ -2042,7 +2043,7 @@ fn parse_commit_summaries_ignores_extra_fields() {
 
 #[test]
 fn parse_commit_summaries_accepts_negative_timestamp() {
-    let input = "aaaa111\0Subject\0-42\0Alice\0";
+    let input = "aaaa111\x00Subject\x00-42\x00Alice\x00";
     let summaries = parse_commit_summaries(input);
     assert_eq!(summaries[0].commit_timestamp, -42);
 }
@@ -2055,7 +2056,7 @@ fn parse_unmerged_entries_empty_listing() {
 #[test]
 fn parse_unmerged_entries_base_stage_only() {
     let oid_hex = "1111111111111111111111111111111111111111";
-    let listing = format!("100644 {oid_hex} 1\tfile.txt\0");
+    let listing = format!("100644 {oid_hex} 1\tfile.txt\x00");
     let entries = parse_unmerged_entries(listing.as_bytes()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, rp("file.txt"));
@@ -2076,7 +2077,7 @@ fn parse_unmerged_entries_base_stage_only() {
 fn parse_unmerged_entries_ours_and_theirs_stages() {
     let oid_a = "1111111111111111111111111111111111111111";
     let oid_b = "2222222222222222222222222222222222222222";
-    let listing = format!("100644 {oid_a} 2\tfile.txt\0100755 {oid_b} 3\tfile.txt\0");
+    let listing = format!("100644 {oid_a} 2\tfile.txt\x00100755 {oid_b} 3\tfile.txt\x00");
     let entries = parse_unmerged_entries(listing.as_bytes()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(
@@ -2099,7 +2100,7 @@ fn parse_unmerged_entries_all_three_stages_grouped() {
     let oid_b = "2222222222222222222222222222222222222222";
     let oid_c = "3333333333333333333333333333333333333333";
     let listing = format!(
-        "100644 {oid_a} 1\tfile.txt\0100644 {oid_b} 2\tfile.txt\0100644 {oid_c} 3\tfile.txt\0"
+        "100644 {oid_a} 1\tfile.txt\x00100644 {oid_b} 2\tfile.txt\x00100644 {oid_c} 3\tfile.txt\x00"
     );
     let entries = parse_unmerged_entries(listing.as_bytes()).unwrap();
     assert_eq!(entries.len(), 1);
@@ -2119,7 +2120,7 @@ fn parse_unmerged_entries_all_three_stages_grouped() {
 #[test]
 fn parse_unmerged_entries_multiple_paths() {
     let oid_a = "1111111111111111111111111111111111111111";
-    let listing = format!("100644 {oid_a} 2\ta.txt\0100644 {oid_a} 3\tb.txt\0");
+    let listing = format!("100644 {oid_a} 2\ta.txt\x00100644 {oid_a} 3\tb.txt\x00");
     let entries = parse_unmerged_entries(listing.as_bytes()).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].path, rp("a.txt"));
@@ -2129,7 +2130,7 @@ fn parse_unmerged_entries_multiple_paths() {
 #[test]
 fn parse_unmerged_entries_ignores_empty_records() {
     let oid_a = "1111111111111111111111111111111111111111";
-    let listing = format!("\0100644 {oid_a} 2\tfile.txt\0\0");
+    let listing = format!("\x00100644 {oid_a} 2\tfile.txt\x00\x00");
     let entries = parse_unmerged_entries(listing.as_bytes()).unwrap();
     assert_eq!(entries.len(), 1);
 }
@@ -2137,7 +2138,7 @@ fn parse_unmerged_entries_ignores_empty_records() {
 #[test]
 fn parse_unmerged_entries_rejects_unknown_stage() {
     let oid_a = "1111111111111111111111111111111111111111";
-    let listing = format!("100644 {oid_a} 4\tfile.txt\0");
+    let listing = format!("100644 {oid_a} 4\tfile.txt\x00");
     let error = parse_unmerged_entries(listing.as_bytes())
         .unwrap_err()
         .to_string();
@@ -2154,7 +2155,7 @@ fn parse_unmerged_entries_rejects_missing_tab() {
 
 #[test]
 fn parse_unmerged_entries_rejects_missing_fields() {
-    let error = parse_unmerged_entries(b"100644 abcdef\tfile\0")
+    let error = parse_unmerged_entries(b"100644 abcdef\tfile\x00")
         .unwrap_err()
         .to_string();
     assert!(error.contains("malformed unmerged entry"));
@@ -2163,7 +2164,7 @@ fn parse_unmerged_entries_rejects_missing_fields() {
 #[test]
 fn parse_unmerged_entries_rejects_too_many_metadata_fields() {
     let oid_a = "1111111111111111111111111111111111111111";
-    let listing = format!("100644 {oid_a} 2 extra\tfile.txt\0");
+    let listing = format!("100644 {oid_a} 2 extra\tfile.txt\x00");
     let error = parse_unmerged_entries(listing.as_bytes())
         .unwrap_err()
         .to_string();
@@ -2173,7 +2174,7 @@ fn parse_unmerged_entries_rejects_too_many_metadata_fields() {
 #[test]
 fn parse_unmerged_entries_rejects_invalid_mode() {
     let oid_a = "1111111111111111111111111111111111111111";
-    let listing = format!("900644 {oid_a} 2\tfile.txt\0");
+    let listing = format!("900644 {oid_a} 2\tfile.txt\x00");
     let error = parse_unmerged_entries(listing.as_bytes())
         .unwrap_err()
         .to_string();
@@ -2182,7 +2183,7 @@ fn parse_unmerged_entries_rejects_invalid_mode() {
 
 #[test]
 fn parse_unmerged_entries_rejects_invalid_oid() {
-    let listing = b"100644 nothex 2\tfile.txt\0";
+    let listing = b"100644 nothex 2\tfile.txt\x00";
     assert!(parse_unmerged_entries(listing).is_err());
 }
 
@@ -2486,7 +2487,7 @@ fn parse_containing_branches_skips_refs_ending_with_head_segment_elsewhere() {
 
 #[test]
 fn parse_log_authors_deduplicates_and_sorts() {
-    let output = "bob\0bob@example.com\nAlice\0alice@example.com\nbob\0bob@example.com\ncarol\0carol@example.com\n";
+    let output = "bob\x00bob@example.com\nAlice\x00alice@example.com\nbob\x00bob@example.com\ncarol\x00carol@example.com\n";
     let authors = parse_log_authors(output);
     let names: Vec<_> = authors.iter().map(|author| author.name.as_str()).collect();
     assert_eq!(names, ["Alice", "bob", "carol"]);
@@ -2494,7 +2495,7 @@ fn parse_log_authors_deduplicates_and_sorts() {
 
 #[test]
 fn parse_log_authors_sorts_case_insensitively() {
-    let output = "beta\0b@x\nAlpha\0a@x\ngamma\0g@x\n";
+    let output = "beta\x00b@x\nAlpha\x00a@x\ngamma\x00g@x\n";
     let authors = parse_log_authors(output);
     let names: Vec<_> = authors.iter().map(|author| author.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "beta", "gamma"]);
@@ -2502,7 +2503,7 @@ fn parse_log_authors_sorts_case_insensitively() {
 
 #[test]
 fn parse_log_authors_distinguishes_same_name_different_email() {
-    let output = "Alice\0one@x\nAlice\0two@x\n";
+    let output = "Alice\x00one@x\nAlice\x00two@x\n";
     let authors = parse_log_authors(output);
     assert_eq!(authors.len(), 2);
     assert_eq!(authors[0].email.as_str(), "one@x");
@@ -2511,7 +2512,7 @@ fn parse_log_authors_distinguishes_same_name_different_email() {
 
 #[test]
 fn parse_log_authors_ignores_lines_without_nul() {
-    let output = "no separator\nAlice\0a@x\n";
+    let output = "no separator\nAlice\x00a@x\n";
     let authors = parse_log_authors(output);
     assert_eq!(authors.len(), 1);
     assert_eq!(authors[0].name.as_str(), "Alice");
@@ -2519,7 +2520,7 @@ fn parse_log_authors_ignores_lines_without_nul() {
 
 #[test]
 fn parse_log_authors_allows_empty_email() {
-    let authors = parse_log_authors("Alice\0\n");
+    let authors = parse_log_authors("Alice\x00\n");
     assert_eq!(authors.len(), 1);
     assert_eq!(authors[0].email.as_str(), "");
 }
@@ -2539,13 +2540,14 @@ fn parse_file_history_empty_output_returns_empty_histories() {
 
 #[test]
 fn parse_file_history_no_queried_paths_returns_empty() {
-    let histories = parse_file_history_changed_files_output("sha\0a.rs\0", &[], &HashSet::new());
+    let histories =
+        parse_file_history_changed_files_output("sha\x00a.rs\x00", &[], &HashSet::new());
     assert!(histories.is_empty());
 }
 
 #[test]
 fn parse_file_history_collects_sorted_file_sets_per_path() {
-    let output = "commitsha\n\0b.rs\0a.rs\0\x1eothersha\0a.rs\0c.rs\0";
+    let output = "commitsha\n\x00b.rs\x00a.rs\x00\x1eothersha\x00a.rs\x00c.rs\x00";
     let histories =
         parse_file_history_changed_files_output(output, &[rp("a.rs"), rp("b.rs")], &HashSet::new());
     let expected_run = vec![rp("a.rs"), rp("b.rs")];
@@ -2558,7 +2560,7 @@ fn parse_file_history_collects_sorted_file_sets_per_path() {
 
 #[test]
 fn parse_file_history_skips_shallow_boundary_commits() {
-    let output = "shallow\0a.rs\0\x1enormal\0a.rs\0";
+    let output = "shallow\x00a.rs\x00\x1enormal\x00a.rs\x00";
     let shallow = HashSet::from(["shallow".to_string()]);
     let histories = parse_file_history_changed_files_output(output, &[rp("a.rs")], &shallow);
     assert_eq!(histories[0].file_sets.len(), 1);
@@ -2567,7 +2569,7 @@ fn parse_file_history_skips_shallow_boundary_commits() {
 
 #[test]
 fn parse_file_history_deduplicates_paths_in_record() {
-    let output = "sha\0a.rs\0a.rs\0";
+    let output = "sha\x00a.rs\x00a.rs\x00";
     let histories = parse_file_history_changed_files_output(output, &[rp("a.rs")], &HashSet::new());
     assert_eq!(histories[0].file_sets.len(), 1);
     assert_eq!(histories[0].file_sets[0], vec![rp("a.rs")]);
@@ -2575,7 +2577,7 @@ fn parse_file_history_deduplicates_paths_in_record() {
 
 #[test]
 fn parse_file_history_ignores_empty_path_fields() {
-    let output = "sha\0\0a.rs\0\0";
+    let output = "sha\x00\x00a.rs\x00\x00";
     let histories = parse_file_history_changed_files_output(output, &[rp("a.rs")], &HashSet::new());
     assert_eq!(histories[0].file_sets.len(), 1);
     assert_eq!(histories[0].file_sets[0], vec![rp("a.rs")]);
@@ -2583,7 +2585,7 @@ fn parse_file_history_ignores_empty_path_fields() {
 
 #[test]
 fn parse_file_history_skips_record_with_no_files() {
-    let output = "sha\x1eother\0a.rs\0";
+    let output = "sha\x1eother\x00a.rs\x00";
     let histories = parse_file_history_changed_files_output(output, &[rp("a.rs")], &HashSet::new());
     assert_eq!(histories[0].file_sets.len(), 1);
     assert_eq!(histories[0].file_sets[0], vec![rp("a.rs")]);
@@ -2591,7 +2593,7 @@ fn parse_file_history_skips_record_with_no_files() {
 
 #[test]
 fn parse_file_history_records_for_each_queried_path() {
-    let output = "sha\0a.rs\0b.rs\0";
+    let output = "sha\x00a.rs\x00b.rs\x00";
     let histories =
         parse_file_history_changed_files_output(output, &[rp("a.rs"), rp("c.rs")], &HashSet::new());
     assert_eq!(histories[0].file_sets.len(), 1);
@@ -2600,7 +2602,7 @@ fn parse_file_history_records_for_each_queried_path() {
 
 #[test]
 fn parse_file_history_strips_leading_newline_from_paths() {
-    let output = "sha\0\n\n\na.rs\0";
+    let output = "sha\x00\n\n\na.rs\x00";
     let histories = parse_file_history_changed_files_output(output, &[rp("a.rs")], &HashSet::new());
     assert_eq!(histories[0].file_sets.len(), 1);
     assert_eq!(histories[0].file_sets[0], vec![rp("a.rs")]);
@@ -2610,7 +2612,7 @@ fn parse_file_history_strips_leading_newline_from_paths() {
 fn parse_initial_graph_output_parses_single_commit() {
     let sha = "1111111111111111111111111111111111111111";
     let parent = "2222222222222222222222222222222222222222";
-    let line = format!("{sha}\0{parent}\0HEAD -> main, tag: v1, origin/main\01700000000");
+    let line = format!("{sha}\x00{parent}\x00HEAD -> main, tag: v1, origin/main\x001700000000");
     let commits = parse_initial_graph_output([line.as_str()].into_iter());
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].sha.to_string(), sha);
@@ -2627,7 +2629,7 @@ fn parse_initial_graph_output_parses_single_commit() {
 
 #[test]
 fn parse_initial_graph_output_skips_invalid_sha() {
-    let line = "not-an-oid\0\0\010";
+    let line = "not-an-oid\x00\x00\x0010";
     assert!(parse_initial_graph_output([line].into_iter()).is_empty());
 }
 
@@ -2641,7 +2643,7 @@ fn parse_initial_graph_output_skips_missing_parents_field() {
 fn parse_initial_graph_output_filters_bad_parents() {
     let sha = "1111111111111111111111111111111111111111";
     let parent = "2222222222222222222222222222222222222222";
-    let line = format!("{sha}\0zz {parent} yy\0\010");
+    let line = format!("{sha}\x00zz {parent} yy\x00\x0010");
     let commits = parse_initial_graph_output([line.as_str()].into_iter());
     assert_eq!(commits[0].parents.len(), 1);
     assert_eq!(commits[0].parents[0].to_string(), parent);
@@ -2650,7 +2652,7 @@ fn parse_initial_graph_output_filters_bad_parents() {
 #[test]
 fn parse_initial_graph_output_empty_parents_and_refs() {
     let sha = "1111111111111111111111111111111111111111";
-    let line = format!("{sha}\0\0\010");
+    let line = format!("{sha}\x00\x00\x0010");
     let commits = parse_initial_graph_output([line.as_str()].into_iter());
     assert!(commits[0].parents.is_empty());
     assert!(commits[0].ref_names.is_empty());
@@ -2659,7 +2661,7 @@ fn parse_initial_graph_output_empty_parents_and_refs() {
 #[test]
 fn parse_initial_graph_output_filters_grafted_and_replaced_decorations() {
     let sha = "1111111111111111111111111111111111111111";
-    let line = format!("{sha}\0\0grafted, replaced, HEAD -> main, tag: v1\010");
+    let line = format!("{sha}\x00\x00grafted, replaced, HEAD -> main, tag: v1\x0010");
     let commits = parse_initial_graph_output([line.as_str()].into_iter());
     let refs: Vec<_> = commits[0]
         .ref_names
@@ -2672,10 +2674,10 @@ fn parse_initial_graph_output_filters_grafted_and_replaced_decorations() {
 #[test]
 fn parse_initial_graph_output_defaults_timestamp_when_missing_or_invalid() {
     let sha = "1111111111111111111111111111111111111111";
-    let line = format!("{sha}\0\0");
+    let line = format!("{sha}\x00\x00");
     let commits = parse_initial_graph_output([line.as_str()].into_iter());
     assert_eq!(commits[0].committer_timestamp, 0);
-    let line = format!("{sha}\0\0refs/heads/main\0not-a-timestamp");
+    let line = format!("{sha}\x00\x00refs/heads/main\x00not-a-timestamp");
     let commits = parse_initial_graph_output([line.as_str()].into_iter());
     assert_eq!(commits[0].committer_timestamp, 0);
 }
@@ -2683,7 +2685,7 @@ fn parse_initial_graph_output_defaults_timestamp_when_missing_or_invalid() {
 #[test]
 fn parse_initial_graph_output_skips_blank_lines() {
     let sha = "1111111111111111111111111111111111111111";
-    let line = format!("{sha}\0\0\010");
+    let line = format!("{sha}\x00\x00\x0010");
     let commits = parse_initial_graph_output(["", line.as_str(), ""].into_iter());
     assert_eq!(commits.len(), 1);
 }
@@ -2691,8 +2693,8 @@ fn parse_initial_graph_output_skips_blank_lines() {
 #[test]
 fn parse_initial_graph_output_parses_multiple_commits() {
     let lines = [
-        "1111111111111111111111111111111111111111\0\0\01",
-        "2222222222222222222222222222222222222222\0\0\02",
+        "1111111111111111111111111111111111111111\x00\x00\x001",
+        "2222222222222222222222222222222222222222\x00\x00\x002",
     ];
     let commits = parse_initial_graph_output(lines.into_iter());
     assert_eq!(commits.len(), 2);
@@ -2829,7 +2831,7 @@ fn conflict_checkout_groups_empty_listing() {
 
 #[test]
 fn conflict_checkout_groups_groups_ours_theirs_and_both() {
-    let listing = "100644 abc 2\tours.txt\0100644 abc 3\ttheirs.txt\0100644 abc 2\tboth.txt\0100644 abc 3\tboth.txt\0";
+    let listing = "100644 abc 2\tours.txt\x00100644 abc 3\ttheirs.txt\x00100644 abc 2\tboth.txt\x00100644 abc 3\tboth.txt\x00";
     let groups = conflict_checkout_groups(listing);
     assert_eq!(groups[0], ("-m", vec!["both.txt".to_string()]));
     assert_eq!(groups[1], ("--ours", vec!["ours.txt".to_string()]));
@@ -2838,14 +2840,14 @@ fn conflict_checkout_groups_groups_ours_theirs_and_both() {
 
 #[test]
 fn conflict_checkout_groups_ignores_base_stage_only() {
-    let listing = "100644 abc 1\tbase.txt\0";
+    let listing = "100644 abc 1\tbase.txt\x00";
     let groups = conflict_checkout_groups(listing);
     assert!(groups.iter().all(|(_, paths)| paths.is_empty()));
 }
 
 #[test]
 fn conflict_checkout_groups_sorts_paths_within_each_group() {
-    let listing = "100644 abc 2\tz.txt\0100644 abc 2\ta.txt\0100644 abc 3\tm.txt\0";
+    let listing = "100644 abc 2\tz.txt\x00100644 abc 2\ta.txt\x00100644 abc 3\tm.txt\x00";
     let groups = conflict_checkout_groups(listing);
     assert_eq!(
         groups[1],
@@ -2856,7 +2858,7 @@ fn conflict_checkout_groups_sorts_paths_within_each_group() {
 
 #[test]
 fn conflict_checkout_groups_ignores_malformed_entries() {
-    let listing = "garbage\0100644 abc 2\tgood.txt\0";
+    let listing = "garbage\x00100644 abc 2\tgood.txt\x00";
     let groups = conflict_checkout_groups(listing);
     assert_eq!(groups[1], ("--ours", vec!["good.txt".to_string()]));
 }
@@ -2883,7 +2885,7 @@ fn branch_line(
         author,
         subject,
     ]
-    .join("\0")
+    .join("\x00")
 }
 
 #[test]
@@ -2993,7 +2995,7 @@ fn parse_branch_input_skips_empty_lines() {
 
 #[test]
 fn parse_branch_input_skips_line_with_missing_fields() {
-    let input = "head\0sha\0parent\0refs/heads/main";
+    let input = "head\x00sha\x00parent\x00refs/heads/main";
     assert!(parse_branch_input(input).unwrap().is_empty());
 }
 

@@ -3110,7 +3110,7 @@ fn thread_ext_preferred_mode_without_choices_is_none() {
 #[test]
 fn thread_ext_preferred_mode_unknown_current_is_not_restrictive() {
     let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("auto", "Auto")]);
-    let mut unknown = option.clone();
+    let mut unknown = option;
     unknown.current = "other".into();
     assert_eq!(preferred_mode_choice(&unknown, &["auto"], &["ask"]), None);
 }

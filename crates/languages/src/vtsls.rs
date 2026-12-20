@@ -375,7 +375,6 @@ mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
     use gpui::TestAppContext;
-    use language::LspAdapter as _;
     use lsp::CompletionItemKind;
     use serde_json::json;
 

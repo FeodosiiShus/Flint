@@ -1760,7 +1760,6 @@ mod tests {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
-    use language::LspAdapter as _;
     use util::path;
 
     #[test]

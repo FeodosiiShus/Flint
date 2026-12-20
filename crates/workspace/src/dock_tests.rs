@@ -6,7 +6,6 @@ use fs::FakeFs;
 use gpui::{AppContext, TestAppContext, VisualTestContext};
 use project::Project;
 use std::sync::Arc;
-use ui::ActiveTheme as _;
 
 async fn workspace_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     init_test(cx);
@@ -314,7 +313,7 @@ fn restore_state_restoring_returns_pending_data() {
         zoom: false,
     };
     let state = DockRestoreState::Restoring {
-        pending: Some(data.clone()),
+        pending: Some(data),
     };
     assert_eq!(
         state
@@ -390,6 +389,11 @@ fn panel_header_action_clone_keeps_the_same_action() {
     );
     let clone = action.clone();
     assert!(clone.action.partial_eq(&crate::dock::test::ToggleTestPanel));
+    assert!(
+        action
+            .action
+            .partial_eq(&crate::dock::test::ToggleTestPanel)
+    );
 }
 
 #[test]
@@ -630,7 +634,7 @@ async fn add_panel_after_active_keeps_active_index(cx: &mut TestAppContext) {
         dock.activate_panel(0, window, cx);
     });
     let _later = add_test_panel(&workspace, DockPosition::Left, 200, cx);
-    dock.read_with(cx, |dock, cx| {
+    dock.read_with(cx, |dock, _| {
         assert_eq!(dock.active_panel_index(), Some(0));
         assert_eq!(
             dock.active_panel().map(|panel| panel.panel_id()),
@@ -778,7 +782,7 @@ async fn remove_active_panel_clears_selection_and_closes_dock(cx: &mut TestAppCo
 #[gpui::test]
 async fn stored_panel_size_falls_back_to_panel_default_size(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
-    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
     let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
     let handle = panel_handle(&dock, cx);
     dock.update_in(cx, |dock, window, cx| {
@@ -1012,7 +1016,7 @@ async fn toggle_panel_flexible_size_switches_to_flex_state(cx: &mut TestAppConte
     let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
     panel.update(cx, |panel, _| panel.flexible = false);
     dock.update_in(cx, |dock, window, cx| {
-        assert!(panel.read(cx).flexible == false);
+        assert!(!panel.read(cx).flexible);
         dock.toggle_panel_flexible_size(&panel, None, Some(0.625), window, cx);
         assert_eq!(
             dock.stored_panel_size_state(&panel)
@@ -1320,7 +1324,7 @@ async fn finish_restoration_clears_pending_restoring_data(cx: &mut TestAppContex
 async fn move_to_next_position_cycles_left_to_bottom_to_right(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
-    workspace.update_in(cx, |workspace, window, cx| {
+    workspace.update_in(cx, |_, window, cx| {
         PanelHandle::move_to_next_position(&panel, window, cx);
         assert_eq!(panel.read(cx).position, DockPosition::Bottom);
         PanelHandle::move_to_next_position(&panel, window, cx);
@@ -1334,7 +1338,7 @@ async fn move_to_next_position_cycles_left_to_bottom_to_right(cx: &mut TestAppCo
 async fn move_to_next_position_from_bottom_goes_to_right(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
-    workspace.update_in(cx, |workspace, window, cx| {
+    workspace.update_in(cx, |_, window, cx| {
         PanelHandle::move_to_next_position(&panel, window, cx);
         assert_eq!(panel.read(cx).position, DockPosition::Right);
     });

@@ -1104,7 +1104,7 @@ mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
     use gpui::TestAppContext;
-    use language::{ProjectFit, ServerProjectFit as _};
+    use language::ProjectFit;
     use serde_json::json;
     use util::path;
     use util::rel_path::RelPath;
@@ -1238,7 +1238,7 @@ mod extra_tests {
 
     #[test]
     fn go_memory_limit_clamps_at_lower_bound() {
-        assert_eq!(go_memory_limit(1 * GIBIBYTE), "2048MiB");
+        assert_eq!(go_memory_limit(GIBIBYTE), "2048MiB");
         assert_eq!(go_memory_limit(4 * GIBIBYTE), "2048MiB");
         assert_eq!(go_memory_limit(7 * GIBIBYTE), "2048MiB");
     }
@@ -1666,7 +1666,7 @@ mod extra_tests {
         assert_eq!(package.version, None);
         assert_eq!(
             package.installation(),
-            gpui::SharedString::new(path!("/proj/.yarn/sdks/typescript").to_string())
+            gpui::SharedString::from(path!("/proj/.yarn/sdks/typescript"))
         );
     }
 

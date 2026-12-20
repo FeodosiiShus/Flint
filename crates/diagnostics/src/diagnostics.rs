@@ -10,6 +10,9 @@ mod diagnostics_tests;
 #[cfg(test)]
 mod project_diagnostics_panel_tests;
 
+#[cfg(test)]
+mod diagnostics_extra_tests;
+
 use anyhow::Result;
 use buffer_diagnostics::BufferDiagnosticsEditor;
 use collections::{BTreeSet, HashMap, HashSet};

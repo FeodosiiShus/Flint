@@ -7677,7 +7677,7 @@ fn extra_empty_multibuffer_is_not_singleton(cx: &mut App) {
 fn extra_singleton_is_singleton_true(cx: &mut App) {
     let (multibuffer, buffer, snapshot) = extra_singleton_snapshot("abc", cx);
     assert!(multibuffer.read(cx).is_singleton());
-    assert_eq!(multibuffer.read(cx).as_singleton(), Some(buffer.clone()));
+    assert_eq!(multibuffer.read(cx).as_singleton(), Some(buffer));
     assert!(snapshot.is_singleton());
     assert_eq!(
         snapshot.as_singleton().map(|b| b.text()),
@@ -8476,7 +8476,7 @@ fn extra_singleton_for_each_buffer(cx: &mut App) {
 fn extra_singleton_buffer_entity_lookup(cx: &mut App) {
     let (multibuffer, buffer, _) = extra_singleton_snapshot("abc", cx);
     let id = buffer.read(cx).remote_id();
-    assert_eq!(multibuffer.read(cx).buffer(id), Some(buffer.clone()));
+    assert_eq!(multibuffer.read(cx).buffer(id), Some(buffer));
     let other = cx.new(|cx| Buffer::local("other", cx));
     assert_eq!(
         multibuffer.read(cx).buffer(other.read(cx).remote_id()),
@@ -9179,7 +9179,7 @@ fn extra_two_buffer_text_anchors_to_visible_partial(cx: &mut App) {
 
 #[gpui::test]
 fn extra_two_buffer_remove_excerpts_keeps_other_buffer(cx: &mut App) {
-    let (multibuffer, buffer_2, mut snapshot) = {
+    let (multibuffer, buffer_2, _) = {
         let (mb, b1, b2, snapshot) = extra_two_buffer_multibuffer(cx);
         let _ = b1;
         (mb, b2, snapshot)
@@ -9187,7 +9187,7 @@ fn extra_two_buffer_remove_excerpts_keeps_other_buffer(cx: &mut App) {
     multibuffer.update(cx, |multibuffer, cx| {
         multibuffer.remove_excerpts(PathKey::sorted(0), cx);
     });
-    snapshot = multibuffer.read(cx).snapshot(cx);
+    let snapshot = multibuffer.read(cx).snapshot(cx);
     assert_eq!(snapshot.text(), "gamma\ndelta");
     assert_eq!(snapshot.len(), MultiBufferOffset(11));
     let ids: Vec<_> = snapshot

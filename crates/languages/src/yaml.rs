@@ -226,7 +226,6 @@ async fn get_cached_server_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use language::LspAdapter as _;
 
     #[test]
     fn server_binary_arguments_place_script_then_stdio() {

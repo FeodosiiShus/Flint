@@ -488,6 +488,9 @@ fn active_query(query: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 thread_local! {
     pub(super) static MATCHED_NAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

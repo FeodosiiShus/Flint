@@ -1779,7 +1779,7 @@ mod tests {
 mod extra_tests {
     use super::*;
     use crate::language as load_test_language;
-    use language::{ManifestProvider as _, Symbol, SymbolKind};
+    use language::{Symbol, SymbolKind};
     use lsp::CompletionItemKind;
     use serde_json::json;
     use settings::WorktreeId;

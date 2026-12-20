@@ -489,21 +489,21 @@ fn fold_placeholder_default_clone_compares_equal() {
 
 #[test]
 fn fold_placeholder_differs_after_collapsed_text_change() {
-    let mut placeholder = FoldPlaceholder::test().clone();
+    let mut placeholder = FoldPlaceholder::test();
     placeholder.collapsed_text = Some("...".into());
     assert!(placeholder != FoldPlaceholder::test());
 }
 
 #[test]
 fn fold_placeholder_differs_after_constrain_width_change() {
-    let mut placeholder = FoldPlaceholder::default().clone();
+    let mut placeholder = FoldPlaceholder::default();
     placeholder.constrain_width = false;
     assert!(placeholder != FoldPlaceholder::default());
 }
 
 #[test]
 fn fold_placeholder_differs_after_merge_adjacent_change() {
-    let mut placeholder = FoldPlaceholder::default().clone();
+    let mut placeholder = FoldPlaceholder::default();
     placeholder.merge_adjacent = false;
     assert!(placeholder != FoldPlaceholder::default());
 }
@@ -529,6 +529,7 @@ fn crease_simple_with_spacer_style_range_is_cloneable() {
     let crease = Crease::simple(0..0, FoldPlaceholder::test());
     let cloned = crease.clone();
     assert_eq!(cloned.range(), &(0..0));
+    assert_eq!(crease.range(), &(0..0));
 }
 
 #[test]

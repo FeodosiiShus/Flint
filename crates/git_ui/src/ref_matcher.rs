@@ -993,6 +993,9 @@ impl MinusculeMatcher {
 }
 
 #[cfg(test)]
+mod deep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

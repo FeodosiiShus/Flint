@@ -3,10 +3,9 @@ use crate::dock::{DockPosition, Panel, PanelEvent, test::TestPanel};
 use crate::tests::init_test;
 use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
-use gpui::{AppContext as _, EventEmitter, TestAppContext, VisualTestContext, actions, div, point};
+use gpui::{EventEmitter, TestAppContext, VisualTestContext, actions, div, point};
 use project::Project;
 use settings::SettingsStore;
-use ui::{Clickable as _, Disableable as _, Toggleable as _};
 
 macro_rules! side_key_tests {
     ($($name:ident: $side:expr, $key:expr;)*) => {
@@ -1047,7 +1046,7 @@ async fn show_names_setting_renders_button_label(cx: &mut TestAppContext) {
 async fn show_names_setting_widens_the_tool_window_bar(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
-    add_panel(&workspace, panel.clone(), cx);
+    add_panel(&workspace, panel, cx);
     let narrow = cx
         .debug_bounds("tool_window_bar_left")
         .expect("left bar is rendered")

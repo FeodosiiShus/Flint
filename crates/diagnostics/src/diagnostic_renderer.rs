@@ -19,6 +19,10 @@ use crate::toolbar_controls::DiagnosticsToolbarEditor;
 
 pub struct DiagnosticRenderer;
 
+#[cfg(test)]
+#[path = "diagnostic_renderer_extra_tests.rs"]
+mod extra_tests;
+
 impl DiagnosticRenderer {
     pub fn diagnostic_blocks_for_group(
         diagnostic_group: Vec<DiagnosticEntryRef<'_, Point>>,

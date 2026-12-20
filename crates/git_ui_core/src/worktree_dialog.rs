@@ -35,6 +35,9 @@ use zed_actions::NewWorktreeBranchTarget;
 use crate::notifications::show_error_toast;
 use crate::worktree_service::RemoteBranchName;
 
+#[cfg(test)]
+mod deep_tests;
+
 actions!(
     git,
     [

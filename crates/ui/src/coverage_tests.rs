@@ -1833,7 +1833,7 @@ fn composer_blur_radius_adds_four_pixels_to_configured_blur() {
 fn glass_highlight_is_white_with_low_opacity() {
     let highlight = glass_highlight();
     assert_eq!(highlight, hsla(0., 0., 1., 0.08));
-    assert!(highlight.is_transparent() == false);
+    assert!(!highlight.is_transparent());
 }
 
 #[test]

@@ -1321,8 +1321,9 @@ fn collect_memory(
 
 #[test]
 fn memory_empty_range_yields_nothing() {
+    let range = std::ops::RangeInclusive::new(5, 4);
     let mut iterator =
-        MemoryIterator::new(5..=4, Vec::<(PageAddress, PageContents)>::new().into_iter());
+        MemoryIterator::new(range, Vec::<(PageAddress, PageContents)>::new().into_iter());
     assert_eq!(iterator.next(), None);
 }
 
