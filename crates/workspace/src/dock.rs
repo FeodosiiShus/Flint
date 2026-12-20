@@ -1612,15 +1612,6 @@ impl Render for Dock {
                             gpui::Corners::all(islands.corner_radius),
                         ))
                     })
-                    .when(glass, |this| {
-                        this.child(background_image_layer(
-                            BackgroundImageTarget::EditorAndTools,
-                            BackgroundImageArea::Window,
-                            panel_background,
-                            false,
-                            gpui::Corners::all(islands.corner_radius),
-                        ))
-                    })
                     .child({
                         let surface = div().flex().flex_col().size_full();
                         let surface = if glass {

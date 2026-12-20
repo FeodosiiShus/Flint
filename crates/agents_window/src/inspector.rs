@@ -31,7 +31,7 @@ pub const INSPECTOR_WIDTH: f32 = 640.;
 const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 const TREE_WIDTH: f32 = 180.;
-const TREE_VISIBLE_MIN_WIDTH: f32 = INSPECTOR_MIN_WIDTH;
+const TREE_VISIBLE_MIN_WIDTH: f32 = 560.;
 /// Files larger than this are not shown; they are rarely source code.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// How many bytes are checked for a NUL byte to tell binary files apart.
