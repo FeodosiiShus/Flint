@@ -1351,3 +1351,1271 @@ fn agent_models_read_roles_through_and_fall_back() {
     assert_eq!(split_thinking("no-provider"), ("no-provider", None));
     assert_eq!(split_thinking(""), ("", None));
 }
+
+fn omp_tool(
+    name: &str,
+    status: ToolCallStatus,
+    input: Value,
+    raw_output: Option<Value>,
+) -> ToolEntry {
+    ToolEntry {
+        id: "t".into(),
+        title: "Title".into(),
+        kind: agent_client_protocol_schema::v1::ToolKind::Other,
+        status,
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_output,
+        raw_input: Some(input),
+        tool_name: Some(name.to_string().into()),
+    }
+}
+
+fn done(name: &str, input: Value, raw_output: Value) -> OmpTool {
+    tool_view(&omp_tool(
+        name,
+        ToolCallStatus::Completed,
+        input,
+        Some(raw_output),
+    ))
+    .unwrap()
+}
+
+fn running(name: &str, input: Value) -> OmpTool {
+    tool_view(&omp_tool(name, ToolCallStatus::InProgress, input, None)).unwrap()
+}
+
+fn label_and_summary(view: &OmpTool) -> (&str, Option<&str>) {
+    (view.label.as_ref(), view.summary.as_deref())
+}
+
+fn lines(texts: &[(Option<u64>, &str)]) -> OmpToolBody {
+    OmpToolBody::Lines(
+        texts
+            .iter()
+            .map(|(number, text)| NumberedLine {
+                number: *number,
+                text: text.to_string().into(),
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn file_names_are_the_last_part_of_a_path() {
+    let cases = [
+        ("src/main.rs", "main.rs"),
+        ("/abs/path/lib.rs", "lib.rs"),
+        ("C:\\code\\app\\main.rs", "main.rs"),
+        ("mixed/sep\\file.txt", "file.txt"),
+        ("dir/", "dir"),
+        ("dir///", "dir"),
+        ("plain", "plain"),
+        ("", ""),
+        ("/", "/"),
+        ("папка/файл.rs", "файл.rs"),
+    ];
+    for (path, name) in cases {
+        assert_eq!(file_name(path), name, "{path}");
+    }
+}
+
+#[test]
+fn counts_take_the_singular_only_for_one() {
+    assert_eq!(plural(0, "line", "lines"), "0 lines");
+    assert_eq!(plural(1, "line", "lines"), "1 line");
+    assert_eq!(plural(2, "line", "lines"), "2 lines");
+    assert_eq!(plural(u64::MAX, "x", "xs"), format!("{} xs", u64::MAX));
+}
+
+#[test]
+fn read_ranges_need_a_file_and_digits() {
+    let cases = [
+        ("a.rs:10", ("a.rs", Some("10"))),
+        ("a.rs:10-20", ("a.rs", Some("10-20"))),
+        ("a.rs:+5", ("a.rs", Some("+5"))),
+        ("a.rs:", ("a.rs:", None)),
+        (":10", (":10", None)),
+        ("a.rs:x", ("a.rs:x", None)),
+        ("a.rs:1:2", ("a.rs:1", Some("2"))),
+        ("C:\\code\\a.rs", ("C:\\code\\a.rs", None)),
+        ("", ("", None)),
+        ("файл.rs:3", ("файл.rs", Some("3"))),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(split_range(path), expected, "{path}");
+    }
+}
+
+#[test]
+fn result_text_joins_text_blocks_and_drops_timing_notes() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        Some(json!({"content": [
+            {"type": "text", "text": "a\n[took 1.2s]"},
+            {"type": "image", "data": "x"},
+            {"type": "text", "text": "b\n\n"}
+        ]})),
+    );
+    assert_eq!(result_text(&tool).as_deref(), Some("a\nb"));
+}
+
+#[test]
+fn result_text_keeps_lines_that_only_look_like_timing_notes() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(
+            json!({"content": [{"type": "text", "text": "[took a break\n  [took 1s]\n[took 2s] extra"}]}),
+        ),
+    );
+    assert_eq!(
+        result_text(&tool).as_deref(),
+        Some("[took a break\n  [took 1s]\n[took 2s] extra")
+    );
+}
+
+#[test]
+fn result_text_falls_back_to_the_shown_output() {
+    let mut tool = omp_tool("bash", ToolCallStatus::Completed, json!({}), None);
+    tool.output = Some("shown".into());
+    assert_eq!(result_text(&tool).as_deref(), Some("shown"));
+    tool.raw_output = Some(json!({"content": "not a list"}));
+    assert_eq!(result_text(&tool).as_deref(), Some("shown"));
+}
+
+#[test]
+fn result_text_that_is_only_timing_or_blank_is_none() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({}),
+        Some(json!({"content": [{"type": "text", "text": "[took 3ms]\n  \n"}]})),
+    );
+    assert_eq!(result_text(&tool), None);
+    let empty = omp_tool("bash", ToolCallStatus::Completed, json!({}), None);
+    assert_eq!(result_text(&empty), None);
+}
+
+#[test]
+fn tools_without_a_name_or_input_read_as_any_agents() {
+    let mut nameless = omp_tool(
+        "bash",
+        ToolCallStatus::Completed,
+        json!({"command": "ls"}),
+        None,
+    );
+    nameless.tool_name = None;
+    assert_eq!(tool_view(&nameless), None);
+    let no_command = omp_tool("bash", ToolCallStatus::Completed, json!({}), None);
+    assert_eq!(tool_view(&no_command), None);
+    let mut no_input = omp_tool("read", ToolCallStatus::Completed, json!({}), None);
+    no_input.raw_input = None;
+    assert_eq!(tool_view(&no_input), None);
+}
+
+#[test]
+fn edit_and_task_read_as_any_agents() {
+    for name in ["edit", "task", "lsp", "Bash", ""] {
+        let tool = omp_tool(
+            name,
+            ToolCallStatus::Completed,
+            json!({"command": "x", "path": "a"}),
+            None,
+        );
+        assert_eq!(tool_view(&tool), None, "{name}");
+    }
+}
+
+#[test]
+fn bash_shows_the_first_line_of_its_command() {
+    let view = running("bash", json!({"command": "  cargo test \\\n  --all  "}));
+    assert_eq!(label_and_summary(&view), ("$ cargo test \\", None));
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "cargo test \\\n  --all".into(),
+            output: None
+        }
+    );
+}
+
+#[test]
+fn bash_with_an_empty_command_shows_the_prompt_alone() {
+    let view = running("bash", json!({"command": "   "}));
+    assert_eq!(view.label.as_ref(), "$ ");
+}
+
+#[test]
+fn bash_says_how_long_it_took_once_done() {
+    let took = |milliseconds: f64| {
+        done(
+            "bash",
+            json!({"command": "ls"}),
+            json!({"details": {"wallTimeMs": milliseconds}}),
+        )
+        .summary
+        .map(|summary| summary.to_string())
+    };
+    assert_eq!(took(0.).as_deref(), Some("took 0ms"));
+    assert_eq!(took(42.4).as_deref(), Some("took 42ms"));
+    assert_eq!(took(999.).as_deref(), Some("took 999ms"));
+    assert_eq!(took(1000.).as_deref(), Some("took 1.00s"));
+    assert_eq!(took(12_346.).as_deref(), Some("took 12.35s"));
+}
+
+#[test]
+fn bash_never_says_it_took_a_thousand_milliseconds() {
+    let summary = done(
+        "bash",
+        json!({"command": "ls"}),
+        json!({"details": {"wallTimeMs": 999.7}}),
+    )
+    .summary;
+    assert_eq!(summary.as_deref(), Some("took 1.00s"));
+}
+
+#[test]
+fn a_running_command_has_no_time_yet() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::InProgress,
+        json!({"command": "ls"}),
+        Some(json!({"details": {"wallTimeMs": 500}})),
+    );
+    assert_eq!(tool_view(&tool).unwrap().summary, None);
+}
+
+#[test]
+fn bash_shows_a_failing_exit_code() {
+    let view = done(
+        "bash",
+        json!({"command": "false"}),
+        json!({"details": {"wallTimeMs": 5, "exitCode": 1}}),
+    );
+    assert_eq!(view.summary.as_deref(), Some("took 5ms · exit 1"));
+    let signal = done(
+        "bash",
+        json!({"command": "x"}),
+        json!({"details": {"exitCode": -9}}),
+    );
+    assert_eq!(signal.summary.as_deref(), Some("exit -9"));
+    let success = done(
+        "bash",
+        json!({"command": "true"}),
+        json!({"details": {"exitCode": 0}}),
+    );
+    assert_eq!(success.summary, None);
+}
+
+#[test]
+fn bash_shows_its_output_without_timing_notes() {
+    let view = done(
+        "bash",
+        json!({"command": "echo hi"}),
+        json!({"content": [{"type": "text", "text": "hi\n[took 4ms]"}]}),
+    );
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "echo hi".into(),
+            output: Some("hi".into())
+        }
+    );
+}
+
+#[test]
+fn a_failed_tool_shows_the_error_like_any_agent() {
+    let tool = omp_tool(
+        "bash",
+        ToolCallStatus::Failed,
+        json!({"command": "boom"}),
+        Some(json!({"details": {"exitCode": 2}, "content": [{"type": "text", "text": "err"}]})),
+    );
+    let view = tool_view(&tool).unwrap();
+    assert_eq!(view.label.as_ref(), "$ boom");
+    assert_eq!(view.summary.as_deref(), Some("exit 2"));
+    assert_eq!(view.body, OmpToolBody::Default);
+}
+
+#[test]
+fn read_names_the_file_in_the_present_then_past_tense() {
+    assert_eq!(
+        running("read", json!({"path": "/a/b/c.rs"})).label.as_ref(),
+        "Reading c.rs"
+    );
+    assert_eq!(
+        done("read", json!({"path": "/a/b/c.rs"}), json!({}))
+            .label
+            .as_ref(),
+        "Read c.rs"
+    );
+}
+
+#[test]
+fn read_names_the_range_in_the_path() {
+    let view = running(
+        "read",
+        json!({"path": "src/lib.rs:10-20", "offset": 1, "limit": 2}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Reading lib.rs", Some("lines 10-20"))
+    );
+}
+
+#[test]
+fn read_names_the_range_from_offset_and_limit() {
+    assert_eq!(
+        running("read", json!({"path": "a.rs", "offset": 1, "limit": 1}))
+            .summary
+            .as_deref(),
+        Some("lines 1-1")
+    );
+    assert_eq!(
+        running("read", json!({"path": "a.rs", "offset": 30}))
+            .summary
+            .as_deref(),
+        Some("from line 30")
+    );
+    assert_eq!(
+        running("read", json!({"path": "a.rs", "limit": 30})).summary,
+        None,
+        "a limit without an offset names no range"
+    );
+    assert_eq!(
+        running(
+            "read",
+            json!({"path": "a.rs", "offset": u64::MAX, "limit": 10})
+        )
+        .summary
+        .as_deref(),
+        Some(format!("lines {}-{}", u64::MAX, u64::MAX - 1).as_str()),
+        "huge ranges saturate instead of overflowing"
+    );
+}
+
+#[test]
+fn read_falls_back_to_the_files_length() {
+    let view = done(
+        "read",
+        json!({"path": "a.rs"}),
+        json!({"details": {"totalLines": 1}}),
+    );
+    assert_eq!(view.summary.as_deref(), Some("1 line"));
+    let longer = done(
+        "read",
+        json!({"path": "a.rs"}),
+        json!({"details": {"totalLines": 250}}),
+    );
+    assert_eq!(longer.summary.as_deref(), Some("250 lines"));
+}
+
+#[test]
+fn read_numbers_its_lines_from_the_given_numbers() {
+    let view = done(
+        "read",
+        json!({"path": "a.rs"}),
+        json!({"details": {"displayContent": {"text": "one\ntwo\nthree", "lineNumbers": [5, 9]}}}),
+    );
+    assert_eq!(
+        view.body,
+        lines(&[(Some(5), "one"), (Some(9), "two"), (None, "three")])
+    );
+}
+
+#[test]
+fn read_numbers_its_lines_from_the_start_line() {
+    let view = done(
+        "read",
+        json!({"path": "a.rs"}),
+        json!({"details": {"displayContent": {"text": "x\ny", "startLine": 41}}}),
+    );
+    assert_eq!(view.body, lines(&[(Some(41), "x"), (Some(42), "y")]));
+}
+
+#[test]
+fn read_without_numbers_shows_bare_lines() {
+    let view = done(
+        "read",
+        json!({"path": "a.rs"}),
+        json!({"details": {"displayContent": {"text": "x"}}}),
+    );
+    assert_eq!(view.body, lines(&[(None, "x")]));
+    let nothing = done("read", json!({"path": "a.rs"}), json!({"details": {}}));
+    assert_eq!(nothing.body, OmpToolBody::Default);
+}
+
+#[test]
+fn write_counts_and_numbers_the_lines_it_wrote() {
+    let view = done(
+        "write",
+        json!({"path": "dir/new.txt", "content": "a\nb\n"}),
+        json!({}),
+    );
+    assert_eq!(label_and_summary(&view), ("Wrote new.txt", Some("2 lines")));
+    assert_eq!(view.body, lines(&[(Some(1), "a"), (Some(2), "b")]));
+}
+
+#[test]
+fn write_of_an_empty_file_has_no_lines() {
+    let view = running("write", json!({"path": "empty.txt", "content": ""}));
+    assert_eq!(
+        label_and_summary(&view),
+        ("Writing empty.txt", Some("0 lines"))
+    );
+    assert_eq!(view.body, OmpToolBody::Lines(Vec::new()));
+}
+
+#[test]
+fn write_without_content_shows_only_the_file() {
+    let view = running("write", json!({"path": "a.txt"}));
+    assert_eq!(label_and_summary(&view), ("Writing a.txt", None));
+    assert_eq!(view.body, OmpToolBody::Default);
+}
+
+#[test]
+fn grep_quotes_its_pattern_and_scope() {
+    assert_eq!(
+        running("grep", json!({"pattern": "fn main"}))
+            .label
+            .as_ref(),
+        "Searching for “fn main”"
+    );
+    assert_eq!(
+        running("grep", json!({"pattern": "x", "path": "."}))
+            .label
+            .as_ref(),
+        "Searching for “x”",
+        "the working folder goes unsaid"
+    );
+    assert_eq!(
+        done(
+            "ast_grep",
+            json!({"pattern": "x", "path": "src"}),
+            json!({})
+        )
+        .label
+        .as_ref(),
+        "Searched for “x” in src"
+    );
+}
+
+#[test]
+fn grep_counts_matches_and_files() {
+    let summary = |details: Value| {
+        done("grep", json!({"pattern": "x"}), json!({"details": details}))
+            .summary
+            .map(|summary| summary.to_string())
+    };
+    assert_eq!(
+        summary(json!({"matchCount": 0, "fileCount": 3})).as_deref(),
+        Some("no matches")
+    );
+    assert_eq!(
+        summary(json!({"matchCount": 1, "fileCount": 1})).as_deref(),
+        Some("1 match in 1 file")
+    );
+    assert_eq!(
+        summary(json!({"matchCount": 5, "fileCount": 2})).as_deref(),
+        Some("5 matches in 2 files")
+    );
+    assert_eq!(
+        summary(json!({"matchCount": 5})).as_deref(),
+        Some("5 matches")
+    );
+    assert_eq!(summary(json!({"fileCount": 2})), None);
+    assert_eq!(summary(json!({})), None);
+}
+
+#[test]
+fn grep_shows_its_display_content_or_result() {
+    let shown = done(
+        "grep",
+        json!({"pattern": "x"}),
+        json!({"details": {"displayContent": "a.rs:1: x\nb.rs:2: x"}}),
+    );
+    assert_eq!(
+        shown.body,
+        lines(&[(None, "a.rs:1: x"), (None, "b.rs:2: x")])
+    );
+    let from_result = done(
+        "grep",
+        json!({"pattern": "x"}),
+        json!({"content": [{"type": "text", "text": "c.rs:3: x"}]}),
+    );
+    assert_eq!(from_result.body, lines(&[(None, "c.rs:3: x")]));
+    let nothing = done("grep", json!({"pattern": "x"}), json!({}));
+    assert_eq!(nothing.body, OmpToolBody::Default);
+}
+
+#[test]
+fn grep_needs_a_pattern() {
+    let tool = omp_tool(
+        "grep",
+        ToolCallStatus::Completed,
+        json!({"path": "src"}),
+        None,
+    );
+    assert_eq!(tool_view(&tool), None);
+}
+
+#[test]
+fn glob_lists_the_files_it_found() {
+    let view = done(
+        "glob",
+        json!({"pattern": "**/*.rs"}),
+        json!({"details": {"files": ["a.rs", 3, "b/c.rs"]}}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Found files matching **/*.rs", Some("2 files"))
+    );
+    assert_eq!(
+        view.body,
+        OmpToolBody::Files(vec!["a.rs".into(), "b/c.rs".into()])
+    );
+}
+
+#[test]
+fn glob_prefers_the_path_and_the_reported_count() {
+    let view = done(
+        "find",
+        json!({"path": "src/**", "pattern": "ignored"}),
+        json!({"details": {"files": ["a"], "fileCount": 1}}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Found files matching src/**", Some("1 file"))
+    );
+    let running_view = running("find", json!({"pattern": "*.md"}));
+    assert_eq!(
+        label_and_summary(&running_view),
+        ("Finding files matching *.md", None)
+    );
+    assert_eq!(running_view.body, OmpToolBody::Default);
+}
+
+#[test]
+fn glob_needs_a_path_or_pattern() {
+    let tool = omp_tool("glob", ToolCallStatus::Completed, json!({}), None);
+    assert_eq!(tool_view(&tool), None);
+}
+
+fn todo_output(phases: Value) -> Value {
+    json!({"details": {"phases": phases}})
+}
+
+#[test]
+fn todo_phases_read_every_status() {
+    let phase = todo_phase(&json!({"name": "Build", "tasks": [
+        {"content": "a", "status": "pending"},
+        {"content": "b", "status": "in_progress"},
+        {"content": "c", "status": "completed"},
+        {"content": "d", "status": "done"},
+        {"content": "e", "status": "abandoned"},
+        {"content": "f", "status": "dropped"},
+        {"content": "g", "status": "weird"},
+        {"content": "h"},
+        {"status": "completed"}
+    ]}))
+    .unwrap();
+    assert_eq!(phase.name.as_ref(), "Build");
+    assert_eq!(
+        phase
+            .tasks
+            .iter()
+            .map(|task| task.status)
+            .collect::<Vec<_>>(),
+        [
+            TodoStatus::Pending,
+            TodoStatus::InProgress,
+            TodoStatus::Completed,
+            TodoStatus::Completed,
+            TodoStatus::Abandoned,
+            TodoStatus::Abandoned,
+            TodoStatus::Pending,
+            TodoStatus::Pending,
+        ]
+    );
+}
+
+#[test]
+fn todo_phases_need_a_name_and_tasks() {
+    assert_eq!(todo_phase(&json!({"tasks": []})), None);
+    assert_eq!(todo_phase(&json!({"name": "x"})), None);
+    assert_eq!(todo_phase(&json!({"name": "x", "tasks": {}})), None);
+    assert_eq!(
+        todo_phase(&json!({"name": "x", "tasks": []})).map(|phase| phase.tasks.len()),
+        Some(0)
+    );
+}
+
+#[test]
+fn todo_labels_follow_the_operation() {
+    let label =
+        |input: Value, phases: Value| done("todo", input, todo_output(phases)).label.to_string();
+    let two_tasks = json!([{"name": "P", "tasks": [{"content": "a", "status": "completed"}, {"content": "b"}]}]);
+    assert_eq!(
+        label(json!({"op": "init"}), two_tasks.clone()),
+        "Planned 2 tasks"
+    );
+    assert_eq!(
+        label(json!({"op": "init"}), json!([])),
+        "Updated the todo list"
+    );
+    assert_eq!(
+        label(json!({"op": "start", "task": "a"}), two_tasks.clone()),
+        "Started a"
+    );
+    assert_eq!(
+        label(json!({"op": "done", "task": "a"}), two_tasks.clone()),
+        "Finished a"
+    );
+    assert_eq!(
+        label(json!({"op": "drop", "task": "a"}), two_tasks.clone()),
+        "Dropped a"
+    );
+    assert_eq!(
+        label(json!({"op": "rm", "task": "a"}), two_tasks.clone()),
+        "Dropped a"
+    );
+    assert_eq!(
+        label(json!({"op": "append"}), two_tasks.clone()),
+        "Added to the todo list"
+    );
+    assert_eq!(
+        label(json!({"op": "start"}), two_tasks.clone()),
+        "Updated the todo list"
+    );
+    assert_eq!(label(json!({}), two_tasks), "Updated the todo list");
+}
+
+#[test]
+fn todo_counts_what_is_done() {
+    let view = done(
+        "todo",
+        json!({"op": "done", "task": "a"}),
+        todo_output(json!([
+            {"name": "One", "tasks": [{"content": "a", "status": "completed"}, {"content": "b"}]},
+            {"name": "Two", "tasks": [{"content": "c", "status": "done"}]}
+        ])),
+    );
+    assert_eq!(view.summary.as_deref(), Some("2/3 done"));
+    assert!(matches!(&view.body, OmpToolBody::Todo(phases) if phases.len() == 2));
+}
+
+#[test]
+fn an_empty_todo_list_has_no_summary_or_body() {
+    let view = done("todo", json!({"op": "init"}), json!({}));
+    assert_eq!(view.summary, None);
+    assert_eq!(view.body, OmpToolBody::Default);
+}
+
+#[test]
+fn ask_reads_the_answers_given() {
+    let view = done(
+        "ask",
+        json!({}),
+        json!({"details": {"answers": [
+            {"name": "db", "answer": "pg"},
+            {"question": "Flags?", "answer": ["a", "b"]},
+            {"question": "On?", "answer": true},
+            {"question": "Missing answer"},
+            {"answer": "no question"},
+            {"question": 5, "answer": "numeric question"}
+        ]}}),
+    );
+    assert_eq!(view.label.as_ref(), "Asked you");
+    assert_eq!(
+        view.body,
+        OmpToolBody::Answers(vec![
+            Answer {
+                question: "db".into(),
+                answer: "pg".into()
+            },
+            Answer {
+                question: "Flags?".into(),
+                answer: "[\"a\",\"b\"]".into()
+            },
+            Answer {
+                question: "On?".into(),
+                answer: "true".into()
+            },
+        ])
+    );
+}
+
+#[test]
+fn ask_without_answers_shows_the_form_like_any_agent() {
+    assert_eq!(running("ask", json!({})).label.as_ref(), "Asking you");
+    assert_eq!(running("ask", json!({})).body, OmpToolBody::Default);
+    let empty = done("ask", json!({}), json!({"details": {"answers": []}}));
+    assert_eq!(empty.body, OmpToolBody::Default);
+}
+
+#[test]
+fn web_search_lists_its_sources_and_provider() {
+    let view = done(
+        "web_search",
+        json!({"query": "rust 2024"}),
+        json!({"details": {"response": {"provider": "exa", "sources": [
+            {"title": "Rust", "url": "https://rust-lang.org"},
+            {"url": "https://untitled.example"},
+            {"title": "No url"}
+        ]}}}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Searched the web for “rust 2024”", Some("2 sources · exa"))
+    );
+    assert_eq!(
+        view.body,
+        OmpToolBody::Sources(vec![
+            Source {
+                title: "Rust".into(),
+                url: "https://rust-lang.org".into()
+            },
+            Source {
+                title: "".into(),
+                url: "https://untitled.example".into()
+            },
+        ])
+    );
+}
+
+#[test]
+fn web_search_says_when_it_failed() {
+    let view = done(
+        "web_search",
+        json!({"query": "x"}),
+        json!({"details": {"error": "rate limited", "response": {"provider": "exa"}}}),
+    );
+    assert_eq!(view.summary.as_deref(), Some("failed"));
+}
+
+#[test]
+fn web_search_without_a_provider_or_sources_has_no_summary() {
+    let view = running("web_search", json!({"query": "x"}));
+    assert_eq!(
+        label_and_summary(&view),
+        ("Searching the web for “x”", None)
+    );
+    assert_eq!(view.body, OmpToolBody::Default);
+    let one = done(
+        "web_search",
+        json!({"query": "x"}),
+        json!({"details": {"response": {"provider": "p", "sources": [{"url": "u"}]}}}),
+    );
+    assert_eq!(one.summary.as_deref(), Some("1 source · p"));
+}
+
+#[test]
+fn a_failed_web_search_shows_no_sources() {
+    let tool = omp_tool(
+        "web_search",
+        ToolCallStatus::Failed,
+        json!({"query": "x"}),
+        Some(json!({"details": {"response": {"sources": [{"url": "u"}]}}})),
+    );
+    assert_eq!(tool_view(&tool).unwrap().body, OmpToolBody::Default);
+}
+
+#[test]
+fn fetch_names_the_url() {
+    assert_eq!(
+        running("fetch", json!({"url": "https://a.example/x?y=1"}))
+            .label
+            .as_ref(),
+        "Fetching https://a.example/x?y=1"
+    );
+    assert_eq!(
+        done("web_fetch", json!({"url": "https://a.example"}), json!({}))
+            .label
+            .as_ref(),
+        "Fetched https://a.example"
+    );
+    let no_url = omp_tool("fetch", ToolCallStatus::Completed, json!({}), None);
+    assert_eq!(tool_view(&no_url), None);
+}
+
+#[test]
+fn pending_tools_read_in_the_present_tense() {
+    let tool = omp_tool(
+        "read",
+        ToolCallStatus::Pending,
+        json!({"path": "a.rs"}),
+        None,
+    );
+    assert_eq!(tool_view(&tool).unwrap().label.as_ref(), "Reading a.rs");
+}
+
+#[test]
+fn thinking_levels_split_off_only_when_omp_knows_them() {
+    let cases = [
+        ("a/b:off", ("a/b", Some("off"))),
+        ("a/b:minimal", ("a/b", Some("minimal"))),
+        ("a/b:xhigh", ("a/b", Some("xhigh"))),
+        ("a/b:auto", ("a/b", Some("auto"))),
+        ("a/b:HIGH", ("a/b:HIGH", None)),
+        ("a/b:", ("a/b:", None)),
+        ("a/b", ("a/b", None)),
+        ("", ("", None)),
+        (":high", ("", Some("high"))),
+        ("ollama/qwen:7b:low", ("ollama/qwen:7b", Some("low"))),
+    ];
+    for (model, expected) in cases {
+        assert_eq!(split_thinking(model), expected, "{model}");
+    }
+}
+
+#[test]
+fn roles_list_the_default_first_and_name_each_once() {
+    assert_eq!(ROLES.first().map(|role| role.id), Some("default"));
+    let mut ids = ROLES.iter().map(|role| role.id).collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), ROLES.len());
+    assert!(ROLES.iter().all(|role| !role.name.is_empty()));
+}
+
+fn agent(name: &str, models: &[&str]) -> TaskAgent {
+    TaskAgent {
+        name: name.to_string().into(),
+        description: None,
+        models: models
+            .iter()
+            .map(|model| model.to_string().into())
+            .collect(),
+        thinking: None,
+        source: AgentSource::Bundled,
+    }
+}
+
+fn config(roles: Value, overrides: Value) -> OmpConfig {
+    OmpConfig {
+        roles: roles.as_object().cloned().unwrap_or_default(),
+        agent_models: overrides.as_object().cloned().unwrap_or_default(),
+        ..OmpConfig::default()
+    }
+}
+
+#[test]
+fn an_agent_runs_on_its_override_first() {
+    let config = config(json!({}), json!({"scout": "x/override"}));
+    assert_eq!(
+        config.agent_model(&agent("scout", &["y/file"])).as_deref(),
+        Some("x/override")
+    );
+}
+
+#[test]
+fn an_agent_runs_on_the_first_model_its_file_names() {
+    let config = config(json!({}), json!({}));
+    assert_eq!(
+        config
+            .agent_model(&agent("a", &["y/one", "y/two"]))
+            .as_deref(),
+        Some("y/one")
+    );
+    assert_eq!(
+        config.agent_model(&agent("a", &[])),
+        None,
+        "the session's model"
+    );
+}
+
+#[test]
+fn an_agents_role_is_read_through_the_roles() {
+    let config = config(json!({"smol": "x/small", "default": "x/large"}), json!({}));
+    assert_eq!(
+        config.agent_model(&agent("a", &["@smol"])).as_deref(),
+        Some("x/small")
+    );
+    assert_eq!(
+        config.agent_model(&agent("a", &["@slow"])).as_deref(),
+        Some("x/large"),
+        "an unset role falls back to the default"
+    );
+    let no_default = self::config(json!({}), json!({}));
+    assert_eq!(no_default.agent_model(&agent("a", &["@slow"])), None);
+}
+
+#[test]
+fn an_override_may_name_a_role_too() {
+    let config = config(json!({"slow": "x/pro"}), json!({"a": "@slow"}));
+    assert_eq!(
+        config.agent_model(&agent("a", &["y/file"])).as_deref(),
+        Some("x/pro")
+    );
+}
+
+#[test]
+fn settings_that_are_not_text_are_unset() {
+    let config = config(json!({"default": 5}), json!({"a": ["x"]}));
+    assert_eq!(config.role("default"), None);
+    assert_eq!(config.agent_override("a"), None);
+    assert_eq!(config.role("missing"), None);
+}
+
+#[test]
+fn config_values_are_read_from_omps_json() {
+    assert_eq!(
+        config_value("{\"key\": \"k\", \"value\": {\"a\": 1}}").unwrap(),
+        json!({"a": 1})
+    );
+    assert_eq!(config_value("  {\"key\": \"k\"}\n").unwrap(), Value::Null);
+    assert_eq!(config_value("{\"value\": null}").unwrap(), Value::Null);
+    assert!(config_value("").is_err());
+    assert!(config_value("Error: no such key").is_err());
+}
+
+#[test]
+fn extensions_need_an_id_a_name_and_a_provider() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"id": "a", "name": "A", "source": {"provider": "p"}},
+        {"name": "No id", "source": {"provider": "p"}},
+        {"id": "b", "source": {"provider": "p"}},
+        {"id": "c", "name": "C"},
+        {"id": "d", "name": "D", "source": {}},
+        {"id": "  ", "name": "Blank id", "source": {"provider": "p"}}
+    ]}));
+    assert_eq!(
+        extensions
+            .iter()
+            .map(|extension| extension.id.as_ref())
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
+}
+
+#[test]
+fn extensions_read_their_display_name_and_defaults() {
+    let extensions = parse_extensions(&json!({"extensions": [
+        {"id": " x ", "name": "plain", "displayName": " Shown ", "kind": "skill",
+         "description": " Does things ", "state": "disabled",
+         "source": {"provider": "claude", "providerName": "Claude Code"}},
+        {"id": "y", "name": "y-name", "displayName": "  ", "source": {"provider": "omp"}}
+    ]}));
+    assert_eq!(
+        extensions[0],
+        OmpExtension {
+            id: "x".into(),
+            kind: "skill".into(),
+            name: "Shown".into(),
+            description: Some("Does things".into()),
+            provider: "claude".into(),
+            provider_name: "Claude Code".into(),
+            state: "disabled".into(),
+        }
+    );
+    assert_eq!(extensions[1].name.as_ref(), "y-name");
+    assert_eq!(extensions[1].kind.as_ref(), "");
+    assert_eq!(extensions[1].provider_name.as_ref(), "omp");
+    assert_eq!(extensions[1].state.as_ref(), "active");
+    assert_eq!(extensions[1].description, None);
+}
+
+#[test]
+fn a_response_without_extensions_lists_none() {
+    assert!(parse_extensions(&json!({})).is_empty());
+    assert!(parse_extensions(&json!({"extensions": {}})).is_empty());
+    assert!(parse_extensions(&json!(null)).is_empty());
+    assert!(parse_extensions(&json!({"extensions": [1, "x", null]})).is_empty());
+}
+
+#[test]
+fn agent_files_need_front_matter_and_a_name() {
+    assert_eq!(parse_agent_file("", AgentSource::User), None);
+    assert_eq!(parse_agent_file("name: x", AgentSource::User), None);
+    assert_eq!(
+        parse_agent_file("---\nname:\n---\n", AgentSource::User),
+        None
+    );
+    assert_eq!(
+        parse_agent_file("---\nname: \"\"\n---\n", AgentSource::User),
+        None
+    );
+    assert!(parse_agent_file("  ---  \nname: x\n---", AgentSource::User).is_some());
+}
+
+#[test]
+fn agent_files_keep_their_source() {
+    for source in [
+        AgentSource::Bundled,
+        AgentSource::User,
+        AgentSource::Project,
+    ] {
+        assert_eq!(
+            parse_agent_file("---\nname: x\n---\n", source).map(|agent| agent.source),
+            Some(source)
+        );
+    }
+}
+
+#[test]
+fn agent_file_values_are_unquoted() {
+    let agent = parse_agent_file(
+        "---\nname: 'single'\ndescription: \"double: with colon\"\nthinkingLevel: high\n---\n",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "single");
+    assert_eq!(agent.description.as_deref(), Some("double: with colon"));
+    assert_eq!(agent.thinking.as_deref(), Some("high"));
+}
+
+#[test]
+fn agent_file_quotes_must_match_to_be_removed() {
+    let agent = parse_agent_file("---\nname: \"half\n---\n", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "\"half");
+}
+
+#[test]
+fn agent_files_read_only_the_front_matter() {
+    let agent = parse_agent_file(
+        "---\nname: x\n---\ndescription: in the body\nmodel: body/model\n",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.description, None);
+    assert!(agent.models.is_empty());
+}
+
+#[test]
+fn agent_files_take_windows_line_endings() {
+    let agent = parse_agent_file(
+        "---\r\nname: win\r\nmodel: a/b\r\n---\r\n",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "win");
+    assert_eq!(agent.models, vec![SharedString::from("a/b")]);
+}
+
+#[test]
+fn agent_file_models_may_be_one_a_list_or_inline() {
+    let models = |text: &str| {
+        parse_agent_file(text, AgentSource::User)
+            .unwrap()
+            .models
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(models("---\nname: x\nmodel: a/b\n---"), ["a/b"]);
+    assert_eq!(models("---\nname: x\nmodel: a/b, c/d\n---"), ["a/b", "c/d"]);
+    assert_eq!(
+        models("---\nname: x\nmodel: ['a/b', \"c/d\", ]\n---"),
+        ["a/b", "c/d"]
+    );
+    assert_eq!(models("---\nname: x\nmodel: []\n---"), Vec::<String>::new());
+    assert_eq!(
+        models("---\nname: x\nmodel:\n  - a/b\n  - \"@smol\"\n---"),
+        ["a/b", "@smol"]
+    );
+    assert_eq!(models("---\nname: x\n---"), Vec::<String>::new());
+}
+
+#[test]
+fn agent_file_lists_may_sit_at_the_left_margin() {
+    let agent = parse_agent_file(
+        "---\nname: x\nmodel:\n- a/b\n- \"@smol\"\nthinkingLevel: low\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(
+        agent.models,
+        vec![SharedString::from("a/b"), SharedString::from("@smol")]
+    );
+    assert_eq!(agent.thinking.as_deref(), Some("low"));
+}
+
+#[test]
+fn agent_files_skip_nested_mappings() {
+    let agent = parse_agent_file(
+        "---\nname: x\noutput:\n  name: nested\n  model: nested/model\nmodel: top/model\n---",
+        AgentSource::User,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "x");
+    assert_eq!(agent.models, vec![SharedString::from("top/model")]);
+}
+
+#[test]
+fn agent_files_take_the_first_of_repeated_keys() {
+    let agent = parse_agent_file("---\nname: first\nname: second\n---", AgentSource::User).unwrap();
+    assert_eq!(agent.name.as_ref(), "first");
+}
+
+#[test]
+fn agent_files_keep_unicode() {
+    let agent = parse_agent_file(
+        "---\nname: разведчик\ndescription: Ищет 🔍\n---",
+        AgentSource::Project,
+    )
+    .unwrap();
+    assert_eq!(agent.name.as_ref(), "разведчик");
+    assert_eq!(agent.description.as_deref(), Some("Ищет 🔍"));
+}
+
+#[test]
+fn local_commands_run_sessions_here_and_the_rest_in_the_terminal() {
+    let commands = local_commands();
+    assert_eq!(
+        commands
+            .iter()
+            .take(3)
+            .map(|command| command.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["new", "clear", "fork"]
+    );
+    assert_eq!(commands.len(), 3 + TERMINAL_ONLY_COMMANDS.len());
+    assert!(
+        commands
+            .iter()
+            .skip(3)
+            .all(|command| command.description.ends_with("(in omp's terminal)"))
+    );
+    assert!(commands.iter().all(|command| command.hint.is_none()));
+    let mut names = commands
+        .iter()
+        .map(|command| command.name.to_string())
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), commands.len(), "each command is listed once");
+}
+
+#[test]
+fn session_actions_are_omp_commands() {
+    for (group, actions) in SESSION_ACTIONS {
+        assert!(!group.is_empty());
+        assert!(!actions.is_empty(), "{group}");
+        for action in *actions {
+            assert!(action.command.starts_with('/'), "{}", action.command);
+            assert!(!action.label.is_empty());
+        }
+    }
+}
+
+fn user(text: &str) -> ThreadEntry {
+    ThreadEntry::User {
+        text: text.to_string().into(),
+    }
+}
+
+fn notice() -> ThreadEntry {
+    ThreadEntry::Notice {
+        text: "answer".into(),
+        is_error: false,
+    }
+}
+
+#[test]
+fn a_report_follows_its_command() {
+    for command in ["/context", "/usage now", "/todo", "/dump"] {
+        assert!(
+            is_command_report(&[user(command), notice()], 1),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn answers_to_prompts_are_not_reports() {
+    for text in ["context", "/compact", "/contextual", "/", " /context"] {
+        assert!(!is_command_report(&[user(text), notice()], 1), "{text:?}");
+    }
+}
+
+#[test]
+fn only_the_entry_right_after_a_command_is_its_report() {
+    let entries = [user("/context"), notice(), notice()];
+    assert!(
+        !is_command_report(&entries, 0),
+        "nothing before the first entry"
+    );
+    assert!(!is_command_report(&entries, 2));
+    assert!(!is_command_report(&entries, 99), "past the end");
+    assert!(!is_command_report(&[], 0));
+}
+
+#[test]
+fn plain_words_are_not_quoted_for_the_shell() {
+    for word in [
+        "omp",
+        "--resume",
+        "/usr/bin/x",
+        "a=b",
+        "user@host:1",
+        "50%",
+        "a+b,c",
+    ] {
+        assert_eq!(shell_quote(word), word);
+    }
+}
+
+#[test]
+fn other_words_are_single_quoted_for_the_shell() {
+    assert_eq!(shell_quote(""), "''");
+    assert_eq!(shell_quote("my app"), "'my app'");
+    assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    assert_eq!(shell_quote("$HOME"), "'$HOME'");
+    assert_eq!(shell_quote("a;b"), "'a;b'");
+    assert_eq!(shell_quote("папка"), "'папка'");
+}
+
+#[test]
+fn the_system_terminal_runs_quoted_words_in_applescript() {
+    let (program, arguments) = terminal_command(
+        None,
+        None,
+        Path::new("/code/it's \"here\""),
+        &["omp".to_string(), "--resume".to_string(), "a b".to_string()],
+        true,
+    );
+    assert_eq!(program, "osascript");
+    assert_eq!(
+        arguments,
+        [
+            "-e",
+            "tell application \"Terminal\" to do script \"cd '/code/it'\\\\''s \\\"here\\\"' && omp --resume 'a b'\"",
+            "-e",
+            "tell application \"Terminal\" to activate",
+        ]
+    );
+}
+
+#[test]
+fn ghostty_on_the_path_is_ignored_on_macos_and_the_app_elsewhere() {
+    let command_line = ["omp".to_string()];
+    let (program, _) = terminal_command(
+        None,
+        Some(PathBuf::from("/usr/bin/ghostty")),
+        Path::new("/x"),
+        &command_line,
+        true,
+    );
+    assert_eq!(program, "osascript");
+    let (program, arguments) = terminal_command(
+        Some(PathBuf::from("/Applications/Ghostty.app")),
+        None,
+        Path::new("/x"),
+        &command_line,
+        false,
+    );
+    assert_eq!(program, "x-terminal-emulator");
+    assert_eq!(arguments, ["-e", "omp"]);
+}
+
+#[test]
+fn an_empty_command_line_still_opens_the_terminal() {
+    let (program, arguments) = terminal_command(None, None, Path::new("/x"), &[], false);
+    assert_eq!(program, "x-terminal-emulator");
+    assert_eq!(arguments, ["-e"]);
+}

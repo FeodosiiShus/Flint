@@ -546,6 +546,10 @@ pub trait Platform: 'static {
         false
     }
 
+    /// Whether the application wants the system's own glass where the platform has it; without
+    /// it windows draw the renderer's emulation.
+    fn set_native_glass_enabled(&self, _enabled: bool) {}
+
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
 

@@ -37,6 +37,27 @@ pub trait CommonAnimationExt: AnimationExt {
             |component, delta| component.transform(Transformation::rotate(percentage(delta))),
         )
     }
+
+    /// [`Self::with_keyed_rotate_animation`], redrawn at most `max_fps` times a second. Every
+    /// redraw renders the whole view around it, which matters for a spinner that stays on
+    /// screen for minutes.
+    fn with_keyed_rotate_animation_at_fps(
+        self,
+        id: impl Into<ElementId>,
+        duration: u64,
+        max_fps: f32,
+    ) -> AnimationElement<Self>
+    where
+        Self: Transformable + Sized,
+    {
+        self.with_animation(
+            id,
+            Animation::new(Duration::from_secs(duration))
+                .repeat_synced()
+                .with_max_fps(max_fps),
+            |component, delta| component.transform(Transformation::rotate(percentage(delta))),
+        )
+    }
 }
 
 impl<T: AnimationExt> CommonAnimationExt for T {}

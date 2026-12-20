@@ -22,24 +22,26 @@ use git_ui_core::worktree_dialog::{
     recent_repositories,
 };
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, Global, KeyContext, PathPromptOptions, PromptLevel,
-    Render, SharedString, Subscription, Task, TextStyle, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
-    actions, ease_out_quint, point, px, size,
+    Anchor, Animation, AnimationExt as _, AnyElement, AnyView, AnyWindowHandle, App, BoxShadow,
+    Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Hsla, KeyContext,
+    PathPromptOptions, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
+    TextStyle, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowHandle, WindowOptions, actions, ease_out_quint, point, px, size,
 };
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, CommonAnimationExt as _, ContextMenu, Indicator, KeyBinding,
-    PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, CommonAnimationExt as _, ContextMenu, GLASS_ISLAND_INSET,
+    GLASS_ISLAND_RADIUS, GLASS_MOTION_LONG, GLASS_RADIUS_MEDIUM, Indicator, KeyBinding,
+    PopoverMenu, PopoverMenuHandle, ToolbarWidgetColors, Tooltip, glass_motion_duration,
+    prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
 
 pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
 
-use acp::{AgentCommand, AgentLauncher, ProcessLauncher};
+use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use harness::Harness;
 use thread::{AgentThread, StartOptions, ThreadEvent, ThreadStatus};
 use thread_view::ThreadView;
@@ -67,20 +69,28 @@ actions!(
         StopTurn,
         /// Shows or hides the files the agent changed.
         ToggleReview,
+        /// Starts the failed session's agent again, with its first message if it never answered.
+        RetrySession,
     ]
 );
 
 const SIDEBAR_WIDTH: f32 = 260.;
 const TITLEBAR_HEIGHT: f32 = 38.;
+/// The session's title bar, which floats over the top of its timeline.
+const SESSION_HEADER_HEIGHT: f32 = TITLEBAR_HEIGHT + 10.;
+const SESSION_ROW_HEIGHT: f32 = 32.;
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
-const SIDEBAR_OPACITY: f32 = 0.38;
-const CONTENT_OPACITY: f32 = 0.6;
-const COMPOSER_CORNER_RADIUS: f32 = 18.;
+/// A running session's spinner is redrawn at this rate, enough for a small icon; every frame
+/// would redraw the window at the display's rate for as long as an agent works.
+const SPINNER_MAX_FPS: f32 = 30.;
 const LAST_HARNESS_KEY: &str = "agents_window_last_harness";
 const LAST_MODEL_KEY_PREFIX: &str = "agents_window_last_model_";
 
 pub fn init(cx: &mut App) {
+    let agent_processes = AgentProcesses::default();
+    agent_processes.kill_on_quit(cx);
+    cx.set_global(agent_processes);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -250,10 +260,10 @@ pub struct AgentsServices {
 }
 
 impl AgentsServices {
-    fn system(executor: gpui::BackgroundExecutor) -> Self {
+    fn system(executor: gpui::BackgroundExecutor, agent_processes: AgentProcesses) -> Self {
         Self {
             commands: Arc::new(SystemCommandRunner::new(executor)),
-            launcher: Arc::new(ProcessLauncher),
+            launcher: Arc::new(ProcessLauncher::new(agent_processes)),
             usage_environment: UsageEnvironment::from_process(),
             git_binary: which::which("git").log_err(),
             search_path: std::env::var_os("PATH"),
@@ -266,7 +276,12 @@ fn services_for_new_window(cx: &App) -> AgentsServices {
     if let Some(tests::TestServices(services)) = cx.try_global::<tests::TestServices>() {
         return services();
     }
-    AgentsServices::system(cx.background_executor().clone())
+    AgentsServices::system(
+        cx.background_executor().clone(),
+        cx.try_global::<AgentProcesses>()
+            .cloned()
+            .unwrap_or_default(),
+    )
 }
 
 /// The harness and models the user picked last, kept across restarts.
@@ -1154,7 +1169,11 @@ impl AgentsWindow {
         });
         let harness = new_session.harness;
         let subscriptions = vec![
-            cx.subscribe(&thread, move |this, thread, event, cx| {
+            cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
+                if let ThreadEvent::SpawnSession { prompt, title } = event {
+                    this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
+                    return;
+                }
                 let stopped = matches!(event, ThreadEvent::StatusChanged)
                     && !is_alive(&thread.read(cx).status);
                 // A turn or a stopped agent spends subscription usage, so the
@@ -1188,6 +1207,98 @@ impl AgentsWindow {
         );
         self.watch_usage_of_live_sessions(cx);
         self.activate_session(Some(id), window, cx);
+    }
+
+    /// Starts `prompt` in a new session beside `source`, with the same agent
+    /// in the same checkout, as Kiro's `/spawn` asks.
+    fn spawn_session(
+        &mut self,
+        source: SessionId,
+        prompt: String,
+        title: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.sessions.iter().find(|session| session.id == source) else {
+            return;
+        };
+        let harness = session.harness;
+        let project = session.project.clone();
+        let directory = session.directory.clone();
+        let branch = session.branch.clone();
+        let is_linked_worktree = session.view.read(cx).is_linked_worktree();
+        let command = session.thread.read(cx).agent_command().clone();
+        let model = session.model.clone();
+        let thread = self.start_thread(
+            StartOptions {
+                harness,
+                command,
+                directory: directory.clone(),
+                model,
+                client_version: release_channel::AppVersion::global(cx).to_string(),
+            },
+            Some(prompt),
+            cx,
+        );
+        if let Some(title) = title {
+            thread.update(cx, |thread, cx| thread.name_spawned_session(title, cx));
+        }
+        self.add_session(
+            NewAgentSession {
+                harness,
+                project,
+                directory,
+                branch,
+                is_linked_worktree,
+                thread,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Replaces the active session, when its agent failed, with a new one started the same way.
+    fn retry_session(&mut self, _: &RetrySession, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session() else {
+            return;
+        };
+        let thread = session.thread.read(cx);
+        if !matches!(thread.status, ThreadStatus::Failed(_)) {
+            return;
+        }
+        let failed = session.id;
+        let harness = session.harness;
+        let project = session.project.clone();
+        let directory = session.directory.clone();
+        let branch = session.branch.clone();
+        let is_linked_worktree = session.view.read(cx).is_linked_worktree();
+        let command = thread.agent_command().clone();
+        let prompt = unanswered_prompt(&thread.entries);
+        let model = session.model.clone();
+        let thread = self.start_thread(
+            StartOptions {
+                harness,
+                command,
+                directory: directory.clone(),
+                model,
+                client_version: release_channel::AppVersion::global(cx).to_string(),
+            },
+            prompt,
+            cx,
+        );
+        self.add_session(
+            NewAgentSession {
+                harness,
+                project,
+                directory,
+                branch,
+                is_linked_worktree,
+                thread,
+            },
+            window,
+            cx,
+        );
+        self.remove_session(failed, window, cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -1240,16 +1351,26 @@ impl AgentsWindow {
             }
             rows.push(self.render_session_row(session, cx));
         }
-        let colors = cx.theme().colors();
-
-        v_flex()
+        let island = v_flex()
+            .debug_selector(|| "agents-sidebar".into())
             .w(px(SIDEBAR_WIDTH))
-            .h_full()
             .flex_none()
-            .bar_surface(colors.panel_background.opacity(SIDEBAR_OPACITY), cx)
-            .border_r_1()
-            .border_color(colors.border_variant.opacity(0.35))
-            .child(div().h(px(TITLEBAR_HEIGHT)).flex_none())
+            .m(GLASS_ISLAND_INSET)
+            .overflow_hidden();
+        let island = if tool_window_is_glass(true, cx) {
+            island.tool_window_surface(GLASS_ISLAND_RADIUS, cx)
+        } else {
+            island
+                .rounded(GLASS_ISLAND_RADIUS)
+                .bg(cx.theme().colors().panel_background)
+        };
+
+        island
+            .child(
+                div()
+                    .h(px(TITLEBAR_HEIGHT) - GLASS_ISLAND_INSET)
+                    .flex_none(),
+            )
             .child(
                 h_flex()
                     .px_3()
@@ -1291,21 +1412,32 @@ impl AgentsWindow {
     }
 
     fn render_session_row(&self, session: &AgentSession, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
+        let fills = ToolbarWidgetColors::current(cx);
+        let focus_color = cx.theme().colors().border_focused;
         let id = session.id;
         let thread = session.thread.read(cx);
         let selected = self.active_session == Some(id);
-        h_flex()
+        let row = h_flex()
             .id(("agent-session", id))
-            .h(px(30.))
+            .debug_selector(move || format!("agent-session-row-{id}"))
+            .tab_index(0)
+            .h(px(SESSION_ROW_HEIGHT))
             .px_2()
             .gap_2()
-            .rounded_lg()
+            .rounded(GLASS_RADIUS_MEDIUM)
+            .border_1()
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .when(selected, |this| {
-                this.bg(colors.ghost_element_selected.opacity(0.75))
+            .map(|row| {
+                let style = session_row_style(selected, fills);
+                row.when_some(style.fill, |row, fill| row.bg(fill))
+                    .shadow(style.shadows)
             })
-            .hover(|style| style.bg(colors.ghost_element_hover.opacity(0.6)))
+            .when(!selected, |row| {
+                row.hover(move |style| style.bg(fills.rest))
+            })
+            .active(move |style| style.bg(fills.open))
+            .focus_visible(move |style| style.border_color(focus_color))
             .child(render_status(id, &thread.status))
             .child(
                 div().flex_1().min_w_0().child(
@@ -1321,13 +1453,17 @@ impl AgentsWindow {
             )
             .on_click(
                 cx.listener(move |this, _, window, cx| this.activate_session(Some(id), window, cx)),
-            )
-            .with_animation(
-                ("agent-session-appear", id),
-                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-                |element, delta| element.opacity(delta).ml(px(12. * (1. - delta))),
-            )
-            .into_any_element()
+            );
+        let appear = glass_motion_duration(GLASS_MOTION_LONG, cx.reduce_motion());
+        if appear.is_zero() {
+            return row.into_any_element();
+        }
+        row.with_animation(
+            ("agent-session-appear", id),
+            Animation::new(appear).with_easing(ease_out_quint()),
+            |element, delta| element.opacity(delta),
+        )
+        .into_any_element()
     }
 
     fn render_harness_pill(&self, harness: Harness, cx: &mut Context<Self>) -> AnyElement {
@@ -1534,11 +1670,13 @@ impl AgentsWindow {
             .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
 
         let card = composer_card(cx)
-            .child(div().px_4().pt_3p5().pb_2().child(editor_element(
-                &self.prompt_editor,
-                rems(0.9375),
-                cx,
-            )))
+            .child(
+                div()
+                    .px_4()
+                    .pt_3p5()
+                    .pb_2()
+                    .child(thread_view::composer_editor(&self.prompt_editor, cx)),
+            )
             .child(
                 h_flex()
                     .px_2()
@@ -1656,20 +1794,33 @@ impl AgentsWindow {
         let subtitle = session_subtitle(session);
         let changed_files = thread.changed_file_count();
         let review_open = session.view.read(cx).review_open;
+        let hairline = ToolbarWidgetColors::current(cx).hairline;
 
-        v_flex()
+        div()
+            .relative()
             .size_full()
+            // Cached so that the sidebar's spinners and clock do not redraw the
+            // transcript; the view redraws when it or anything it reads changes.
+            // Painted before the header, whose glass blurs the timeline under it.
+            .child(div().size_full().child(
+                AnyView::from(session.view.clone()).cached(StyleRefinement::default().size_full()),
+            ))
             .child(
                 h_flex()
-                    .h(px(TITLEBAR_HEIGHT + 10.))
-                    .flex_none()
+                    .debug_selector(|| "agents-session-header".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(SESSION_HEADER_HEIGHT))
                     .pl_4()
                     .pr_2()
                     .pt_1()
                     .gap_3()
                     .justify_between()
+                    .bar_surface(colors.editor_background, cx)
                     .border_b_1()
-                    .border_color(colors.border_variant.opacity(0.35))
+                    .border_color(hairline)
                     .child(
                         v_flex()
                             .min_w_0()
@@ -1758,7 +1909,6 @@ impl AgentsWindow {
                             ),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(session.view.clone()))
     }
 }
 
@@ -1877,6 +2027,7 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::close_session))
             .on_action(cx.listener(Self::open_session_folder))
+            .on_action(cx.listener(Self::retry_session))
             .on_action(cx.listener(|this, _: &ToggleAgentsWindow, window, cx| {
                 this.show_code_window(window, cx)
             }))
@@ -1903,7 +2054,8 @@ impl Render for AgentsWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .bg(colors.editor_background.opacity(CONTENT_OPACITY))
+                    .debug_selector(|| "agents-window-content".into())
+                    .bg(colors.editor_background)
                     .child(content),
             )
     }
@@ -1956,7 +2108,7 @@ fn render_status(id: SessionId, status: &ThreadStatus) -> impl IntoElement {
         ThreadStatus::Starting | ThreadStatus::Working { .. } => Icon::new(IconName::LoadCircle)
             .size(IconSize::XSmall)
             .color(Color::Muted)
-            .with_keyed_rotate_animation(("agent-session-spinner", id), 2)
+            .with_keyed_rotate_animation_at_fps(("agent-session-spinner", id), 2, SPINNER_MAX_FPS)
             .into_any_element(),
         ThreadStatus::NeedsApproval => Icon::new(IconName::Warning)
             .size(IconSize::XSmall)
@@ -1976,42 +2128,54 @@ fn render_status(id: SessionId, status: &ThreadStatus) -> impl IntoElement {
         .child(indicator)
 }
 
-/// The surface of the composer's cards: glass like the other islands of the
-/// window, or opaque when the user asks macOS to reduce transparency.
-fn composer_card(cx: &App) -> Div {
-    let card = v_flex().w_full().rounded(px(COMPOSER_CORNER_RADIUS));
-    if tool_window_is_glass(true, cx) {
-        card.tool_window_surface(px(COMPOSER_CORNER_RADIUS), cx)
+/// The glass card both composers are drawn on — the new session page's and a session's — and
+/// the other cards that float with them.
+pub(crate) fn composer_card(cx: &App) -> Div {
+    v_flex().w_full().composer_surface(cx)
+}
+
+/// How a session row in the sidebar is filled and lit. The selected row is raised like a glass
+/// control, with the capsule's hairline and specular rim; the others are flat until hovered.
+struct SessionRowStyle {
+    fill: Option<Hsla>,
+    shadows: Vec<BoxShadow>,
+}
+
+fn session_row_style(selected: bool, fills: ToolbarWidgetColors) -> SessionRowStyle {
+    if selected {
+        SessionRowStyle {
+            fill: Some(fills.hover),
+            shadows: fills.capsule_shadows(),
+        }
     } else {
-        let colors = cx.theme().colors();
-        card.bg(colors.elevated_surface_background)
-            .border_1()
-            .border_color(colors.border_variant)
+        SessionRowStyle {
+            fill: None,
+            shadows: Vec::new(),
+        }
     }
 }
 
-fn editor_element(editor: &Entity<Editor>, font_size: Rems, cx: &App) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    let settings = theme_settings::ThemeSettings::get_global(cx);
-    let text_style = TextStyle {
-        color: colors.text,
-        font_family: settings.ui_font.family.clone(),
-        font_features: settings.ui_font.features.clone(),
-        font_fallbacks: settings.ui_font.fallbacks.clone(),
-        font_size: font_size.into(),
-        font_weight: settings.ui_font.weight,
-        line_height: relative(1.45),
-        ..Default::default()
-    };
-    EditorElement::new(
-        editor,
-        EditorStyle {
-            background: gpui::transparent_black(),
-            local_player: cx.theme().players().local(),
-            text: text_style,
-            ..Default::default()
-        },
-    )
+/// The message a failed session starts again with: its first one, as long as the agent never
+/// answered it, since a session that got further has a history a new agent would not know.
+fn unanswered_prompt(entries: &[thread::ThreadEntry]) -> Option<String> {
+    use thread::ThreadEntry;
+    let answered = entries.iter().any(|entry| {
+        matches!(
+            entry,
+            ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Subagent(_)
+                | ThreadEntry::TurnEnd(_)
+        )
+    });
+    if answered {
+        return None;
+    }
+    entries.iter().find_map(|entry| match entry {
+        ThreadEntry::User { text } => Some(text.to_string()),
+        _ => None,
+    })
 }
 
 fn worktree_label(worktree: &WorktreeEntry) -> SharedString {

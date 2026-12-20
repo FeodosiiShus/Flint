@@ -153,6 +153,8 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         }
     })
     .detach();
+
+    glass::follow_native_glass_setting(cx);
 }
 
 fn configured_theme(cx: &mut App) -> Arc<Theme> {

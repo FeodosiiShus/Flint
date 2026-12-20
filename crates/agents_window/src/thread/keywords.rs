@@ -481,4 +481,327 @@ mod tests {
         assert_eq!(words(Harness::Omp, text), ["ultrathink", "chillax"]);
         assert_eq!(words(Harness::Omp, "<b>ж</b> ultrathink"), ["ultrathink"]);
     }
+
+    #[test]
+    fn omp_words_need_prose_on_their_left() {
+        for (before, starts_a_word) in [
+            ("", true),
+            (" ", true),
+            ("\n", true),
+            ("(", true),
+            ("\"", true),
+            ("a", false),
+            ("_", false),
+            ("9", false),
+            (".", false),
+            ("/", false),
+            ("\\", false),
+            ("-", false),
+            ("::", false),
+            ("a::", false),
+            (":", true),
+            ("ж", false),
+        ] {
+            assert_eq!(omp_left_boundary(before), starts_a_word, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn omp_words_need_prose_on_their_right() {
+        for (after, ends_a_word) in [
+            ("", true),
+            (" next", true),
+            (",", true),
+            ("!", true),
+            (")", true),
+            (".", true),
+            (". Next", true),
+            ("..", true),
+            (".rs", false),
+            (".-x", false),
+            ("a", false),
+            ("_", false),
+            ("/", false),
+            ("\\", false),
+            ("-", false),
+            ("(", false),
+            ("ж", false),
+        ] {
+            assert_eq!(omp_right_boundary(after), ends_a_word, "{after:?}");
+        }
+    }
+
+    #[test]
+    fn omp_keywords_in_paths_and_calls_do_not_glow() {
+        for text in [
+            "dir/ultrathink",
+            "ultrathink/dir",
+            "ultrathink.rs",
+            "my-ultrathink",
+            "ultrathink-mode",
+            "Foo::ultrathink",
+            "ultrathink()",
+            ".ultrathink",
+            "C:\\ultrathink",
+        ] {
+            assert!(words(Harness::Omp, text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn omp_keywords_glow_in_brackets_and_quotes() {
+        assert_eq!(words(Harness::Omp, "(ultrathink)"), ["ultrathink"]);
+        assert_eq!(words(Harness::Omp, "\"chillax\""), ["chillax"]);
+        assert_eq!(words(Harness::Omp, "orchestrate."), ["orchestrate"]);
+    }
+
+    #[test]
+    fn prose_without_code_or_markup_is_kept_as_is() {
+        let text = "plain ultrathink text";
+        assert_eq!(mask_non_prose(text), text);
+    }
+
+    #[test]
+    fn masking_keeps_every_offset() {
+        for text in [
+            "a `code` b",
+            "x <b>bold ж</b> y",
+            "```\nfenced 🎉\n```\nafter",
+            "<!-- note --> ok",
+            "unclosed `tick",
+            "lone < sign",
+            "",
+        ] {
+            assert_eq!(mask_non_prose(text).len(), text.len(), "{text}");
+        }
+    }
+
+    #[test]
+    fn inline_code_is_masked_and_an_unclosed_tick_is_not() {
+        assert_eq!(mask_non_prose("a `x` b"), format!("a{}b", " ".repeat(5)));
+        assert_eq!(
+            mask_non_prose("a ``x`y`` b"),
+            format!("a{}b", " ".repeat(9))
+        );
+        assert_eq!(mask_non_prose("a `x b"), "a `x b");
+    }
+
+    #[test]
+    fn fenced_code_is_masked_to_its_closing_fence() {
+        assert_eq!(mask_non_prose("```\nab\n```\ncd"), "   \n  \n   \ncd");
+        assert_eq!(mask_non_prose("~~~\nab\n~~~\ncd"), "   \n  \n   \ncd");
+        assert_eq!(
+            mask_non_prose("````\n```\nab\n````\ncd"),
+            "    \n   \n  \n    \ncd",
+            "a shorter fence does not close a longer one"
+        );
+        assert_eq!(
+            mask_non_prose("```\nnever closed"),
+            format!("   \n{}", " ".repeat(12))
+        );
+    }
+
+    #[test]
+    fn a_fence_indented_four_spaces_is_not_a_fence() {
+        let text = "    ```\nab";
+        assert_eq!(mask_non_prose(text), text);
+    }
+
+    #[test]
+    fn markup_and_its_contents_are_masked() {
+        assert_eq!(
+            mask_non_prose("a <b>x</b> c"),
+            format!("a{}c", " ".repeat(10))
+        );
+        assert_eq!(mask_non_prose("a <br/> c"), format!("a{}c", " ".repeat(7)));
+        assert_eq!(
+            mask_non_prose("a <!-- x --> c"),
+            format!("a{}c", " ".repeat(12))
+        );
+        assert_eq!(
+            mask_non_prose("a <!-- open"),
+            format!("a{}", " ".repeat(10))
+        );
+        assert_eq!(mask_non_prose("a </b> c"), format!("a{}c", " ".repeat(6)));
+    }
+
+    #[test]
+    fn a_less_than_sign_alone_is_prose() {
+        for text in ["1 < 2 ultrathink", "a <", "a < b > c", "<3 ultrathink"] {
+            assert_eq!(mask_non_prose(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_tag_without_its_closing_tag_masks_only_itself() {
+        assert_eq!(mask_non_prose("<b>x ultrathink"), "   x ultrathink");
+        assert_eq!(words(Harness::Omp, "<b>ultrathink"), ["ultrathink"]);
+    }
+
+    #[test]
+    fn a_tag_that_never_ends_is_prose() {
+        assert_eq!(mask_non_prose("<b ultrathink"), "<b ultrathink");
+    }
+
+    #[test]
+    fn omp_stops_stay_within_the_highlight_layers() {
+        let text = "ultrathink chillax orchestrate workflowz jevify";
+        let letters = keyword_letters(Harness::Omp, text);
+        assert_eq!(letters.len(), text.split(' ').map(str::len).sum::<usize>());
+        assert!(letters.iter().all(|letter| letter.stop < MAX_STOPS));
+        let claude = keyword_letters(Harness::ClaudeCode, "ultrathink ultracode");
+        assert!(
+            claude
+                .iter()
+                .all(|letter| letter.stop < CLAUDE_RAINBOW.len())
+        );
+    }
+
+    #[test]
+    fn keyword_letters_come_in_text_order() {
+        let letters = keyword_letters(Harness::Omp, "jevify ultrathink chillax");
+        assert!(
+            letters
+                .windows(2)
+                .all(|pair| pair[0].range.start < pair[1].range.start)
+        );
+        let letters = keyword_letters(Harness::ClaudeCode, "ultracode ultrathink");
+        assert!(
+            letters
+                .windows(2)
+                .all(|pair| pair[0].range.start < pair[1].range.start)
+        );
+    }
+
+    #[test]
+    fn each_omp_letter_is_one_character() {
+        for letter in keyword_letters(Harness::Omp, "workflowz") {
+            assert_eq!(letter.range.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_long_prompt_is_scanned_whole() {
+        let text = format!("{} ultrathink", "word ".repeat(20_000));
+        assert_eq!(words(Harness::Omp, &text), ["ultrathink"]);
+        assert_eq!(words(Harness::ClaudeCode, &text), ["ultrathink"]);
+    }
+
+    #[test]
+    fn claude_keywords_ignore_letters_of_other_scripts_inside() {
+        assert!(
+            words(Harness::ClaudeCode, "ultrаthink").is_empty(),
+            "a Cyrillic а"
+        );
+        assert!(words(Harness::ClaudeCode, "жultrathink").is_empty());
+        assert_eq!(words(Harness::ClaudeCode, "🎉ultrathink🎉"), ["ultrathink"]);
+    }
+
+    fn covered(letters: &[KeywordLetter], range: Range<usize>) -> bool {
+        range
+            .clone()
+            .all(|byte| letters.iter().any(|letter| letter.range.contains(&byte)))
+    }
+
+    fn any_keyword() -> impl proptest::strategy::Strategy<Value = &'static str> {
+        proptest::sample::select(
+            OMP_KEYWORDS
+                .iter()
+                .map(|keyword| keyword.word)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn masking_keeps_every_offset_and_line(text in "\\PC{0,120}|[`~<>!a-z \\n-]{0,120}") {
+            let prose = mask_non_prose(&text);
+            proptest::prop_assert_eq!(prose.len(), text.len());
+            for (offset, character) in text.char_indices() {
+                let end = offset + character.len_utf8();
+                let masked = prose.get(offset..end);
+                proptest::prop_assert!(
+                    masked == Some(&text[offset..end])
+                        || masked.is_some_and(|masked| masked.bytes().all(|byte| byte == b' ')),
+                    "{:?} at {}", text, offset
+                );
+                if character == '\n' {
+                    proptest::prop_assert_eq!(masked, Some("\n"));
+                }
+            }
+        }
+
+        #[test]
+        fn keyword_letters_are_ordered_single_characters(
+            text in "\\PC{0,120}|([a-z `<>._-]|ultrathink|ultracode|chillax|jevify){0,30}",
+            harness in proptest::sample::select(Harness::ALL.to_vec()),
+        ) {
+            let letters = keyword_letters(harness, &text);
+            if !has_keywords(harness) {
+                proptest::prop_assert!(letters.is_empty());
+            }
+            let mut previous_end = 0;
+            for letter in &letters {
+                proptest::prop_assert!(letter.range.start >= previous_end);
+                let character = text.get(letter.range.clone());
+                proptest::prop_assert!(character.is_some_and(|character| character.chars().count() == 1));
+                proptest::prop_assert!(letter.stop < MAX_STOPS);
+                previous_end = letter.range.end;
+            }
+            for word in words(harness, &text) {
+                let known = match harness {
+                    Harness::Omp => OMP_KEYWORDS.iter().any(|keyword| keyword.word == word),
+                    _ => CLAUDE_KEYWORDS.contains(&word.to_ascii_lowercase().as_str()),
+                };
+                proptest::prop_assert!(known, "{:?} in {:?}", word, text);
+            }
+        }
+
+        #[test]
+        fn an_omp_keyword_in_prose_glows(
+            before in "[a-z ]{0,20}",
+            keyword in any_keyword(),
+            after in "[a-z ]{0,20}",
+        ) {
+            let text = format!("{before} {keyword} {after}");
+            let start = before.len() + 1;
+            let letters = keyword_letters(Harness::Omp, &text);
+            proptest::prop_assert!(covered(&letters, start..start + keyword.len()), "{:?}", text);
+        }
+
+        #[test]
+        fn an_omp_keyword_in_code_never_glows(
+            before in "[a-z ]{0,20}",
+            keyword in any_keyword(),
+            after in "[a-z ]{0,20}",
+        ) {
+            let text = format!("{before} `{keyword}` {after}");
+            let start = before.len() + 2;
+            let letters = keyword_letters(Harness::Omp, &text);
+            proptest::prop_assert!(
+                letters
+                    .iter()
+                    .all(|letter| !(start..start + keyword.len()).contains(&letter.range.start)),
+                "{:?}", text
+            );
+        }
+
+        #[test]
+        fn claude_keywords_glow_in_any_case(
+            before in "[a-z ]{0,20}",
+            keyword in proptest::sample::select(CLAUDE_KEYWORDS.to_vec()),
+            uppercase in proptest::collection::vec(proptest::bool::ANY, 10),
+            after in "[a-z ]{0,20}",
+        ) {
+            let written: String = keyword
+                .chars()
+                .zip(uppercase.iter().chain(std::iter::repeat(&false)))
+                .map(|(character, upper)| if *upper { character.to_ascii_uppercase() } else { character })
+                .collect();
+            let text = format!("{before} {written} {after}");
+            let start = before.len() + 1;
+            let letters = keyword_letters(Harness::ClaudeCode, &text);
+            proptest::prop_assert!(covered(&letters, start..start + keyword.len()), "{:?}", text);
+        }
+    }
 }

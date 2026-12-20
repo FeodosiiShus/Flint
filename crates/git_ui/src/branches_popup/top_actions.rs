@@ -467,4 +467,40 @@ mod tests {
         assert_eq!(offset.len(), 2);
         assert!(prefix[0].score > offset[0].score);
     }
+
+    #[test]
+    fn blank_or_unicode_queries_match_sensibly() {
+        let everything = matching_actions(&plan(true, None), "");
+        let actions = plan(true, None)
+            .iter()
+            .filter(|item| matches!(item, TopActionItem::Action(_)))
+            .count();
+        assert_eq!(everything.len(), actions);
+        assert!(
+            everything
+                .iter()
+                .all(|matched| matched.highlight_positions.is_empty())
+        );
+        assert!(matching_actions(&plan(true, None), "ветка").is_empty());
+        assert!(matching_actions(&plan(true, None), "🚀").is_empty());
+        assert!(matching_actions(&[], "push").is_empty());
+        assert!(matching_actions(&[TopActionItem::Separator], "").is_empty());
+    }
+
+    #[test]
+    fn a_query_longer_than_every_label_matches_nothing() {
+        let long = "x".repeat(500);
+        assert!(matching_actions(&plan(true, None), &long).is_empty());
+    }
+
+    #[test]
+    fn disabled_actions_still_match_and_keep_their_reason() {
+        let matched = matching_actions(&plan(false, None), "new branch");
+        let new_branch = matched
+            .iter()
+            .find(|matched| matched.action.kind == TopActionKind::NewBranch)
+            .expect("New Branch matches");
+        assert!(!new_branch.action.enabled);
+        assert!(new_branch.action.disabled_reason.is_some());
+    }
 }

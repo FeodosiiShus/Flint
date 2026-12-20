@@ -6,16 +6,19 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use agent_client_protocol_schema::v1::{self as schema};
 use anyhow::{Context as _, Result, anyhow};
 use futures::future::BoxFuture;
-use gpui::{Context, SharedString, Task};
+use gpui::{BackgroundExecutor, Context, SharedString, Task};
 use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
-use super::{AgentThread, ThreadEvent, ThreadStatus, ToolCallStatus, ToolEntry};
+use super::{
+    AgentThread, ThreadEvent, ThreadStatus, ToolCallStatus, ToolEntry, sessions::shell_quote,
+};
 use crate::acp::AgentCommand;
 
 /// How one of omp's tools reads, as its terminal shows it.
@@ -169,6 +172,8 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .and_then(|details| details.get("wallTimeMs"))
                 .and_then(Value::as_f64)
                 .filter(|_| done)
+                // Rounded first, so 999.7 reads as 1.00s rather than 1000ms.
+                .map(f64::round)
                 .map(|milliseconds| {
                     if milliseconds < 1000. {
                         format!("took {milliseconds:.0}ms")
@@ -656,16 +661,22 @@ pub trait OmpCli: Send + Sync {
     ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>>;
 }
 
+/// Reading and writing settings is quick; an omp that takes longer waits
+/// on something that will not come, such as a lock another omp holds.
+pub(crate) const OMP_CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct ProcessOmpCli {
     program: PathBuf,
     directory: PathBuf,
+    executor: BackgroundExecutor,
 }
 
 impl ProcessOmpCli {
-    pub fn new(command: &AgentCommand, directory: &Path) -> Self {
+    pub fn new(command: &AgentCommand, directory: &Path, executor: BackgroundExecutor) -> Self {
         Self {
             program: command.program.clone(),
             directory: directory.to_path_buf(),
+            executor,
         }
     }
 }
@@ -674,13 +685,26 @@ impl OmpCli for ProcessOmpCli {
     fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<String>> {
         let program = self.program.clone();
         let directory = self.directory.clone();
+        let timeout = self.executor.timer(OMP_CLI_TIMEOUT);
         Box::pin(async move {
-            let output = util::command::new_command(&program)
+            let mut command = util::command::new_command(&program);
+            command
                 .args(&arguments)
                 .current_dir(&directory)
-                .output()
-                .await
-                .with_context(|| format!("running {}", program.display()))?;
+                .kill_on_drop(true);
+            let output = std::pin::pin!(command.output());
+            let output = match futures::future::select(output, timeout).await {
+                futures::future::Either::Left((output, _)) => {
+                    output.with_context(|| format!("running {}", program.display()))?
+                }
+                futures::future::Either::Right(_) => {
+                    return Err(anyhow!(
+                        "{} did not finish within {} seconds",
+                        program.display(),
+                        OMP_CLI_TIMEOUT.as_secs()
+                    ));
+                }
+            };
             let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -784,6 +808,8 @@ pub struct OmpState {
     /// open the terminal for.
     pub wants_terminal: Option<SharedString>,
     pub extensions: Option<Vec<OmpExtension>>,
+    /// What Flint's extension for omp read and left for the view.
+    pub extension: extension::ExtensionState,
     _load: Option<Task<()>>,
 }
 
@@ -821,9 +847,9 @@ pub fn parse_agent_file(text: &str, source: AgentSource) -> Option<TaskAgent> {
         if line.trim() == "---" {
             break;
         }
-        if let Some(item) = line.trim_start().strip_prefix("- ")
-            && line.starts_with(char::is_whitespace)
-        {
+        // YAML lets a key's list items sit at the left margin as well as
+        // indented under it.
+        if let Some(item) = line.trim_start().strip_prefix("- ") {
             if let Some((_, _, items)) = fields.last_mut() {
                 items.push(unquote(item));
             }
@@ -1090,11 +1116,6 @@ pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
 /// The builtin commands omp 19.8.4 runs only in its own terminal (they have
 /// a `handleTui` and no ACP `handle`), with what each does there.
 pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
-    (
-        "tree",
-        "Browse the session tree and go back to an earlier message",
-    ),
-    ("branch", "Branch the conversation from an earlier message"),
     ("settings", "Open omp's settings"),
     ("setup", "Run omp's setup"),
     ("agents", "Open the agents hub"),
@@ -1108,9 +1129,6 @@ pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("hub", "Open the hub"),
     ("goal", "Work toward a goal"),
     ("guided-goal", "Work toward a goal, step by step"),
-    ("loop", "Run a prompt in a loop"),
-    ("schedule", "Schedule a prompt"),
-    ("queue", "Show queued messages"),
     ("plan-review", "Review the plan"),
     ("vibe", "Vibe mode"),
     ("precise", "Precise mode"),
@@ -1119,19 +1137,88 @@ pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("leave", "Leave a collaborative session"),
     ("copy", "Copy the last answer"),
     ("open", "Open a file or link"),
-    ("btw", "Ask a side question"),
     ("debug", "Debug tools"),
     ("live", "Live mode"),
     ("record", "Record the session"),
     ("pause", "Pause the session"),
+    ("delete", "Delete the session and start a new one"),
+    ("local", "Open a session local:// file in an editor"),
+    ("tan", "Run a background agent on tangential work"),
+    ("omfg", "Forge a rule from a complaint"),
+    ("cleanse", "Fix the project's diagnostics with subagents"),
 ];
 
-/// The terminal's session commands Flint runs itself over ACP.
+/// The terminal's session commands Flint runs itself over ACP. The tree
+/// ones and `/btw` need Flint's extension, and go to the terminal without
+/// it.
 const FLINT_RUN_COMMANDS: &[(&str, &str)] = &[
     ("new", "Start a new session"),
-    ("clear", "Clear the conversation and start a new session"),
+    (
+        "clear",
+        "Clear the conversation context in place, keeping the session",
+    ),
     ("fork", "Fork the session into a copy and go on in it"),
+    ("tree", "Navigate the session tree (switch branches)"),
+    (
+        "branch",
+        "Rewind to a previous message, keeping the old path as a branch",
+    ),
+    (
+        "btw",
+        "Ask a side question that stays out of the conversation",
+    ),
+    ("loop", "Re-send the next prompt after every answer"),
+    ("queue", "Queue a message for after the agent yields"),
+    ("schedule", "Send a prompt later"),
 ];
+
+/// What the terminal's own names do, which the Flint session does not
+/// need: it stays open until closed in the sidebar.
+const APP_COMMANDS: &[(&str, &str)] = &[
+    (
+        "exit",
+        "/exit quits omp's terminal. Close the session in the sidebar to stop it here.",
+    ),
+    (
+        "quit",
+        "/quit quits omp's terminal. Close the session in the sidebar to stop it here.",
+    ),
+    (
+        "restart",
+        "/restart restarts omp's terminal. This session keeps running; close it and pick it up with /resume to start omp afresh.",
+    ),
+];
+
+/// The terminal's other names for its commands.
+const COMMAND_ALIASES: &[(&str, &str)] = &[
+    ("providers", "setup"),
+    ("status", "extensions"),
+    ("subagents", "hub"),
+    ("rewind", "branch"),
+    ("q", "quit"),
+];
+
+/// The command `text` names, as omp's terminal reads it, and what follows
+/// it: the name ends at a space or a `:`.
+pub fn parse_command(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim().strip_prefix('/')?;
+    let end = rest
+        .find(|character: char| character.is_whitespace() || character == ':')
+        .unwrap_or(rest.len());
+    let (name, arguments) = rest.split_at(end);
+    if name.is_empty() {
+        return None;
+    }
+    let arguments = arguments.strip_prefix(':').unwrap_or(arguments);
+    Some((name, arguments.trim()))
+}
+
+fn canonical_name(name: &str) -> &str {
+    COMMAND_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map_or(name, |(_, command)| command)
+}
 
 /// The commands of omp's terminal that its ACP server does not list:
 /// Flint runs the session ones itself, and opens the terminal for the rest.
@@ -1277,18 +1364,6 @@ pub fn terminal_command(
     }
 }
 
-fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
-    {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
-}
-
 impl AgentThread {
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
@@ -1296,43 +1371,89 @@ impl AgentThread {
         if self.harness != super::Harness::Omp {
             return false;
         }
-        let Some(name) = text
-            .strip_prefix('/')
-            .and_then(|rest| rest.split_whitespace().next())
-        else {
+        let Some((typed, arguments)) = parse_command(text) else {
             return false;
         };
+        let name = canonical_name(typed);
         // A command omp's server lists is one it runs, as for the adapters'
         // own commands.
         if self
             .agent_commands
             .iter()
-            .any(|command| command.name == name)
+            .any(|command| command.name == typed || command.name == name)
         {
             return false;
         }
+        let has_extension = self.has_flint_extension();
         match name {
-            "new" | "clear" => self.new_conversation(cx),
+            "new" => self.new_conversation(cx),
+            "clear" if has_extension => {
+                if self.status.is_running() {
+                    self.push_notice(
+                        "Wait for the current response to finish or abort it before resetting the context.",
+                        false,
+                    );
+                } else {
+                    self.clear_omp_context(text, cx);
+                }
+            }
+            "clear" => self.new_conversation(cx),
             "fork" => self.fork_session(cx),
+            "tree" | "branch" if has_extension => {
+                self.omp.extension.open_tree = true;
+                self.refresh_omp_tree(cx);
+            }
+            "btw" if has_extension => {
+                if self.status.is_running() {
+                    self.entries.push(super::ThreadEntry::User {
+                        text: text.to_string().into(),
+                    });
+                    self.push_notice("The side question waits for the turn to end.", false);
+                    self.omp.extension.deferred.push(text.to_string());
+                } else {
+                    self.ask_omp_btw(text, arguments, cx);
+                }
+            }
+            "loop" | "queue" | "schedule" => self.run_omp_schedule_command(name, arguments, cx),
+            "resume" => {
+                self.entries.push(super::ThreadEntry::User {
+                    text: text.to_string().into(),
+                });
+                self.push_notice("Pick the session to resume from /resume's list.", false);
+            }
+            _ if APP_COMMANDS.iter().any(|(command, _)| *command == name) => {
+                self.entries.push(super::ThreadEntry::User {
+                    text: text.to_string().into(),
+                });
+                if let Some((_, notice)) = APP_COMMANDS.iter().find(|(command, _)| *command == name)
+                {
+                    self.push_notice(*notice, false);
+                }
+            }
+            "tree" | "branch" | "btw" => self.lead_to_terminal(text, name),
             _ if TERMINAL_ONLY_COMMANDS
                 .iter()
                 .any(|(command, _)| *command == name) =>
             {
-                self.entries.push(super::ThreadEntry::User {
-                    text: text.to_string().into(),
-                });
-                self.push_notice(
-                    format!(
-                        "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal” in the ⋯ menu to go on there, then pick the session back up here."
-                    ),
-                    false,
-                );
-                self.omp.wants_terminal = Some(name.to_string().into());
+                self.lead_to_terminal(text, name)
             }
             _ => return false,
         }
         cx.notify();
         true
+    }
+
+    fn lead_to_terminal(&mut self, text: &str, name: &str) {
+        self.entries.push(super::ThreadEntry::User {
+            text: text.to_string().into(),
+        });
+        self.push_notice(
+            format!(
+                "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal” in the ⋯ menu to go on there, then pick the session back up here."
+            ),
+            false,
+        );
+        self.omp.wants_terminal = Some(name.to_string().into());
     }
 
     #[cfg(test)]
@@ -1641,6 +1762,7 @@ impl AgentThread {
     }
 }
 
+pub mod extension;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]

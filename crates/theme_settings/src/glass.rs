@@ -1,5 +1,5 @@
-use gpui::{Pixels, px};
-use settings::{RegisterSetting, Settings, SettingsContent};
+use gpui::{App, Pixels, px};
+use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 
 /// How much of the theme's surface colour covers the system's own glass when nothing is set, in
 /// percent. The system's blur already keeps the text behind a surface from showing through, so a
@@ -18,9 +18,8 @@ const MAX_BLUR_RADIUS: f32 = 64.;
 const MAX_REFRACTION: f32 = 40.;
 
 /// The Liquid Glass material shared by popups, dialogs, balloons and tool windows: the theme's
-/// surface colour laid over a blurred backdrop. Flint's renderer draws both, so every Mac shows
-/// the same glass; with `FLINT_NATIVE_GLASS` the system draws the blur on macOS 26 and only the
-/// tint reaches it.
+/// surface colour laid over a blurred backdrop. On macOS 26 the system draws the blur and only the
+/// tint reaches it, unless [`Self::native`] is off; elsewhere Flint's renderer draws both.
 #[derive(Clone, Copy, Debug, PartialEq, RegisterSetting)]
 pub struct GlassSettings {
     /// How much of the theme's surface colour covers the system's glass, from 0 to 1.
@@ -32,6 +31,8 @@ pub struct GlassSettings {
     /// How far the rim of the glass Flint draws bends the backdrop, like the lensing of Liquid
     /// Glass; the system's glass bends light itself.
     pub refraction: Pixels,
+    /// Whether the system draws the glass where it can (macOS 26 and later).
+    pub native: bool,
 }
 
 impl GlassSettings {
@@ -53,6 +54,7 @@ impl Default for GlassSettings {
             emulated_tint: DEFAULT_EMULATED_GLASS_TINT_PERCENT as f32 / 100.,
             blur_radius: DEFAULT_GLASS_BLUR_RADIUS,
             refraction: DEFAULT_GLASS_REFRACTION,
+            native: true,
         }
     }
 }
@@ -77,8 +79,26 @@ impl Settings for GlassSettings {
                 .map_or(defaults.refraction, |depth| {
                     px(depth.clamp(0., MAX_REFRACTION))
                 }),
+            native: content
+                .and_then(|glass| glass.native)
+                .unwrap_or(defaults.native),
         }
     }
+}
+
+/// Hands the `glass.native` setting to the platform now and whenever the settings change, so
+/// windows switch between the system's glass and Flint's own without restarting.
+pub(crate) fn follow_native_glass_setting(cx: &mut App) {
+    let mut native = GlassSettings::get_global(cx).native;
+    cx.set_native_glass_enabled(native);
+    cx.observe_global::<SettingsStore>(move |cx| {
+        let wanted = GlassSettings::get_global(cx).native;
+        if wanted != native {
+            native = wanted;
+            cx.set_native_glass_enabled(wanted);
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]
@@ -147,6 +167,44 @@ mod tests {
             px(0.),
             "setting another key leaves the rim flat"
         );
+    }
+
+    #[test]
+    fn the_system_glass_is_used_unless_turned_off() {
+        assert!(GlassSettings::default().native);
+        assert!(from_json(r#"{"glass": {"tint": 40}}"#).native);
+        assert!(!from_json(r#"{"glass": {"native": false}}"#).native);
+        assert!(from_json(r#"{"glass": {"native": true}}"#).native);
+    }
+
+    #[gpui::test]
+    fn windows_follow_the_native_glass_setting(cx: &mut gpui::TestAppContext) {
+        use gpui::UpdateGlobal as _;
+
+        cx.set_native_glass(true);
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            follow_native_glass_setting(cx);
+            assert!(cx.supports_native_glass(), "on by default on macOS 26");
+
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.glass.get_or_insert_default().native = Some(false);
+                });
+            });
+            assert!(
+                !cx.supports_native_glass(),
+                "turning the setting off switches to Flint's own glass"
+            );
+
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.glass.get_or_insert_default().native = Some(true);
+                });
+            });
+            assert!(cx.supports_native_glass());
+        });
     }
 
     #[test]

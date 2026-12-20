@@ -121,6 +121,7 @@ fn open<'a>(
                         home: PathBuf::from("/home/nobody"),
                         claude_config_dir: None,
                         codex_home: None,
+                        data_home: None,
                         use_keychain: false,
                     },
                 ),

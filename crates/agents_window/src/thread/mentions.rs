@@ -43,6 +43,13 @@ pub struct Mention {
 pub fn mentions(text: &str) -> Vec<Mention> {
     let mut found = Vec::new();
     for (at, _) in text.match_indices('@') {
+        // An `@` inside a quoted path is part of that path.
+        if found
+            .last()
+            .is_some_and(|mention: &Mention| at < mention.range.end)
+        {
+            continue;
+        }
         let before = text[..at].chars().next_back();
         if before.is_some_and(|character| {
             !character.is_whitespace() && !OPENING_CHARACTERS.contains(character)
@@ -110,10 +117,18 @@ pub fn query_at(text: &str, cursor: usize, sigil: char) -> Option<(Range<usize>,
 
 /// How a file mentioned as `@path` gets to the agent.
 pub fn mention_text(path: &str) -> String {
-    if path.contains(char::is_whitespace) {
-        format!("@\"{path}\" ")
-    } else {
+    // Quoted whenever the bare word would read back as another path, such
+    // as `icon@2x.png` stopping at its `@` or `notes.` losing its dot.
+    let reads_back_bare = !path
+        .contains(|character: char| character.is_whitespace() || character == '@')
+        && !path.starts_with(['"', '\''])
+        && !path.ends_with(TRAILING_PUNCTUATION);
+    if reads_back_bare {
         format!("@{path} ")
+    } else if path.contains('"') {
+        format!("@'{path}' ")
+    } else {
+        format!("@\"{path}\" ")
     }
 }
 
@@ -438,6 +453,280 @@ mod tests {
             delivery(Harness::ClaudeCode, false),
             MentionDelivery::Linked
         );
+    }
+
+    fn ranges(text: &str) -> Vec<&str> {
+        mentions(text)
+            .into_iter()
+            .map(|mention| &text[mention.range])
+            .collect()
+    }
+
+    #[test]
+    fn text_without_mentions_has_none() {
+        assert!(mentions("").is_empty());
+        assert!(mentions("no at sign here").is_empty());
+        assert!(mentions("@").is_empty());
+        assert!(mentions("@ @  @\n").is_empty());
+    }
+
+    #[test]
+    fn a_mention_may_open_the_text_or_follow_any_whitespace() {
+        assert_eq!(paths("@a.rs"), ["a.rs"]);
+        assert_eq!(paths("x\n@b.rs"), ["b.rs"]);
+        assert_eq!(paths("x\t@c.rs"), ["c.rs"]);
+    }
+
+    #[test]
+    fn a_mention_may_follow_an_opening_bracket_or_quote() {
+        for opening in ["(", "[", "{", "<", "\"", "'", "`"] {
+            assert_eq!(paths(&format!("{opening}@a.rs")), ["a.rs"], "{opening}");
+        }
+    }
+
+    #[test]
+    fn an_at_inside_a_word_is_no_mention() {
+        for text in ["me@example.com", "a)@b", "x.@y", "1@2", "ж@файл"] {
+            assert!(paths(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn sentence_punctuation_after_a_mention_is_dropped() {
+        for (text, path) in [
+            ("@a.rs.", "a.rs"),
+            ("@a.rs,", "a.rs"),
+            ("@a.rs;", "a.rs"),
+            ("@a.rs:", "a.rs"),
+            ("@a.rs!?", "a.rs"),
+            ("@a.rs)]}>", "a.rs"),
+            ("@a.rs\"'`", "a.rs"),
+        ] {
+            assert_eq!(paths(text), [path], "{text}");
+        }
+    }
+
+    #[test]
+    fn punctuation_inside_a_path_is_kept() {
+        assert_eq!(paths("@src/a.b.rs"), ["src/a.b.rs"]);
+        assert_eq!(paths("@../up/x"), ["../up/x"]);
+        assert_eq!(paths("@a(1).txt"), ["a(1).txt"]);
+    }
+
+    #[test]
+    fn a_mention_of_punctuation_only_is_none() {
+        assert!(paths("@... @, @!").is_empty());
+    }
+
+    #[test]
+    fn the_range_covers_the_at_and_any_quotes() {
+        assert_eq!(ranges("see @a.rs, ok"), ["@a.rs"]);
+        assert_eq!(ranges("see @\"b c.rs\" ok"), ["@\"b c.rs\""]);
+        assert_eq!(ranges("@'d e.md'"), ["@'d e.md'"]);
+    }
+
+    #[test]
+    fn quoted_mentions_take_either_quote_and_must_close() {
+        assert_eq!(paths("@'single quoted.md'"), ["single quoted.md"]);
+        assert_eq!(paths("@\"mixed ' quote\""), ["mixed ' quote"]);
+        assert!(paths("@'unclosed").is_empty());
+        assert!(paths("@\"\"").is_empty(), "empty quotes");
+        assert!(paths("@\"   \"").is_empty(), "blank quotes");
+    }
+
+    #[test]
+    fn mentions_end_at_the_next_at() {
+        assert_eq!(paths("@a@b @c"), ["a", "c"]);
+    }
+
+    #[test]
+    fn many_mentions_are_all_found_in_order() {
+        let text = (0..100)
+            .map(|index| format!("@f{index}.rs"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let found = paths(&text);
+        assert_eq!(found.len(), 100);
+        assert_eq!(found[0], "f0.rs");
+        assert_eq!(found[99], "f99.rs");
+    }
+
+    #[test]
+    fn unicode_and_emoji_paths_keep_their_ranges() {
+        let text = "смотри @доки/🎉.md и @\"мои заметки.txt\"";
+        assert_eq!(paths(text), ["доки/🎉.md", "мои заметки.txt"]);
+        assert_eq!(ranges(text), ["@доки/🎉.md", "@\"мои заметки.txt\""]);
+    }
+
+    #[test]
+    fn a_very_long_path_is_kept_whole() {
+        let path = "d/".repeat(5_000) + "f.rs";
+        assert_eq!(paths(&format!("@{path}")), [path]);
+    }
+
+    #[test]
+    fn no_query_past_the_end_or_inside_a_character() {
+        assert_eq!(query_at("", 0, '@'), None);
+        assert_eq!(query_at("@a", 3, '@'), None);
+        assert_eq!(query_at("ж", 1, '@'), None);
+    }
+
+    #[test]
+    fn the_query_needs_its_sigil_at_the_start_of_the_word() {
+        assert_eq!(query_at("abc", 3, '@'), None);
+        assert_eq!(query_at("a@b", 3, '@'), None);
+        assert_eq!(
+            query_at("@a@b", 4, '@'),
+            None,
+            "a second sigil ends the query"
+        );
+        assert_eq!(query_at("x @", 1, '@'), None, "the cursor is before it");
+    }
+
+    #[test]
+    fn the_query_follows_opening_brackets() {
+        assert_eq!(query_at("([@sr", 5, '@'), Some((2..5, "sr".into())));
+        assert_eq!(query_at("\"@x", 3, '@'), Some((1..3, "x".into())));
+    }
+
+    #[test]
+    fn the_query_starts_after_any_whitespace() {
+        assert_eq!(query_at("a\n@b", 4, '@'), Some((2..4, "b".into())));
+        assert_eq!(
+            query_at("a\u{3000}@b", 6, '@'),
+            Some((4..6, "b".into())),
+            "ideographic space"
+        );
+    }
+
+    #[test]
+    fn the_query_range_runs_to_the_end_of_the_word() {
+        assert_eq!(
+            query_at("@src/main.rs tail", 1, '@'),
+            Some((0..12, String::new()))
+        );
+        assert_eq!(query_at("@ab", 2, '@'), Some((0..3, "a".into())));
+    }
+
+    #[test]
+    fn unicode_queries_are_kept() {
+        let text = "@доки";
+        assert_eq!(
+            query_at(text, text.len(), '@'),
+            Some((0..text.len(), "доки".into()))
+        );
+    }
+
+    #[test]
+    fn other_sigils_work_the_same_way() {
+        assert_eq!(query_at("^open", 5, '^'), Some((0..5, "open".into())));
+        assert_eq!(query_at("@open", 5, '^'), None);
+    }
+
+    #[test]
+    fn paths_with_any_whitespace_are_quoted() {
+        assert_eq!(mention_text("a\tb"), "@\"a\tb\" ");
+        assert_eq!(mention_text("файл.rs"), "@файл.rs ");
+        assert_eq!(mention_text(""), "@ ");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn every_mentionable_path_reads_back(path in "[^\\x00]{1,40}") {
+            let representable = !path.trim().is_empty()
+                && !(path.contains('"') && path.contains('\''));
+            proptest::prop_assume!(representable);
+            let text = mention_text(&path);
+            let found = mentions(&text);
+            proptest::prop_assert_eq!(found.len(), 1, "{:?}", text);
+            proptest::prop_assert_eq!(&found[0].path, &path);
+            proptest::prop_assert_eq!(found[0].range.clone(), 0..text.len() - 1);
+        }
+
+        #[test]
+        fn mentions_point_at_their_text(text in "\\PC{0,80}") {
+            let mut previous_end = 0;
+            for mention in mentions(&text) {
+                proptest::prop_assert!(mention.range.start >= previous_end);
+                proptest::prop_assert!(mention.range.end <= text.len());
+                let written = text.get(mention.range.clone());
+                proptest::prop_assert!(written.is_some_and(|written| written.starts_with('@')));
+                proptest::prop_assert!(written.is_some_and(|written| written.contains(&mention.path)));
+                proptest::prop_assert!(!mention.path.trim().is_empty());
+                previous_end = mention.range.end;
+            }
+        }
+
+        #[test]
+        fn mentions_in_a_sentence_are_found_where_they_were_put(
+            before in "[a-z ,.]{0,20}",
+            path in "[A-Za-z0-9_./@ -]{1,20}",
+            after in "[a-z ,.]{0,20}",
+        ) {
+            proptest::prop_assume!(!path.trim().is_empty());
+            let text = format!("{before} {}{after}", mention_text(&path));
+            proptest::prop_assert!(paths(&text).contains(&path), "{:?}", text);
+        }
+
+        #[test]
+        fn queries_cover_the_cursor(text in "\\PC{0,40}", cursor in 0usize..60) {
+            if let Some((range, query)) = query_at(&text, cursor, '@') {
+                proptest::prop_assert!(range.start < cursor);
+                proptest::prop_assert!(cursor <= range.end && range.end <= text.len());
+                let word = text.get(range.clone());
+                proptest::prop_assert!(word.is_some_and(|word| word.starts_with('@')));
+                proptest::prop_assert!(word.is_some_and(|word| !word.contains(char::is_whitespace)));
+                proptest::prop_assert_eq!(text.get(range.start + 1..cursor), Some(query.as_str()));
+                proptest::prop_assert!(!query.contains('@'));
+            }
+        }
+
+        #[test]
+        fn typing_after_a_sigil_is_the_query(before in "[a-z]{0,8}( [a-z]{0,8})?", query in "[a-z0-9_./-]{0,12}") {
+            let text = format!("{before} @{query}");
+            let start = before.len() + 1;
+            proptest::prop_assert_eq!(
+                query_at(&text, text.len(), '@'),
+                Some((start..text.len(), query.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn an_at_sign_inside_a_quoted_path_starts_no_mention() {
+        assert_eq!(paths("@\"a @b\" and @c"), ["a @b", "c"]);
+        assert_eq!(paths("@'x @y.md'"), ["x @y.md"]);
+    }
+
+    #[test]
+    fn paths_that_would_read_back_short_are_quoted() {
+        for (path, text) in [
+            ("assets/icon@2x.png", "@\"assets/icon@2x.png\" "),
+            ("notes.", "@\"notes.\" "),
+            ("draft)", "@\"draft)\" "),
+            ("\"quoted\".md", "@'\"quoted\".md' "),
+            ("'single'", "@\"'single'\" "),
+            ("it's here.md", "@\"it's here.md\" "),
+            ("say \"hi\".txt", "@'say \"hi\".txt' "),
+        ] {
+            assert_eq!(mention_text(path), text, "{path:?}");
+            assert_eq!(paths(&mention_text(path)), [path], "{path:?}");
+        }
+    }
+
+    #[test]
+    fn each_quoted_mention_reads_back_as_its_path() {
+        for path in ["a b.rs", "dir/with space/x", "мои заметки.md"] {
+            assert_eq!(paths(&mention_text(path)), [path]);
+        }
+    }
+
+    #[test]
+    fn depth_counts_folders() {
+        assert_eq!(depth("a.rs"), 0);
+        assert_eq!(depth("src/a.rs"), 1);
+        assert_eq!(depth("a/b/c/d.rs"), 3);
+        assert_eq!(depth(""), 0);
     }
 
     async fn fake_fs(cx: &mut TestAppContext) -> Arc<FakeFs> {

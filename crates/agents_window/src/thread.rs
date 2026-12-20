@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -373,6 +374,22 @@ fn count_lines(lines: &[DiffLine]) -> (usize, usize) {
         })
 }
 
+/// Texts up to this size are diffed when they arrive. Larger ones are diffed
+/// in the background: diffing a big file takes long enough to stall the
+/// window.
+const IMMEDIATE_DIFF_BYTES: usize = 64 * 1024;
+/// Texts above this size are not diffed line by line at all.
+pub(crate) const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffState {
+    Ready,
+    /// Being diffed in the background; its lines only say so until then.
+    Pending,
+    /// Larger than [`MAX_DIFF_BYTES`]; its lines only say so.
+    TooLarge,
+}
+
 /// A file diff with its lines worked out once, when the agent sends the
 /// texts. The transcript redraws on every streamed chunk, and diffing there
 /// would redo the same work for every tool on every frame.
@@ -382,17 +399,50 @@ pub struct ComputedDiff {
     pub lines: Arc<[DiffLine]>,
     pub added: usize,
     pub removed: usize,
+    pub state: DiffState,
 }
 
 impl ComputedDiff {
     pub fn new(file: FileDiff) -> Self {
+        Self::computed(Arc::new(file))
+    }
+
+    fn computed(file: Arc<FileDiff>) -> Self {
         let lines: Arc<[DiffLine]> = file.lines().into();
         let (added, removed) = count_lines(&lines);
         Self {
-            file: Arc::new(file),
+            file,
             lines,
             added,
             removed,
+            state: DiffState::Ready,
+        }
+    }
+
+    /// Diffs small texts now. Larger ones are left [`DiffState::Pending`] for
+    /// the thread to diff in the background, and the largest are never diffed.
+    pub(crate) fn deferred(file: FileDiff) -> Self {
+        let size = file.old_text.as_ref().map_or(0, String::len) + file.new_text.len();
+        if size <= IMMEDIATE_DIFF_BYTES {
+            return Self::new(file);
+        }
+        let (state, note) = if size > MAX_DIFF_BYTES {
+            (
+                DiffState::TooLarge,
+                format!(
+                    "Too large to compare line by line ({} MB)",
+                    size.div_ceil(1024 * 1024)
+                ),
+            )
+        } else {
+            (DiffState::Pending, "Comparing…".to_string())
+        };
+        Self {
+            file: Arc::new(file),
+            lines: Arc::from([DiffLine::Hunk(note)]),
+            added: 0,
+            removed: 0,
+            state,
         }
     }
 
@@ -541,6 +591,11 @@ pub enum ThreadEvent {
     StatusChanged,
     TitleChanged,
     TurnFinished,
+    /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
+    SpawnSession {
+        prompt: String,
+        title: Option<SharedString>,
+    },
 }
 
 pub struct StartOptions {
@@ -561,6 +616,8 @@ const OMP_USAGE_METHOD: &str = "_omp/usage";
 const STEERING_METHOD: &str = "_session/steering";
 /// Kiro's legacy way to pick a model, from before config options.
 const SET_MODEL_METHOD: &str = "session/set_model";
+/// The most agent events applied between two redraws.
+const EVENT_BATCH_SIZE: usize = 256;
 
 pub struct AgentThread {
     pub harness: Harness,
@@ -608,6 +665,17 @@ pub struct AgentThread {
     /// Whether a message sent during a turn can join it.
     pub supports_steering: bool,
     changed_files: Vec<ComputedDiff>,
+    /// Diffs left [`DiffState::Pending`] that no background task works on yet.
+    unscheduled_diffs: Vec<Arc<FileDiff>>,
+    diff_tasks: Vec<(Arc<FileDiff>, Task<()>)>,
+    /// Where each tool's entry was last seen, checked before use: the
+    /// transcript is replaced wholesale when a session is resumed.
+    tool_indices: HashMap<SharedString, usize>,
+    /// Whether a thought was opened since the open ones were last closed.
+    thoughts_may_be_open: bool,
+    /// Streamed text already in the transcript's entry but not yet in its
+    /// markdown, which is appended once per batch of events.
+    unrendered_text: Option<(Entity<Markdown>, String)>,
     queued_prompt: Option<String>,
     /// Images pasted for the next turn, sent after its text.
     pending_images: Vec<schema::ImageContent>,
@@ -674,19 +742,32 @@ impl AgentThread {
             elicitations: Vec::new(),
             assistant_message_id: None,
             omp: omp::OmpState::new((harness == Harness::Omp).then(|| {
-                Arc::new(omp::ProcessOmpCli::new(&command, &directory)) as Arc<dyn omp::OmpCli>
+                Arc::new(omp::ProcessOmpCli::new(
+                    &command,
+                    &directory,
+                    cx.background_executor().clone(),
+                )) as Arc<dyn omp::OmpCli>
             })),
             agent_command: command.clone(),
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
             changed_files: Vec::new(),
+            unscheduled_diffs: Vec::new(),
+            diff_tasks: Vec::new(),
+            tool_indices: HashMap::default(),
+            thoughts_may_be_open: false,
+            unrendered_text: None,
             queued_prompt: None,
             pending_images: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
             effort_raise: None,
-            kiro: (harness == Harness::KiroCli).then(kiro::KiroState::default),
+            kiro: (harness == Harness::KiroCli).then(|| {
+                kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
+                    &command, &directory,
+                )))
+            }),
             connection: None,
             session_id: None,
             language_registry,
@@ -715,10 +796,10 @@ impl AgentThread {
         let (connection, events) = AcpConnection::new(transport, &executor);
         this.connection = Some(connection.clone());
         this._events = cx.spawn(async move |this, cx| {
-            let mut events = events;
-            while let Some(event) = events.next().await {
+            let mut batches = events.ready_chunks(EVENT_BATCH_SIZE);
+            while let Some(batch) = batches.next().await {
                 if this
-                    .update(cx, |this, cx| this.handle_event(event, cx))
+                    .update(cx, |this, cx| this.handle_events(batch, cx))
                     .is_err()
                 {
                     break;
@@ -727,18 +808,25 @@ impl AgentThread {
         });
         let client_meta = match harness {
             Harness::KiroCli => Some(kiro::client_meta(
-                kiro::read_settings_file(util::paths::home_dir()).as_ref(),
+                kiro::read_settings_file(&launcher.home_directory()).as_ref(),
             )),
             Harness::ClaudeCode => Some(claude::client_meta()),
             Harness::Omp | Harness::Codex => None,
         };
+        if let (Some(kiro), Some(meta)) = (this.kiro.as_mut(), client_meta.as_ref()) {
+            kiro.checkpoints_on_start = kiro::checkpoints::enabled_in(meta);
+        }
+        let program = command.program.clone();
         this._turn = cx.spawn(async move |this, cx| {
             let session = async {
                 let initialize = connection.initialize(client_version, client_meta).await?;
                 acp::ensure_supported_protocol(&initialize)?;
                 // Kept even when the session fails: a missing login is
                 // answered with the sign-ins it lists.
-                let features = AgentFeatures::from_initialize(&initialize);
+                let mut features = AgentFeatures::from_initialize(&initialize);
+                if harness == Harness::KiroCli {
+                    kiro::run_sign_in_in_terminal(&mut features, &program);
+                }
                 this.update(cx, |this, _| {
                     this.features = features;
                     this.merge_commands();
@@ -789,6 +877,7 @@ impl AgentThread {
                     cx.emit(ThreadEvent::StatusChanged);
                     cx.notify();
                     this.watch_quota(cx);
+                    this.start_kiro_checkpoints(cx);
                     model.and_then(|model| this.model_request(&model, cx))
                 }
                 Err(error) => {
@@ -870,27 +959,33 @@ impl AgentThread {
     /// Hands a message to the running turn. When the turn has already ended,
     /// or the agent turns the message down, it waits for a turn of its own.
     fn steer(&mut self, text: String, cx: &mut Context<Self>) {
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        let (Some(connection), Some(session_id)) = (
+            self.connection.as_ref().map(Rc::downgrade),
+            self.session_id.clone(),
+        ) else {
             self.queue(text);
             return;
         };
         let delivery = self.mention_delivery();
         let directory = self.directory.clone();
         let fs = self.fs.clone();
+        // Detached, so it holds the connection only while sending: an agent
+        // that never answers must not stay running after its thread is gone.
         cx.spawn(async move |this, cx| {
             let prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
-            let response = connection
-                .request::<_, Value>(
-                    STEERING_METHOD,
-                    serde_json::json!({
-                        "sessionId": session_id.0.as_ref(),
-                        "prompt": prompt,
-                        "_meta": {"steering": {"idleBehavior": "promptRequired"}},
-                    }),
-                )
-                .await;
+            let Some(connection) = connection.upgrade() else {
+                return;
+            };
+            let response = connection.request::<_, Value>(
+                STEERING_METHOD,
+                serde_json::json!({
+                    "sessionId": session_id.0.as_ref(),
+                    "prompt": prompt,
+                    "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+                }),
+            );
+            drop(connection);
+            let response = response.await;
             this.update(cx, |this, cx| {
                 let outcome = match &response {
                     Ok(response) => response.get("outcome").and_then(Value::as_str),
@@ -967,6 +1062,13 @@ impl AgentThread {
         self.permissions.clear();
         self.cancel_elicitations();
         let kiro_usage = self.take_kiro_turn_usage();
+        let merge_outcome = match &response {
+            Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
+                kiro::commands::TurnOutcome::Cancelled
+            }
+            Ok(_) => kiro::commands::TurnOutcome::Finished,
+            Err(_) => kiro::commands::TurnOutcome::Failed,
+        };
         match response {
             Ok(response) => {
                 let notice = match response.stop_reason {
@@ -1015,6 +1117,7 @@ impl AgentThread {
         cx.emit(ThreadEvent::TurnFinished);
         cx.notify();
         self.refresh_quota(cx);
+        self.finish_kiro_turn(merge_outcome, cx);
         if self.status == ThreadStatus::Idle
             && let Some(prompt) = self.queued_prompt.take()
         {
@@ -1326,12 +1429,25 @@ impl AgentThread {
         cx.notify();
     }
 
+    /// Applies everything the agent sent since the last batch, then redraws
+    /// once: a streamed answer arrives in many small chunks, and each redraw
+    /// notifies every view of the thread.
+    fn handle_events(&mut self, events: Vec<AgentEvent>, cx: &mut Context<Self>) {
+        for event in events {
+            self.handle_event(event, cx);
+        }
+        self.render_streamed_text(cx);
+        self.schedule_diffs(cx);
+        cx.notify();
+    }
+
     fn handle_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         match event {
             AgentEvent::Update(notification) => {
                 let session = notification.session_id.0.as_ref();
                 if self.children.contains(session) {
-                    if self.children.apply(session, notification.update) {
+                    let now = cx.background_executor().now();
+                    if self.children.apply(session, notification.update, now) {
                         self.refresh_changed_files();
                     }
                 } else if self
@@ -1422,13 +1538,12 @@ impl AgentThread {
                 cx.emit(ThreadEvent::StatusChanged);
             }
         }
-        cx.notify();
     }
 
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
-                self.end_thoughts();
+                self.end_open_thoughts();
                 if let Some(text) = text_of(&chunk.content) {
                     // omp writes several messages in one turn, such as when
                     // its background agents report back.
@@ -1449,11 +1564,14 @@ impl AgentThread {
                             duration: None,
                             ..
                         }) => thought.push_str(&text),
-                        _ => self.entries.push(ThreadEntry::Thought {
-                            text,
-                            started: Instant::now(),
-                            duration: None,
-                        }),
+                        _ => {
+                            self.entries.push(ThreadEntry::Thought {
+                                text,
+                                started: Instant::now(),
+                                duration: None,
+                            });
+                            self.thoughts_may_be_open = true;
+                        }
                     }
                 }
             }
@@ -1469,18 +1587,19 @@ impl AgentThread {
                 self.note_kiro_user_message(chunk.meta.as_ref());
             }
             SessionUpdate::ToolCall(tool_call) => {
-                self.end_thoughts();
+                self.end_open_thoughts();
                 let id = tool_call.tool_call_id.0.to_string();
                 let entry = tool_from_call(tool_call, self.tool(&id));
                 match self.tool_mut(&entry.id) {
                     Some(existing) => *existing = entry,
-                    None => self.entries.push(ThreadEntry::Tool(entry)),
+                    None => self.push_tool(entry),
                 }
                 self.refresh_changed_files();
             }
             SessionUpdate::ToolCallUpdate(update) => {
-                self.end_thoughts();
+                self.end_open_thoughts();
                 self.apply_tool_update(&update);
+                self.note_kiro_tool(&update.tool_call_id.0, cx);
                 self.refresh_changed_files();
             }
             SessionUpdate::Plan(plan) => {
@@ -1495,14 +1614,17 @@ impl AgentThread {
             }
             SessionUpdate::PlanRemoved(_) => self.plan.clear(),
             SessionUpdate::SubagentUpdate(update) => {
-                self.end_thoughts();
+                self.end_open_thoughts();
                 let own = self
                     .session_id
                     .as_ref()
                     .map(|id| id.0.to_string())
                     .unwrap_or_default();
                 let child: SharedString = update.session_id.0.to_string().into();
-                if self.children.announce(&own, update) {
+                if self
+                    .children
+                    .announce(&own, update, cx.background_executor().now())
+                {
                     self.entries.push(ThreadEntry::Subagent(child));
                 }
             }
@@ -1518,7 +1640,7 @@ impl AgentThread {
                 {
                     let text = content.iter().filter_map(text_of).collect::<Vec<_>>();
                     if !text.is_empty() {
-                        self.end_thoughts();
+                        self.end_open_thoughts();
                         self.append_assistant_text(&text.join("\n"), cx);
                     }
                 }
@@ -1693,16 +1815,32 @@ impl AgentThread {
     }
 
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(ThreadEntry::Assistant {
+        let Some(ThreadEntry::Assistant {
             text: existing,
             markdown,
         }) = self.entries.last_mut()
+        else {
+            self.push_assistant_text(text, cx);
+            return;
+        };
+        existing.push_str(text);
+        let markdown = markdown.clone();
+        if let Some((unrendered_markdown, unrendered)) = &mut self.unrendered_text
+            && *unrendered_markdown == markdown
         {
-            existing.push_str(text);
-            markdown.update(cx, |markdown, cx| markdown.append(text, cx));
+            unrendered.push_str(text);
             return;
         }
-        self.push_assistant_text(text, cx);
+        self.render_streamed_text(cx);
+        self.unrendered_text = Some((markdown, text.to_string()));
+    }
+
+    /// Markdown copies its whole text for each append, so a batch's chunks
+    /// go in together.
+    fn render_streamed_text(&mut self, cx: &mut Context<Self>) {
+        if let Some((markdown, text)) = self.unrendered_text.take() {
+            markdown.update(cx, |markdown, cx| markdown.append(&text, cx));
+        }
     }
 
     fn push_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -1715,7 +1853,16 @@ impl AgentThread {
         });
     }
 
+    /// [`Self::end_thoughts`] for the chunks of a streamed turn, which would
+    /// otherwise scan the whole transcript for each chunk.
+    fn end_open_thoughts(&mut self) {
+        if self.thoughts_may_be_open {
+            self.end_thoughts();
+        }
+    }
+
     fn end_thoughts(&mut self) {
+        self.thoughts_may_be_open = false;
         for entry in &mut self.entries {
             if let ThreadEntry::Thought {
                 started,
@@ -1731,14 +1878,27 @@ impl AgentThread {
     fn apply_tool_update(&mut self, update: &schema::ToolCallUpdate) {
         let id = update.tool_call_id.0.to_string();
         if self.tool(&id).is_none() {
-            self.entries.push(ThreadEntry::Tool(new_tool(update)));
+            self.push_tool(new_tool(update));
         }
         if let Some(tool) = self.tool_mut(&id) {
             update_tool(tool, update);
         }
     }
 
+    fn push_tool(&mut self, tool: ToolEntry) {
+        self.tool_indices
+            .insert(tool.id.clone(), self.entries.len());
+        self.entries.push(ThreadEntry::Tool(tool));
+    }
+
     pub fn tool(&self, id: &str) -> Option<&ToolEntry> {
+        if let Some(tool) = self
+            .tool_indices
+            .get(id)
+            .and_then(|index| tool_at(&self.entries, *index, id))
+        {
+            return Some(tool);
+        }
         self.entries.iter().find_map(|entry| match entry {
             ThreadEntry::Tool(tool) if tool.id == id => Some(tool),
             _ => None,
@@ -1746,10 +1906,27 @@ impl AgentThread {
     }
 
     fn tool_mut(&mut self, id: &str) -> Option<&mut ToolEntry> {
-        self.entries.iter_mut().find_map(|entry| match entry {
-            ThreadEntry::Tool(tool) if tool.id == id => Some(tool),
+        let indexed = self
+            .tool_indices
+            .get(id)
+            .copied()
+            .filter(|index| tool_at(&self.entries, *index, id).is_some());
+        let index = match indexed {
+            Some(index) => index,
+            None => {
+                let index = self
+                    .entries
+                    .iter()
+                    .position(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.id == id))?;
+                self.tool_indices
+                    .insert(SharedString::from(id.to_string()), index);
+                index
+            }
+        };
+        match self.entries.get_mut(index) {
+            Some(ThreadEntry::Tool(tool)) => Some(tool),
             _ => None,
-        })
+        }
     }
 
     /// Every file the agent changed in this thread, with its latest text.
@@ -1810,7 +1987,7 @@ impl AgentThread {
                     })
                     .cloned()
                     .unwrap_or_else(|| {
-                        ComputedDiff::new(FileDiff {
+                        ComputedDiff::deferred(FileDiff {
                             path: first.file.path.clone(),
                             old_text: first.file.old_text.clone(),
                             new_text: latest.file.new_text.clone(),
@@ -1819,12 +1996,83 @@ impl AgentThread {
             })
             .collect();
         self.changed_files = changed_files;
+        self.note_pending_diffs();
+    }
+
+    /// Queues the diffs a tool update left pending, for
+    /// [`Self::schedule_diffs`] to work out in the background.
+    fn note_pending_diffs(&mut self) {
+        let own_tools = self.entries.iter().filter_map(|entry| match entry {
+            ThreadEntry::Tool(tool) => Some(tool),
+            _ => None,
+        });
+        let child_tools = self.children.iter().flat_map(|child| child.tools());
+        let pending = own_tools
+            .chain(child_tools)
+            .flat_map(|tool| tool.diffs.iter())
+            .chain(self.changed_files.iter())
+            .filter(|diff| diff.state == DiffState::Pending);
+        for diff in pending {
+            let known = self
+                .unscheduled_diffs
+                .iter()
+                .chain(self.diff_tasks.iter().map(|(file, _)| file))
+                .any(|file| Arc::ptr_eq(file, &diff.file));
+            if !known {
+                self.unscheduled_diffs.push(diff.file.clone());
+            }
+        }
+    }
+
+    fn schedule_diffs(&mut self, cx: &mut Context<Self>) {
+        for file in std::mem::take(&mut self.unscheduled_diffs) {
+            let computed = cx.background_spawn({
+                let file = file.clone();
+                futures::future::lazy(move |_| ComputedDiff::computed(file))
+            });
+            let task = cx.spawn(async move |this, cx| {
+                let computed = computed.await;
+                this.update(cx, |this, cx| {
+                    this.apply_computed_diff(computed);
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.diff_tasks.push((file, task));
+        }
+    }
+
+    /// Gives a diff worked out in the background to every tool and changed
+    /// file that waits on it.
+    fn apply_computed_diff(&mut self, computed: ComputedDiff) {
+        self.diff_tasks
+            .retain(|(file, _)| !Arc::ptr_eq(file, &computed.file));
+        let own_tools = self.entries.iter_mut().filter_map(|entry| match entry {
+            ThreadEntry::Tool(tool) => Some(tool),
+            _ => None,
+        });
+        let child_tools = self.children.tools_mut();
+        let waiting = own_tools
+            .chain(child_tools)
+            .flat_map(|tool| tool.diffs.iter_mut())
+            .chain(self.changed_files.iter_mut())
+            .filter(|diff| Arc::ptr_eq(&diff.file, &computed.file));
+        for diff in waiting {
+            *diff = computed.clone();
+        }
     }
 
     pub fn option(&self, category: OptionCategory) -> Option<&ThreadOption> {
         self.options
             .iter()
             .find(|option| option.category == category)
+    }
+}
+
+fn tool_at<'a>(entries: &'a [ThreadEntry], index: usize, id: &str) -> Option<&'a ToolEntry> {
+    match entries.get(index) {
+        Some(ThreadEntry::Tool(tool)) if tool.id == id => Some(tool),
+        _ => None,
     }
 }
 
@@ -1947,7 +2195,7 @@ fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<Compu
                 })
                 .cloned()
                 .unwrap_or_else(|| {
-                    ComputedDiff::new(FileDiff {
+                    ComputedDiff::deferred(FileDiff {
                         path: diff.path.clone(),
                         old_text: diff.old_text.clone(),
                         new_text: diff.new_text.clone(),

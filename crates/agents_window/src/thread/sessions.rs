@@ -3,7 +3,7 @@
 //! picked up by `session/resume`), a fresh conversation is a `session/new` on
 //! the same connection, and a missing login is `authenticate`.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES};
 use anyhow::{Context as _, Result};
@@ -104,7 +104,7 @@ fn terminal_command(method: &schema::AuthMethodTerminal) -> String {
 }
 
 /// `part` as a POSIX shell reads it back.
-fn shell_quote(part: &str) -> String {
+pub(crate) fn shell_quote(part: &str) -> String {
     let plain = !part.is_empty()
         && part
             .chars()
@@ -267,7 +267,7 @@ impl AgentThread {
     /// The sessions the agent stored for this folder, newest first as the
     /// agent lists them, without the one shown now.
     pub fn list_sessions(&self, cx: &mut Context<Self>) -> Task<Result<Vec<PastSession>>> {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = self.connection.as_ref().map(Rc::downgrade) else {
             return Task::ready(Ok(Vec::new()));
         };
         if !self.features.list {
@@ -279,14 +279,18 @@ impl AgentThread {
             let mut sessions = Vec::new();
             let mut cursor: Option<String> = None;
             for _ in 0..MAX_LIST_PAGES {
-                let response: schema::ListSessionsResponse = connection
-                    .request(
-                        AGENT_METHOD_NAMES.session_list,
-                        schema::ListSessionsRequest::new()
-                            .cwd(directory.clone())
-                            .cursor(cursor.clone()),
-                    )
-                    .await?;
+                // Whoever asked may drop or detach the task, so it holds the
+                // connection only while sending each page's request.
+                let response = connection
+                    .upgrade()
+                    .context("The agent stopped.")?
+                    .request::<_, schema::ListSessionsResponse>(
+                    AGENT_METHOD_NAMES.session_list,
+                    schema::ListSessionsRequest::new()
+                        .cwd(directory.clone())
+                        .cursor(cursor.clone()),
+                );
+                let response = response.await?;
                 sessions.extend(
                     response
                         .sessions
@@ -352,6 +356,7 @@ impl AgentThread {
                     .await
             };
             this.update(cx, |this, cx| {
+                let mut resumed = false;
                 match response.and_then(|raw| {
                     let config_options = raw
                         .get("configOptions")
@@ -368,6 +373,7 @@ impl AgentThread {
                     anyhow::Ok((config_options, modes, raw))
                 }) {
                     Ok((config_options, modes, raw)) => {
+                        resumed = true;
                         this.adopt_options(config_options.as_deref(), modes.as_ref(), &raw);
                         if close
                             && let Some(previous_id) = previous_id
@@ -387,6 +393,7 @@ impl AgentThread {
                 this.end_thoughts();
                 this.status = ThreadStatus::Idle;
                 cx.emit(ThreadEvent::StatusChanged);
+                this.finish_kiro_switch(resumed, cx);
                 cx.notify();
             })
             .log_err();
@@ -408,7 +415,7 @@ impl AgentThread {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        // Kiro starts the new session with the agent the old one ran.
+        // Kiro starts the new session with the agent, model and effort the old one ran.
         let new_session_meta = self.kiro_new_session_meta();
         let previous_id = self.session_id.take();
         let previous_entries = self.reset_transcript();
@@ -435,6 +442,7 @@ impl AgentThread {
                     anyhow::Ok((session, raw))
                 });
             this.update(cx, |this, cx| {
+                let started = response.is_ok();
                 match response {
                     Ok((session, raw)) => {
                         this.session_id = Some(session.session_id);
@@ -463,6 +471,7 @@ impl AgentThread {
                     }
                 }
                 cx.emit(ThreadEvent::StatusChanged);
+                this.finish_kiro_switch(started, cx);
                 cx.notify();
             })
             .log_err();
@@ -566,19 +575,18 @@ impl AgentThread {
     }
 
     fn close_session(&self, session_id: schema::SessionId, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = &self.connection else {
             return;
         };
+        let response = connection.request::<_, Value>(
+            AGENT_METHOD_NAMES.session_close,
+            json!({"sessionId": session_id.0.as_ref()}),
+        );
         // Detached: the session is gone from view either way, and a failure
-        // only leaves it idle in the agent.
+        // only leaves it idle in the agent. The answer it waits for does not
+        // hold the connection, which goes with the thread.
         cx.spawn(async move |_, _| {
-            connection
-                .request::<_, Value>(
-                    AGENT_METHOD_NAMES.session_close,
-                    json!({"sessionId": session_id.0.as_ref()}),
-                )
-                .await
-                .log_err();
+            response.await.log_err();
         })
         .detach();
     }
@@ -677,5 +685,239 @@ mod tests {
             )
         );
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    fn initialize(value: Value) -> AgentFeatures {
+        AgentFeatures::from_initialize(&serde_json::from_value(value).unwrap())
+    }
+
+    #[test]
+    fn an_agent_with_no_capabilities_offers_nothing() {
+        assert_eq!(
+            initialize(json!({"protocolVersion": 1})),
+            AgentFeatures::default()
+        );
+    }
+
+    #[test]
+    fn each_session_capability_is_read_on_its_own() {
+        let list = initialize(
+            json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"list": {}}}}),
+        );
+        assert!(list.list && !list.load && !list.resume && !list.close);
+        let load =
+            initialize(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+        assert!(load.load && !load.list);
+        let resume = initialize(
+            json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}),
+        );
+        assert!(resume.resume && !resume.close);
+        let close = initialize(
+            json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}),
+        );
+        assert!(close.close && !close.resume);
+    }
+
+    #[test]
+    fn sign_ins_keep_their_order_names_and_descriptions() {
+        let features = initialize(json!({"protocolVersion": 1, "authMethods": [
+            {"id": "b", "name": "Second"},
+            {"id": "a", "name": "First", "description": "Use a key"}
+        ]}));
+        assert_eq!(
+            features
+                .auth_methods
+                .iter()
+                .map(|method| (
+                    method.id.as_ref(),
+                    method.name.as_ref(),
+                    method.description.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [("b", "Second", None), ("a", "First", Some("Use a key"))]
+        );
+    }
+
+    fn terminal_sign_in(method: Value) -> Option<String> {
+        initialize(json!({"protocolVersion": 1, "authMethods": [method]}))
+            .auth_methods
+            .first()
+            .and_then(|method| method.terminal_command.as_ref().map(ToString::to_string))
+    }
+
+    #[test]
+    fn a_terminal_sign_in_without_arguments_runs_nothing_more() {
+        assert_eq!(
+            terminal_sign_in(json!({"id": "t", "name": "T", "type": "terminal"})).as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn terminal_sign_in_arguments_are_quoted() {
+        assert_eq!(
+            terminal_sign_in(json!({"id": "t", "name": "T", "type": "terminal", "args": ["login", "--name", "my name", ""]}))
+                .as_deref(),
+            Some("login --name 'my name' ''")
+        );
+    }
+
+    #[test]
+    fn a_malformed_terminal_auth_meta_falls_back_to_the_arguments() {
+        for meta in [
+            json!({"terminal-auth": {"args": ["x"]}}),
+            json!({"terminal-auth": {"command": "node"}}),
+            json!({"terminal-auth": {"command": "node", "args": "x"}}),
+            json!({"terminal-auth": {"command": "node", "args": ["ok", 5]}}),
+            json!({"terminal-auth": {"command": 5, "args": []}}),
+            json!({"other": {"command": "node", "args": []}}),
+        ] {
+            assert_eq!(
+                terminal_sign_in(json!({"id": "t", "name": "T", "type": "terminal", "args": ["login"], "_meta": meta})).as_deref(),
+                Some("login"),
+                "{meta}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_terminal_auth_meta_with_no_arguments_runs_its_command() {
+        assert_eq!(
+            terminal_sign_in(
+                json!({"id": "t", "name": "T", "type": "terminal", "args": ["ignored"],
+                "_meta": {"terminal-auth": {"command": "/bin/claude", "args": []}}})
+            )
+            .as_deref(),
+            Some("/bin/claude")
+        );
+    }
+
+    #[test]
+    fn plain_shell_words_are_left_alone() {
+        for word in [
+            "login",
+            "--flag=value",
+            "/usr/local/bin/x",
+            "a.b-c_d",
+            "user@host:path",
+            "50%",
+            "a+b,c",
+        ] {
+            assert_eq!(shell_quote(word), word);
+        }
+    }
+
+    #[test]
+    fn other_shell_words_are_single_quoted() {
+        let cases = [
+            ("", "''"),
+            ("two words", "'two words'"),
+            ("$PATH", "'$PATH'"),
+            ("a\"b", "'a\"b'"),
+            ("''", r"''\'''\'''"),
+            ("ж", "'ж'"),
+            ("tab\there", "'tab\there'"),
+            ("semi;colon", "'semi;colon'"),
+        ];
+        for (word, quoted) in cases {
+            assert_eq!(shell_quote(word), quoted, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn claude_files_live_in_the_session_folder() {
+        assert_eq!(ClaudeFile::Memory.path(), "CLAUDE.md");
+        assert_eq!(ClaudeFile::Agents.path(), ".claude/agents");
+        assert_eq!(ClaudeFile::Settings.path(), ".claude/settings.json");
+    }
+
+    #[test]
+    fn each_flint_command_is_named_once_per_harness() {
+        for harness in Harness::ALL {
+            let mut names = FLINT_COMMANDS
+                .iter()
+                .filter(|(_, _, _, harnesses)| harnesses.contains(&harness))
+                .map(|(name, ..)| *name)
+                .collect::<Vec<_>>();
+            let count = names.len();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), count, "{harness:?}");
+        }
+    }
+
+    #[test]
+    fn flint_commands_are_bare_lowercase_names_with_descriptions() {
+        for (name, description, _, harnesses) in FLINT_COMMANDS {
+            assert!(!name.is_empty() && !name.starts_with('/'), "{name}");
+            assert_eq!(name.to_lowercase(), *name);
+            assert!(!description.is_empty(), "{name}");
+            assert!(!harnesses.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn omp_and_kiro_run_their_own_commands() {
+        assert!(
+            FLINT_COMMANDS
+                .iter()
+                .all(|(_, _, _, harnesses)| !harnesses.contains(&Harness::Omp)
+                    && !harnesses.contains(&Harness::KiroCli))
+        );
+    }
+
+    #[test]
+    fn sign_in_failures_and_missing_logins_are_auth_errors() {
+        for reason in [
+            "Sign-in failed: anything",
+            "auth_required",
+            "AUTH_REQUIRED (-32000)",
+            "Authentication Required",
+            "you are NOT LOGGED IN",
+            "session/new failed: please auth first (-32000)",
+        ] {
+            assert!(is_auth_error(reason), "{reason}");
+        }
+    }
+
+    #[test]
+    fn other_failures_are_not_auth_errors() {
+        for reason in [
+            "",
+            "sign-in failed: lowercase is not the prefix",
+            "session/new failed: no such folder (-32000)",
+            "auth failed (-32603)",
+            "The agent stopped.",
+            "logged in",
+        ] {
+            assert!(!is_auth_error(reason), "{reason}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn quoted_words_split_back_as_shlex_reads_them(word in "[^\\x00]{0,40}") {
+            proptest::prop_assert_eq!(shlex::split(&shell_quote(&word)), Some(vec![word]));
+        }
+
+        #[test]
+        fn quoted_command_lines_split_back_into_their_words(
+            words in proptest::collection::vec("[^\\x00]{0,12}", 1..6),
+        ) {
+            let line = words.iter().map(|word| shell_quote(word)).collect::<Vec<_>>().join(" ");
+            proptest::prop_assert_eq!(shlex::split(&line), Some(words));
+        }
+
+        #[test]
+        fn bare_words_hold_nothing_a_shell_would_read(word in "\\PC{0,20}") {
+            if shell_quote(&word) == word {
+                proptest::prop_assert!(!word.is_empty());
+                proptest::prop_assert!(
+                    !word.contains(|character: char| "|&;<>()$`\\\"' \t\n*?[]#~{}!^".contains(character)),
+                    "{:?}", word
+                );
+                proptest::prop_assert!(word.is_ascii());
+            }
+        }
     }
 }

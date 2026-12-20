@@ -263,7 +263,7 @@ impl Render for WorktreePicker {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 enum WorktreeEntry {
     CreateFromCurrentBranch,
     CreateFromDefaultBranch {
@@ -358,6 +358,164 @@ fn force_delete_prompt_for_worktree_remove_error(
         .map(|prompt| (prompt.message)(display_name))
 }
 
+/// The picker names a worktree after the query, with spaces turned into dashes.
+fn worktree_name_from_query(query: &str) -> String {
+    query.replace(' ', "-")
+}
+
+/// Why the query cannot name a new worktree, if it cannot.
+fn create_named_disabled_reason(
+    name: &str,
+    has_multiple_repositories: bool,
+    worktrees: &[GitWorktree],
+    name_anchor: Option<&Path>,
+) -> Option<String> {
+    if has_multiple_repositories {
+        return Some(
+            "Cannot create a named worktree in a project with multiple repositories".into(),
+        );
+    }
+    // The name becomes folders below the worktree directory; `.` and `..` would put the worktree
+    // somewhere else.
+    if name
+        .split(['/', '\\'])
+        .any(|component| component == "." || component == "..")
+    {
+        return Some("A worktree name cannot contain . or .. folders".into());
+    }
+    if worktrees
+        .iter()
+        .any(|worktree| worktree.directory_name(name_anchor) == name)
+    {
+        return Some("A worktree with this name already exists".into());
+    }
+    None
+}
+
+/// The rows without a query: the create entries, then the worktrees by name, those open in this
+/// window grouped first when there are several.
+fn unfiltered_entries(
+    mut entries: Vec<WorktreeEntry>,
+    worktrees: Vec<GitWorktree>,
+    project_paths: &HashSet<PathBuf>,
+    name_anchor: Option<&Path>,
+) -> Vec<WorktreeEntry> {
+    if worktrees.is_empty() {
+        return entries;
+    }
+    let sort_by_name = |left: &GitWorktree, right: &GitWorktree| {
+        left.directory_name(name_anchor)
+            .cmp(&right.directory_name(name_anchor))
+    };
+    let (mut open_here, mut others): (Vec<_>, Vec<_>) = worktrees
+        .into_iter()
+        .partition(|worktree| project_paths.contains(&worktree.path));
+    open_here.sort_by(sort_by_name);
+    others.sort_by(sort_by_name);
+    let worktree_entry = |worktree| WorktreeEntry::Worktree {
+        worktree,
+        positions: Vec::new(),
+    };
+
+    entries.push(WorktreeEntry::Separator);
+    if open_here.len() > 1 {
+        entries.push(WorktreeEntry::SectionHeader(SharedString::new_static(
+            "This Window",
+        )));
+        entries.extend(open_here.into_iter().map(worktree_entry));
+        if !others.is_empty() {
+            entries.push(WorktreeEntry::Separator);
+        }
+        entries.extend(others.into_iter().map(worktree_entry));
+    } else {
+        entries.extend(open_here.into_iter().chain(others).map(worktree_entry));
+    }
+    entries
+}
+
+/// The rows for a query: the matching worktrees, then the entry creating one named after it,
+/// from the default branch when there is one.
+fn filtered_entries(
+    matched_worktrees: Vec<(GitWorktree, Vec<usize>)>,
+    name: String,
+    default_branch: Option<RemoteBranchName>,
+    disabled_reason: Option<String>,
+) -> Vec<WorktreeEntry> {
+    let mut entries: Vec<WorktreeEntry> = matched_worktrees
+        .into_iter()
+        .map(|(worktree, positions)| WorktreeEntry::Worktree {
+            worktree,
+            positions,
+        })
+        .collect();
+    if !entries.is_empty() {
+        entries.push(WorktreeEntry::Separator);
+    }
+    entries.push(WorktreeEntry::CreateNamed {
+        name,
+        from_branch: default_branch,
+        disabled_reason,
+    });
+    entries
+}
+
+/// While filtering, the first matching worktree is selected, else the create entry.
+fn selected_index_while_filtering(entries: &[WorktreeEntry]) -> usize {
+    entries
+        .iter()
+        .position(|entry| matches!(entry, WorktreeEntry::Worktree { .. }))
+        .or_else(|| {
+            entries
+                .iter()
+                .position(|entry| matches!(entry, WorktreeEntry::CreateNamed { .. }))
+        })
+        .unwrap_or(0)
+}
+
+/// What the New Worktree dialog starts with for a create entry, or `None` for an entry that
+/// does not create a worktree or cannot right now.
+fn dialog_prefill_for(
+    entry: &WorktreeEntry,
+    current_branch: Option<&str>,
+) -> Option<NewWorktreePrefill> {
+    let current_branch = || current_branch.map(str::to_string);
+    let (branch_name, git_ref) = match entry {
+        WorktreeEntry::CreateFromCurrentBranch => (None, current_branch()),
+        WorktreeEntry::CreateFromDefaultBranch { default_branch } => {
+            (None, Some(default_branch.display_name()))
+        }
+        WorktreeEntry::CreateNamed {
+            name,
+            from_branch,
+            disabled_reason: None,
+        } => (
+            Some(name.clone()),
+            from_branch
+                .as_ref()
+                .map(RemoteBranchName::display_name)
+                .or_else(current_branch),
+        ),
+        WorktreeEntry::CreateNamed {
+            disabled_reason: Some(_),
+            ..
+        }
+        | WorktreeEntry::Separator
+        | WorktreeEntry::SectionHeader(_)
+        | WorktreeEntry::Worktree { .. } => return None,
+    };
+    Some(NewWorktreePrefill {
+        repository: None,
+        mode: Some(BranchMode::New),
+        branch_name,
+        git_ref,
+    })
+}
+
+/// The main worktree and the worktrees open in this window cannot be deleted from the picker.
+fn can_delete_worktree(worktree: &GitWorktree, project_paths: &HashSet<PathBuf>) -> bool {
+    !worktree.is_main && !project_paths.contains(&worktree.path)
+}
+
 struct DeleteWorktreeTooltip {
     picker: WeakEntity<Picker<WorktreePickerDelegate>>,
     focus_handle: FocusHandle,
@@ -418,37 +576,7 @@ impl WorktreePickerDelegate {
     /// What the New Worktree dialog starts with for a create entry, or `None` for an entry that
     /// does not create a worktree or cannot right now.
     fn dialog_prefill(&self, entry: &WorktreeEntry) -> Option<NewWorktreePrefill> {
-        let current_branch = || self.current_branch_name.clone();
-        let (branch_name, git_ref) = match entry {
-            WorktreeEntry::CreateFromCurrentBranch => (None, current_branch()),
-            WorktreeEntry::CreateFromDefaultBranch { default_branch } => {
-                (None, Some(default_branch.display_name()))
-            }
-            WorktreeEntry::CreateNamed {
-                name,
-                from_branch,
-                disabled_reason: None,
-            } => (
-                Some(name.clone()),
-                from_branch
-                    .as_ref()
-                    .map(RemoteBranchName::display_name)
-                    .or_else(current_branch),
-            ),
-            WorktreeEntry::CreateNamed {
-                disabled_reason: Some(_),
-                ..
-            }
-            | WorktreeEntry::Separator
-            | WorktreeEntry::SectionHeader(_)
-            | WorktreeEntry::Worktree { .. } => return None,
-        };
-        Some(NewWorktreePrefill {
-            repository: None,
-            mode: Some(BranchMode::New),
-            branch_name,
-            git_ref,
-        })
+        dialog_prefill_for(entry, self.current_branch_name.as_deref())
     }
 
     fn worktree_name_anchor(&self) -> Option<&Path> {
@@ -494,7 +622,7 @@ impl WorktreePickerDelegate {
     }
 
     fn can_delete_worktree(&self, worktree: &GitWorktree) -> bool {
-        !worktree.is_main && !self.project_worktree_paths.contains(&worktree.path)
+        can_delete_worktree(worktree, &self.project_worktree_paths)
     }
 
     fn refresh_project_worktree_paths(&mut self, window: &mut Window, cx: &mut App) {
@@ -764,24 +892,8 @@ impl WorktreePickerDelegate {
     }
 
     fn sync_selected_index(&mut self, has_query: bool) {
-        if !has_query {
-            return;
-        }
-
-        if let Some(index) = self
-            .matches
-            .iter()
-            .position(|entry| matches!(entry, WorktreeEntry::Worktree { .. }))
-        {
-            self.selected_index = index;
-        } else if let Some(index) = self
-            .matches
-            .iter()
-            .position(|entry| matches!(entry, WorktreeEntry::CreateNamed { .. }))
-        {
-            self.selected_index = index;
-        } else {
-            self.selected_index = 0;
+        if has_query {
+            self.selected_index = selected_index_while_filtering(&self.matches);
         }
     }
 }
@@ -833,74 +945,26 @@ impl PickerDelegate for WorktreePickerDelegate {
     ) -> Task<()> {
         let repo_worktrees = self.all_repo_worktrees().to_vec();
 
-        let normalized_query = query.replace(' ', "-");
+        let normalized_query = worktree_name_from_query(&query);
         let worktree_name_anchor = self.worktree_name_anchor().map(Path::to_path_buf);
-        let has_named_worktree = self.all_worktrees.iter().any(|worktree| {
-            worktree.directory_name(worktree_name_anchor.as_deref()) == normalized_query
-        });
-        let create_named_disabled_reason: Option<String> = if self.has_multiple_repositories {
-            Some("Cannot create a named worktree in a project with multiple repositories".into())
-        } else if has_named_worktree {
-            Some("A worktree with this name already exists".into())
-        } else {
-            None
-        };
+        let create_named_disabled_reason = create_named_disabled_reason(
+            &normalized_query,
+            self.has_multiple_repositories,
+            &self.all_worktrees,
+            worktree_name_anchor.as_deref(),
+        );
 
-        let show_default_branch_create =
-            !self.has_multiple_repositories && self.default_branch.is_some();
-        let default_branch = self.default_branch.clone();
+        let default_branch = (!self.has_multiple_repositories)
+            .then(|| self.default_branch.clone())
+            .flatten();
 
         if query.is_empty() {
-            let mut matches = self.build_fixed_entries();
-
-            if !repo_worktrees.is_empty() {
-                let project_paths = &self.project_worktree_paths;
-
-                let sort_by_name = |a: &GitWorktree, b: &GitWorktree| {
-                    a.directory_name(worktree_name_anchor.as_deref())
-                        .cmp(&b.directory_name(worktree_name_anchor.as_deref()))
-                };
-
-                let (mut open_here, mut others): (Vec<_>, Vec<_>) = repo_worktrees
-                    .into_iter()
-                    .partition(|worktree| project_paths.contains(&worktree.path));
-                open_here.sort_by(sort_by_name);
-                others.sort_by(sort_by_name);
-
-                matches.push(WorktreeEntry::Separator);
-
-                if open_here.len() > 1 {
-                    matches.push(WorktreeEntry::SectionHeader(SharedString::new_static(
-                        "This Window",
-                    )));
-                    for worktree in open_here {
-                        matches.push(WorktreeEntry::Worktree {
-                            worktree,
-                            positions: Vec::new(),
-                        });
-                    }
-
-                    if !others.is_empty() {
-                        matches.push(WorktreeEntry::Separator);
-                    }
-
-                    for worktree in others {
-                        matches.push(WorktreeEntry::Worktree {
-                            worktree,
-                            positions: Vec::new(),
-                        });
-                    }
-                } else {
-                    for worktree in open_here.into_iter().chain(others) {
-                        matches.push(WorktreeEntry::Worktree {
-                            worktree,
-                            positions: Vec::new(),
-                        });
-                    }
-                }
-            }
-
-            self.matches = matches;
+            self.matches = unfiltered_entries(
+                self.build_fixed_entries(),
+                repo_worktrees,
+                &self.project_worktree_paths,
+                worktree_name_anchor.as_deref(),
+            );
             self.sync_selected_index(false);
             return Task::ready(());
         }
@@ -937,35 +1001,19 @@ impl PickerDelegate for WorktreePickerDelegate {
 
             picker
                 .update_in(cx, |picker, _window, cx| {
-                    let mut new_matches: Vec<WorktreeEntry> = Vec::new();
-
-                    for candidate in &fuzzy_matches {
-                        new_matches.push(WorktreeEntry::Worktree {
-                            worktree: repo_worktrees_clone[candidate.candidate_id].clone(),
-                            positions: candidate.positions.clone(),
-                        });
-                    }
-
-                    if !new_matches.is_empty() {
-                        new_matches.push(WorktreeEntry::Separator);
-                    }
-                    if show_default_branch_create {
-                        if let Some(ref default_branch) = default_branch {
-                            new_matches.push(WorktreeEntry::CreateNamed {
-                                name: normalized_query.clone(),
-                                from_branch: Some(default_branch.clone()),
-                                disabled_reason: create_named_disabled_reason.clone(),
-                            });
-                        }
-                    } else {
-                        new_matches.push(WorktreeEntry::CreateNamed {
-                            name: normalized_query.clone(),
-                            from_branch: None,
-                            disabled_reason: create_named_disabled_reason.clone(),
-                        });
-                    }
-
-                    picker.delegate.matches = new_matches;
+                    let matched_worktrees = fuzzy_matches
+                        .iter()
+                        .filter_map(|candidate| {
+                            let worktree = repo_worktrees_clone.get(candidate.candidate_id)?;
+                            Some((worktree.clone(), candidate.positions.clone()))
+                        })
+                        .collect();
+                    picker.delegate.matches = filtered_entries(
+                        matched_worktrees,
+                        normalized_query,
+                        default_branch,
+                        create_named_disabled_reason,
+                    );
                     picker.delegate.sync_selected_index(true);
 
                     cx.notify();
@@ -1621,6 +1669,450 @@ mod tests {
         let name_anchor = worktree_name_anchor(&worktrees, Some(Path::new("/repos/zed")));
 
         assert_eq!(worktree.directory_name(name_anchor), "plum-warbler");
+    }
+
+    fn linked_worktree(path: &str, branch: Option<&str>) -> GitWorktree {
+        GitWorktree {
+            path: PathBuf::from(path),
+            ref_name: branch.map(|branch| format!("refs/heads/{branch}").into()),
+            sha: "8166e3d".into(),
+            is_main: false,
+            is_bare: false,
+        }
+    }
+
+    fn main_worktree(path: &str) -> GitWorktree {
+        GitWorktree {
+            is_main: true,
+            ..linked_worktree(path, Some("main"))
+        }
+    }
+
+    fn origin(branch: &str) -> RemoteBranchName {
+        RemoteBranchName {
+            remote_name: "origin".to_string(),
+            branch_name: branch.to_string(),
+        }
+    }
+
+    fn describe(entries: &[WorktreeEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                WorktreeEntry::CreateFromCurrentBranch => "create from current".to_string(),
+                WorktreeEntry::CreateFromDefaultBranch { default_branch } => {
+                    format!("create from {}", default_branch.display_name())
+                }
+                WorktreeEntry::Separator => "---".to_string(),
+                WorktreeEntry::SectionHeader(title) => format!("# {title}"),
+                WorktreeEntry::Worktree { worktree, .. } => worktree.path.display().to_string(),
+                WorktreeEntry::CreateNamed {
+                    name,
+                    from_branch,
+                    disabled_reason,
+                } => format!(
+                    "create {name} from {} ({})",
+                    from_branch
+                        .as_ref()
+                        .map_or("current".to_string(), RemoteBranchName::display_name),
+                    disabled_reason.as_deref().unwrap_or("enabled")
+                ),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_name_anchor_is_the_main_worktree_or_else_the_repository() {
+        let main = main_worktree("/repos/zed");
+        let linked = linked_worktree("/worktrees/zed/plum/zed", None);
+        let identity = Some(Path::new("/repos/identity"));
+        assert_eq!(
+            worktree_name_anchor(&[linked.clone(), main.clone()], identity),
+            Some(Path::new("/repos/zed"))
+        );
+        assert_eq!(
+            worktree_name_anchor(std::slice::from_ref(&linked), identity),
+            Some(Path::new("/repos/identity"))
+        );
+        assert_eq!(worktree_name_anchor(&[linked], None), None);
+        assert_eq!(worktree_name_anchor(&[], None), None);
+    }
+
+    #[test]
+    fn remove_commands_quote_nothing_and_add_force_only_when_asked() {
+        for (path, force, command) in [
+            ("/w/a", false, "worktree remove /w/a"),
+            ("/w/a", true, "worktree remove --force /w/a"),
+            ("/w/мой проект", false, "worktree remove /w/мой проект"),
+            ("/w/-dash", true, "worktree remove --force /w/-dash"),
+        ] {
+            assert_eq!(remove_worktree_command(Path::new(path), force), command);
+        }
+    }
+
+    #[test]
+    fn a_dirty_worktree_removal_offers_to_force_delete_it() {
+        let dirty = anyhow::anyhow!(
+            "fatal: '/w/feature' contains modified or untracked files, use --force to delete it"
+        );
+        assert_eq!(
+            force_delete_prompt_for_worktree_remove_error(&dirty, "feature").as_deref(),
+            Some("Worktree \"feature\" contains modified or untracked files. Force delete it?")
+        );
+        let shouting = anyhow::anyhow!(
+            "FATAL: '/w/x' CONTAINS MODIFIED OR UNTRACKED FILES, USE --FORCE TO DELETE IT"
+        );
+        assert!(force_delete_prompt_for_worktree_remove_error(&shouting, "x").is_some());
+        assert_eq!(
+            force_delete_prompt_for_worktree_remove_error(&dirty, "мой \"проект\"").as_deref(),
+            Some(
+                "Worktree \"мой \"проект\"\" contains modified or untracked files. Force delete it?"
+            )
+        );
+    }
+
+    #[test]
+    fn other_removal_errors_offer_no_force_delete() {
+        for message in [
+            "",
+            "fatal: '/w/x' is a main working tree",
+            "fatal: '/w/x' contains modified or untracked files",
+            "use --force to delete it",
+            "fatal: '/w/x' is locked; use 'unlock' to override, or 'remove -f -f'",
+            "fatal: not a git repository",
+        ] {
+            let error = anyhow::anyhow!("{message}");
+            assert_eq!(
+                force_delete_prompt_for_worktree_remove_error(&error, "x"),
+                None,
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn spaces_in_the_query_become_dashes_in_the_worktree_name() {
+        for (query, name) in [
+            ("", ""),
+            ("fix", "fix"),
+            ("fix login bug", "fix-login-bug"),
+            (" lead", "-lead"),
+            ("a  b", "a--b"),
+            ("ветка фикс", "ветка-фикс"),
+            ("tab\tstays", "tab\tstays"),
+        ] {
+            assert_eq!(worktree_name_from_query(query), name, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn a_named_worktree_is_refused_in_several_repositories_first() {
+        let worktrees = [linked_worktree("/worktrees/zed/taken/zed", None)];
+        let anchor = Some(Path::new("/repos/zed"));
+        assert_eq!(
+            create_named_disabled_reason("taken", true, &worktrees, anchor).as_deref(),
+            Some("Cannot create a named worktree in a project with multiple repositories")
+        );
+        assert_eq!(
+            create_named_disabled_reason("taken", false, &worktrees, anchor).as_deref(),
+            Some("A worktree with this name already exists")
+        );
+        assert_eq!(
+            create_named_disabled_reason("free", false, &worktrees, anchor),
+            None
+        );
+        assert_eq!(
+            create_named_disabled_reason("Taken", false, &worktrees, anchor),
+            None,
+            "names compare exactly"
+        );
+    }
+
+    #[test]
+    fn a_named_worktree_cannot_climb_out_of_the_worktree_directory() {
+        for name in ["..", ".", "../x", "a/../../b", "a/./b", "x/..", "..\\x"] {
+            assert_eq!(
+                create_named_disabled_reason(name, false, &[], None).as_deref(),
+                Some("A worktree name cannot contain . or .. folders"),
+                "{name:?}"
+            );
+        }
+        for name in ["...", "a..b", ".hidden", "a/b", "v1.0", "-x", "мой"] {
+            assert_eq!(
+                create_named_disabled_reason(name, false, &[], None),
+                None,
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_worktrees_only_the_create_entries_are_listed() {
+        let entries = unfiltered_entries(
+            vec![WorktreeEntry::CreateFromCurrentBranch],
+            Vec::new(),
+            &HashSet::default(),
+            None,
+        );
+        assert_eq!(describe(&entries), ["create from current"]);
+        assert!(unfiltered_entries(Vec::new(), Vec::new(), &HashSet::default(), None).is_empty());
+    }
+
+    #[test]
+    fn worktrees_are_listed_by_name_after_a_separator() {
+        let entries = unfiltered_entries(
+            vec![
+                WorktreeEntry::CreateFromDefaultBranch {
+                    default_branch: origin("main"),
+                },
+                WorktreeEntry::CreateFromCurrentBranch,
+            ],
+            vec![
+                linked_worktree("/w/zeta", None),
+                linked_worktree("/w/alpha", None),
+                linked_worktree("/w/мой", None),
+            ],
+            &HashSet::default(),
+            None,
+        );
+        assert_eq!(
+            describe(&entries),
+            [
+                "create from origin/main",
+                "create from current",
+                "---",
+                "/w/alpha",
+                "/w/zeta",
+                "/w/мой"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_worktree_open_here_leads_without_a_header() {
+        let mut open = HashSet::default();
+        open.insert(PathBuf::from("/w/zeta"));
+        let entries = unfiltered_entries(
+            Vec::new(),
+            vec![
+                linked_worktree("/w/alpha", None),
+                linked_worktree("/w/zeta", None),
+            ],
+            &open,
+            None,
+        );
+        assert_eq!(describe(&entries), ["---", "/w/zeta", "/w/alpha"]);
+    }
+
+    #[test]
+    fn several_worktrees_open_here_get_their_own_section() {
+        let mut open = HashSet::default();
+        open.insert(PathBuf::from("/w/b"));
+        open.insert(PathBuf::from("/w/a"));
+        let entries = unfiltered_entries(
+            Vec::new(),
+            vec![
+                linked_worktree("/w/c", None),
+                linked_worktree("/w/b", None),
+                linked_worktree("/w/a", None),
+            ],
+            &open,
+            None,
+        );
+        assert_eq!(
+            describe(&entries),
+            ["---", "# This Window", "/w/a", "/w/b", "---", "/w/c"]
+        );
+
+        let only_open = unfiltered_entries(
+            Vec::new(),
+            vec![linked_worktree("/w/b", None), linked_worktree("/w/a", None)],
+            &open,
+            None,
+        );
+        assert_eq!(
+            describe(&only_open),
+            ["---", "# This Window", "/w/a", "/w/b"],
+            "no trailing separator without other worktrees"
+        );
+    }
+
+    #[test]
+    fn the_main_worktree_sorts_by_its_display_name() {
+        let entries = unfiltered_entries(
+            Vec::new(),
+            vec![
+                linked_worktree("/w/zzz", None),
+                main_worktree("/repos/app"),
+                linked_worktree("/w/aaa", None),
+            ],
+            &HashSet::default(),
+            Some(Path::new("/repos/app")),
+        );
+        assert_eq!(
+            describe(&entries),
+            ["---", "/w/aaa", "/repos/app", "/w/zzz"],
+            "the main worktree is named \"main worktree\""
+        );
+    }
+
+    #[test]
+    fn a_query_lists_matches_then_the_entry_naming_a_new_worktree() {
+        let entries = filtered_entries(
+            vec![(linked_worktree("/w/fix", None), vec![0, 1, 2])],
+            "fix".to_string(),
+            Some(origin("main")),
+            None,
+        );
+        assert_eq!(
+            describe(&entries),
+            ["/w/fix", "---", "create fix from origin/main (enabled)"]
+        );
+        assert_eq!(
+            entries.first(),
+            Some(&WorktreeEntry::Worktree {
+                worktree: linked_worktree("/w/fix", None),
+                positions: vec![0, 1, 2],
+            })
+        );
+
+        let nothing_matched = filtered_entries(
+            Vec::new(),
+            "new-idea".to_string(),
+            None,
+            Some("A worktree with this name already exists".to_string()),
+        );
+        assert_eq!(
+            describe(&nothing_matched),
+            ["create new-idea from current (A worktree with this name already exists)"]
+        );
+    }
+
+    #[test]
+    fn filtering_selects_the_first_worktree_then_the_create_entry() {
+        let worktree = WorktreeEntry::Worktree {
+            worktree: linked_worktree("/w/a", None),
+            positions: Vec::new(),
+        };
+        let create = WorktreeEntry::CreateNamed {
+            name: "a".to_string(),
+            from_branch: None,
+            disabled_reason: None,
+        };
+        assert_eq!(selected_index_while_filtering(&[]), 0);
+        assert_eq!(
+            selected_index_while_filtering(&[WorktreeEntry::Separator, create.clone()]),
+            1
+        );
+        assert_eq!(
+            selected_index_while_filtering(&[
+                WorktreeEntry::Separator,
+                create.clone(),
+                worktree.clone()
+            ]),
+            2
+        );
+        assert_eq!(
+            selected_index_while_filtering(&[worktree, WorktreeEntry::Separator, create]),
+            0
+        );
+        assert_eq!(
+            selected_index_while_filtering(&[
+                WorktreeEntry::Separator,
+                WorktreeEntry::SectionHeader(SharedString::new_static("x"))
+            ]),
+            0
+        );
+    }
+
+    #[test]
+    fn create_entries_fill_in_the_dialog_with_their_branch() {
+        let prefill = |entry: &WorktreeEntry, current: Option<&str>| {
+            dialog_prefill_for(entry, current)
+                .map(|prefill| (prefill.mode, prefill.branch_name, prefill.git_ref))
+        };
+        let new = Some(BranchMode::New);
+        assert_eq!(
+            prefill(&WorktreeEntry::CreateFromCurrentBranch, Some("feature/x")),
+            Some((new, None, Some("feature/x".to_string())))
+        );
+        assert_eq!(
+            prefill(&WorktreeEntry::CreateFromCurrentBranch, None),
+            Some((new, None, None)),
+            "a detached HEAD leaves the base to the dialog"
+        );
+        assert_eq!(
+            prefill(
+                &WorktreeEntry::CreateFromDefaultBranch {
+                    default_branch: origin("main")
+                },
+                Some("feature/x")
+            ),
+            Some((new, None, Some("origin/main".to_string())))
+        );
+        let named = |from_branch| WorktreeEntry::CreateNamed {
+            name: "spike".to_string(),
+            from_branch,
+            disabled_reason: None,
+        };
+        assert_eq!(
+            prefill(&named(Some(origin("develop"))), Some("feature/x")),
+            Some((
+                new,
+                Some("spike".to_string()),
+                Some("origin/develop".to_string())
+            ))
+        );
+        assert_eq!(
+            prefill(&named(None), Some("feature/x")),
+            Some((
+                new,
+                Some("spike".to_string()),
+                Some("feature/x".to_string())
+            ))
+        );
+        assert_eq!(
+            dialog_prefill_for(&named(None), None).and_then(|prefill| prefill.repository),
+            None
+        );
+    }
+
+    #[test]
+    fn rows_that_create_nothing_fill_in_no_dialog() {
+        for entry in [
+            WorktreeEntry::Separator,
+            WorktreeEntry::SectionHeader(SharedString::new_static("This Window")),
+            WorktreeEntry::Worktree {
+                worktree: linked_worktree("/w/a", None),
+                positions: Vec::new(),
+            },
+            WorktreeEntry::CreateNamed {
+                name: "taken".to_string(),
+                from_branch: None,
+                disabled_reason: Some("A worktree with this name already exists".to_string()),
+            },
+        ] {
+            assert_eq!(dialog_prefill_for(&entry, Some("main")), None, "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn only_linked_worktrees_closed_in_this_window_can_be_deleted() {
+        let mut open = HashSet::default();
+        open.insert(PathBuf::from("/w/open"));
+        assert!(can_delete_worktree(
+            &linked_worktree("/w/closed", None),
+            &open
+        ));
+        assert!(!can_delete_worktree(
+            &linked_worktree("/w/open", None),
+            &open
+        ));
+        assert!(!can_delete_worktree(&main_worktree("/repos/app"), &open));
+        assert!(!can_delete_worktree(
+            &main_worktree("/repos/app"),
+            &HashSet::default()
+        ));
     }
 
     async fn init_worktree_picker_test(
@@ -2336,5 +2828,47 @@ mod tests {
             repo_contains_worktree(&repository, &worktree_path, &mut cx).await,
             "removing the worktree from the window should not delete the git worktree"
         );
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+        use util::paths::PathStyle;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 512,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn a_name_the_picker_allows_never_leaves_the_worktree_directory(
+                pieces in prop::collection::vec(
+                    prop::sample::select(&["a", "b", "ветка", ".", "..", "/", "\\", " ", "-", ".a", "a."][..]),
+                    1..8,
+                ),
+            ) {
+                let name = worktree_name_from_query(&pieces.concat());
+                let directory = Path::new("/worktrees/project");
+                let escapes = PathStyle::Unix
+                    .join_path(directory, &name)
+                    .is_ok_and(|path| !path.starts_with(directory));
+                let reason = create_named_disabled_reason(&name, false, &[], None);
+                prop_assert!(
+                    !escapes || reason.as_deref() == Some("A worktree name cannot contain . or .. folders"),
+                    "{:?} escapes yet the picker allows it: {:?}",
+                    name,
+                    reason
+                );
+            }
+
+            #[test]
+            fn a_worktree_name_never_holds_a_space(query in "[a-z /.]{0,16}") {
+                let name = worktree_name_from_query(&query);
+                prop_assert!(!name.contains(' '));
+                prop_assert_eq!(name.chars().count(), query.chars().count());
+            }
+        }
     }
 }

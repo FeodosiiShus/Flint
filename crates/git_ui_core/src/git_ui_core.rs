@@ -126,7 +126,7 @@ const BRANCH_NAME_SUFFIX_LENGTH: usize = 5;
 /// protected from the cut.
 pub fn truncate_branch_name(name: &str, max_length: usize) -> String {
     let length = name.chars().count();
-    if length <= max_length + BRANCH_NAME_LENGTH_DELTA {
+    if length <= max_length.saturating_add(BRANCH_NAME_LENGTH_DELTA) {
         return name.to_string();
     }
     let shortened_length = max_length.saturating_sub(1);
@@ -173,5 +173,83 @@ mod tests {
     fn a_limit_too_small_for_the_suffix_keeps_the_name() {
         let name = "a".repeat(20);
         assert_eq!(truncate_branch_name(&name, 3), name);
+    }
+
+    #[test]
+    fn the_slack_boundary_is_inclusive() {
+        let at_slack = "a".repeat(80 + BRANCH_NAME_LENGTH_DELTA);
+        assert_eq!(truncate_branch_name(&at_slack, 80), at_slack);
+        let past_slack = "a".repeat(80 + BRANCH_NAME_LENGTH_DELTA + 1);
+        assert_eq!(truncate_branch_name(&past_slack, 80).chars().count(), 79);
+    }
+
+    #[test]
+    fn the_smallest_limit_that_fits_the_suffix_keeps_only_the_suffix() {
+        let name = format!("{}tail5", "x".repeat(30));
+        assert_eq!(truncate_branch_name(&name, 7), "\u{2026}tail5");
+        assert_eq!(truncate_branch_name(&name, 8), "x\u{2026}tail5");
+        assert_eq!(truncate_branch_name(&name, 6), name);
+        assert_eq!(truncate_branch_name(&name, 0), name);
+    }
+
+    #[test]
+    fn empty_and_unicode_names_are_truncated_by_character() {
+        assert_eq!(truncate_branch_name("", 0), "");
+        assert_eq!(truncate_branch_name("", 80), "");
+        let rockets = "🚀".repeat(30);
+        let truncated = truncate_branch_name(&rockets, 10);
+        assert_eq!(
+            truncated,
+            format!("{}\u{2026}{}", "🚀".repeat(3), "🚀".repeat(5))
+        );
+        let nested = "команда/задача-номер-сорок-два/исправление";
+        let truncated = truncate_branch_name(nested, 20);
+        assert_eq!(truncated.chars().count(), 19);
+        assert!(truncated.starts_with("команда/задач"));
+        assert!(truncated.ends_with("\u{2026}ление"));
+    }
+
+    #[test]
+    fn huge_limits_keep_every_name() {
+        let name = "x".repeat(10_000);
+        assert_eq!(
+            truncate_branch_name(&name, usize::MAX - BRANCH_NAME_LENGTH_DELTA),
+            name
+        );
+        assert_eq!(
+            truncate_branch_name(&name, usize::MAX),
+            name,
+            "the slack does not overflow"
+        );
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 512,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn a_truncated_name_keeps_its_ends_and_fits(name in "[a-zé🚀/-]{0,120}", max_length in 0usize..100) {
+                let truncated = truncate_branch_name(&name, max_length);
+                if truncated == name {
+                    return Ok(());
+                }
+                let length = name.chars().count();
+                prop_assert!(length > max_length + BRANCH_NAME_LENGTH_DELTA);
+                prop_assert_eq!(truncated.chars().count(), max_length - 1);
+                let (prefix, suffix) = truncated
+                    .split_once('\u{2026}')
+                    .expect("a truncated name holds the ellipsis");
+                prop_assert!(name.starts_with(prefix));
+                prop_assert!(name.ends_with(suffix));
+                prop_assert_eq!(suffix.chars().count(), BRANCH_NAME_SUFFIX_LENGTH);
+            }
+        }
     }
 }

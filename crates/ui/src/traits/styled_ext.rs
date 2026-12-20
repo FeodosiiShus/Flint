@@ -2,7 +2,10 @@ use gpui::{App, BoxShadow, Hsla, Styled, Window, hsla, px};
 use std::sync::Arc;
 
 use crate::prelude::*;
-use crate::{DialogWidth, ElevationIndex, POPUP_SURFACE_METRICS, SurfaceKind, SurfaceMaterial};
+use crate::{
+    DialogWidth, ElevationIndex, GLASS_RADIUS_XLARGE, POPUP_SURFACE_METRICS, SurfaceKind,
+    SurfaceMaterial, composer_blur_radius, glass_floating_shadow, glass_highlight,
+};
 use settings::Settings as _;
 use theme_settings::GlassSettings;
 
@@ -31,13 +34,14 @@ pub fn bar_is_glass(cx: &App) -> bool {
 /// Popups, dialogs, balloons and tool window islands all take it through [`glass_surface`], so
 /// their glass looks the same.
 ///
-/// Flint draws the blur and the tint itself, so every Mac shows the same glass. With
-/// `FLINT_NATIVE_GLASS` on macOS 26 the system's `NSGlassEffectView` draws both the blur and the
-/// lighting, so the element only hands it the theme tint and paints no fill of its own; a fill
-/// would sit above the material and flatten it.
+/// Where the system has no Liquid Glass of its own, or the `glass.native` setting is off, Flint
+/// draws the blur and the tint itself. On macOS 26 the system's `NSGlassEffectView` draws both
+/// the blur and the lighting, so the element only hands it the theme tint and paints no fill of
+/// its own; a fill would sit above the material and flatten it.
 ///
-/// [`GlassSettings`] sets how much of the theme's colour covers the glass.
-fn glass_material<E: Styled>(this: E, cx: &App) -> E {
+/// [`GlassSettings`] sets how much of the theme's colour covers the glass; `blur_radius` is how
+/// far the glass Flint draws blurs.
+fn glass_material<E: Styled>(this: E, blur_radius: Pixels, cx: &App) -> E {
     let glass = GlassSettings::get_global(cx);
     let native = cx.supports_native_glass();
     let tint = cx
@@ -46,10 +50,10 @@ fn glass_material<E: Styled>(this: E, cx: &App) -> E {
         .elevated_surface_background
         .opacity(glass.tint(native));
     if native {
-        this.backdrop_glass(glass.blur_radius, tint)
+        this.backdrop_glass(blur_radius, tint)
     } else {
         this.bg(tint)
-            .backdrop_blur(glass.blur_radius)
+            .backdrop_blur(blur_radius)
             .backdrop_lens(glass.refraction)
     }
 }
@@ -82,11 +86,16 @@ fn surface_fills(cx: &App) -> Arc<[Hsla]> {
 /// Everything painted inside leaves the theme's surface colours transparent
 /// ([`Styled::glass_fills`]), so no panel, placeholder or editor has to know it lies on glass; a
 /// fill that has to hide what lies behind it says so with [`Styled::keep_glass_fill`].
-fn glass_surface<E: Styled>(this: E, mut shadows: Vec<BoxShadow>, cx: &App) -> E {
+fn glass_surface<E: Styled>(
+    this: E,
+    mut shadows: Vec<BoxShadow>,
+    blur_radius: Pixels,
+    cx: &App,
+) -> E {
     if !cx.supports_native_glass() {
-        shadows.push(BoxShadow::new(px(0.), px(1.), hsla(0., 0., 1., 0.06)).inset());
+        shadows.push(BoxShadow::new(px(0.), px(1.), glass_highlight()).inset());
     }
-    glass_material(this, cx)
+    glass_material(this, blur_radius, cx)
         .shadow(shadows)
         .glass_fills(surface_fills(cx))
 }
@@ -100,7 +109,8 @@ fn surface<E: Styled + InteractiveElement>(this: E, kind: SurfaceKind, cx: &App)
         .border(standard.border_width)
         .border_color(colors.border_variant);
     if surface_is_glass(kind, cx) {
-        glass_surface(this, standard.elevation.shadow(cx), cx)
+        let blur_radius = GlassSettings::get_global(cx).blur_radius;
+        glass_surface(this, standard.elevation.shadow(cx), blur_radius, cx)
     } else {
         this.bg(colors.elevated_surface_background)
             .shadow(standard.elevation.shadow(cx))
@@ -166,7 +176,31 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
         let hairline = BoxShadow::new(px(0.), px(0.), cx.theme().colors().border_variant)
             .spread_radius(SurfaceKind::Popup.standard().border_width)
             .inset();
-        glass_surface(self.rounded(corner_radius), vec![hairline], cx)
+        let blur_radius = GlassSettings::get_global(cx).blur_radius;
+        glass_surface(self.rounded(corner_radius), vec![hairline], blur_radius, cx)
+    }
+
+    /// A composer that floats over the content it writes into, like the agents window's message
+    /// box over its timeline: a [`GLASS_RADIUS_XLARGE`] card of the tool windows' glass that
+    /// blurs a little further and casts the floating shadow, so the lines scrolling under it stay
+    /// unreadable. With Reduce Transparency it is an opaque card with the same edge and shadow.
+    fn composer_surface(self, cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        let this = self.rounded(GLASS_RADIUS_XLARGE);
+        if !tool_window_is_glass(true, cx) {
+            return this
+                .bg(colors.elevated_surface_background)
+                .border(SurfaceKind::Popup.standard().border_width)
+                .border_color(colors.border_variant)
+                .shadow(glass_floating_shadow());
+        }
+        let hairline = BoxShadow::new(px(0.), px(0.), colors.border_variant)
+            .spread_radius(SurfaceKind::Popup.standard().border_width)
+            .inset();
+        let mut shadows = glass_floating_shadow();
+        shadows.push(hairline);
+        let blur_radius = composer_blur_radius(GlassSettings::get_global(cx).blur_radius);
+        glass_surface(this, shadows, blur_radius, cx)
     }
 
     /// A bar of the window frame — the title bar or a tool window bar — that `fill` would paint

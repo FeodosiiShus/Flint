@@ -43,6 +43,7 @@ zed_actions.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
 util = { workspace = true, features = ["test-support"] }

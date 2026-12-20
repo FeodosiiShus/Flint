@@ -1,8 +1,10 @@
 use chrono::Utc;
 use std::{
+    cell::Cell,
     collections::HashSet,
     ops::Range,
     path::Path,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,25 +17,28 @@ use agent_client_protocol_schema::v1::{
 };
 use editor::{Editor, EditorElement, EditorEvent, EditorStyle, HighlightKey, MultiBufferOffset};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Entity, FocusHandle, Focusable,
-    FollowMode, HighlightStyle, ListAlignment, ListState, ScrollStrategy, SharedString, StyledText,
-    Subscription, Task, TextStyle, UniformListScrollHandle, Window, list, pulsating_between, px,
-    uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, EntityId,
+    FocusHandle, Focusable, FollowMode, HighlightStyle, Hsla, ListAlignment, ListState, Pixels,
+    ScrollStrategy, SharedString, StyledText, Subscription, Task, TextStyle,
+    UniformListScrollHandle, Window, canvas, linear_color_stop, linear_gradient, list,
+    pulsating_between, px, uniform_list,
 };
 use markdown::{MarkdownElement, MarkdownFont, MarkdownStyle};
 use picker::Picker;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
-    ContextMenu, DropdownMenu, DropdownStyle, HighlightedLabel, ListItem, ListItemSpacing,
-    PopoverMenu, Tooltip, prelude::*,
+    ContextMenu, DropdownMenu, DropdownStyle, GLASS_ISLAND_INSET, GLASS_LINE_HEIGHT,
+    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
+    GLASS_TEXT_SIZE, HighlightedLabel, ListItem, ListItemSpacing, PopoverMenu, Tooltip,
+    capsule_radius, prelude::*,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use workspace::AppState;
 
 use crate::{
-    SendMessage, StopTurn, ToggleReview,
+    RetrySession, SESSION_HEADER_HEIGHT, SendMessage, StopTurn, ToggleReview, composer_card,
     harness::Harness,
     inspector::{Inspector, InspectorEvent},
     thread::{
@@ -59,6 +64,11 @@ use model_picker::ModelPickerDelegate;
 use session_controls::SessionPickerDelegate;
 
 const TIMELINE_WIDTH: f32 = 760.;
+/// Wide enough for a five-digit line number in the diffs' small text.
+const DIFF_GUTTER_WIDTH: f32 = 44.;
+const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
+/// How far a clickable timeline row's hover fill reaches past its icon and text.
+const ACTIVITY_HOVER_INSET: Pixels = px(4.);
 /// Long tool output and diffs are cut here; the rest is in the file itself.
 const MAX_SHOWN_LINES: usize = 400;
 /// How far past the screen the timeline lays out rows, so scrolling a little
@@ -122,6 +132,9 @@ pub struct ThreadView {
     /// One row per thread entry, then a row for how the session started or
     /// ended and what it changed. Only the rows on screen are drawn.
     pub(crate) timeline: ListState,
+    /// The height of the composer and the cards above it as last drawn: they float over the
+    /// timeline's end, so the last row scrolls clear of them.
+    composer_height: Rc<Cell<Pixels>>,
     pub(crate) expanded_entries: HashSet<usize>,
     expanded_subagents: HashSet<(usize, SharedString)>,
     history_menu: ui::PopoverMenuHandle<Picker<SessionPickerDelegate>>,
@@ -151,6 +164,10 @@ pub struct ThreadView {
 }
 
 impl ThreadView {
+    pub fn is_linked_worktree(&self) -> bool {
+        self.is_linked_worktree
+    }
+
     pub fn new(
         thread: Entity<AgentThread>,
         branch: Option<SharedString>,
@@ -210,6 +227,7 @@ impl ThreadView {
             is_linked_worktree,
             usage,
             timeline,
+            composer_height: Rc::new(Cell::new(px(0.))),
             expanded_entries: HashSet::default(),
             expanded_subagents: HashSet::default(),
             history_menu: ui::PopoverMenuHandle::default(),
@@ -466,9 +484,8 @@ impl ThreadView {
     /// Lists the session folder's files in the background, again once the
     /// list is old enough to miss files the agent made.
     fn ensure_mention_index(&mut self, cx: &mut Context<Self>) {
-        let fresh = self
-            .mention_index_built
-            .is_some_and(|built| built.elapsed() < MENTION_INDEX_LIFETIME);
+        let fresh =
+            mention_index_is_fresh(self.mention_index_built, cx.background_executor().now());
         if fresh || self.mention_index_building {
             return;
         }
@@ -483,7 +500,7 @@ impl ThreadView {
                 .await;
             this.update(cx, |this, cx| {
                 this.mention_index = Some(Arc::new(index));
-                this.mention_index_built = Some(Instant::now());
+                this.mention_index_built = Some(cx.background_executor().now());
                 this.mention_index_building = false;
                 if let Some(query) = this
                     .suggestions
@@ -513,8 +530,8 @@ impl ThreadView {
         let Some(suggestions) = self.suggestions.as_mut() else {
             return false;
         };
-        let count = suggestions.items.len() as isize;
-        suggestions.selected = (suggestions.selected as isize + step).rem_euclid(count) as usize;
+        suggestions.selected =
+            stepped_selection(suggestions.selected, step, suggestions.items.len());
         self.suggestion_scroll
             .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         cx.notify();
@@ -544,11 +561,7 @@ impl ThreadView {
             self.suggestions = Some(suggestions);
             return;
         };
-        let replacement = match item {
-            Suggestion::Command(command) => format!("{} ", command.invocation()),
-            Suggestion::File { path, .. } => mentions::mention_text(path),
-            Suggestion::Model { value, .. } => format!("^{value} "),
-        };
+        let replacement = suggestion_text(item);
         let range = suggestions.range;
         let cursor = MultiBufferOffset(range.start + replacement.len());
         self.composer.update(cx, |editor, cx| {
@@ -663,14 +676,16 @@ impl ThreadView {
                     .child(render_output(text, cx))
                     .into_any_element()
             }
-            ThreadEntry::Assistant { markdown, .. } => div()
-                .w_full()
-                .py_1()
-                .child(MarkdownElement::new(
-                    markdown.clone(),
-                    MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
-                ))
-                .into_any_element(),
+            ThreadEntry::Assistant { markdown, .. } => {
+                let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
+                style.base_text_style.font_size = GLASS_TEXT_SIZE.into();
+                style.base_text_style.line_height = relative(GLASS_LINE_HEIGHT);
+                div()
+                    .w_full()
+                    .py_1()
+                    .child(MarkdownElement::new(markdown.clone(), style))
+                    .into_any_element()
+            }
             ThreadEntry::Thought {
                 text,
                 started,
@@ -689,14 +704,17 @@ impl ThreadView {
                 });
                 v_flex()
                     .w_full()
-                    .child(activity_line(
-                        ("thought", index),
-                        IconName::ToolThink,
-                        label,
-                        None,
-                        duration.is_none(),
-                        Some(expanded),
-                        cx.listener(move |this, _, _, cx| this.toggle_entry(index, cx)),
+                    .child(hoverable(
+                        activity_line(
+                            ("thought", index),
+                            IconName::ToolThink,
+                            label,
+                            None,
+                            duration.is_none(),
+                            Some(expanded),
+                            cx.listener(move |this, _, _, cx| this.toggle_entry(index, cx)),
+                        ),
+                        cx,
                     ))
                     .children(body)
                     .into_any_element()
@@ -718,6 +736,7 @@ impl ThreadView {
                 )
                 .into_any_element(),
             ThreadEntry::Notice { text, is_error } => h_flex()
+                .group(SharedString::from(format!("notice-{index}")))
                 .gap_2()
                 .py_1()
                 .child(
@@ -742,6 +761,12 @@ impl ThreadView {
                             Color::Muted
                         }),
                 )
+                .when(*is_error, |this| {
+                    this.child(
+                        copy_button(("copy-notice", index), text.clone())
+                            .visible_on_hover(SharedString::from(format!("notice-{index}"))),
+                    )
+                })
                 .into_any_element(),
         }
     }
@@ -796,6 +821,9 @@ impl ThreadView {
         if failed {
             line = line.text_color(cx.theme().status().error);
         }
+        if expandable {
+            line = hoverable(line, cx);
+        }
         let subagents = tool.subagents();
         let details = (expanded && expandable && subagents.is_empty()).then(|| match omp_body {
             Some(body) => v_flex().pl_6().pb_2().child(body),
@@ -803,7 +831,11 @@ impl ThreadView {
                 .pl_6()
                 .pb_2()
                 .gap_2()
-                .children(tool.diffs.iter().map(|diff| render_diff(&diff.lines, cx)))
+                .children(
+                    tool.diffs
+                        .iter()
+                        .map(|diff| render_diff_card(&diff.lines, cx)),
+                )
                 .children(tool.output.clone().map(|output| render_output(&output, cx))),
         });
         let subagent_cards = (!subagents.is_empty()).then(|| {
@@ -1315,7 +1347,6 @@ impl ThreadView {
         let options = self.render_options(window, cx);
         let kiro_button = self.render_kiro_button(cx);
         let omp_button = self.render_omp_button(cx);
-        let colors = cx.theme().colors();
         let thread = self.thread.read(cx);
         let running = thread.status.is_running();
         let can_send = !matches!(
@@ -1337,7 +1368,8 @@ impl ThreadView {
                     cx.listener(|this, _, window, cx| this.send_message(&SendMessage, window, cx)),
                 )
         };
-        v_flex()
+        composer_card(cx)
+            .debug_selector(|| "thread-composer".into())
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
             .on_action(cx.listener(Self::cycle_mode))
@@ -1363,14 +1395,8 @@ impl ThreadView {
                     cx.stop_propagation();
                 }
             }))
-            .w_full()
             .gap_1()
             .p_2()
-            .rounded_xl()
-            .border_1()
-            .border_color(colors.border_variant.opacity(0.6))
-            .bg(colors.editor_background.opacity(0.55))
-            .shadow_md()
             .child(div().px_1().child(composer_editor(&self.composer, cx)))
             .child(
                 h_flex()
@@ -1561,25 +1587,62 @@ impl ThreadView {
 
     fn render_start_state(&self, cx: &App) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
-        let (icon, color, text): (IconName, Color, SharedString) = match &thread.status {
-            ThreadStatus::Starting if thread.entries.is_empty() => (
-                IconName::LoadCircle,
-                Color::Muted,
-                format!("Starting {}…", thread.harness.name()).into(),
+        match &thread.status {
+            ThreadStatus::Starting => Some(render_starting(thread.harness, cx)),
+            ThreadStatus::Failed(reason) => Some(render_failure(reason.clone(), cx)),
+            ThreadStatus::Closed(reason) => Some(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .py_2()
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(reason.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element(),
             ),
-            ThreadStatus::Failed(reason) => (IconName::XCircle, Color::Error, reason.clone()),
-            ThreadStatus::Closed(reason) => (IconName::Info, Color::Muted, reason.clone()),
-            _ => return None,
-        };
+            ThreadStatus::Idle if thread.entries.is_empty() => Some(render_empty(thread.harness)),
+            _ => None,
+        }
+    }
+
+    fn render_jump_to_latest(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let scrolled_back =
+            !self.timeline.is_following_tail() && self.timeline.is_scrolled_to_end() == Some(false);
+        if !scrolled_back {
+            return None;
+        }
         Some(
             h_flex()
-                .items_start()
-                .gap_2()
-                .py_2()
-                .child(Icon::new(icon).size(IconSize::Small).color(color))
-                .child(Label::new(text).size(LabelSize::Small).color(color))
+                .w_full()
+                .justify_center()
+                .child(
+                    composer_card(cx)
+                        .w_auto()
+                        .rounded(capsule_radius(px(JUMP_TO_LATEST_HEIGHT)))
+                        .h(px(JUMP_TO_LATEST_HEIGHT))
+                        .justify_center()
+                        .px_1()
+                        .child(
+                            Button::new("jump-to-latest", "Jump to latest")
+                                .label_size(LabelSize::Small)
+                                .start_icon(Icon::new(IconName::ArrowDown).size(IconSize::Small))
+                                .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
+                        ),
+                )
                 .into_any_element(),
         )
+    }
+
+    fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.timeline.set_follow_mode(FollowMode::Tail);
+        cx.notify();
     }
 
     fn inspector(
@@ -1658,7 +1721,9 @@ impl Render for ThreadView {
         let omp_status = self.render_omp_status(cx);
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(cx);
+        let jump_to_latest = self.render_jump_to_latest(cx);
         let review = self.inspector.clone().filter(|_| self.review_open);
+        let content_background = cx.theme().colors().editor_background;
 
         h_flex()
             .track_focus(&self.focus_handle)
@@ -1666,45 +1731,238 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::toggle_review))
             .size_full()
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .child(
-                        div().id("thread-timeline").flex_1().min_h_0().child(
+                        div().id("thread-timeline").size_full().child(
                             list(
                                 self.timeline.clone(),
                                 cx.processor(|this, index, window, cx| {
                                     this.render_timeline_row(index, window, cx)
                                 }),
                             )
-                            .size_full(),
+                            .size_full()
+                            .pt(px(SESSION_HEADER_HEIGHT))
+                            .pb(self.composer_height.get()),
                         ),
                     )
                     .child(
                         v_flex()
-                            .flex_none()
-                            .mx_auto()
-                            .w_full()
-                            .max_w(px(TIMELINE_WIDTH))
-                            .px_6()
-                            .pb_3()
-                            .gap_2()
-                            .children(sign_in)
-                            .children(permissions)
-                            .children(elicitations)
-                            .children(plan)
-                            .children(kiro_status)
-                            .children(kiro_panel)
-                            .children(omp_status)
-                            .children(omp_panel)
-                            .children(suggestions)
-                            .child(composer)
-                            .child(footer),
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .bg(scroll_edge(content_background))
+                            .child(height_probe(self.composer_height.clone(), cx.entity_id()))
+                            .child(
+                                v_flex()
+                                    .mx_auto()
+                                    .w_full()
+                                    .max_w(px(TIMELINE_WIDTH))
+                                    .px_6()
+                                    .pt_2()
+                                    .pb_3()
+                                    .gap_2()
+                                    .children(jump_to_latest)
+                                    .children(sign_in)
+                                    .children(permissions)
+                                    .children(elicitations)
+                                    .children(plan)
+                                    .children(kiro_status)
+                                    .children(kiro_panel)
+                                    .children(omp_status)
+                                    .children(omp_panel)
+                                    .children(suggestions)
+                                    .child(composer)
+                                    .child(footer),
+                            ),
                     ),
             )
-            .children(review)
+            .children(review.map(|inspector| {
+                div()
+                    .h_full()
+                    .flex_none()
+                    .pt(px(SESSION_HEADER_HEIGHT))
+                    .pr(GLASS_ISLAND_INSET)
+                    .pb(GLASS_ISLAND_INSET)
+                    .child(inspector)
+            }))
     }
+}
+
+/// The fade behind the composer: the timeline's last lines dissolve into the content's colour
+/// as they scroll under it, so the footer below the composer stays readable, as macOS 26 fades
+/// content under a bottom bar.
+fn scroll_edge(content_background: Hsla) -> gpui::Background {
+    linear_gradient(
+        180.,
+        linear_color_stop(
+            Hsla {
+                a: 0.,
+                ..content_background
+            },
+            0.,
+        ),
+        linear_color_stop(content_background, 1.),
+    )
+}
+
+/// An empty element covering its parent that records the parent's height whenever it is laid
+/// out, and redraws `view` when it changed, for content that has to keep clear of the parent.
+fn height_probe(height: Rc<Cell<Pixels>>, view: EntityId) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            if height.get() != bounds.size.height {
+                height.set(bounds.size.height);
+                cx.notify(view);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// A timeline row the user can click to open: it lights up under the pointer.
+fn hoverable(line: gpui::Stateful<gpui::Div>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let hover = cx.theme().colors().ghost_element_hover;
+    line.ml(-ACTIVITY_HOVER_INSET)
+        .px(ACTIVITY_HOVER_INSET)
+        .rounded(GLASS_RADIUS_SMALL)
+        .hover(move |style| style.bg(hover))
+}
+
+fn copy_button(id: impl Into<ElementId>, text: SharedString) -> IconButton {
+    IconButton::new(id, IconName::Copy)
+        .icon_size(IconSize::XSmall)
+        .tooltip(Tooltip::text("Copy"))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+        })
+}
+
+fn render_empty(harness: Harness) -> AnyElement {
+    v_flex()
+        .debug_selector(|| "thread-empty".into())
+        .w_full()
+        .items_center()
+        .gap_1()
+        .py_8()
+        .child(
+            Icon::new(harness.icon())
+                .size(IconSize::Medium)
+                .color(Color::Muted),
+        )
+        .child(Label::new(format!("Ask {} anything", harness.name())))
+        .child(
+            Label::new("Type below; / lists commands, @ adds files.")
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .into_any_element()
+}
+
+/// The placeholder while the agent starts: a few lines where its first answer will be, breathing
+/// unless the user asked macOS to reduce motion.
+fn render_starting(harness: Harness, cx: &App) -> AnyElement {
+    let fill = cx.theme().colors().element_background;
+    let lines = [0.92, 0.78, 0.55]
+        .into_iter()
+        .enumerate()
+        .map(|(index, width)| {
+            div()
+                .h(px(10.))
+                .w(relative(width))
+                .rounded(GLASS_RADIUS_XSMALL)
+                .bg(fill)
+                .map(|line| {
+                    if cx.reduce_motion() {
+                        line.into_any_element()
+                    } else {
+                        line.with_animation(
+                            ("thread-starting-line", index),
+                            Animation::new(Duration::from_millis(1200))
+                                .repeat()
+                                .with_max_fps(30.)
+                                .with_easing(pulsating_between(0.45, 1.)),
+                            |line, delta| line.opacity(delta),
+                        )
+                        .into_any_element()
+                    }
+                })
+        });
+    v_flex()
+        .debug_selector(|| "thread-starting".into())
+        .w_full()
+        .gap_2()
+        .py_2()
+        .child(
+            Label::new(format!("Starting {}…", harness.name()))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .children(lines)
+        .into_any_element()
+}
+
+/// Why the agent failed, with a way to start it again and to copy the message for a bug report.
+fn render_failure(reason: SharedString, cx: &App) -> AnyElement {
+    let colors = cx.theme().colors();
+    let status = cx.theme().status();
+    v_flex()
+        .debug_selector(|| "thread-failure".into())
+        .w_full()
+        .my_2()
+        .p_3()
+        .gap_2()
+        .rounded(GLASS_RADIUS_LARGE)
+        .border_1()
+        .border_color(status.error_border)
+        .bg(colors.editor_background)
+        .child(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::XCircle)
+                        .size(IconSize::Small)
+                        .color(Color::Error),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(reason.clone()).size(LabelSize::Small)),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .justify_end()
+                .child(
+                    Button::new("copy-failure", "Copy")
+                        .label_size(LabelSize::Small)
+                        .start_icon(Icon::new(IconName::Copy).size(IconSize::Small))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(reason.to_string()))
+                        }),
+                )
+                .child(
+                    Button::new("retry-session", "Retry")
+                        .style(ButtonStyle::Filled)
+                        .label_size(LabelSize::Small)
+                        .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(RetrySession), cx)
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 fn activity_line(
@@ -1763,7 +2021,7 @@ fn activity_line(
         }))
 }
 
-fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
+pub(crate) fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
     let colors = cx.theme().colors();
     let settings = theme_settings::ThemeSettings::get_global(cx);
     let text_style = TextStyle {
@@ -1771,9 +2029,9 @@ fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
         font_family: settings.ui_font.family.clone(),
         font_features: settings.ui_font.features.clone(),
         font_fallbacks: settings.ui_font.fallbacks.clone(),
-        font_size: rems(0.9375).into(),
+        font_size: GLASS_TEXT_SIZE.into(),
         font_weight: settings.ui_font.weight,
-        line_height: relative(1.45),
+        line_height: relative(GLASS_LINE_HEIGHT),
         ..Default::default()
     };
     EditorElement::new(
@@ -1787,6 +2045,65 @@ fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
     )
 }
 
+/// A diff in the timeline: a card of its own, since it sits between lines of text.
+pub(crate) fn render_diff_card(lines: &[DiffLine], cx: &App) -> AnyElement {
+    let colors = cx.theme().colors();
+    div()
+        .w_full()
+        .overflow_hidden()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .border_1()
+        .border_color(colors.border_variant)
+        .bg(colors.editor_background)
+        .child(render_diff(lines, cx))
+        .into_any_element()
+}
+
+/// The line number each diff line has in the file: the new file's for context and added lines,
+/// the old file's for removed ones, none for hunk headers.
+pub(crate) fn diff_line_numbers(lines: &[DiffLine]) -> Vec<Option<usize>> {
+    let mut old_line = 0;
+    let mut new_line = 0;
+    lines
+        .iter()
+        .map(|line| match line {
+            DiffLine::Hunk(header) => {
+                let (old_start, new_start) = hunk_starts(header).unwrap_or((old_line, new_line));
+                old_line = old_start;
+                new_line = new_start;
+                None
+            }
+            DiffLine::Context(_) => {
+                let number = new_line;
+                old_line += 1;
+                new_line += 1;
+                Some(number)
+            }
+            DiffLine::Added(_) => {
+                let number = new_line;
+                new_line += 1;
+                Some(number)
+            }
+            DiffLine::Removed(_) => {
+                let number = old_line;
+                old_line += 1;
+                Some(number)
+            }
+        })
+        .collect()
+}
+
+/// The first old and new line of a `@@ -1,3 +1,4 @@` hunk header.
+fn hunk_starts(header: &str) -> Option<(usize, usize)> {
+    let mut ranges = header.strip_prefix("@@ ")?.split(' ');
+    let start = |range: &str, sign: char| -> Option<usize> {
+        range.strip_prefix(sign)?.split(',').next()?.parse().ok()
+    };
+    let old_start = start(ranges.next()?, '-')?;
+    let new_start = start(ranges.next()?, '+')?;
+    Some((old_start, new_start))
+}
+
 pub(crate) fn render_diff(lines: &[DiffLine], cx: &App) -> AnyElement {
     let colors = cx.theme().colors();
     let status = cx.theme().status();
@@ -1795,37 +2112,52 @@ pub(crate) fn render_diff(lines: &[DiffLine], cx: &App) -> AnyElement {
         .family
         .clone();
     let hidden = lines.len().saturating_sub(MAX_SHOWN_LINES);
+    let line_numbers = diff_line_numbers(lines);
     v_flex()
         .w_full()
         .overflow_hidden()
         .rounded_b_md()
         .font_family(font)
         .text_xs()
-        .children(lines.iter().take(MAX_SHOWN_LINES).map(|line| {
-            let (prefix, text, background, color) = match line {
-                DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
-                DiffLine::Context(text) => (" ", text, None, colors.text),
-                DiffLine::Added(text) => (
-                    "+",
-                    text,
-                    Some(status.created_background.opacity(0.6)),
-                    colors.text,
-                ),
-                DiffLine::Removed(text) => (
-                    "−",
-                    text,
-                    Some(status.deleted_background.opacity(0.6)),
-                    colors.text,
-                ),
-            };
-            div()
-                .w_full()
-                .px_2()
-                .text_color(color)
-                .when_some(background, |this, background| this.bg(background))
-                .whitespace_nowrap()
-                .child(format!("{prefix} {text}"))
-        }))
+        .children(
+            lines
+                .iter()
+                .zip(line_numbers)
+                .take(MAX_SHOWN_LINES)
+                .map(|(line, number)| {
+                    let (prefix, text, background, color) = match line {
+                        DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
+                        DiffLine::Context(text) => (" ", text, None, colors.text),
+                        DiffLine::Added(text) => (
+                            "+",
+                            text,
+                            Some(status.created_background.opacity(0.6)),
+                            colors.text,
+                        ),
+                        DiffLine::Removed(text) => (
+                            "−",
+                            text,
+                            Some(status.deleted_background.opacity(0.6)),
+                            colors.text,
+                        ),
+                    };
+                    h_flex()
+                        .w_full()
+                        .text_color(color)
+                        .when_some(background, |this, background| this.bg(background))
+                        .whitespace_nowrap()
+                        .child(
+                            div()
+                                .w(px(DIFF_GUTTER_WIDTH))
+                                .flex_none()
+                                .pr_2()
+                                .text_right()
+                                .text_color(colors.editor_line_number)
+                                .children(number.map(|number| number.to_string())),
+                        )
+                        .child(div().pl_1().child(format!("{prefix} {text}")))
+                }),
+        )
         .when(hidden > 0, |this| {
             this.child(
                 div()
@@ -1996,7 +2328,8 @@ pub(crate) fn format_tokens(tokens: u64) -> String {
     };
     match tokens {
         0..1_000 => tokens.to_string(),
-        1_000..1_000_000 => scaled(tokens as f64 / 1_000., "K"),
+        // From 999,500 on, thousands would round up to "1000K".
+        1_000..999_500 => scaled(tokens as f64 / 1_000., "K"),
         _ => scaled(tokens as f64 / 1_000_000., "M"),
     }
 }
@@ -2258,6 +2591,32 @@ fn render_suggestion(
         .into_any_element()
 }
 
+/// The selection `step` rows away in a list of `count`, wrapping around at
+/// either end.
+pub(crate) fn mention_index_is_fresh(built: Option<Instant>, now: Instant) -> bool {
+    built.is_some_and(|built| now.saturating_duration_since(built) < MENTION_INDEX_LIFETIME)
+}
+
+pub(crate) fn stepped_selection(selected: usize, step: isize, count: usize) -> usize {
+    let Ok(count) = isize::try_from(count) else {
+        return 0;
+    };
+    if count == 0 {
+        return 0;
+    }
+    let selected = isize::try_from(selected).unwrap_or(0);
+    usize::try_from(selected.saturating_add(step).rem_euclid(count)).unwrap_or(0)
+}
+
+/// What accepting `item` puts in the composer in place of what was typed.
+pub(crate) fn suggestion_text(item: &Suggestion) -> String {
+    match item {
+        Suggestion::Command(command) => format!("{} ", command.invocation()),
+        Suggestion::File { path, .. } => mentions::mention_text(path),
+        Suggestion::Model { value, .. } => format!("^{value} "),
+    }
+}
+
 fn format_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     if seconds < 60 {
@@ -2294,6 +2653,38 @@ mod tests {
         assert_eq!(format_tokens(1_250_000), "1.2M");
         assert_eq!(format_cost(0.215), "$0.21");
         assert_eq!(format_cost(0.004), "$0.004");
+    }
+
+    #[test]
+    fn small_token_counts_are_exact() {
+        assert_eq!(format_tokens(0), "0");
+        assert_eq!(format_tokens(1), "1");
+        assert_eq!(format_tokens(999), "999");
+    }
+
+    #[test]
+    fn thousands_keep_one_decimal_below_ten() {
+        assert_eq!(format_tokens(1_000), "1K");
+        assert_eq!(format_tokens(1_049), "1K");
+        assert_eq!(format_tokens(1_050), "1.1K");
+        assert_eq!(format_tokens(9_940), "9.9K");
+        assert_eq!(format_tokens(9_960), "10K");
+        assert_eq!(format_tokens(10_000), "10K");
+        assert_eq!(format_tokens(999_499), "999K");
+    }
+
+    #[test]
+    fn token_counts_never_read_a_thousand_thousands() {
+        assert_eq!(format_tokens(999_500), "1M");
+        assert_eq!(format_tokens(999_999), "1M");
+        assert_eq!(format_tokens(1_000_000), "1M");
+    }
+
+    #[test]
+    fn millions_keep_one_decimal_below_ten() {
+        assert_eq!(format_tokens(1_500_000), "1.5M");
+        assert_eq!(format_tokens(12_000_000), "12M");
+        assert_eq!(format_tokens(u64::MAX), "18446744073710M");
     }
 
     #[test]
@@ -2483,5 +2874,445 @@ mod tests {
         assert_eq!(values("GPT"), ["openai/gpt-5"], "names match too");
         assert_eq!(values("openai/"), ["openai/gpt-5"]);
         assert!(values("gemini").is_empty());
+    }
+
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_mention_index_is_fresh_for_twenty_seconds() {
+        let built = Instant::now();
+        assert!(!mention_index_is_fresh(None, built));
+        assert!(mention_index_is_fresh(Some(built), built));
+        assert!(mention_index_is_fresh(
+            Some(built),
+            built + MENTION_INDEX_LIFETIME - Duration::from_millis(1)
+        ));
+        assert!(!mention_index_is_fresh(
+            Some(built),
+            built + MENTION_INDEX_LIFETIME
+        ));
+        assert!(
+            mention_index_is_fresh(Some(built + Duration::from_secs(5)), built),
+            "a clock that goes back keeps the index"
+        );
+    }
+
+    #[test]
+    fn costs_keep_cents_or_tenths_of_cents() {
+        assert_eq!(format_cost(0.), "$0.000");
+        assert_eq!(format_cost(0.0099), "$0.010");
+        assert_eq!(format_cost(0.01), "$0.01");
+        assert_eq!(format_cost(1.5), "$1.50");
+        assert_eq!(format_cost(1234.567), "$1234.57");
+    }
+
+    #[test]
+    fn credits_are_plural_except_for_one() {
+        assert_eq!(format_credits(0.), "0.00 credits");
+        assert_eq!(format_credits(0.996), "1 credit");
+        assert_eq!(format_credits(1.004), "1 credit");
+        assert_eq!(format_credits(1.006), "1.01 credits");
+        assert_eq!(format_credits(2.), "2.00 credits");
+    }
+
+    #[test]
+    fn durations_read_in_seconds_then_minutes() {
+        assert_eq!(format_duration(Duration::ZERO), "0s");
+        assert_eq!(format_duration(Duration::from_millis(999)), "0s");
+        assert_eq!(format_duration(Duration::from_secs(59)), "59s");
+        assert_eq!(format_duration(Duration::from_secs(60)), "1m 0s");
+        assert_eq!(format_duration(Duration::from_secs(61)), "1m 1s");
+        assert_eq!(format_duration(Duration::from_secs(3_661)), "61m 1s");
+    }
+
+    #[test]
+    fn a_turn_without_usage_shows_only_its_time() {
+        let stats = TurnStats {
+            duration: Duration::from_millis(1_240),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), "1.2s");
+    }
+
+    #[test]
+    fn a_turn_shows_tokens_only_with_both_directions() {
+        let stats = TurnStats {
+            duration: Duration::from_secs(2),
+            input_tokens: Some(1_000),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), "2.0s");
+    }
+
+    #[test]
+    fn a_turn_leaves_out_zero_cache_reads() {
+        let stats = TurnStats {
+            duration: Duration::from_secs(1),
+            input_tokens: Some(10),
+            output_tokens: Some(0),
+            cached_read_tokens: Some(0),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), "1.0s · ↓10 ↑0");
+    }
+
+    #[test]
+    fn a_kiro_turn_shows_its_credits() {
+        let stats = TurnStats {
+            duration: Duration::from_secs(3),
+            credits: Some(0.5),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), "3.0s · 0.50 credits this turn");
+    }
+
+    fn quiet_subagent() -> Subagent {
+        Subagent {
+            id: "0".into(),
+            agent: "scout".into(),
+            task: "".into(),
+            status: crate::thread::SubagentStatus::Running,
+            activity: None,
+            recent_tools: Vec::new(),
+            tool_count: 0,
+            tokens: 0,
+            context: None,
+            cost: None,
+            duration: None,
+            model: None,
+            thinking: None,
+            role: None,
+            model_is_fallback: false,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn a_subagent_that_did_nothing_has_no_stats() {
+        assert_eq!(subagent_stats(&quiet_subagent()), "");
+    }
+
+    #[test]
+    fn a_subagent_with_one_tool_says_so() {
+        let subagent = Subagent {
+            tool_count: 1,
+            cost: Some(0.),
+            ..quiet_subagent()
+        };
+        assert_eq!(subagent_stats(&subagent), "1 tool");
+    }
+
+    #[test]
+    fn a_subagents_model_line_lists_what_it_knows() {
+        let subagent = Subagent {
+            model: Some("a/b".into()),
+            model_is_fallback: true,
+            ..quiet_subagent()
+        };
+        assert_eq!(
+            subagent_model_line(&subagent).as_deref(),
+            Some("a/b · fallback")
+        );
+        let plain = Subagent {
+            model: Some("a/b".into()),
+            ..quiet_subagent()
+        };
+        assert_eq!(subagent_model_line(&plain).as_deref(), Some("a/b"));
+    }
+
+    #[test]
+    fn one_changed_file_is_singular() {
+        assert_eq!(files_changed_label(0), "0 Files Changed");
+        assert_eq!(files_changed_label(1), "1 File Changed");
+        assert_eq!(files_changed_label(2), "2 Files Changed");
+    }
+
+    #[test]
+    fn paths_are_shown_relative_to_the_session_folder() {
+        assert_eq!(
+            relative_path(Path::new("/code/app/src/a.rs"), Path::new("/code/app")),
+            "src/a.rs"
+        );
+        assert_eq!(
+            relative_path(Path::new("/other/b.rs"), Path::new("/code/app")),
+            "/other/b.rs"
+        );
+        assert_eq!(
+            relative_path(Path::new("/code/app"), Path::new("/code/app")),
+            ""
+        );
+        assert_eq!(
+            relative_path(Path::new("/code/application/x"), Path::new("/code/app")),
+            "/code/application/x"
+        );
+        assert_eq!(
+            relative_path(Path::new("/код/файл.rs"), Path::new("/код")),
+            "файл.rs"
+        );
+    }
+
+    #[test]
+    fn total_counts_add_every_diff() {
+        assert_eq!(total_counts(&[]), (0, 0));
+        let diff = |old_text: &str, new_text: &str| {
+            ComputedDiff::new(crate::thread::FileDiff {
+                path: PathBuf::from("/a"),
+                old_text: Some(old_text.into()),
+                new_text: new_text.into(),
+            })
+        };
+        assert_eq!(
+            total_counts(&[diff("a\n", "b\nc\n"), diff("", "x\n")]),
+            (3, 1)
+        );
+    }
+
+    #[test]
+    fn quota_colours_warn_past_half_and_alarm_near_the_limit() {
+        assert_eq!(quota_color(0.), Color::Muted);
+        assert_eq!(quota_color(49.9), Color::Muted);
+        assert_eq!(quota_color(50.), Color::Warning);
+        assert_eq!(quota_color(79.9), Color::Warning);
+        assert_eq!(quota_color(80.), Color::Error);
+        assert_eq!(quota_color(150.), Color::Error);
+        assert_eq!(quota_color(f32::NAN), Color::Muted);
+    }
+
+    #[test]
+    fn each_tool_kind_has_its_icon() {
+        assert_eq!(tool_icon(ToolKind::Read), IconName::Eye);
+        assert_eq!(tool_icon(ToolKind::Edit), IconName::ToolPencil);
+        assert_eq!(tool_icon(ToolKind::Move), IconName::ToolPencil);
+        assert_eq!(tool_icon(ToolKind::Delete), IconName::ToolDeleteFile);
+        assert_eq!(tool_icon(ToolKind::Search), IconName::ToolSearch);
+        assert_eq!(tool_icon(ToolKind::Execute), IconName::ToolTerminal);
+        assert_eq!(tool_icon(ToolKind::Think), IconName::ToolThink);
+        assert_eq!(tool_icon(ToolKind::Fetch), IconName::ToolWeb);
+        assert_eq!(tool_icon(ToolKind::Other), IconName::ToolHammer);
+    }
+
+    fn labelled_tool(kind: ToolKind, status: ToolCallStatus, paths: &[&str]) -> ToolEntry {
+        ToolEntry {
+            id: "t".into(),
+            title: "Agent title".into(),
+            kind,
+            status,
+            paths: paths.iter().map(PathBuf::from).collect(),
+            diffs: Vec::new(),
+            output: None,
+            raw_output: None,
+            raw_input: None,
+            tool_name: None,
+        }
+    }
+
+    #[test]
+    fn a_finished_file_tool_names_its_files() {
+        let tool = labelled_tool(
+            ToolKind::Read,
+            ToolCallStatus::Completed,
+            &["/a/x.rs", "/b/y.rs"],
+        );
+        assert_eq!(tool_label(&tool).as_ref(), "Read x.rs, y.rs");
+        let edit = labelled_tool(ToolKind::Edit, ToolCallStatus::Completed, &["/a/x.rs"]);
+        assert_eq!(tool_label(&edit).as_ref(), "Edited x.rs");
+        let delete = labelled_tool(ToolKind::Delete, ToolCallStatus::Completed, &["/a/x.rs"]);
+        assert_eq!(tool_label(&delete).as_ref(), "Deleted x.rs");
+        let moved = labelled_tool(ToolKind::Move, ToolCallStatus::Completed, &["/a/x.rs"]);
+        assert_eq!(tool_label(&moved).as_ref(), "Moved x.rs");
+    }
+
+    #[test]
+    fn a_file_named_twice_is_listed_once() {
+        let tool = labelled_tool(
+            ToolKind::Read,
+            ToolCallStatus::Completed,
+            &["/a/x.rs", "/b/x.rs"],
+        );
+        assert_eq!(tool_label(&tool).as_ref(), "Read x.rs");
+    }
+
+    #[test]
+    fn a_diff_names_its_file_too() {
+        let mut tool = labelled_tool(ToolKind::Edit, ToolCallStatus::Completed, &[]);
+        tool.diffs.push(ComputedDiff::new(crate::thread::FileDiff {
+            path: PathBuf::from("/a/z.rs"),
+            old_text: None,
+            new_text: "x\n".into(),
+        }));
+        assert_eq!(tool_label(&tool).as_ref(), "Edited z.rs");
+    }
+
+    #[test]
+    fn unfinished_or_fileless_tools_keep_the_agents_title() {
+        for status in [
+            ToolCallStatus::Pending,
+            ToolCallStatus::InProgress,
+            ToolCallStatus::Failed,
+        ] {
+            let tool = labelled_tool(ToolKind::Read, status, &["/a/x.rs"]);
+            assert_eq!(tool_label(&tool).as_ref(), "Agent title", "{status:?}");
+        }
+        let fileless = labelled_tool(ToolKind::Read, ToolCallStatus::Completed, &[]);
+        assert_eq!(tool_label(&fileless).as_ref(), "Agent title");
+        let search = labelled_tool(ToolKind::Search, ToolCallStatus::Completed, &["/a/x.rs"]);
+        assert_eq!(tool_label(&search).as_ref(), "Agent title");
+    }
+
+    #[test]
+    fn a_finished_command_says_it_ran() {
+        let tool = labelled_tool(ToolKind::Execute, ToolCallStatus::Completed, &[]);
+        assert_eq!(tool_label(&tool).as_ref(), "Ran Agent title");
+        let running = labelled_tool(ToolKind::Execute, ToolCallStatus::InProgress, &[]);
+        assert_eq!(tool_label(&running).as_ref(), "Agent title");
+    }
+
+    #[test]
+    fn commands_match_without_regard_to_case() {
+        let commands = vec![command("Compact"), command("model")];
+        assert_eq!(names(commands_matching("/COMP", &commands)), ["Compact"]);
+        assert_eq!(
+            names(commands_matching("/", &commands)),
+            ["Compact", "model"]
+        );
+    }
+
+    #[test]
+    fn skills_and_commands_are_offered_apart() {
+        let commands = vec![command("review"), command("$review")];
+        assert_eq!(names(commands_matching("/rev", &commands)), ["review"]);
+        assert_eq!(names(commands_matching("$", &commands)), ["$review"]);
+    }
+
+    #[test]
+    fn any_whitespace_closes_the_command_list() {
+        let commands = vec![command("model")];
+        for text in ["/model ", "/mo\tdel", "/model\n", " /model"] {
+            assert!(commands_matching(text, &commands).is_empty(), "{text:?}");
+        }
+        assert!(commands_matching("", &commands).is_empty());
+    }
+
+    #[test]
+    fn commands_keep_the_agents_order_within_each_rank() {
+        let commands = vec![
+            command("zeta-model"),
+            command("model-b"),
+            command("model-a"),
+            command("amodel"),
+        ];
+        assert_eq!(
+            names(commands_matching("/model", &commands)),
+            ["model-b", "model-a", "zeta-model", "amodel"]
+        );
+    }
+
+    #[test]
+    fn unicode_command_names_match() {
+        let commands = vec![command("ревью")];
+        assert_eq!(names(commands_matching("/РЕВ", &commands)), ["ревью"]);
+    }
+
+    #[test]
+    fn model_tags_are_capped() {
+        let option = ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "".into(),
+            choices: (0..200)
+                .map(|index| crate::thread::OptionChoice {
+                    value: format!("p/m{index}").into(),
+                    name: format!("M{index}").into(),
+                    description: None,
+                    group: None,
+                })
+                .collect(),
+            source: crate::thread::OptionSource::ConfigOption,
+        };
+        assert_eq!(model_tags(Some(&option), "").len(), MAX_MODEL_SUGGESTIONS);
+    }
+
+    #[test]
+    fn keyword_highlights_paint_each_letter_its_colour() {
+        let letters = keywords::keyword_letters(Harness::ClaudeCode, "ultrathink");
+        let highlights = keyword_highlights(letters.clone());
+        assert_eq!(highlights.len(), letters.len());
+        for ((range, style), letter) in highlights.iter().zip(&letters) {
+            assert_eq!(*range, letter.range);
+            assert_eq!(style.color, Some(letter.color));
+        }
+        assert!(keyword_highlights(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn each_keyword_colour_gets_its_own_highlight_layer() {
+        assert_ne!(keyword_highlight_key(0), keyword_highlight_key(1));
+        assert_eq!(keyword_highlight_key(3), keyword_highlight_key(3));
+    }
+
+    #[test]
+    fn the_selection_wraps_around_the_list() {
+        assert_eq!(stepped_selection(0, 1, 3), 1);
+        assert_eq!(stepped_selection(2, 1, 3), 0);
+        assert_eq!(stepped_selection(0, -1, 3), 2);
+        assert_eq!(stepped_selection(1, -1, 3), 0);
+        assert_eq!(stepped_selection(0, 7, 3), 1);
+        assert_eq!(stepped_selection(0, -7, 3), 2);
+    }
+
+    #[test]
+    fn an_empty_list_has_nothing_to_select() {
+        assert_eq!(stepped_selection(0, 1, 0), 0);
+        assert_eq!(stepped_selection(5, -1, 0), 0);
+    }
+
+    #[test]
+    fn a_one_row_list_stays_on_its_row() {
+        assert_eq!(stepped_selection(0, 1, 1), 0);
+        assert_eq!(stepped_selection(0, -1, 1), 0);
+    }
+
+    #[test]
+    fn a_stale_selection_past_the_end_wraps_into_the_list() {
+        assert_eq!(stepped_selection(10, 1, 3), 2);
+        assert_eq!(stepped_selection(usize::MAX, 1, 3), 1);
+    }
+
+    #[test]
+    fn huge_steps_do_not_overflow() {
+        assert!(stepped_selection(2, isize::MAX, 3) < 3);
+        assert!(stepped_selection(0, isize::MIN, 3) < 3);
+    }
+
+    #[test]
+    fn accepted_commands_are_followed_by_a_space() {
+        assert_eq!(
+            suggestion_text(&Suggestion::Command(command("compact"))),
+            "/compact "
+        );
+        assert_eq!(
+            suggestion_text(&Suggestion::Command(command("$review"))),
+            "$review "
+        );
+    }
+
+    #[test]
+    fn accepted_files_are_mentions() {
+        let file = |path: &str| Suggestion::File {
+            path: path.to_string().into(),
+            positions: vec![0],
+        };
+        assert_eq!(suggestion_text(&file("src/a.rs")), "@src/a.rs ");
+        assert_eq!(suggestion_text(&file("my notes.md")), "@\"my notes.md\" ");
+    }
+
+    #[test]
+    fn accepted_models_are_caret_tags() {
+        let model = Suggestion::Model {
+            value: "anthropic/claude".into(),
+            name: "Claude".into(),
+        };
+        assert_eq!(suggestion_text(&model), "^anthropic/claude ");
     }
 }

@@ -262,7 +262,12 @@ async fn claude_subagents_keep_their_own_transcripts(cx: &mut TestAppContext) {
         assert_eq!(outer.answer.as_deref(), Some("Plan: do X."));
         assert_eq!(outer.state, ChildState::Idle);
         assert_eq!(outer.stop_reason.as_deref(), Some("end_turn"));
-        assert!(!outer.can_cancel && outer.duration.is_some());
+        assert!(!outer.can_cancel);
+        assert_eq!(
+            outer.duration,
+            Some(Duration::ZERO),
+            "no time passed on the test clock"
+        );
         assert_eq!(outer.entries.len(), 3, "{:?}", outer.entries);
         assert_eq!(
             outer.entries[0],
@@ -612,7 +617,12 @@ async fn clear_starts_a_new_conversation_on_the_same_agent(cx: &mut TestAppConte
         assert_eq!(thread.session_id(), Some("session-2"));
         assert_eq!(thread.title.as_ref(), UNTITLED);
         assert_eq!(thread.status, ThreadStatus::Idle);
-        assert!(thread.option(OptionCategory::Thinking).is_some());
+        assert_eq!(
+            thread
+                .option(OptionCategory::Thinking)
+                .map(|option| (option.id.as_ref(), option.current.as_ref())),
+            Some(("?", "?"))
+        );
     });
     assert_eq!(
         requests(&launcher, "session/close"),
@@ -735,7 +745,12 @@ async fn signing_in_starts_the_session_and_sends_the_waiting_prompt(cx: &mut Tes
         assert!(!thread.needs_sign_in());
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert_eq!(thread.session_id(), Some("session-1"));
-        assert!(thread.option(OptionCategory::Model).is_some());
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|option| (option.id.as_ref(), option.current.as_ref())),
+            Some(("?", "?"))
+        );
     });
 }
 

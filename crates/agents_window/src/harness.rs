@@ -224,6 +224,178 @@ mod tests {
         assert!(title.ends_with('…'));
     }
 
+    fn installed(programs: &'static [&'static str]) -> impl Fn(&str) -> Option<PathBuf> {
+        move |program: &str| {
+            programs
+                .contains(&program)
+                .then(|| PathBuf::from(format!("/bin/{program}")))
+        }
+    }
+
+    #[test]
+    fn programs_are_matched_exactly() {
+        for program in [
+            "", "Claude", " claude", "claude ", "kiro", "omp.exe", "/bin/omp",
+        ] {
+            assert_eq!(Harness::from_program(program), None, "{program:?}");
+        }
+    }
+
+    #[test]
+    fn every_harness_has_its_own_name_program_icon_and_hint() {
+        let mut names = Harness::ALL.map(Harness::name).to_vec();
+        let mut programs = Harness::ALL.map(Harness::program).to_vec();
+        let mut hints = Harness::ALL.map(Harness::install_hint).to_vec();
+        for list in [&mut names, &mut programs, &mut hints] {
+            assert!(list.iter().all(|text| !text.trim().is_empty()));
+            list.sort_unstable();
+            list.dedup();
+            assert_eq!(list.len(), Harness::ALL.len());
+        }
+        let icons = Harness::ALL.map(Harness::icon);
+        for (index, icon) in icons.iter().enumerate() {
+            assert!(!icons[index + 1..].contains(icon), "{icon:?}");
+        }
+    }
+
+    #[test]
+    fn install_hints_install_the_harness_and_its_adapter() {
+        for harness in Harness::ALL {
+            assert!(
+                harness.install_hint().contains("install"),
+                "{}",
+                harness.install_hint()
+            );
+        }
+        assert!(
+            Harness::ClaudeCode
+                .install_hint()
+                .contains("@agentclientprotocol/claude-agent-acp")
+        );
+        assert!(
+            Harness::Codex
+                .install_hint()
+                .contains("@agentclientprotocol/codex-acp")
+        );
+    }
+
+    #[test]
+    fn nothing_starts_without_the_harness_itself() {
+        let only_adapters = installed(&["claude-agent-acp", "codex-acp", "npx"]);
+        for harness in Harness::ALL {
+            assert!(harness.acp_command(&only_adapters).is_none(), "{harness:?}");
+        }
+    }
+
+    #[test]
+    fn an_installed_adapter_is_preferred_to_npx() {
+        let command = Harness::ClaudeCode
+            .acp_command(installed(&["claude", "claude-agent-acp", "npx"]))
+            .map(|command| (command.program, command.arguments, command.environment));
+        assert_eq!(
+            command,
+            Some((
+                PathBuf::from("/bin/claude-agent-acp"),
+                Vec::new(),
+                vec![(
+                    "CLAUDE_CODE_EXECUTABLE".to_string(),
+                    "/bin/claude".to_string()
+                )]
+            ))
+        );
+    }
+
+    #[test]
+    fn codex_falls_back_to_npx_and_needs_it() {
+        let command = Harness::Codex
+            .acp_command(installed(&["codex", "npx"]))
+            .map(|command| (command.program, command.arguments));
+        assert_eq!(
+            command,
+            Some((
+                PathBuf::from("/bin/npx"),
+                vec![
+                    "-y".to_string(),
+                    "@agentclientprotocol/codex-acp".to_string()
+                ]
+            ))
+        );
+        assert!(Harness::Codex.acp_command(installed(&["codex"])).is_none());
+    }
+
+    #[test]
+    fn kiro_and_omp_need_no_adapter() {
+        assert!(
+            Harness::KiroCli
+                .acp_command(installed(&["kiro-cli"]))
+                .is_some()
+        );
+        assert!(Harness::Omp.acp_command(installed(&["omp"])).is_some());
+    }
+
+    #[test]
+    fn the_located_path_is_passed_through_as_is() {
+        let locate = |program: &str| {
+            (program == "omp").then(|| PathBuf::from("/Users/ünï code/.bun/bin/omp"))
+        };
+        assert_eq!(
+            Harness::Omp
+                .acp_command(locate)
+                .map(|command| command.program),
+            Some(PathBuf::from("/Users/ünï code/.bun/bin/omp"))
+        );
+    }
+
+    #[test]
+    fn missing_or_blank_prompts_leave_the_session_untitled() {
+        for prompt in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("\n\n"),
+            Some(" \t\n \r\n "),
+        ] {
+            assert_eq!(
+                session_title(prompt).as_ref(),
+                crate::thread::UNTITLED,
+                "{prompt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn titles_up_to_the_limit_are_kept_whole() {
+        let exactly = "b".repeat(48);
+        assert_eq!(session_title(Some(&exactly)).as_ref(), exactly);
+        let one_over = "c".repeat(49);
+        assert_eq!(
+            session_title(Some(&one_over)).as_ref(),
+            format!("{}…", "c".repeat(47))
+        );
+    }
+
+    #[test]
+    fn long_unicode_titles_are_cut_by_character() {
+        let prompt = "Привет мир ".repeat(10);
+        let title = session_title(Some(&prompt));
+        assert_eq!(title.chars().count(), 48);
+        assert!(title.starts_with("Привет мир Привет"));
+        assert!(title.ends_with('…'));
+        assert_eq!(session_title(Some("🦀 crab")).as_ref(), "🦀 crab");
+    }
+
+    #[test]
+    fn titles_are_trimmed_and_taken_from_windows_lines() {
+        assert_eq!(
+            session_title(Some("\r\n\t Fix the bug \r\nThen test")).as_ref(),
+            "Fix the bug"
+        );
+        assert_eq!(
+            session_title(Some("inner   spaces stay")).as_ref(),
+            "inner   spaces stay"
+        );
+    }
+
     #[test]
     fn programs_are_found_on_the_search_path() {
         let directory =

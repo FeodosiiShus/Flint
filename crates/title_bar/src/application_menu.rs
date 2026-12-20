@@ -482,4 +482,150 @@ mod tests {
             menu_entry(&app_menu.entries, "View").handle.is_deployed()
         }));
     }
+
+    fn action_item(name: &str) -> OwnedMenuItem {
+        OwnedMenuItem::Action {
+            name: name.to_string(),
+            action: OpenApplicationMenu(String::new()).boxed_clone(),
+            os_action: None,
+            checked: false,
+            disabled: false,
+        }
+    }
+
+    fn submenu(name: &str, items: Vec<OwnedMenuItem>) -> OwnedMenuItem {
+        OwnedMenuItem::Submenu(OwnedMenu {
+            name: name.to_string().into(),
+            disabled: false,
+            items,
+        })
+    }
+
+    fn describe(items: &[OwnedMenuItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| match item {
+                OwnedMenuItem::Separator => "-".to_string(),
+                OwnedMenuItem::Submenu(menu) => format!("{}>", menu.name),
+                OwnedMenuItem::SystemMenu(menu) => format!("system {}", menu.name),
+                OwnedMenuItem::Action { name, .. } => name.clone(),
+            })
+            .collect()
+    }
+
+    fn separator() -> OwnedMenuItem {
+        OwnedMenuItem::Separator
+    }
+
+    #[test]
+    fn sanitized_menus_drop_repeated_and_trailing_separators_and_empty_submenus() {
+        for (items, expected) in [
+            (vec![], vec![]),
+            (vec![separator()], vec![]),
+            (vec![separator(), separator()], vec![]),
+            (vec![action_item("Open")], vec!["Open"]),
+            (
+                vec![
+                    action_item("Open"),
+                    separator(),
+                    separator(),
+                    action_item("Close"),
+                ],
+                vec!["Open", "-", "Close"],
+            ),
+            (
+                vec![action_item("Open"), separator(), separator()],
+                vec!["Open"],
+            ),
+            (vec![separator(), action_item("Open")], vec!["-", "Open"]),
+            (
+                vec![
+                    action_item("Open"),
+                    separator(),
+                    submenu("Recent", Vec::new()),
+                    separator(),
+                    action_item("Quit"),
+                ],
+                vec!["Open", "-", "Quit"],
+            ),
+            (
+                vec![
+                    submenu("Recent", vec![action_item("flint")]),
+                    separator(),
+                    submenu("Empty", Vec::new()),
+                ],
+                vec!["Recent>"],
+            ),
+            (
+                vec![
+                    OwnedMenuItem::SystemMenu(gpui::OwnedOsMenu {
+                        name: "Services".into(),
+                        menu_type: gpui::SystemMenuType::Services,
+                    }),
+                    separator(),
+                ],
+                vec!["system Services"],
+            ),
+            (
+                vec![action_item("Ünïcödé…"), separator(), action_item("")],
+                vec!["Ünïcödé…", "-", ""],
+            ),
+        ] {
+            let description = describe(&items);
+            assert_eq!(
+                describe(&ApplicationMenu::sanitize_menu_items(items)),
+                expected,
+                "{description:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitizing_keeps_the_items_inside_a_submenu_as_they_are() {
+        let sanitized = ApplicationMenu::sanitize_menu_items(vec![submenu(
+            "Recent",
+            vec![separator(), separator(), action_item("flint"), separator()],
+        )]);
+        let [OwnedMenuItem::Submenu(menu)] = sanitized.as_slice() else {
+            panic!("expected one submenu, got {:?}", describe(&sanitized));
+        };
+        assert_eq!(describe(&menu.items), ["-", "-", "flint", "-"]);
+    }
+
+    #[test]
+    fn sanitizing_twice_changes_nothing_more() {
+        let items = vec![
+            separator(),
+            action_item("Open"),
+            separator(),
+            separator(),
+            submenu("Empty", Vec::new()),
+            separator(),
+            action_item("Quit"),
+            separator(),
+        ];
+        let once = ApplicationMenu::sanitize_menu_items(items);
+        let described_once = describe(&once);
+        assert_eq!(described_once, ["-", "Open", "-", "Quit"]);
+        assert_eq!(
+            describe(&ApplicationMenu::sanitize_menu_items(once)),
+            described_once
+        );
+    }
+
+    #[test]
+    fn menu_entries_keep_the_order_and_names_of_the_menus() {
+        let entries = ApplicationMenu::build_entries(vec![
+            owned_menu("Flint", "About"),
+            owned_menu("File", "Open"),
+            owned_menu("ヘルプ", "Docs"),
+        ]);
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry.menu.name.as_ref())
+            .collect();
+        assert_eq!(names, ["Flint", "File", "ヘルプ"]);
+        assert!(entries.iter().all(|entry| !entry.handle.is_deployed()));
+        assert_eq!(ApplicationMenu::build_entries(Vec::new()).len(), 0);
+    }
 }

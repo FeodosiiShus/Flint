@@ -662,4 +662,285 @@ mod tests {
             None
         );
     }
+
+    fn status_parts(line: &str) -> Option<(char, String, Option<String>)> {
+        parse_ref_status(line).map(|status| {
+            (
+                status.flag,
+                status.summary.to_string(),
+                status.reason.map(str::to_string),
+            )
+        })
+    }
+
+    #[test]
+    fn ref_status_lines_split_into_flag_summary_and_reason() {
+        for (line, parts) in [
+            (
+                "   1a2b3c4..5d6e7f8  main -> main",
+                Some((' ', "1a2b3c4..5d6e7f8", None)),
+            ),
+            (
+                " + 1a2b3c4...9f8e7d6 main -> main (forced update)",
+                Some(('+', "1a2b3c4...9f8e7d6", Some("forced update"))),
+            ),
+            (
+                " * [new branch]      feature -> feature",
+                Some(('*', "[new branch]", None)),
+            ),
+            (
+                " ! [rejected]        main -> main (fetch first)",
+                Some(('!', "[rejected]", Some("fetch first"))),
+            ),
+            (
+                " ! [remote rejected] main -> main (protected branch hook declined)",
+                Some((
+                    '!',
+                    "[remote rejected]",
+                    Some("protected branch hook declined"),
+                )),
+            ),
+            (" - [deleted]         old", Some(('-', "[deleted]", None))),
+            (
+                " = [up to date]      main -> main",
+                Some(('=', "[up to date]", None)),
+            ),
+            (
+                " * [new branch]      ветка/🚀 -> ветка/🚀",
+                Some(('*', "[new branch]", None)),
+            ),
+            (
+                " ! [rejected]        feature/x (non-fast-forward)",
+                Some(('!', "[rejected]", Some("non-fast-forward"))),
+            ),
+        ] {
+            assert_eq!(
+                status_parts(line),
+                parts.map(|(flag, summary, reason)| (
+                    flag,
+                    summary.to_string(),
+                    reason.map(str::to_string)
+                )),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lines_that_are_not_ref_statuses_are_skipped() {
+        for line in [
+            "",
+            " ",
+            "  ",
+            "To github.com:octo/repo.git",
+            "error: failed to push some refs",
+            "remote: Resolving deltas: 100% (2/2)",
+            " ! [rejected",
+            " !",
+            " ! ",
+            "! [rejected]  main -> main (fetch first)",
+            " !x [rejected] main",
+            " * nospace",
+        ] {
+            assert!(parse_ref_status(line).is_none(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_reported_ref_decides_how_the_push_went() {
+        for (stderr, update) in [
+            ("   a..b  main -> main\n", PushedUpdate::FastForward),
+            (
+                " + a...b main -> main (forced update)\n",
+                PushedUpdate::Forced,
+            ),
+            (" * [new tag]         v1 -> v1\n", PushedUpdate::NewBranch),
+            (
+                " = [up to date]      main -> main\n",
+                PushedUpdate::UpToDate,
+            ),
+            ("  Everything up-to-date  \n", PushedUpdate::UpToDate),
+            (" - [deleted]         old\n", PushedUpdate::Unrecognized),
+            ("   a...b  main -> main\n", PushedUpdate::FastForward),
+            (" + a..b main -> main\n", PushedUpdate::Unrecognized),
+            ("", PushedUpdate::Unrecognized),
+            (
+                "Everything up-to-date, mostly\n",
+                PushedUpdate::Unrecognized,
+            ),
+            (
+                " = [up to date]      main -> main\n * [new branch]      x -> x\n",
+                PushedUpdate::UpToDate,
+            ),
+            (
+                " - [deleted]         old\n * [new branch]      x -> x\n",
+                PushedUpdate::NewBranch,
+            ),
+        ] {
+            assert_eq!(pushed_update(stderr), update, "{stderr:?}");
+        }
+    }
+
+    #[test]
+    fn rejections_are_classified_by_their_summary_and_reason() {
+        for (text, classified) in [
+            (
+                " ! [rejected]        main -> main (fetch first)",
+                Some(Rejection::NotFastForward),
+            ),
+            (
+                " ! [rejected]        main -> main (non-fast-forward)",
+                Some(Rejection::NotFastForward),
+            ),
+            (
+                " ! [rejected]        main -> main (stale info)",
+                Some(Rejection::StaleInfo),
+            ),
+            (
+                " ! [rejected]        main -> main (already exists)",
+                Some(Rejection::ByRemote),
+            ),
+            (
+                " ! [rejected]        main -> main",
+                Some(Rejection::ByRemote),
+            ),
+            (
+                " ! [remote rejected] main -> main (fetch first)",
+                Some(Rejection::ByRemote),
+            ),
+            (
+                " ! [remote failure]  main -> main (remote failed to report status)",
+                Some(Rejection::ByRemote),
+            ),
+            ("   a..b  main -> main", None),
+            ("fatal: the remote end hung up unexpectedly", None),
+            ("", None),
+        ] {
+            assert_eq!(rejection(text), classified, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn progress_lines_are_recognized_with_or_without_the_remote_prefix() {
+        for line in [
+            "Enumerating objects: 5, done.",
+            "  Counting objects: 100% (5/5), done.",
+            "Delta compression using up to 10 threads",
+            "Compressing objects: 100% (3/3), done.",
+            "Writing objects: 100% (3/3), 312 bytes",
+            "Receiving objects: 50%",
+            "Resolving deltas: 100% (2/2)",
+            "Total 3 (delta 2), reused 0 (delta 0)",
+            "remote: Resolving deltas: 100% (2/2), done.",
+            "remote:    Counting objects: 1",
+        ] {
+            assert!(is_progress_line(line), "{line:?}");
+        }
+        for line in [
+            "",
+            "remote:",
+            "remote: error: GH006",
+            "fatal: unable to access",
+            "Totally broken",
+            "total 3",
+            "error: Writing objects failed",
+        ] {
+            assert!(!is_progress_line(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn error_details_keep_the_whole_text_when_it_is_all_progress() {
+        let only_progress = "Enumerating objects: 5, done.\nTotal 3 (delta 2)\n";
+        assert_eq!(error_details(only_progress), only_progress.trim());
+        assert_eq!(error_details(""), "");
+        assert_eq!(error_details("  \n  "), "");
+        assert_eq!(
+            error_details("Counting objects: 1\n\n  fatal: ветка занята  \n"),
+            "fatal: ветка занята"
+        );
+    }
+
+    #[test]
+    fn titles_and_rejections_name_nested_and_unicode_targets() {
+        let target = target("feature/ünï", "upstream", "release/ветка");
+        assert_eq!(target.destination(), "upstream/release/ветка");
+        assert_eq!(
+            pushed_title(&target, PushedUpdate::NewBranch, None),
+            "Pushed feature/ünï to new branch upstream/release/ветка"
+        );
+        assert_eq!(
+            pushed_title(&target, PushedUpdate::Forced, Some(1)),
+            "Force pushed feature/ünï to upstream/release/ветка"
+        );
+        assert_eq!(
+            pushed_title(&target, PushedUpdate::UpToDate, Some(9)),
+            "Everything is up to date"
+        );
+        assert_eq!(
+            pushed_title(&target, PushedUpdate::Unrecognized, Some(9)),
+            "Pushed feature/ünï to upstream/release/ветка",
+            "a count is only trusted for a fast-forward"
+        );
+        assert_eq!(
+            rejection_message(&target, Rejection::ByRemote),
+            "Push feature/ünï to upstream/release/ветка was rejected by the remote"
+        );
+    }
+
+    #[test]
+    fn only_a_fast_forward_rejection_needs_an_update() {
+        assert!(rejection_needs_update(&failed(FETCH_FIRST)));
+        assert!(rejection_needs_update(&failed(NON_FAST_FORWARD)));
+        assert!(!rejection_needs_update(&failed(STALE_INFO)));
+        assert!(!rejection_needs_update(&failed(REMOTE_HOOK_REJECTION)));
+        assert!(!rejection_needs_update(&failed(UNREACHABLE_HOST)));
+        assert!(!rejection_needs_update(&anyhow::anyhow!(
+            git::repository::REMOTE_CANCELLED_BY_USER
+        )));
+    }
+
+    #[test]
+    fn a_commit_failure_shows_gits_output_without_progress() {
+        let notice = commit_failed_notice(
+            &failed("Counting objects: 1\nhusky - pre-commit hook exited with code 1\n"),
+            WeakEntity::new_invalid(),
+        )
+        .expect("a notice for a failed commit");
+        assert_eq!(notice.severity, NoticeSeverity::Error);
+        assert_eq!(notice.title.as_deref(), Some("Commit failed with error"));
+        assert_eq!(
+            &*notice.message,
+            "husky - pre-commit hook exited with code 1"
+        );
+        assert_eq!(labels(&notice), vec!["Show details in console".to_string()]);
+        assert!(
+            commit_failed_notice(
+                &anyhow::anyhow!(git::repository::REMOTE_CANCELLED_BY_USER),
+                WeakEntity::new_invalid()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_ahead_count_follows_a_nested_upstream_branch() {
+        let tracked = UpstreamTracking::Tracked(UpstreamTrackingStatus {
+            ahead: 7,
+            behind: 0,
+        });
+        let branch = branch_tracking("origin/feature/ünï", tracked);
+        assert_eq!(
+            upstream_ahead_count(&branch, &target("feature/ünï", "origin", "feature/ünï")),
+            Some(7)
+        );
+        assert_eq!(
+            upstream_ahead_count(&branch, &target("feature/ünï", "origin", "feature")),
+            None
+        );
+        assert_eq!(
+            upstream_ahead_count(&branch, &target("feature/ünï", "origin/feature", "ünï")),
+            None
+        );
+    }
 }
