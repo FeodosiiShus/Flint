@@ -1492,9 +1492,12 @@ impl Render for Dock {
                 let content_inset =
                     (ISLAND_TOOL_WINDOW_INSET - islands.half_gap()).max(Pixels::ZERO);
                 let glass = tool_window_is_glass(entry.panel.glass_background(cx), cx);
+                let separator_color =
+                    crate::stripe_separator_color(cx.theme().appearance().is_light());
                 let island = div()
                     .debug_selector(move || format!("tool_window_{position_key}"))
                     .group(TOOL_WINDOW_GROUP)
+                    .relative()
                     .flex()
                     .flex_col()
                     .size_full()
@@ -1529,7 +1532,18 @@ impl Render for Dock {
                                 .children(header)
                                 .child(panel_content),
                         )
-                    });
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| format!("tool_window_separator_{position_key}"))
+                            .absolute()
+                            .bg(separator_color)
+                            .map(|div| match self.position() {
+                                DockPosition::Left => div.top_0().bottom_0().right_0().w(px(1.)),
+                                DockPosition::Right => div.top_0().bottom_0().left_0().w(px(1.)),
+                                DockPosition::Bottom => div.left_0().right_0().top_0().h(px(1.)),
+                            }),
+                    );
                 return dock_panel
                     .p(islands.half_gap())
                     .child(self.present_tool_window(island, cx))

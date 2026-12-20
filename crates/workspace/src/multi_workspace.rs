@@ -1791,7 +1791,13 @@ impl MultiWorkspace {
                     .count()
                     > 1;
                 let title = if shares_its_name {
-                    SharedString::from(format!("{name} [{}]", path.compact().to_string_lossy()))
+                    let suffix = path
+                        .parent()
+                        .and_then(|parent| parent.file_name())
+                        .filter(|parent| *parent != name.as_ref())
+                        .map(|parent| parent.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.compact().to_string_lossy().into_owned());
+                    SharedString::from(format!("{name} [{suffix}]"))
                 } else {
                     name.clone()
                 };

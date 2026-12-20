@@ -2016,4 +2016,482 @@ mod tests {
         );
         assert_eq!(SectionKind::Tags.title(Some("api")), "Tags in api");
     }
+
+    #[test]
+    fn natural_compare_handles_edges_without_overflow() {
+        for (left, right, ordering) in [
+            ("", "", Ordering::Equal),
+            ("", "a", Ordering::Less),
+            ("a2", "a10", Ordering::Less),
+            ("v1.10", "v1.9", Ordering::Greater),
+            ("a010", "a10", Ordering::Less),
+            ("a10", "a010", Ordering::Greater),
+            (
+                "x99999999999999999999999999",
+                "x100000000000000000000000000",
+                Ordering::Less,
+            ),
+            ("ветка2", "ветка10", Ordering::Less),
+            ("Äpfel", "apfel", Ordering::Greater),
+            ("a", "A", Ordering::Greater),
+            ("release-2", "release/1", Ordering::Less),
+            ("9", "a", Ordering::Less),
+            ("🚀1", "🚀01", Ordering::Greater),
+        ] {
+            assert_eq!(
+                natural_compare(left, right),
+                ordering,
+                "{left:?} vs {right:?}"
+            );
+            assert_eq!(
+                natural_compare(right, left),
+                ordering.reverse(),
+                "{right:?} vs {left:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn natural_compare_sorts_a_mixed_list_deterministically() {
+        let mut names = vec![
+            "v10",
+            "V2",
+            "v2",
+            "v1",
+            "v01",
+            "a",
+            "B",
+            "b10",
+            "b9",
+            "ветка",
+            "Ветка",
+        ];
+        names.sort_by(|left, right| natural_compare(left, right));
+        assert_eq!(
+            names,
+            [
+                "a",
+                "B",
+                "b9",
+                "b10",
+                "v01",
+                "v1",
+                "V2",
+                "v2",
+                "v10",
+                "Ветка",
+                "ветка"
+            ]
+        );
+    }
+
+    #[test]
+    fn digit_runs_compare_by_value_ignoring_leading_zeros() {
+        for (left, right, ordering) in [
+            ("007", "7", Ordering::Equal),
+            ("0", "", Ordering::Equal),
+            ("000", "0", Ordering::Equal),
+            ("10", "9", Ordering::Greater),
+            ("09", "10", Ordering::Less),
+        ] {
+            assert_eq!(
+                compare_digit_runs(left, right),
+                ordering,
+                "{left} vs {right}"
+            );
+        }
+        let mut characters = "123abc".chars().peekable();
+        assert_eq!(take_digits(&mut characters), "123");
+        assert_eq!(characters.collect::<String>(), "abc");
+        let mut no_digits = "abc".chars().peekable();
+        assert_eq!(take_digits(&mut no_digits), "");
+    }
+
+    #[test]
+    fn only_a_blank_query_or_a_lone_slash_clears_the_filter() {
+        for cleared in ["", " ", "\t\n", "/", " / "] {
+            assert_eq!(active_query(cleared), None, "{cleared:?}");
+        }
+        for (query, active) in [("//", "//"), (" a ", "a"), ("/x", "/x"), ("ветка", "ветка")]
+        {
+            assert_eq!(active_query(query), Some(active), "{query:?}");
+        }
+    }
+
+    #[test]
+    fn only_names_ending_in_a_slash_and_head_are_remote_heads() {
+        for head in [
+            "HEAD",
+            "origin/HEAD",
+            "upstream/HEAD",
+            "origin/feature/HEAD",
+            "/HEAD",
+        ] {
+            assert!(is_remote_head(head), "{head}");
+        }
+        for not_head in [
+            "",
+            "head",
+            "origin/head",
+            "MYHEAD",
+            "originHEAD",
+            "origin/HEADS",
+            "HEAD/x",
+        ] {
+            assert!(!is_remote_head(not_head), "{not_head}");
+        }
+    }
+
+    #[test]
+    fn tracked_names_drop_the_ref_prefix_they_know() {
+        for (ref_name, name) in [
+            ("refs/remotes/origin/feature/x", "origin/feature/x"),
+            ("refs/heads/main", "main"),
+            ("weird", "weird"),
+            ("refs/tags/v1", "refs/tags/v1"),
+        ] {
+            let upstream = Upstream {
+                ref_name: SharedString::from(ref_name.to_string()),
+                tracking: UpstreamTracking::Gone,
+            };
+            assert_eq!(tracked_name(&upstream).as_ref(), name, "{ref_name}");
+        }
+    }
+
+    #[test]
+    fn folding_lowercases_one_character_at_a_time() {
+        for (character, folded) in [
+            ('A', 'a'),
+            ('a', 'a'),
+            ('1', '1'),
+            ('Ä', 'ä'),
+            ('ß', 'ß'),
+            ('Ж', 'ж'),
+            ('İ', 'i'),
+            ('🚀', '🚀'),
+        ] {
+            assert_eq!(fold_char(character), folded, "{character}");
+        }
+    }
+
+    #[test]
+    fn word_starts_and_exact_case_raise_the_gain() {
+        let text: Vec<char> = "fooBar/baz-qux".chars().collect();
+        let base = MATCHED_CHARACTER_SCORE;
+        assert_eq!(
+            character_gain(&text, 0, 'f'),
+            base + WORD_START_BONUS + EXACT_CASE_BONUS
+        );
+        assert_eq!(character_gain(&text, 0, 'F'), base + WORD_START_BONUS);
+        assert_eq!(character_gain(&text, 1, 'o'), base + EXACT_CASE_BONUS);
+        assert_eq!(
+            character_gain(&text, 3, 'B'),
+            base + WORD_START_BONUS + EXACT_CASE_BONUS,
+            "a capital after a lowercase letter starts a word"
+        );
+        assert_eq!(
+            character_gain(&text, 7, 'b'),
+            base + WORD_START_BONUS + EXACT_CASE_BONUS
+        );
+        assert_eq!(
+            character_gain(&text, 11, 'q'),
+            base + WORD_START_BONUS + EXACT_CASE_BONUS
+        );
+        let upper: Vec<char> = "ABC".chars().collect();
+        assert_eq!(
+            character_gain(&upper, 1, 'B'),
+            base + EXACT_CASE_BONUS,
+            "a capital after a capital does not"
+        );
+    }
+
+    #[test]
+    fn match_query_edges() {
+        assert_eq!(match_query("   ", "anything"), Some((0, Vec::new())));
+        assert_eq!(match_query("abc", "ab"), None);
+        assert_eq!(match_query("a", ""), None);
+        assert_eq!(
+            match_query("🚀", "x🚀").map(|(_, positions)| positions),
+            Some(vec![1])
+        );
+        assert_eq!(
+            match_query("nn", "banana").map(|(_, positions)| positions.len()),
+            Some(2)
+        );
+        let long = "x".repeat(2_000);
+        assert_eq!(
+            match_query("xxx", &long).map(|(_, positions)| positions),
+            Some(vec![0, 1, 2])
+        );
+        assert_eq!(
+            match_query("ВЕТ", "ветка").map(|(_, positions)| positions),
+            Some(vec![0, 1, 2])
+        );
+    }
+
+    #[test]
+    fn ancestors_of_flat_names_and_ungrouped_trees_are_only_the_section() {
+        assert_eq!(
+            ancestor_node_ids(SectionKind::Local, "main", true),
+            vec![node_id_for_section(SectionKind::Local)]
+        );
+        assert_eq!(
+            ancestor_node_ids(SectionKind::Remote, "origin/a/b", false),
+            vec![node_id_for_section(SectionKind::Remote)]
+        );
+        assert_eq!(
+            ancestor_node_ids(SectionKind::Tags, "ветка/🚀/v1", true),
+            vec![
+                node_id_for_section(SectionKind::Tags),
+                node_id_for_folder(SectionKind::Tags, "ветка"),
+                node_id_for_folder(SectionKind::Tags, "ветка/🚀"),
+            ]
+        );
+        assert_eq!(
+            node_id_for_folder(SectionKind::Tags, "ветка").as_ref(),
+            "folder:Tags:ветка"
+        );
+    }
+
+    #[test]
+    fn default_favorites_match_names_exactly() {
+        let favorites = default_favorites(
+            &locals(&["Main", "master2", "feature/main"]),
+            &remotes(&["upstream/main", "origin/Main", "origin/master"]),
+        );
+        assert_eq!(favorites.len(), 1);
+        assert!(favorites.contains(&RefTarget::remote("origin/master".to_string())));
+        assert!(default_favorites(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn section_titles_keep_unusual_repository_names() {
+        for kind in SectionKind::ALL {
+            assert_eq!(kind.title(None), kind.label());
+        }
+        assert_eq!(
+            SectionKind::Tags.title(Some("мой репо")),
+            "Tags in мой репо"
+        );
+        assert_eq!(SectionKind::Recent.title(Some("")), "Recent Branches in ");
+        assert_eq!(
+            TreeOptions::default(),
+            TreeOptions {
+                group_by_directory: true,
+                show_recent: true,
+                show_tags: true
+            }
+        );
+    }
+
+    #[test]
+    fn nothing_to_show_gives_no_rows() {
+        let fixture = Fixture::default();
+        assert!(fixture.rows().is_empty());
+        let fixture = Fixture {
+            query: "anything".to_string(),
+            expand_all: true,
+            ..Fixture::default()
+        };
+        assert!(fixture.rows().is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_match_gives_up() {
+        let fixture = Fixture {
+            local: locals(&["main"]),
+            query: "m".to_string(),
+            ..Fixture::default()
+        };
+        let input = TreeInput {
+            local: &fixture.local,
+            remote: &fixture.remote,
+            tags: &fixture.tags,
+            recent: &fixture.recent,
+            current_branch: None,
+            head_tag: None,
+            favorites: &fixture.favorites,
+            options: fixture.options,
+            expanded: &fixture.expanded,
+            expand_all: true,
+            query: &fixture.query,
+        };
+        assert!(MatchedRefs::new_cancellable(&input, &AtomicBool::new(true)).is_none());
+        assert!(MatchedRefs::new_cancellable(&input, &AtomicBool::new(false)).is_some());
+    }
+
+    #[test]
+    fn recent_names_that_are_not_local_branches_leave_no_recent_section() {
+        let mut fixture = Fixture {
+            local: locals(&["main"]),
+            remote: remotes(&["origin/feature"]),
+            recent: shared_strings(&["origin/feature", "gone", ""]),
+            ..Fixture::default()
+        };
+        fixture.expand_sections(&[SectionKind::Recent, SectionKind::Local]);
+        assert_eq!(section_expanded(&fixture.rows(), SectionKind::Recent), None);
+    }
+
+    #[test]
+    fn unicode_folders_group_like_ascii_ones() {
+        let mut fixture = Fixture {
+            local: locals(&["ветка/фикс", "ветка/баг", "🚀/launch", "main"]),
+            ..Fixture::default()
+        };
+        fixture.expand_sections(&[SectionKind::Local]);
+        fixture.expand_folder(SectionKind::Local, "ветка");
+        assert_eq!(
+            describe(&fixture.rows()),
+            [
+                "S:Local",
+                "  D:ветка",
+                "    R:баг",
+                "    R:фикс",
+                "  D:🚀",
+                "  R:main"
+            ]
+        );
+    }
+
+    #[test]
+    fn many_branches_without_grouping_stay_in_natural_order() {
+        let names: Vec<String> = (0..1_000).rev().map(|index| format!("b{index}")).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut fixture = Fixture {
+            local: locals(&name_refs),
+            options: TreeOptions {
+                group_by_directory: false,
+                ..TreeOptions::default()
+            },
+            ..Fixture::default()
+        };
+        fixture.expand_sections(&[SectionKind::Local]);
+        let rows = fixture.rows();
+        let labels: Vec<&str> = ref_rows(&rows)
+            .iter()
+            .map(|row| row.label.as_ref())
+            .collect();
+        assert_eq!(labels.len(), 1_000);
+        assert_eq!(labels.first(), Some(&"b0"));
+        assert_eq!(labels.get(1), Some(&"b1"));
+        assert_eq!(labels.get(10), Some(&"b10"));
+        assert_eq!(labels.last(), Some(&"b999"));
+    }
+
+    #[test]
+    fn a_very_long_name_keeps_its_label_and_highlights() {
+        let long = format!("team/{}", "x".repeat(300));
+        let mut fixture = Fixture {
+            local: locals(&[long.as_str()]),
+            query: "team".to_string(),
+            expand_all: true,
+            ..Fixture::default()
+        };
+        fixture.expand_sections(&[SectionKind::Local]);
+        let rows = fixture.rows();
+        let refs = ref_rows(&rows);
+        let row = refs.first().expect("the long branch matches");
+        assert_eq!(row.label.chars().count(), 300);
+        assert_eq!(row.target.name.as_ref(), long);
+        assert!(
+            row.highlight_positions.is_empty(),
+            "the match sits in the folder, not in the label"
+        );
+    }
+
+    #[test]
+    fn section_child_count_is_zero_for_missing_sections_and_flat_without_grouping() {
+        let fixture = Fixture {
+            local: locals(&["a/x", "a/y", "b"]),
+            options: TreeOptions {
+                group_by_directory: false,
+                ..TreeOptions::default()
+            },
+            ..Fixture::default()
+        };
+        let input = TreeInput {
+            local: &fixture.local,
+            remote: &fixture.remote,
+            tags: &fixture.tags,
+            recent: &fixture.recent,
+            current_branch: None,
+            head_tag: None,
+            favorites: &fixture.favorites,
+            options: fixture.options,
+            expanded: &fixture.expanded,
+            expand_all: false,
+            query: "",
+        };
+        assert_eq!(section_child_count(&input, SectionKind::Local), 3);
+        assert_eq!(section_child_count(&input, SectionKind::Remote), 0);
+        assert_eq!(section_child_count(&input, SectionKind::Tags), 0);
+        assert_eq!(section_child_count(&input, SectionKind::Recent), 0);
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn is_folded_subsequence(query: &str, text: &str) -> bool {
+            let mut text_chars = text.chars().map(fold_char);
+            query
+                .trim()
+                .chars()
+                .map(fold_char)
+                .all(|query_char| text_chars.any(|text_char| text_char == query_char))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 512,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn natural_compare_is_a_total_order(
+                first in "[aAbB0-9/_.-]{0,6}",
+                second in "[aAbB0-9/_.-]{0,6}",
+                third in "[aAbB0-9/_.-]{0,6}",
+            ) {
+                prop_assert_eq!(natural_compare(&first, &first), Ordering::Equal);
+                prop_assert_eq!(
+                    natural_compare(&first, &second) == Ordering::Equal,
+                    first == second
+                );
+                prop_assert_eq!(
+                    natural_compare(&second, &first),
+                    natural_compare(&first, &second).reverse()
+                );
+                if natural_compare(&first, &second).is_le() && natural_compare(&second, &third).is_le() {
+                    prop_assert!(
+                        natural_compare(&first, &third).is_le(),
+                        "{:?} <= {:?} <= {:?}",
+                        first,
+                        second,
+                        third
+                    );
+                }
+            }
+
+            #[test]
+            fn a_query_matches_exactly_when_it_is_a_subsequence(
+                query in "[ aAbBéÉ/_-]{0,5}",
+                text in "[aAbBéÉ/_-]{0,10}",
+            ) {
+                let matched = match_query(&query, &text);
+                prop_assert_eq!(matched.is_some(), is_folded_subsequence(&query, &text));
+                if let Some((_, positions)) = matched {
+                    let query_chars: Vec<char> = query.trim().chars().collect();
+                    let text_chars: Vec<char> = text.chars().collect();
+                    prop_assert_eq!(positions.len(), query_chars.len());
+                    prop_assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", positions);
+                    for (query_char, position) in query_chars.iter().zip(&positions) {
+                        let text_char = text_chars.get(*position).copied();
+                        prop_assert_eq!(text_char.map(fold_char), Some(fold_char(*query_char)));
+                    }
+                }
+            }
+        }
+    }
 }

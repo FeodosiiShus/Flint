@@ -148,6 +148,28 @@ impl BranchEntry {
     pub fn is_remote(&self) -> bool {
         matches!(self.kind, RefKind::Remote(_))
     }
+
+    /// The note at the end of the branch's row: the worktree it is checked out in comes before
+    /// being the current or the default branch.
+    fn badge(&self) -> Option<SharedString> {
+        if let Some(path) = &self.checked_out_at {
+            Some(
+                format!(
+                    "in {}",
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string())
+                )
+                .into(),
+            )
+        } else if self.is_head {
+            Some(SharedString::new_static("current"))
+        } else if self.is_default {
+            Some(SharedString::new_static("default"))
+        } else {
+            None
+        }
+    }
 }
 
 /// A repository's refs, sorted and indexed for the form off the main thread.
@@ -337,6 +359,7 @@ fn candidates(entries: &[BranchEntry]) -> Arc<[StringMatchCandidate]> {
 pub fn is_valid_branch_name(name: &str) -> bool {
     if name.is_empty()
         || name == "@"
+        || name == "HEAD"
         || name.starts_with('-')
         || name.starts_with('/')
         || name.ends_with('/')
@@ -344,9 +367,10 @@ pub fn is_valid_branch_name(name: &str) -> bool {
         || name.contains("..")
         || name.contains("//")
         || name.contains("@{")
-        || name
-            .chars()
-            .any(|character| character.is_control() || INVALID_REF_CHARACTERS.contains(&character))
+        || name.chars().any(|character| {
+            // Git refuses bytes below 0x20 only, so C1 controls like U+0085 are allowed.
+            character.is_ascii_control() || INVALID_REF_CHARACTERS.contains(&character)
+        })
     {
         return false;
     }
@@ -510,6 +534,152 @@ pub async fn check_worktree_path(fs: &dyn Fs, path: &Path) -> PathStatus {
     }
 }
 
+/// Where the worktree goes, when the location and the folder name make a path.
+fn worktree_path_for(location: Result<PathBuf, String>, folder_name: &str) -> Option<PathBuf> {
+    if folder_name_problem(folder_name).is_some() {
+        return None;
+    }
+    Some(location.ok()?.join(folder_name))
+}
+
+/// What is wrong with the folder or the location, given what the disk check found at the path.
+fn location_problem_for(
+    folder_name: &str,
+    location: Result<PathBuf, String>,
+    worktree_paths: Option<&HashSet<PathBuf>>,
+    path_status: &PathStatus,
+) -> Option<String> {
+    if let Some(problem) = folder_name_problem(folder_name) {
+        return Some(problem);
+    }
+    let path = match location {
+        Ok(location) => location.join(folder_name),
+        Err(problem) => return Some(problem),
+    };
+    if worktree_paths.is_some_and(|paths| paths.contains(&path)) {
+        return Some(format!("A worktree already exists at {}", path.display()));
+    }
+    match path_status {
+        PathStatus::Checking | PathStatus::Available => None,
+        PathStatus::NotEmpty => Some(format!(
+            "{} already exists and is not empty",
+            path.display()
+        )),
+        PathStatus::NotADirectory => Some(format!("{} is a file", path.display())),
+        PathStatus::UnderAFile(file) => Some(format!("{} is a file", file.display())),
+        PathStatus::Unreadable(error) => Some(format!("Cannot read {}: {error}", path.display())),
+    }
+}
+
+/// The branch part of the form: the typed name and the base of a new branch, or the branch to
+/// check out.
+#[derive(Clone, Debug)]
+struct BranchChoice<'a> {
+    mode: BranchMode,
+    new_branch_name: String,
+    base: Option<&'a BranchEntry>,
+    checkout: Option<&'a BranchEntry>,
+}
+
+fn branch_problem_for(choice: &BranchChoice<'_>, refs: &LoadedRefs) -> Option<String> {
+    match choice.mode {
+        BranchMode::New => {
+            if let Some(problem) = new_branch_problem(&choice.new_branch_name, refs) {
+                return Some(problem);
+            }
+            if choice.base.is_none() {
+                return Some("Choose the branch to base the new one on".to_string());
+            }
+            None
+        }
+        BranchMode::Existing => {
+            let Some(entry) = choice.checkout else {
+                return Some("Choose the branch to check out".to_string());
+            };
+            entry.checked_out_at.as_ref().map(|path| {
+                format!(
+                    "{} is checked out in {}",
+                    entry.name,
+                    path.compact().display()
+                )
+            })
+        }
+    }
+}
+
+/// The branch a valid form asks for: a remote branch with no local twin gets a local branch
+/// tracking it, one with a twin checks the twin out.
+fn worktree_branch(choice: &BranchChoice<'_>, refs: &LoadedRefs) -> Result<WorktreeBranch, String> {
+    match choice.mode {
+        BranchMode::New => {
+            let base = choice
+                .base
+                .ok_or_else(|| "Choose the branch to base the new one on".to_string())?;
+            Ok(WorktreeBranch::New {
+                name: choice.new_branch_name.clone(),
+                base_ref: base.git_ref(),
+                base_remote: match &base.kind {
+                    RefKind::Remote(remote) => Some(remote.clone()),
+                    RefKind::Local | RefKind::Other { .. } => None,
+                },
+            })
+        }
+        BranchMode::Existing => {
+            let entry = choice
+                .checkout
+                .ok_or_else(|| "Choose the branch to check out".to_string())?;
+            Ok(match &entry.kind {
+                RefKind::Remote(remote) if !refs.local_names.contains(&remote.branch_name) => {
+                    WorktreeBranch::Tracking {
+                        remote: remote.clone(),
+                    }
+                }
+                RefKind::Remote(remote) => WorktreeBranch::Existing {
+                    name: remote.branch_name.clone(),
+                },
+                RefKind::Local | RefKind::Other { .. } => WorktreeBranch::Existing {
+                    name: entry.name.to_string(),
+                },
+            })
+        }
+    }
+}
+
+/// The folder the form names after the branch until the user types their own.
+fn suggested_folder_name(choice: &BranchChoice<'_>) -> String {
+    let branch = match choice.mode {
+        BranchMode::New => choice.new_branch_name.as_str(),
+        BranchMode::Existing => choice
+            .checkout
+            .map(BranchEntry::local_branch_name)
+            .unwrap_or_default(),
+    };
+    if branch.is_empty() {
+        String::new()
+    } else {
+        worktree_folder_name(branch)
+    }
+}
+
+/// What the form remembers for the repository: a location only when it differs from the
+/// default, and a base only when the lists hold it.
+fn choices_to_remember(
+    location: Option<PathBuf>,
+    default_location: Option<PathBuf>,
+    mode: BranchMode,
+    base: Option<&BranchEntry>,
+) -> RememberedChoices {
+    RememberedChoices {
+        location: location
+            .filter(|location| Some(location) != default_location.as_ref())
+            .map(|location| location.to_string_lossy().to_string()),
+        mode: Some(mode),
+        base: base
+            .filter(|base| !matches!(base.kind, RefKind::Other { .. }))
+            .map(|base| base.name.to_string()),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RememberedChoices {
     /// Kept only when it differs from `git.worktree_directory`, so a later change of the setting
@@ -551,11 +721,16 @@ pub fn recent_repositories(cx: &App) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn remember_recent_repository(repository: &Path, cx: &App) {
-    let mut recent = recent_repositories(cx);
+/// `recent` with `repository` moved to the front, keeping the newest few.
+fn with_recent_repository(mut recent: Vec<PathBuf>, repository: &Path) -> Vec<PathBuf> {
     recent.retain(|path| path != repository);
     recent.insert(0, repository.to_path_buf());
     recent.truncate(MAX_RECENT_REPOSITORIES);
+    recent
+}
+
+fn remember_recent_repository(repository: &Path, cx: &App) {
+    let recent = with_recent_repository(recent_repositories(cx), repository);
     let Some(value) = serde_json::to_string(&recent).log_err() else {
         return;
     };
@@ -694,6 +869,18 @@ enum RefsState {
     Loading,
     Loaded(Arc<LoadedRefs>),
     Failed(SharedString),
+}
+
+impl RefsState {
+    /// The refs, or why the form cannot ask for a worktree before they are read.
+    fn loaded(&self) -> Result<&Arc<LoadedRefs>, String> {
+        match self {
+            RefsState::Loaded(refs) => Ok(refs),
+            RefsState::Loading => Err("Loading branches…".to_string()),
+            RefsState::Failed(error) => Err(format!("Cannot read the branches: {error}")),
+            RefsState::NoRepository => Err("Choose a repository".to_string()),
+        }
+    }
 }
 
 /// The fields of a new worktree: repository, branch, folder and location. Hosts give it a surface
@@ -1130,19 +1317,7 @@ impl NewWorktreeForm {
 
     fn follow_branch_with_folder_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.folder_name_is_custom {
-            let branch = match self.mode {
-                BranchMode::New => self.branch_name_editor.read(cx).text(cx).trim().to_string(),
-                BranchMode::Existing => self
-                    .chosen_checkout
-                    .as_ref()
-                    .map(|entry| entry.local_branch_name().to_string())
-                    .unwrap_or_default(),
-            };
-            let folder_name = if branch.is_empty() {
-                String::new()
-            } else {
-                worktree_folder_name(&branch)
-            };
+            let folder_name = suggested_folder_name(&self.branch_choice(cx));
             self.auto_folder_name = folder_name.clone();
             if self.folder_name_editor.read(cx).text(cx) != folder_name {
                 set_editor_text(&self.folder_name_editor, folder_name, window, cx);
@@ -1193,11 +1368,7 @@ impl NewWorktreeForm {
 
     /// Where the worktree goes, when the location and the folder name make a path.
     pub fn worktree_path(&self, cx: &App) -> Option<PathBuf> {
-        let folder_name = self.folder_name(cx);
-        if folder_name_problem(&folder_name).is_some() {
-            return None;
-        }
-        Some(self.location(cx).ok()?.join(folder_name))
+        worktree_path_for(self.location(cx), &self.folder_name(cx))
     }
 
     /// Checks the folder on disk off the main thread; a newer check replaces this one.
@@ -1226,59 +1397,26 @@ impl NewWorktreeForm {
     /// What is wrong with the branch part of the form, shown next to it.
     pub fn branch_problem(&self, cx: &App) -> Option<String> {
         let refs = self.loaded_refs()?;
-        match self.mode {
-            BranchMode::New => {
-                let name = self.branch_name_editor.read(cx).text(cx);
-                if let Some(problem) = new_branch_problem(name.trim(), refs) {
-                    return Some(problem);
-                }
-                if self.chosen_base.is_none() {
-                    return Some("Choose the branch to base the new one on".to_string());
-                }
-                None
-            }
-            BranchMode::Existing => {
-                let Some(entry) = &self.chosen_checkout else {
-                    return Some("Choose the branch to check out".to_string());
-                };
-                entry.checked_out_at.as_ref().map(|path| {
-                    format!(
-                        "{} is checked out in {}",
-                        entry.name,
-                        path.compact().display()
-                    )
-                })
-            }
+        branch_problem_for(&self.branch_choice(cx), refs)
+    }
+
+    fn branch_choice(&self, cx: &App) -> BranchChoice<'_> {
+        BranchChoice {
+            mode: self.mode,
+            new_branch_name: self.branch_name_editor.read(cx).text(cx).trim().to_string(),
+            base: self.chosen_base.as_ref(),
+            checkout: self.chosen_checkout.as_ref(),
         }
     }
 
     /// What is wrong with the folder or the location, shown under the path preview.
     pub fn location_problem(&self, cx: &App) -> Option<String> {
-        let folder_name = self.folder_name(cx);
-        if let Some(problem) = folder_name_problem(&folder_name) {
-            return Some(problem);
-        }
-        let path = match self.location(cx) {
-            Ok(location) => location.join(&folder_name),
-            Err(problem) => return Some(problem),
-        };
-        if let Some(refs) = self.loaded_refs()
-            && refs.worktree_paths.contains(&path)
-        {
-            return Some(format!("A worktree already exists at {}", path.display()));
-        }
-        match &self.path_status {
-            PathStatus::Checking | PathStatus::Available => None,
-            PathStatus::NotEmpty => Some(format!(
-                "{} already exists and is not empty",
-                path.display()
-            )),
-            PathStatus::NotADirectory => Some(format!("{} is a file", path.display())),
-            PathStatus::UnderAFile(file) => Some(format!("{} is a file", file.display())),
-            PathStatus::Unreadable(error) => {
-                Some(format!("Cannot read {}: {error}", path.display()))
-            }
-        }
+        location_problem_for(
+            &self.folder_name(cx),
+            self.location(cx),
+            self.loaded_refs().map(|refs| &refs.worktree_paths),
+            &self.path_status,
+        )
     }
 
     /// The branch problem to show under the field: a field the user has not filled in yet keeps
@@ -1305,12 +1443,7 @@ impl NewWorktreeForm {
         let Some(repository) = &self.repository else {
             return Err("Choose a repository".to_string());
         };
-        let refs = match &self.refs {
-            RefsState::Loaded(refs) => refs,
-            RefsState::Loading => return Err("Loading branches…".to_string()),
-            RefsState::Failed(error) => return Err(format!("Cannot read the branches: {error}")),
-            RefsState::NoRepository => return Err("Choose a repository".to_string()),
-        };
+        let refs = self.refs.loaded()?;
         if let Some(problem) = self.branch_problem(cx) {
             return Err(problem);
         }
@@ -1323,41 +1456,7 @@ impl NewWorktreeForm {
         let path = self
             .worktree_path(cx)
             .ok_or_else(|| "Specify where to put the worktree".to_string())?;
-        let branch = match self.mode {
-            BranchMode::New => {
-                let base = self
-                    .chosen_base
-                    .as_ref()
-                    .ok_or_else(|| "Choose the branch to base the new one on".to_string())?;
-                WorktreeBranch::New {
-                    name: self.branch_name_editor.read(cx).text(cx).trim().to_string(),
-                    base_ref: base.git_ref(),
-                    base_remote: match &base.kind {
-                        RefKind::Remote(remote) => Some(remote.clone()),
-                        RefKind::Local | RefKind::Other { .. } => None,
-                    },
-                }
-            }
-            BranchMode::Existing => {
-                let entry = self
-                    .chosen_checkout
-                    .as_ref()
-                    .ok_or_else(|| "Choose the branch to check out".to_string())?;
-                match &entry.kind {
-                    RefKind::Remote(remote) if !refs.local_names.contains(&remote.branch_name) => {
-                        WorktreeBranch::Tracking {
-                            remote: remote.clone(),
-                        }
-                    }
-                    RefKind::Remote(remote) => WorktreeBranch::Existing {
-                        name: remote.branch_name.clone(),
-                    },
-                    RefKind::Local | RefKind::Other { .. } => WorktreeBranch::Existing {
-                        name: entry.name.to_string(),
-                    },
-                }
-            }
-        };
+        let branch = worktree_branch(&self.branch_choice(cx), refs)?;
         Ok(NewWorktreeRequest {
             repository: repository.work_directory.clone(),
             path,
@@ -1371,17 +1470,8 @@ impl NewWorktreeForm {
         if let Some(refs) = self.loaded_refs() {
             let location = self.location(cx).ok();
             let default = default_location(&refs.anchor_path, cx);
-            let choices = RememberedChoices {
-                location: location
-                    .filter(|location| Some(location) != default.as_ref())
-                    .map(|location| location.to_string_lossy().to_string()),
-                mode: Some(self.mode),
-                base: self
-                    .chosen_base
-                    .as_ref()
-                    .filter(|base| !matches!(base.kind, RefKind::Other { .. }))
-                    .map(|base| base.name.to_string()),
-            };
+            let choices =
+                choices_to_remember(location, default, self.mode, self.chosen_base.as_ref());
             remember_choices(&refs.anchor_path, &choices, cx);
         }
         remember_recent_repository(&request.repository, cx);
@@ -2029,23 +2119,7 @@ impl PickerDelegate for BranchListDelegate {
             RefKind::Remote(_) => IconName::Server,
             RefKind::Local | RefKind::Other { .. } => IconName::GitBranch,
         };
-        let badge: Option<SharedString> = if let Some(path) = &entry.checked_out_at {
-            Some(
-                format!(
-                    "in {}",
-                    path.file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path.display().to_string())
-                )
-                .into(),
-            )
-        } else if entry.is_head {
-            Some(SharedString::new_static("current"))
-        } else if entry.is_default {
-            Some(SharedString::new_static("default"))
-        } else {
-            None
-        };
+        let badge = entry.badge();
         Some(
             ListItem::new(index)
                 .inset(true)
@@ -2689,6 +2763,1406 @@ mod tests {
                 .map(RemoteBranchName::display_name),
             Some("origin/main".to_string())
         );
+    }
+
+    fn branch_without_commits(ref_name: &str) -> Branch {
+        Branch {
+            most_recent_commit: None,
+            ..branch(ref_name, false, 0)
+        }
+    }
+
+    fn bare_worktree(path: &str, branch: Option<&str>) -> GitWorktree {
+        GitWorktree {
+            is_bare: true,
+            ..worktree(path, branch, false)
+        }
+    }
+
+    fn loaded(
+        branches: Vec<Branch>,
+        worktrees: Vec<GitWorktree>,
+        default_branch: Option<&str>,
+    ) -> LoadedRefs {
+        LoadedRefs::new(RepositoryRefs {
+            branches,
+            worktrees,
+            default_branch: default_branch.map(|name| SharedString::from(name.to_string())),
+            anchor_path: PathBuf::from("/work/app"),
+        })
+    }
+
+    fn local_entry(name: &str) -> BranchEntry {
+        BranchEntry {
+            name: SharedString::from(name.to_string()),
+            kind: RefKind::Local,
+            is_head: false,
+            is_default: false,
+            checked_out_at: None,
+        }
+    }
+
+    fn remote_entry(name: &str) -> BranchEntry {
+        BranchEntry {
+            kind: RefKind::Remote(RemoteBranchName::parse(name).expect("a remote branch name")),
+            ..local_entry(name)
+        }
+    }
+
+    #[test]
+    fn branch_names_git_refuses_are_refused_wherever_the_problem_sits() {
+        let long_invalid = format!("{}..{}", "a".repeat(200), "b".repeat(200));
+        for invalid in [
+            "-",
+            "--",
+            "-x/y",
+            "/",
+            "//",
+            "a/",
+            "/a",
+            "a//b",
+            ".",
+            "..",
+            "...",
+            "..x",
+            "x..",
+            "a/../b",
+            "a/./b",
+            "a/.b",
+            ".a/b",
+            "a.",
+            "a/b.",
+            "a/.",
+            ".lock",
+            "a.lock",
+            "a/b.lock",
+            "a.lock/b",
+            "a/.lock/b",
+            "@{",
+            "@{u}",
+            "a@{1}",
+            "main@{upstream}",
+            "a b",
+            " a",
+            "a ",
+            "a\tb",
+            "a\nb",
+            "a\rb",
+            "a\0b",
+            "\u{1b}[31m",
+            "a\u{7f}",
+            "a~1",
+            "a^2",
+            "a:b",
+            "a?",
+            "a*",
+            "a[0]",
+            "a\\b",
+            long_invalid.as_str(),
+        ] {
+            assert!(!is_valid_branch_name(invalid), "{invalid:?} is refused");
+        }
+    }
+
+    #[test]
+    fn branch_names_git_accepts_are_accepted_however_unusual() {
+        let long_name = "x".repeat(1_000);
+        let long_nested = vec!["segment"; 100].join("/");
+        for valid in [
+            "a",
+            "@x",
+            "x@",
+            "@@",
+            "a@b",
+            "a{b}",
+            "a}",
+            "a-",
+            "a_",
+            "a/-b",
+            "a.b",
+            "a.b.c",
+            "a.lock.b",
+            "a.lockx",
+            "lock",
+            "head/x",
+            "refs/heads/x",
+            "a/b/c/d/e/f",
+            "1",
+            "2024.01.01",
+            "ветка/фикс",
+            "日本語",
+            "🚀-launch",
+            "a\u{a0}b",
+            "a'b",
+            "a\"b",
+            "a#b",
+            "a!b",
+            "a$b",
+            "a%b",
+            "a&b",
+            "a=b",
+            "a+b",
+            "a,b",
+            "a;b",
+            "a<b>",
+            "a|b",
+            long_name.as_str(),
+            long_nested.as_str(),
+        ] {
+            assert!(is_valid_branch_name(valid), "{valid:?} is accepted");
+        }
+    }
+
+    #[test]
+    fn head_is_reserved_in_any_letter_case_but_only_as_the_whole_name() {
+        let refs = sample_refs();
+        for reserved in ["HEAD", "head", "Head", "hEaD"] {
+            assert_eq!(
+                new_branch_problem(reserved, &refs).as_deref(),
+                Some("HEAD is a reserved keyword"),
+                "{reserved}"
+            );
+        }
+        for allowed in ["HEADS", "my-head", "HEAD/x", "x/HEAD", "heads"] {
+            assert_eq!(new_branch_problem(allowed, &refs), None, "{allowed}");
+        }
+    }
+
+    #[test]
+    fn an_empty_repository_has_nothing_to_conflict_with() {
+        let refs = LoadedRefs::new(RepositoryRefs::default());
+        assert_eq!(new_branch_problem("main", &refs), None);
+        assert_eq!(new_branch_problem("feature/x/y", &refs), None);
+        assert_eq!(new_branch_problem("ветка", &refs), None);
+        assert_eq!(
+            new_branch_problem("", &refs).as_deref(),
+            Some("Specify name for the new branch")
+        );
+        assert_eq!(
+            new_branch_problem("a..b", &refs).as_deref(),
+            Some("a..b is not a valid branch name")
+        );
+    }
+
+    #[test]
+    fn a_new_branch_conflicts_with_every_ancestor_and_descendant_branch() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/a/b/c", false, 2),
+                branch("refs/heads/x", true, 1),
+            ],
+            Vec::new(),
+            None,
+        );
+        let problem = |name: &str| new_branch_problem(name, &refs);
+        assert_eq!(
+            problem("a").as_deref(),
+            Some("Branch name a conflicts with local branch directory with the same name")
+        );
+        assert_eq!(
+            problem("a/b").as_deref(),
+            Some("Branch name a/b conflicts with local branch directory with the same name")
+        );
+        assert_eq!(
+            problem("a/b/c").as_deref(),
+            Some("Branch a/b/c already exists; choose Existing Branch to check it out")
+        );
+        assert_eq!(
+            problem("a/b/c/d").as_deref(),
+            Some("Branch name a/b/c/d conflicts with local branch a/b/c")
+        );
+        assert_eq!(
+            problem("x/y/z").as_deref(),
+            Some("Branch name x/y/z conflicts with local branch x")
+        );
+        for free in ["ab", "a/bc", "a/b/cd", "a/b/c-d", "xy", "y/x", "b/c"] {
+            assert_eq!(problem(free), None, "{free} is free");
+        }
+    }
+
+    #[test]
+    fn the_first_problem_with_a_new_branch_name_is_reported() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/ветка", true, 2),
+                branch("refs/remotes/origin/ветка", false, 1),
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            new_branch_problem("ветка", &refs).as_deref(),
+            Some("Branch ветка already exists; choose Existing Branch to check it out"),
+            "an existing local branch wins over the remote conflict"
+        );
+        assert_eq!(
+            new_branch_problem("ветка/..", &refs).as_deref(),
+            Some("ветка/.. is not a valid branch name"),
+            "an invalid name is reported before any conflict"
+        );
+        assert_eq!(
+            new_branch_problem("origin/ветка", &refs).as_deref(),
+            Some("Branch name origin/ветка conflicts with remote branch with the same name")
+        );
+    }
+
+    #[test]
+    fn a_new_branch_conflicts_only_with_a_remote_branch_of_the_same_full_name() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/main", true, 2),
+                branch("refs/remotes/origin/review", false, 1),
+                branch("refs/remotes/origin/feature/deep", false, 1),
+            ],
+            Vec::new(),
+            None,
+        );
+        for free in [
+            "origin",
+            "review",
+            "origin/review/x",
+            "origin/feature",
+            "upstream/review",
+        ] {
+            assert_eq!(new_branch_problem(free, &refs), None, "{free} is free");
+        }
+        assert!(new_branch_problem("origin/feature/deep", &refs).is_some());
+    }
+
+    #[test]
+    fn folder_name_problems_cover_names_no_folder_can_have() {
+        for (name, problem) in [
+            ("", Some("Specify the name of the worktree folder")),
+            (".", Some(". cannot be a folder name")),
+            ("..", Some(".. cannot be a folder name")),
+            ("/", Some("The folder name cannot contain /, \\ or :")),
+            ("a/b", Some("The folder name cannot contain /, \\ or :")),
+            ("a\\b", Some("The folder name cannot contain /, \\ or :")),
+            ("a:b", Some("The folder name cannot contain /, \\ or :")),
+            (":", Some("The folder name cannot contain /, \\ or :")),
+            ("../x", Some("The folder name cannot contain /, \\ or :")),
+            ("...", None),
+            (".hidden", None),
+            ("-dash", None),
+            ("мой проект", None),
+            ("🚀", None),
+            ("a b", None),
+            ("v1.0", None),
+        ] {
+            assert_eq!(folder_name_problem(name).as_deref(), problem, "{name:?}");
+        }
+        assert_eq!(folder_name_problem(&"x".repeat(300)), None);
+    }
+
+    #[test]
+    fn folder_names_replace_every_character_a_file_name_cannot_hold() {
+        for (branch, folder) in [
+            ("a/b/c", "a_b_c"),
+            ("a\tb", "a_b"),
+            ("a\nb", "a_b"),
+            ("a\u{3000}b", "a_b"),
+            ("a b  c", "a_b__c"),
+            ("a:b", "a_b"),
+            ("a\\b", "a_b"),
+            ("feature/", "feature"),
+            ("x-_.", "x"),
+            ("x.-_", "x"),
+            ("-x", "-x"),
+            ("_x", "_x"),
+            (".x", ".x"),
+            ("v1.0", "v1.0"),
+            ("", "worktree"),
+            ("/", "worktree"),
+            ("...", "worktree"),
+            ("-", "worktree"),
+            ("   ", "worktree"),
+            ("ветка/фикс", "ветка_фикс"),
+            ("🚀/launch", "🚀_launch"),
+            ("日本語", "日本語"),
+            ("release/2024.01", "release_2024.01"),
+        ] {
+            assert_eq!(worktree_folder_name(branch), folder, "{branch:?}");
+        }
+    }
+
+    #[test]
+    fn long_branch_names_keep_their_whole_folder_name() {
+        let branch = format!("{}/{}", "team".repeat(50), "fix".repeat(50));
+        let folder = worktree_folder_name(&branch);
+        assert_eq!(folder.chars().count(), branch.chars().count());
+        assert_eq!(folder, branch.replace('/', "_"));
+        assert_eq!(folder_name_problem(&folder), None);
+    }
+
+    #[test]
+    fn locations_resolve_like_the_preview_shows_them() {
+        let home = util::paths::home_dir().clone();
+        for (input, resolved) in [
+            (path!("/"), PathBuf::from(path!("/"))),
+            (path!("/.."), PathBuf::from(path!("/"))),
+            (path!("/a/b/../../.."), PathBuf::from(path!("/"))),
+            (path!("/a/./b/"), PathBuf::from(path!("/a/b"))),
+            (path!("/a/b/."), PathBuf::from(path!("/a/b"))),
+            (path!("/a b/c"), PathBuf::from(path!("/a b/c"))),
+            (path!("/ünï/мой/🚀"), PathBuf::from(path!("/ünï/мой/🚀"))),
+            ("~/", home.clone()),
+            ("~/./trees/..", home.clone()),
+            ("~/a b", home.join("a b")),
+        ] {
+            assert_eq!(resolve_location(input), Ok(resolved), "{input:?}");
+        }
+        assert_eq!(
+            resolve_location("\t/work/trees\n"),
+            Ok(PathBuf::from("/work/trees")),
+            "surrounding whitespace is not part of the location"
+        );
+        assert_eq!(
+            resolve_location("~/../shared"),
+            Ok(home
+                .parent()
+                .map(|parent| parent.join("shared"))
+                .unwrap_or_else(|| PathBuf::from("/shared")))
+        );
+    }
+
+    #[test]
+    fn locations_that_are_not_absolute_are_refused() {
+        for relative in [
+            "~user/trees",
+            "./trees",
+            "../trees",
+            "trees/x",
+            "ветка",
+            "~~",
+        ] {
+            assert_eq!(
+                resolve_location(relative),
+                Err("The location must be an absolute path".to_string()),
+                "{relative:?}"
+            );
+        }
+        for empty in ["", " ", "\t", "\n", " \r\n "] {
+            assert_eq!(
+                resolve_location(empty),
+                Err("Specify where to put the worktree".to_string()),
+                "{empty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_repository_offers_no_branch() {
+        let refs = LoadedRefs::new(RepositoryRefs::default());
+        assert!(refs.bases.is_empty());
+        assert!(refs.checkouts.is_empty());
+        assert!(refs.entries(BranchMode::New).is_empty());
+        assert!(refs.entries(BranchMode::Existing).is_empty());
+        assert!(refs.candidates(BranchMode::New).is_empty());
+        assert_eq!(refs.default_base(), None);
+        assert_eq!(refs.default_checkout(), None);
+        assert_eq!(refs.find(BranchMode::New, "main"), None);
+        assert_eq!(refs.find_checkout("origin/main"), None);
+        assert_eq!(refs.find_checkout(""), None);
+    }
+
+    #[test]
+    fn a_repository_with_only_remote_branches_checks_them_out_as_tracking_branches() {
+        let refs = loaded(
+            vec![
+                branch("refs/remotes/origin/feature", false, 5),
+                branch("refs/remotes/origin/main", false, 1),
+                branch("refs/remotes/origin/HEAD", false, 9),
+            ],
+            Vec::new(),
+            Some("origin/main"),
+        );
+        assert_eq!(names(&refs.bases), ["origin/main", "origin/feature"]);
+        assert_eq!(names(&refs.checkouts), ["origin/main", "origin/feature"]);
+        assert!(refs.bases.iter().all(BranchEntry::is_remote));
+        assert_eq!(
+            refs.default_base().map(|entry| entry.name.as_ref()),
+            Some("origin/main")
+        );
+        assert_eq!(
+            refs.default_checkout().map(|entry| entry.name.as_ref()),
+            Some("origin/main")
+        );
+        let feature = refs.find_checkout("origin/feature").expect("listed");
+        assert_eq!(
+            feature.kind,
+            RefKind::Remote(RemoteBranchName {
+                remote_name: "origin".to_string(),
+                branch_name: "feature".to_string(),
+            })
+        );
+        assert_eq!(feature.local_branch_name(), "feature");
+        assert_eq!(
+            refs.find_checkout("refs/remotes/origin/feature"),
+            None,
+            "the lists hold short names"
+        );
+    }
+
+    #[test]
+    fn a_detached_head_without_a_remote_default_starts_from_the_newest_branch() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/old", false, 1),
+                branch("refs/heads/new", false, 9),
+                branch("refs/remotes/origin/newest", false, 99),
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(names(&refs.bases), ["new", "old", "origin/newest"]);
+        assert_eq!(
+            refs.default_base().map(|entry| entry.name.as_ref()),
+            Some("new"),
+            "local branches come before remote ones even when older"
+        );
+        assert!(refs.bases.iter().all(|entry| !entry.is_head));
+    }
+
+    #[test]
+    fn a_default_branch_that_is_not_listed_falls_back_to_the_current_branch() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/develop", false, 9),
+                branch("refs/heads/main", true, 1),
+                branch("refs/remotes/upstream/main", false, 5),
+            ],
+            Vec::new(),
+            Some("origin/main"),
+        );
+        assert!(refs.bases.iter().all(|entry| !entry.is_default));
+        assert_eq!(
+            refs.default_base().map(|entry| entry.name.as_ref()),
+            Some("main")
+        );
+    }
+
+    #[test]
+    fn only_the_remote_branch_named_as_default_is_the_default() {
+        let refs = loaded(
+            vec![
+                branch("refs/remotes/upstream/main", false, 9),
+                branch("refs/remotes/origin/main", false, 1),
+            ],
+            Vec::new(),
+            Some("origin/main"),
+        );
+        let defaults: Vec<&str> = refs
+            .bases
+            .iter()
+            .filter(|entry| entry.is_default)
+            .map(|entry| entry.name.as_ref())
+            .collect();
+        assert_eq!(defaults, ["origin/main"]);
+        assert_eq!(names(&refs.bases), ["origin/main", "upstream/main"]);
+    }
+
+    #[test]
+    fn branches_without_commits_sort_last_and_ties_sort_by_name() {
+        let refs = loaded(
+            vec![
+                branch_without_commits("refs/heads/zeta"),
+                branch("refs/heads/beta", false, 5),
+                branch_without_commits("refs/heads/alpha"),
+                branch("refs/heads/alpha2", false, 5),
+                branch("refs/heads/gamma", false, 7),
+                branch_without_commits("refs/remotes/origin/b"),
+                branch_without_commits("refs/remotes/origin/a"),
+                branch("refs/remotes/origin/c", false, 1),
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            names(&refs.bases),
+            [
+                "gamma", "alpha2", "beta", "alpha", "zeta", "origin/c", "origin/a", "origin/b"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_current_branch_leads_even_when_it_is_the_oldest() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/fresh", false, 100),
+                branch_without_commits("refs/heads/unborn"),
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(names(&refs.bases), ["fresh", "unborn"]);
+        let refs = loaded(
+            vec![
+                branch("refs/heads/fresh", false, 100),
+                Branch {
+                    is_head: true,
+                    ..branch_without_commits("refs/heads/unborn")
+                },
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(names(&refs.bases), ["unborn", "fresh"]);
+        assert_eq!(
+            refs.default_base().map(|entry| entry.name.as_ref()),
+            Some("unborn")
+        );
+    }
+
+    #[test]
+    fn remote_heads_and_malformed_remote_refs_are_left_out() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/main", true, 1),
+                branch("refs/remotes/origin/HEAD", false, 1),
+                branch("refs/remotes/upstream/HEAD", false, 1),
+                branch("refs/remotes/weird", false, 1),
+                branch("refs/remotes/origin/", false, 1),
+                branch("refs/remotes//orphan", false, 1),
+                branch("refs/remotes/origin/feature/HEAD", false, 1),
+                branch("refs/remotes/origin/HEADS", false, 1),
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            names(&refs.bases),
+            ["main", "origin/HEADS", "origin/feature/HEAD"],
+            "only a remote's own HEAD is left out"
+        );
+    }
+
+    #[test]
+    fn remote_twins_of_a_local_branch_are_hidden_for_every_remote() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/x", true, 1),
+                branch("refs/remotes/origin/x", false, 3),
+                branch("refs/remotes/upstream/x", false, 2),
+                branch("refs/remotes/fork/y", false, 1),
+                branch("refs/remotes/fork/feature/x", false, 1),
+            ],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            names(&refs.bases),
+            ["x", "origin/x", "upstream/x", "fork/feature/x", "fork/y"]
+        );
+        assert_eq!(
+            names(&refs.checkouts),
+            ["x", "fork/feature/x", "fork/y"],
+            "a nested branch whose last segment matches is no twin"
+        );
+        for twin in ["origin/x", "upstream/x"] {
+            assert_eq!(
+                refs.find_checkout(twin).map(|entry| entry.name.as_ref()),
+                Some("x"),
+                "{twin} checks out the local branch"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_and_unicode_branches_keep_their_names() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/feature/ünï/fix", true, 2),
+                branch("refs/remotes/origin/feature/ünï/fix", false, 2),
+                branch("refs/remotes/origin/ветка/🚀", false, 1),
+            ],
+            vec![worktree("/work/trees/ünï", Some("feature/ünï/fix"), false)],
+            None,
+        );
+        assert_eq!(
+            names(&refs.checkouts),
+            ["feature/ünï/fix", "origin/ветка/🚀"]
+        );
+        assert_eq!(
+            refs.find_checkout("origin/feature/ünï/fix")
+                .and_then(|entry| entry.checked_out_at.clone()),
+            Some(PathBuf::from("/work/trees/ünï"))
+        );
+        let rocket = refs.find_checkout("origin/ветка/🚀").expect("listed");
+        assert_eq!(rocket.local_branch_name(), "ветка/🚀");
+        assert_eq!(rocket.git_ref(), "refs/remotes/origin/ветка/🚀");
+    }
+
+    #[test]
+    fn only_branches_checked_out_in_a_worktree_with_files_are_marked() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/main", true, 4),
+                branch("refs/heads/bare-branch", false, 3),
+                branch("refs/heads/feature/x", false, 2),
+                branch("refs/heads/free", false, 1),
+            ],
+            vec![
+                worktree("/work/app", Some("main"), true),
+                bare_worktree("/work/app.git", Some("bare-branch")),
+                worktree("/work/trees/x", Some("feature/x"), false),
+                worktree("/work/trees/detached", None, false),
+                GitWorktree {
+                    ref_name: Some("refs/tags/v1".into()),
+                    ..worktree("/work/trees/tag", None, false)
+                },
+            ],
+            None,
+        );
+        let checked_out = |name: &str| {
+            refs.find(BranchMode::Existing, name)
+                .and_then(|entry| entry.checked_out_at.clone())
+        };
+        assert_eq!(checked_out("main"), Some(PathBuf::from("/work/app")));
+        assert_eq!(checked_out("bare-branch"), None);
+        assert_eq!(
+            checked_out("feature/x"),
+            Some(PathBuf::from("/work/trees/x"))
+        );
+        assert_eq!(checked_out("free"), None);
+        assert_eq!(
+            refs.default_checkout().map(|entry| entry.name.as_ref()),
+            Some("bare-branch")
+        );
+        for path in [
+            "/work/app",
+            "/work/app.git",
+            "/work/trees/x",
+            "/work/trees/detached",
+            "/work/trees/tag",
+        ] {
+            assert!(refs.worktree_paths.contains(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn with_every_branch_checked_out_the_first_one_is_still_offered() {
+        let refs = loaded(
+            vec![
+                branch("refs/heads/main", true, 2),
+                branch("refs/heads/topic", false, 1),
+            ],
+            vec![
+                worktree("/work/app", Some("main"), true),
+                worktree("/work/trees/topic", Some("topic"), false),
+            ],
+            None,
+        );
+        assert_eq!(
+            refs.default_checkout().map(|entry| entry.name.as_ref()),
+            Some("main")
+        );
+    }
+
+    #[test]
+    fn filter_candidates_point_back_at_their_entries() {
+        let refs = sample_refs();
+        for mode in [BranchMode::New, BranchMode::Existing] {
+            let entries = refs.entries(mode);
+            let candidates = refs.candidates(mode);
+            assert_eq!(entries.len(), candidates.len());
+            for (index, candidate) in candidates.iter().enumerate() {
+                assert_eq!(candidate.id, index);
+                assert_eq!(
+                    Some(candidate.string.as_str()),
+                    entries.get(index).map(|entry| entry.name.as_ref())
+                );
+            }
+        }
+        assert!(candidates(&[]).is_empty());
+    }
+
+    #[test]
+    fn entries_name_their_git_ref_and_the_local_branch_they_check_out() {
+        let local = local_entry("feature/x");
+        assert_eq!(local.git_ref(), "refs/heads/feature/x");
+        assert_eq!(local.local_branch_name(), "feature/x");
+        assert!(!local.is_remote());
+
+        let remote = remote_entry("upstream/feature/x");
+        assert_eq!(remote.git_ref(), "refs/remotes/upstream/feature/x");
+        assert_eq!(remote.local_branch_name(), "feature/x");
+        assert!(remote.is_remote());
+
+        let tag = other_ref("refs/tags/v1.0");
+        assert_eq!(tag.git_ref(), "refs/tags/v1.0");
+        assert_eq!(tag.local_branch_name(), "v1.0");
+        assert!(!tag.is_remote());
+    }
+
+    #[test]
+    fn refs_the_lists_do_not_hold_keep_their_full_ref_and_a_short_name() {
+        for (git_ref, name) in [
+            ("refs/tags/v1.0", "v1.0"),
+            ("refs/tags/release/2024", "release/2024"),
+            ("refs/heads/main", "main"),
+            ("refs/heads/ветка", "ветка"),
+            ("refs/remotes/origin/x", "refs/remotes/origin/x"),
+            ("HEAD", "HEAD"),
+            ("deadbeef", "deadbeef"),
+            ("", ""),
+        ] {
+            let entry = other_ref(git_ref);
+            assert_eq!(entry.name.as_ref(), name, "{git_ref:?}");
+            assert_eq!(
+                entry.kind,
+                RefKind::Other {
+                    git_ref: git_ref.to_string()
+                }
+            );
+            assert_eq!(entry.git_ref(), git_ref);
+            assert!(!entry.is_head && !entry.is_default);
+            assert_eq!(entry.checked_out_at, None);
+            assert_eq!(entry.badge(), None);
+        }
+    }
+
+    #[test]
+    fn badges_name_the_worktree_first_then_the_current_then_the_default_branch() {
+        let checked_out = |path: &str| BranchEntry {
+            checked_out_at: Some(PathBuf::from(path)),
+            ..local_entry("main")
+        };
+        assert_eq!(
+            checked_out("/work/trees/topic").badge().as_deref(),
+            Some("in topic")
+        );
+        assert_eq!(
+            checked_out("/work/trees/мой проект").badge().as_deref(),
+            Some("in мой проект")
+        );
+        assert_eq!(checked_out("/").badge().as_deref(), Some("in /"));
+        assert_eq!(
+            BranchEntry {
+                is_head: true,
+                is_default: true,
+                ..checked_out("/work/app")
+            }
+            .badge()
+            .as_deref(),
+            Some("in app"),
+            "where the branch is checked out matters most"
+        );
+        assert_eq!(
+            BranchEntry {
+                is_head: true,
+                is_default: true,
+                ..local_entry("main")
+            }
+            .badge()
+            .as_deref(),
+            Some("current")
+        );
+        assert_eq!(
+            BranchEntry {
+                is_default: true,
+                ..remote_entry("origin/main")
+            }
+            .badge()
+            .as_deref(),
+            Some("default")
+        );
+        assert_eq!(local_entry("main").badge(), None);
+        assert_eq!(remote_entry("origin/main").badge(), None);
+    }
+
+    #[test]
+    fn sample_refs_badge_the_branches_it_marks() {
+        let refs = sample_refs();
+        let badges: Vec<(&str, Option<String>)> = refs
+            .bases
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_ref(),
+                    entry.badge().map(|badge| badge.to_string()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            badges,
+            [
+                ("main", Some("in app".to_string())),
+                ("feature/x", None),
+                ("release", None),
+                ("topic", Some("in topic".to_string())),
+                ("origin/main", Some("default".to_string())),
+                ("origin/review", None),
+                ("origin/topic", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn requests_name_their_branch_and_fall_back_to_it_for_the_folder() {
+        let remote = RemoteBranchName::parse("origin/feature/x").expect("a remote branch");
+        let tracking = NewWorktreeRequest {
+            repository: PathBuf::from("/work/app"),
+            path: PathBuf::from("/"),
+            branch: WorktreeBranch::Tracking { remote },
+        };
+        assert_eq!(tracking.branch_name(), "feature/x");
+        assert_eq!(tracking.folder_name(), "feature/x");
+        assert_eq!(
+            tracking.target(),
+            CreateWorktreeTarget::NewBranch {
+                branch_name: "feature/x".to_string(),
+                base_sha: Some("refs/remotes/origin/feature/x".to_string()),
+            }
+        );
+        assert_eq!(
+            tracking.upstream(),
+            Some(("feature/x".to_string(), "origin/feature/x".to_string()))
+        );
+
+        let from_local = NewWorktreeRequest {
+            path: PathBuf::from("/work/trees/мой проект"),
+            branch: WorktreeBranch::New {
+                name: "spike".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: None,
+            },
+            ..tracking.clone()
+        };
+        assert_eq!(from_local.branch_name(), "spike");
+        assert_eq!(from_local.folder_name(), "мой проект");
+        assert_eq!(from_local.remote_to_fetch(), None);
+        assert_eq!(
+            from_local.branch_target(),
+            NewWorktreeBranchTarget::ExistingBranch {
+                name: "spike".to_string()
+            }
+        );
+
+        let existing = NewWorktreeRequest {
+            branch: WorktreeBranch::Existing {
+                name: "topic".to_string(),
+            },
+            ..tracking
+        };
+        assert_eq!(
+            existing.branch_target(),
+            NewWorktreeBranchTarget::ExistingBranch {
+                name: "topic".to_string()
+            }
+        );
+        assert_eq!(existing.folder_name(), "topic");
+    }
+
+    #[test]
+    fn repositories_are_named_after_their_folder() {
+        for (work_directory, name) in [
+            ("/work/app", "app"),
+            ("/work/app/", "app"),
+            ("/work/мой репо", "мой репо"),
+            ("/work/🚀", "🚀"),
+            ("/", "/"),
+        ] {
+            let repository = WorktreeFormRepository::new(PathBuf::from(work_directory));
+            assert_eq!(repository.name.as_ref(), name, "{work_directory}");
+            assert_eq!(repository.work_directory, PathBuf::from(work_directory));
+        }
+    }
+
+    #[test]
+    fn remembered_choices_read_back_what_was_written() {
+        let choices = RememberedChoices {
+            location: Some("/work/мои деревья".to_string()),
+            mode: Some(BranchMode::Existing),
+            base: Some("origin/feature/x".to_string()),
+        };
+        let json = serde_json::to_string(&choices).expect("serializable");
+        assert_eq!(
+            serde_json::from_str::<RememberedChoices>(&json).ok(),
+            Some(choices)
+        );
+        let empty = serde_json::to_string(&RememberedChoices::default()).expect("serializable");
+        assert_eq!(
+            serde_json::from_str::<RememberedChoices>(&empty).ok(),
+            Some(RememberedChoices::default())
+        );
+    }
+
+    #[test]
+    fn remembered_choices_keep_what_they_can_read_and_refuse_the_rest() {
+        for (raw, expected) in [
+            ("{}", Some(RememberedChoices::default())),
+            (
+                r#"{"mode":"existing"}"#,
+                Some(RememberedChoices {
+                    mode: Some(BranchMode::Existing),
+                    ..RememberedChoices::default()
+                }),
+            ),
+            (
+                r#"{"mode":"new","base":"main","location":null}"#,
+                Some(RememberedChoices {
+                    mode: Some(BranchMode::New),
+                    base: Some("main".to_string()),
+                    location: None,
+                }),
+            ),
+            (
+                r#"{"base":"main","written_by":"a later version"}"#,
+                Some(RememberedChoices {
+                    base: Some("main".to_string()),
+                    ..RememberedChoices::default()
+                }),
+            ),
+            (r#"{"mode":"Existing"}"#, None),
+            (r#"{"mode":"bogus"}"#, None),
+            (r#"{"mode":1}"#, None),
+            (r#"{"base":["main"]}"#, None),
+            ("null", None),
+            ("[]", None),
+            ("\"main\"", None),
+            ("", None),
+            ("{", None),
+            ("not json", None),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<RememberedChoices>(raw).ok(),
+                expected,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn branch_modes_are_stored_in_snake_case_and_default_to_a_new_branch() {
+        assert_eq!(BranchMode::default(), BranchMode::New);
+        for (mode, stored) in [
+            (BranchMode::New, "\"new\""),
+            (BranchMode::Existing, "\"existing\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).ok().as_deref(), Some(stored));
+            assert_eq!(serde_json::from_str::<BranchMode>(stored).ok(), Some(mode));
+        }
+        assert!(serde_json::from_str::<BranchMode>("\"New\"").is_err());
+        assert!(serde_json::from_str::<BranchMode>("\"\"").is_err());
+    }
+
+    #[test]
+    fn remembered_choices_are_kept_apart_per_repository() {
+        let app = remembered_choices_key(Path::new("/work/app"));
+        assert_eq!(app, "git_worktree_form:/work/app");
+        assert_ne!(app, remembered_choices_key(Path::new("/work/app2")));
+        assert_ne!(app, remembered_choices_key(Path::new("/work/App")));
+        assert_eq!(
+            remembered_choices_key(Path::new("/work/мой репо")),
+            "git_worktree_form:/work/мой репо"
+        );
+    }
+
+    fn new_branch_choice<'a>(name: &str, base: Option<&'a BranchEntry>) -> BranchChoice<'a> {
+        BranchChoice {
+            mode: BranchMode::New,
+            new_branch_name: name.to_string(),
+            base,
+            checkout: None,
+        }
+    }
+
+    fn checkout_choice(checkout: Option<&BranchEntry>) -> BranchChoice<'_> {
+        BranchChoice {
+            mode: BranchMode::Existing,
+            new_branch_name: String::new(),
+            base: None,
+            checkout,
+        }
+    }
+
+    #[test]
+    fn the_worktree_path_joins_the_location_and_a_valid_folder_name() {
+        let location = || Ok(PathBuf::from("/work/trees"));
+        assert_eq!(
+            worktree_path_for(location(), "spike"),
+            Some(PathBuf::from("/work/trees/spike"))
+        );
+        assert_eq!(
+            worktree_path_for(location(), "мой проект"),
+            Some(PathBuf::from("/work/trees/мой проект"))
+        );
+        assert_eq!(
+            worktree_path_for(Ok(PathBuf::from("/")), "x"),
+            Some(PathBuf::from("/x"))
+        );
+        for invalid in ["", ".", "..", "a/b", "a:b", "a\\b"] {
+            assert_eq!(worktree_path_for(location(), invalid), None, "{invalid:?}");
+        }
+        assert_eq!(
+            worktree_path_for(Err("The location must be an absolute path".into()), "x"),
+            None
+        );
+    }
+
+    #[test]
+    fn location_problems_name_the_folder_before_the_location_and_the_disk() {
+        let unreadable = PathStatus::Unreadable("denied".to_string());
+        assert_eq!(
+            location_problem_for(
+                "",
+                Err("Specify where to put the worktree".into()),
+                None,
+                &unreadable
+            )
+            .as_deref(),
+            Some("Specify the name of the worktree folder")
+        );
+        assert_eq!(
+            location_problem_for(
+                "x",
+                Err("The location must be an absolute path".into()),
+                None,
+                &unreadable
+            )
+            .as_deref(),
+            Some("The location must be an absolute path")
+        );
+    }
+
+    #[test]
+    fn location_problems_follow_what_the_disk_check_found() {
+        let problem = |status: PathStatus| {
+            location_problem_for("spike", Ok(PathBuf::from("/work/trees")), None, &status)
+        };
+        assert_eq!(problem(PathStatus::Checking), None);
+        assert_eq!(problem(PathStatus::Available), None);
+        assert_eq!(
+            problem(PathStatus::NotEmpty).as_deref(),
+            Some("/work/trees/spike already exists and is not empty")
+        );
+        assert_eq!(
+            problem(PathStatus::NotADirectory).as_deref(),
+            Some("/work/trees/spike is a file")
+        );
+        assert_eq!(
+            problem(PathStatus::UnderAFile(PathBuf::from("/work/trees"))).as_deref(),
+            Some("/work/trees is a file"),
+            "the file in the way is named, not the folder that cannot be made"
+        );
+        assert_eq!(
+            problem(PathStatus::Unreadable(
+                "Permission denied (os error 13)".into()
+            ))
+            .as_deref(),
+            Some("Cannot read /work/trees/spike: Permission denied (os error 13)")
+        );
+        assert_eq!(
+            problem(PathStatus::Unreadable(String::new())).as_deref(),
+            Some("Cannot read /work/trees/spike: ")
+        );
+    }
+
+    #[test]
+    fn an_existing_worktree_is_reported_whatever_the_disk_says() {
+        let mut worktree_paths = HashSet::default();
+        worktree_paths.insert(PathBuf::from("/work/trees/topic"));
+        for status in [
+            PathStatus::Checking,
+            PathStatus::Available,
+            PathStatus::NotEmpty,
+            PathStatus::NotADirectory,
+        ] {
+            assert_eq!(
+                location_problem_for(
+                    "topic",
+                    Ok(PathBuf::from("/work/trees")),
+                    Some(&worktree_paths),
+                    &status
+                )
+                .as_deref(),
+                Some("A worktree already exists at /work/trees/topic"),
+                "{status:?}"
+            );
+        }
+        assert_eq!(
+            location_problem_for(
+                "other",
+                Ok(PathBuf::from("/work/trees")),
+                Some(&worktree_paths),
+                &PathStatus::Available
+            ),
+            None
+        );
+        assert_eq!(
+            location_problem_for(
+                "topic",
+                Ok(PathBuf::from("/work/trees")),
+                None,
+                &PathStatus::Available
+            ),
+            None,
+            "before the refs load no worktree is known"
+        );
+    }
+
+    #[test]
+    fn a_new_branch_needs_a_valid_free_name_and_a_base() {
+        let refs = sample_refs();
+        let main = local_entry("main");
+        assert_eq!(
+            branch_problem_for(&new_branch_choice("spike", Some(&main)), &refs),
+            None
+        );
+        assert_eq!(
+            branch_problem_for(&new_branch_choice("spike", None), &refs).as_deref(),
+            Some("Choose the branch to base the new one on")
+        );
+        assert_eq!(
+            branch_problem_for(&new_branch_choice("", None), &refs).as_deref(),
+            Some("Specify name for the new branch"),
+            "the name is reported before the base"
+        );
+        assert_eq!(
+            branch_problem_for(&new_branch_choice("topic", Some(&main)), &refs).as_deref(),
+            Some("Branch topic already exists; choose Existing Branch to check it out")
+        );
+        assert_eq!(
+            branch_problem_for(&new_branch_choice("a b", Some(&main)), &refs).as_deref(),
+            Some("a b is not a valid branch name")
+        );
+    }
+
+    #[test]
+    fn an_existing_branch_must_be_chosen_and_free() {
+        let refs = sample_refs();
+        assert_eq!(
+            branch_problem_for(&checkout_choice(None), &refs).as_deref(),
+            Some("Choose the branch to check out")
+        );
+        let free = local_entry("release");
+        assert_eq!(
+            branch_problem_for(&checkout_choice(Some(&free)), &refs),
+            None
+        );
+        let busy = BranchEntry {
+            checked_out_at: Some(PathBuf::from("/work/trees/topic")),
+            ..local_entry("topic")
+        };
+        assert_eq!(
+            branch_problem_for(&checkout_choice(Some(&busy)), &refs).as_deref(),
+            Some("topic is checked out in /work/trees/topic")
+        );
+        let remote = remote_entry("origin/review");
+        assert_eq!(
+            branch_problem_for(&checkout_choice(Some(&remote)), &refs),
+            None
+        );
+    }
+
+    #[test]
+    fn the_branch_name_typed_in_existing_mode_does_not_matter() {
+        let refs = sample_refs();
+        let free = local_entry("release");
+        let choice = BranchChoice {
+            new_branch_name: "bad name..".to_string(),
+            ..checkout_choice(Some(&free))
+        };
+        assert_eq!(branch_problem_for(&choice, &refs), None);
+        assert_eq!(
+            worktree_branch(&choice, &refs),
+            Ok(WorktreeBranch::Existing {
+                name: "release".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn a_new_branch_starts_from_the_git_ref_of_its_base() {
+        let refs = sample_refs();
+        for (base, base_ref, base_remote) in [
+            (local_entry("main"), "refs/heads/main", None),
+            (
+                remote_entry("origin/feature/x"),
+                "refs/remotes/origin/feature/x",
+                RemoteBranchName::parse("origin/feature/x"),
+            ),
+            (other_ref("refs/tags/v1.0"), "refs/tags/v1.0", None),
+            (other_ref("HEAD"), "HEAD", None),
+        ] {
+            assert_eq!(
+                worktree_branch(&new_branch_choice("spike", Some(&base)), &refs),
+                Ok(WorktreeBranch::New {
+                    name: "spike".to_string(),
+                    base_ref: base_ref.to_string(),
+                    base_remote,
+                }),
+                "{base_ref}"
+            );
+        }
+        assert_eq!(
+            worktree_branch(&new_branch_choice("spike", None), &refs),
+            Err("Choose the branch to base the new one on".to_string())
+        );
+    }
+
+    #[test]
+    fn a_checked_out_remote_branch_tracks_it_unless_a_local_twin_exists() {
+        let refs = sample_refs();
+        let review = remote_entry("origin/review");
+        assert_eq!(
+            worktree_branch(&checkout_choice(Some(&review)), &refs),
+            Ok(WorktreeBranch::Tracking {
+                remote: RemoteBranchName::parse("origin/review").expect("remote"),
+            })
+        );
+        let topic = remote_entry("origin/topic");
+        assert_eq!(
+            worktree_branch(&checkout_choice(Some(&topic)), &refs),
+            Ok(WorktreeBranch::Existing {
+                name: "topic".to_string()
+            })
+        );
+        let nested = remote_entry("upstream/feature/x");
+        assert_eq!(
+            worktree_branch(&checkout_choice(Some(&nested)), &refs),
+            Ok(WorktreeBranch::Existing {
+                name: "feature/x".to_string()
+            }),
+            "the twin of a nested remote branch is its whole branch name"
+        );
+        let tag = other_ref("refs/tags/v1.0");
+        assert_eq!(
+            worktree_branch(&checkout_choice(Some(&tag)), &refs),
+            Ok(WorktreeBranch::Existing {
+                name: "v1.0".to_string()
+            })
+        );
+        assert_eq!(
+            worktree_branch(&checkout_choice(None), &refs),
+            Err("Choose the branch to check out".to_string())
+        );
+    }
+
+    #[test]
+    fn the_suggested_folder_follows_the_branch_the_mode_uses() {
+        let main = local_entry("main");
+        assert_eq!(
+            suggested_folder_name(&new_branch_choice("feature/login", Some(&main))),
+            "feature_login"
+        );
+        assert_eq!(
+            suggested_folder_name(&new_branch_choice("", Some(&main))),
+            ""
+        );
+        let remote = remote_entry("origin/feature/ünï");
+        assert_eq!(
+            suggested_folder_name(&checkout_choice(Some(&remote))),
+            "feature_ünï",
+            "a remote branch is named after the local branch it becomes"
+        );
+        assert_eq!(suggested_folder_name(&checkout_choice(None)), "");
+        let tag = other_ref("refs/tags/v1.0");
+        assert_eq!(suggested_folder_name(&checkout_choice(Some(&tag))), "v1.0");
+    }
+
+    #[test]
+    fn the_location_is_remembered_only_when_it_differs_from_the_default() {
+        let main = local_entry("main");
+        let default = Some(PathBuf::from("/work/worktrees/app"));
+        assert_eq!(
+            choices_to_remember(
+                Some(PathBuf::from("/work/worktrees/app")),
+                default.clone(),
+                BranchMode::New,
+                Some(&main)
+            ),
+            RememberedChoices {
+                location: None,
+                mode: Some(BranchMode::New),
+                base: Some("main".to_string()),
+            }
+        );
+        assert_eq!(
+            choices_to_remember(
+                Some(PathBuf::from("/work/мои")),
+                default.clone(),
+                BranchMode::Existing,
+                None
+            ),
+            RememberedChoices {
+                location: Some("/work/мои".to_string()),
+                mode: Some(BranchMode::Existing),
+                base: None,
+            }
+        );
+        assert_eq!(
+            choices_to_remember(Some(PathBuf::from("/x")), None, BranchMode::New, None).location,
+            Some("/x".to_string())
+        );
+        assert_eq!(
+            choices_to_remember(None, default, BranchMode::New, None).location,
+            None
+        );
+    }
+
+    #[test]
+    fn a_base_the_lists_do_not_hold_is_not_remembered() {
+        let tag = other_ref("refs/tags/v1.0");
+        let remote = remote_entry("origin/main");
+        assert_eq!(
+            choices_to_remember(None, None, BranchMode::New, Some(&tag)).base,
+            None
+        );
+        assert_eq!(
+            choices_to_remember(None, None, BranchMode::New, Some(&remote)).base,
+            Some("origin/main".to_string())
+        );
+    }
+
+    #[test]
+    fn recent_repositories_move_to_the_front_without_repeats_and_stay_few() {
+        let path = |name: &str| PathBuf::from(format!("/work/{name}"));
+        assert_eq!(
+            with_recent_repository(Vec::new(), &path("a")),
+            vec![path("a")]
+        );
+        assert_eq!(
+            with_recent_repository(vec![path("a"), path("b"), path("c")], &path("c")),
+            vec![path("c"), path("a"), path("b")]
+        );
+        assert_eq!(
+            with_recent_repository(vec![path("a"), path("a")], &path("a")),
+            vec![path("a")],
+            "duplicates read back from the store are dropped too"
+        );
+        let many: Vec<PathBuf> = (0..MAX_RECENT_REPOSITORIES + 5)
+            .map(|index| path(&index.to_string()))
+            .collect();
+        let recent = with_recent_repository(many, &path("new"));
+        assert_eq!(recent.len(), MAX_RECENT_REPOSITORIES);
+        assert_eq!(recent.first(), Some(&path("new")));
+        assert_eq!(
+            recent.last(),
+            Some(&path(&(MAX_RECENT_REPOSITORIES - 2).to_string()))
+        );
+    }
+
+    #[test]
+    fn the_form_explains_why_refs_are_not_ready() {
+        assert_eq!(
+            RefsState::NoRepository.loaded().err().as_deref(),
+            Some("Choose a repository")
+        );
+        assert_eq!(
+            RefsState::Loading.loaded().err().as_deref(),
+            Some("Loading branches…")
+        );
+        assert_eq!(
+            RefsState::Failed(SharedString::new_static("fatal: not a git repository"))
+                .loaded()
+                .err()
+                .as_deref(),
+            Some("Cannot read the branches: fatal: not a git repository")
+        );
+        let refs = Arc::new(sample_refs());
+        assert!(RefsState::Loaded(refs).loaded().is_ok());
     }
 
     fn init_test(cx: &mut TestAppContext) {
@@ -4297,5 +5771,184 @@ mod tests {
             );
             assert!(form.is_loading());
         });
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+        use std::process::Command;
+
+        /// Names refused on purpose although git takes them: `@` stands for HEAD in revisions,
+        /// and older git versions still take `HEAD` as a branch name.
+        const REFUSED_BEYOND_GIT: [&str; 2] = ["@", "HEAD"];
+
+        const REF_NAME_PIECES: &[&str] = &[
+            "a", "main", "feature", "/", ".", "..", "-", "_", "@", "{", "}", "@{", "~", "^", ":",
+            "?", "*", "[", "\\", " ", "\t", "\n", "\u{7f}", "\u{1b}", "\u{85}", "\u{a0}", "é",
+            "日本", "🚀", ".lock", "lock", "HEAD", "#", "'",
+        ];
+
+        fn ref_name() -> impl Strategy<Value = String> {
+            prop_oneof![
+                3 => prop::collection::vec(prop::sample::select(REF_NAME_PIECES), 0..8)
+                    .prop_map(|pieces| pieces.concat()),
+                1 => "[^\\x00]{0,12}",
+            ]
+        }
+
+        #[allow(clippy::disallowed_methods)]
+        fn git_accepts_branch_name(name: &str) -> bool {
+            Command::new("git")
+                .args(["check-ref-format", "--branch", name])
+                // Outside a repository `@{-1}` cannot resolve to the previous branch.
+                .env("GIT_DIR", "/nonexistent-flint-ref-format-oracle")
+                .output()
+                .expect("git runs")
+                .status
+                .success()
+        }
+
+        #[test]
+        fn the_git_oracle_tells_valid_names_from_invalid_ones() {
+            assert!(git_accepts_branch_name("feature/x"));
+            assert!(git_accepts_branch_name("a\u{85}b"));
+            assert!(!git_accepts_branch_name("a..b"));
+            assert!(!git_accepts_branch_name("@{-1}"));
+            assert!(!git_accepts_branch_name("-x"));
+        }
+
+        fn config(cases: u32) -> ProptestConfig {
+            ProptestConfig {
+                cases,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        proptest! {
+            #![proptest_config(config(512))]
+
+            #[test]
+            fn branch_names_match_git_check_ref_format(name in ref_name()) {
+                let expected =
+                    git_accepts_branch_name(&name) && !REFUSED_BEYOND_GIT.contains(&name.as_str());
+                prop_assert_eq!(is_valid_branch_name(&name), expected, "{:?}", name);
+            }
+        }
+
+        proptest! {
+            #![proptest_config(config(256))]
+
+            #[test]
+            fn a_folder_named_after_any_branch_is_usable_and_stable(branch in ref_name()) {
+                let folder = worktree_folder_name(&branch);
+                prop_assert_eq!(folder_name_problem(&folder), None, "{:?} -> {:?}", branch, folder);
+                prop_assert!(!folder.chars().any(char::is_whitespace), "{:?}", folder);
+                prop_assert!(!folder.ends_with(['-', '_', '.']), "{:?}", folder);
+                prop_assert_eq!(worktree_folder_name(&folder), folder);
+            }
+
+            #[test]
+            fn a_resolved_location_is_absolute_plain_and_stable(
+                segments in prop::collection::vec(prop_oneof!["[a-zé]{1,4}", Just(".".to_string()), Just("..".to_string())], 0..8),
+            ) {
+                let input = format!("/{}", segments.join("/"));
+                let resolved = resolve_location(&input).expect("an absolute input resolves");
+                prop_assert!(resolved.is_absolute());
+                prop_assert!(
+                    resolved
+                        .components()
+                        .all(|component| !matches!(component, Component::CurDir | Component::ParentDir)),
+                    "{:?}",
+                    resolved
+                );
+                prop_assert_eq!(
+                    resolve_location(&resolved.to_string_lossy()),
+                    Ok(resolved.clone())
+                );
+                let plain_segments = segments
+                    .iter()
+                    .filter(|segment| !matches!(segment.as_str(), "." | ".."))
+                    .count();
+                prop_assert!(resolved.components().count() <= plain_segments + 1);
+            }
+
+            #[test]
+            fn a_relative_location_is_refused(input in "[a-z.][a-z./ ]{0,10}") {
+                prop_assert_eq!(
+                    resolve_location(&input),
+                    Err("The location must be an absolute path".to_string())
+                );
+            }
+
+            #[test]
+            fn the_preview_is_the_folder_directly_inside_the_location(
+                location in "(/[a-zé ]{1,4}){0,4}",
+                branch in ref_name(),
+            ) {
+                let location = resolve_location(if location.is_empty() { "/" } else { &location })
+                    .expect("an absolute location resolves");
+                let folder = worktree_folder_name(&branch);
+                let preview = worktree_path_for(Ok(location.clone()), &folder)
+                    .expect("a sanitized folder always makes a path");
+                prop_assert_eq!(preview.parent(), Some(location.as_path()));
+                prop_assert_eq!(
+                    preview.file_name().and_then(|name| name.to_str()),
+                    Some(folder.as_str())
+                );
+                prop_assert_eq!(worktree_path_for(Err("no location".to_string()), &folder), None);
+            }
+
+            #[test]
+            fn remembered_choices_read_back_equal(
+                location in prop::option::of(".*"),
+                mode in prop::option::of(prop_oneof![Just(BranchMode::New), Just(BranchMode::Existing)]),
+                base in prop::option::of(".*"),
+            ) {
+                let choices = RememberedChoices { location, mode, base };
+                let json = serde_json::to_string(&choices).expect("serializes");
+                prop_assert_eq!(serde_json::from_str::<RememberedChoices>(&json).ok(), Some(choices));
+            }
+
+            #[test]
+            fn a_remembered_location_restores_the_location_that_was_used(
+                location in prop::option::of("(/[a-z]{1,3}){1,3}"),
+                default in prop::option::of("(/[a-z]{1,3}){1,3}"),
+            ) {
+                let location = location.map(PathBuf::from);
+                let default = default.map(PathBuf::from);
+                let remembered =
+                    choices_to_remember(location.clone(), default.clone(), BranchMode::Existing, None);
+                let restored = remembered.location.clone().map(PathBuf::from).or(default.clone());
+                prop_assert_eq!(restored, location.clone().or(default.clone()));
+                prop_assert_eq!(
+                    remembered.location.is_some(),
+                    location.is_some() && location != default
+                );
+                prop_assert_eq!(remembered.mode, Some(BranchMode::Existing));
+            }
+
+            #[test]
+            fn the_recent_repositories_put_the_newest_first_once(
+                recent in prop::collection::vec("/r[0-9]", 0..12),
+                repository in "/r[0-9]",
+            ) {
+                let recent: Vec<PathBuf> = recent.into_iter().map(PathBuf::from).collect();
+                let repository = PathBuf::from(repository);
+                let updated = with_recent_repository(recent.clone(), &repository);
+                prop_assert_eq!(updated.first(), Some(&repository));
+                prop_assert!(updated.len() <= MAX_RECENT_REPOSITORIES);
+                prop_assert_eq!(
+                    updated.iter().filter(|path| **path == repository).count(),
+                    1
+                );
+                let expected_rest: Vec<&PathBuf> = recent
+                    .iter()
+                    .filter(|path| **path != repository)
+                    .take(MAX_RECENT_REPOSITORIES - 1)
+                    .collect();
+                prop_assert_eq!(updated.iter().skip(1).collect::<Vec<_>>(), expected_rest);
+            }
+        }
     }
 }

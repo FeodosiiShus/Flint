@@ -234,4 +234,71 @@ mod tests {
         empty.choices.clear();
         assert_eq!(ultrathink_level(&empty), None);
     }
+
+    #[test]
+    fn says_ultrathink_only_as_its_own_word() {
+        for text in [
+            "ultrathink",
+            "Ultrathink!",
+            "(ultrathink)",
+            "a\nULTRATHINK\nb",
+            "🎉 ultrathink 🎉",
+        ] {
+            assert!(says_ultrathink(text), "{text}");
+        }
+        for text in [
+            "ultrathinks",
+            "preultrathink",
+            "ultra think",
+            "ultracode",
+            "ultrathink_",
+            "",
+            "   ",
+        ] {
+            assert!(!says_ultrathink(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn ultracode_alone_raises_nothing() {
+        assert!(!says_ultrathink("ultracode please"));
+    }
+
+    #[test]
+    fn the_default_row_never_counts_as_a_level() {
+        let mut only_default_and_xhigh = effort("default");
+        only_default_and_xhigh
+            .choices
+            .retain(|choice| choice.value == "default" || choice.value == "xhigh");
+        assert_eq!(
+            ultrathink_level(&only_default_and_xhigh).as_deref(),
+            Some("xhigh")
+        );
+        let mut current_xhigh = only_default_and_xhigh.clone();
+        current_xhigh.current = "xhigh".into();
+        assert_eq!(ultrathink_level(&current_xhigh), None);
+    }
+
+    #[test]
+    fn the_agents_order_decides_which_levels_are_lower() {
+        let mut highest_first = effort("max");
+        highest_first.choices.reverse();
+        assert_eq!(
+            ultrathink_level(&highest_first).as_deref(),
+            Some("xhigh"),
+            "listed before xhigh, max counts as lower"
+        );
+        highest_first.current = "low".into();
+        assert_eq!(ultrathink_level(&highest_first), None);
+    }
+
+    #[test]
+    fn the_client_says_it_shows_terminal_sign_ins() {
+        let meta = client_meta();
+        assert_eq!(meta.len(), 1);
+        assert_eq!(
+            meta.get("terminal-auth"),
+            Some(&serde_json::Value::Bool(true))
+        );
+    }
 }

@@ -14,6 +14,9 @@ use crate::{
     thread::{AgentThread, StartOptions, ThreadEntry, ThreadStatus},
 };
 
+mod commands;
+mod parsing;
+
 fn fixture(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }

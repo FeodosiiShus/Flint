@@ -121,6 +121,8 @@ pub struct UsageEnvironment {
     pub home: PathBuf,
     pub claude_config_dir: Option<PathBuf>,
     pub codex_home: Option<PathBuf>,
+    /// `XDG_DATA_HOME`, where Kiro CLI keeps its sign-in outside macOS.
+    pub data_home: Option<PathBuf>,
     pub use_keychain: bool,
 }
 
@@ -135,6 +137,7 @@ impl UsageEnvironment {
             home: util::paths::home_dir().clone(),
             claude_config_dir: directory("CLAUDE_CONFIG_DIR"),
             codex_home: directory("CODEX_HOME"),
+            data_home: directory("XDG_DATA_HOME"),
             use_keychain: cfg!(target_os = "macos"),
         }
     }
@@ -235,10 +238,13 @@ impl UsageMonitor {
 
     fn fetch(&mut self, harnesses: Vec<Harness>, cx: &mut Context<Self>) -> Task<()> {
         let sources = self.sources.clone();
+        let now = Utc::now();
         cx.spawn(async move |this, cx| {
             let fetches = harnesses.into_iter().map(|harness| {
                 let sources = sources.clone();
-                cx.background_spawn(async move { (harness, fetch_usage(harness, &sources).await) })
+                cx.background_spawn(
+                    async move { (harness, fetch_usage(harness, &sources, now).await) },
+                )
             });
             for (harness, result) in futures::future::join_all(fetches).await {
                 this.update(cx, |this, cx| {
@@ -263,15 +269,16 @@ impl UsageMonitor {
 pub async fn fetch_usage(
     harness: Harness,
     sources: &UsageSources,
+    now: DateTime<Utc>,
 ) -> std::result::Result<UsageReport, UsageError> {
     match harness {
         Harness::ClaudeCode => {
             let cached = sources.claude_credentials.lock().clone();
-            let credentials = match cached.filter(|credentials| !credentials.is_expired()) {
+            let credentials = match cached.filter(|credentials| !credentials.is_expired(now)) {
                 Some(credentials) => credentials,
                 None => {
                     let credentials = claude_credentials(sources).await?;
-                    if credentials.is_expired() {
+                    if credentials.is_expired(now) {
                         return Err(UsageError::NeedsUser(
                             "Claude Code's sign-in expired. Run claude once to refresh it.".into(),
                         ));
@@ -326,7 +333,7 @@ pub async fn fetch_usage(
             Ok(parse_codex_usage(&body)?)
         }
         Harness::KiroCli => {
-            let credentials = kiro_credentials(sources).await?;
+            let credentials = kiro_credentials(sources, now).await?;
             let body = match &credentials.profile_arn {
                 Some(profile_arn) => serde_json::json!({ "profileArn": profile_arn }),
                 None => serde_json::json!({}),
@@ -393,9 +400,8 @@ struct ClaudeCredentials {
 }
 
 impl ClaudeCredentials {
-    fn is_expired(&self) -> bool {
-        self.expires_at
-            .is_some_and(|expires_at| expires_at <= Utc::now())
+    fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|expires_at| expires_at <= now)
     }
 }
 
@@ -762,15 +768,18 @@ fn kiro_database(environment: &UsageEnvironment) -> PathBuf {
             .home
             .join("Library/Application Support/kiro-cli/data.sqlite3")
     } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
+        environment
+            .data_home
+            .clone()
             .unwrap_or_else(|| environment.home.join(".local/share"))
             .join("kiro-cli/data.sqlite3")
     }
 }
 
-async fn kiro_credentials(sources: &UsageSources) -> Result<KiroCredentials, UsageError> {
+async fn kiro_credentials(
+    sources: &UsageSources,
+    now: DateTime<Utc>,
+) -> Result<KiroCredentials, UsageError> {
     let database = kiro_database(&sources.environment);
     if sources
         .fs
@@ -799,10 +808,10 @@ async fn kiro_credentials(sources: &UsageSources) -> Result<KiroCredentials, Usa
             COMMAND_TIMEOUT,
         )
         .await?;
-    parse_kiro_credentials(&rows)
+    parse_kiro_credentials(&rows, now)
 }
 
-fn parse_kiro_credentials(rows: &str) -> Result<KiroCredentials, UsageError> {
+fn parse_kiro_credentials(rows: &str, now: DateTime<Utc>) -> Result<KiroCredentials, UsageError> {
     #[derive(Deserialize)]
     struct Row {
         key: String,
@@ -832,7 +841,7 @@ fn parse_kiro_credentials(rows: &str) -> Result<KiroCredentials, UsageError> {
         .expires_at
         .as_deref()
         .and_then(parse_timestamp)
-        .is_some_and(|expires_at| expires_at <= Utc::now())
+        .is_some_and(|expires_at| expires_at <= now)
     {
         return Err(UsageError::NeedsUser(
             "Kiro CLI's sign-in expired. Run kiro-cli once to refresh it.".into(),
@@ -1325,10 +1334,19 @@ fn keep_most_used(mut windows: Vec<UsageWindow>) -> Vec<UsageWindow> {
             .collect::<Vec<_>>();
         ranked.sort_by(|left, right| right.total_cmp(left));
         let threshold = ranked[MAX_WINDOWS - 1];
-        let mut kept = 0;
+        // Windows above the cut always stay; ties at the cut only fill the
+        // room left, or an earlier tie could push out the most used window.
+        let above = windows
+            .iter()
+            .filter(|window| window.used_percent > threshold)
+            .count();
+        let mut ties_left = MAX_WINDOWS.saturating_sub(above);
         windows.retain(|window| {
-            let keep = window.used_percent >= threshold && kept < MAX_WINDOWS;
-            kept += usize::from(keep);
+            if window.used_percent > threshold {
+                return true;
+            }
+            let keep = window.used_percent >= threshold && ties_left > 0;
+            ties_left -= usize::from(keep);
             keep
         });
     }

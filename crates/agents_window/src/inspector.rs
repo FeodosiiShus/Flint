@@ -16,7 +16,7 @@ use gpui::{
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
-use ui::{CloseButton, CloseButtonSize, IconButtonShape, Tooltip, prelude::*};
+use ui::{CloseButton, CloseButtonSize, GLASS_ISLAND_RADIUS, IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
@@ -264,11 +264,7 @@ impl Inspector {
     }
 
     fn total_line_counts(&self) -> (usize, usize) {
-        self.changes
-            .iter()
-            .fold((0, 0), |(added, removed), change| {
-                (added + change.added, removed + change.removed)
-            })
+        total_line_counts(&self.changes)
     }
 
     fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -426,22 +422,11 @@ impl Inspector {
     }
 
     fn change_status(&self, path: &Path) -> Option<Color> {
-        self.changes
-            .iter()
-            .find(|change| change.diff.path == path)
-            .map(|change| {
-                if change.diff.old_text.is_none() {
-                    Color::Created
-                } else {
-                    Color::Modified
-                }
-            })
+        change_status(&self.changes, path)
     }
 
     fn contains_changes(&self, directory: &Path) -> bool {
-        self.changes
-            .iter()
-            .any(|change| change.diff.path.starts_with(directory))
+        contains_changes(&self.changes, directory)
     }
 
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -893,12 +878,13 @@ impl Render for Inspector {
         v_flex()
             .key_context("Inspector")
             .track_focus(&self.focus_handle)
+            .debug_selector(|| "agents-inspector".into())
             .w(px(INSPECTOR_WIDTH))
             .h_full()
             .flex_none()
-            .border_l_1()
-            .border_color(colors.border_variant.opacity(0.6))
-            .bg(colors.panel_background.opacity(0.5))
+            .overflow_hidden()
+            .rounded(GLASS_ISLAND_RADIUS)
+            .bg(colors.panel_background)
             .child(tab_strip)
             .child(
                 h_flex()
@@ -1064,6 +1050,32 @@ fn folder_icon(path: &Path, expanded: bool, cx: &App) -> Icon {
         })
         .size(IconSize::XSmall)
         .color(Color::Muted)
+}
+
+fn total_line_counts(changes: &[ChangedFile]) -> (usize, usize) {
+    changes.iter().fold((0, 0), |(added, removed), change| {
+        (added + change.added, removed + change.removed)
+    })
+}
+
+/// The colour the tree marks a changed file with: created or modified.
+fn change_status(changes: &[ChangedFile], path: &Path) -> Option<Color> {
+    changes
+        .iter()
+        .find(|change| change.diff.path == path)
+        .map(|change| {
+            if change.diff.old_text.is_none() {
+                Color::Created
+            } else {
+                Color::Modified
+            }
+        })
+}
+
+fn contains_changes(changes: &[ChangedFile], directory: &Path) -> bool {
+    changes
+        .iter()
+        .any(|change| change.diff.path.starts_with(directory))
 }
 
 /// The program and arguments that open a terminal in `directory`.

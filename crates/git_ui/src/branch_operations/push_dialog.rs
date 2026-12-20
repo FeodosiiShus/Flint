@@ -125,6 +125,26 @@ pub fn commits_to_push_label(count: usize, truncated: bool) -> String {
     }
 }
 
+/// `remote/branch`, the target a force push names, once both are known.
+fn force_push_target_for(remote: Option<&str>, remote_branch: &str) -> Option<String> {
+    let remote = remote?;
+    (!remote_branch.is_empty()).then(|| format!("{remote}/{remote_branch}"))
+}
+
+/// The outgoing commits read with one more than the limit, so a longer list is known to be cut.
+fn loaded_outgoing_commits(
+    mut commits: Vec<CommitSummary>,
+    relative_to_target: bool,
+) -> OutgoingCommits {
+    let truncated = commits.len() > PUSH_COMMIT_LIMIT;
+    commits.truncate(PUSH_COMMIT_LIMIT);
+    OutgoingCommits::Loaded {
+        commits,
+        truncated,
+        relative_to_target,
+    }
+}
+
 pub(crate) struct PushRequest {
     pub(crate) target: PushTarget,
     pub(crate) options: Option<PushOptions>,
@@ -528,15 +548,7 @@ impl PushDialog {
                         repository.commits_between(base, branch, PUSH_COMMIT_LIMIT + 1)
                     });
                     match settle(commits).await {
-                        Ok(mut commits) => {
-                            let truncated = commits.len() > PUSH_COMMIT_LIMIT;
-                            commits.truncate(PUSH_COMMIT_LIMIT);
-                            OutgoingCommits::Loaded {
-                                commits,
-                                truncated,
-                                relative_to_target,
-                            }
-                        }
+                        Ok(commits) => loaded_outgoing_commits(commits, relative_to_target),
                         Err(error) => OutgoingCommits::Failed(format!("{error:#}").into()),
                     }
                 }
@@ -558,9 +570,7 @@ impl PushDialog {
     }
 
     fn force_push_target(&self, cx: &App) -> Option<String> {
-        let remote = self.remote.as_ref()?;
-        let remote_branch = self.remote_branch(cx);
-        (!remote_branch.is_empty()).then(|| format!("{remote}/{remote_branch}"))
+        force_push_target_for(self.remote.as_deref(), &self.remote_branch(cx))
     }
 
     /// IntelliJ's `ForcePushAction` refuses targets on protected branches.
@@ -1141,5 +1151,192 @@ mod tests {
         ] {
             assert_eq!(unknown.pushed_commit_count(), None);
         }
+    }
+
+    #[test]
+    fn force_push_texts_keep_unusual_targets_verbatim() {
+        for target in ["origin/feature/ünï", "fork/ветка", "a/b/c/d", "origin/x'y"] {
+            assert_eq!(
+                force_push_prohibited_message(target),
+                format!("Force push to {target} is prohibited")
+            );
+            assert!(force_push_confirmation_message(target).contains(&format!("'{target}'")));
+        }
+    }
+
+    #[test]
+    fn silent_force_push_is_remembered_per_repository_and_target() {
+        let key = silent_force_push_key(std::path::Path::new("/work/app"), "origin/main");
+        assert_eq!(key, "git_silent_force_push:/work/app:origin/main");
+        assert_ne!(
+            key,
+            silent_force_push_key(std::path::Path::new("/work/app"), "origin/feature")
+        );
+        assert_ne!(
+            key,
+            silent_force_push_key(std::path::Path::new("/work/other"), "origin/main")
+        );
+        assert_eq!(
+            silent_force_push_key(std::path::Path::new("/work/мой репо"), "origin/ветка"),
+            "git_silent_force_push:/work/мой репо:origin/ветка"
+        );
+    }
+
+    #[test]
+    fn a_force_push_needs_a_remote_and_a_branch_name() {
+        assert_eq!(
+            force_push_target_for(Some("origin"), "main").as_deref(),
+            Some("origin/main")
+        );
+        assert_eq!(
+            force_push_target_for(Some("fork"), "feature/ünï").as_deref(),
+            Some("fork/feature/ünï")
+        );
+        assert_eq!(force_push_target_for(Some("origin"), ""), None);
+        assert_eq!(force_push_target_for(None, "main"), None);
+        assert_eq!(force_push_target_for(None, ""), None);
+    }
+
+    #[test]
+    fn several_preferred_remotes_fall_back_to_origin_then_the_first() {
+        let all = strings(&["fork", "origin", "upstream"]);
+        assert_eq!(
+            choose_default_remote(&strings(&["fork", "upstream"]), &all),
+            Some("origin".to_string())
+        );
+        assert_eq!(
+            choose_default_remote(&[], &strings(&["origin2", "fork"])),
+            Some("origin2".to_string()),
+            "only a remote named exactly origin is preferred"
+        );
+        assert_eq!(
+            choose_default_remote(&strings(&["gone"]), &all),
+            Some("gone".to_string()),
+            "a single preferred remote wins even when the list does not have it"
+        );
+        assert_eq!(
+            choose_default_remote(&strings(&["оригин"]), &[]),
+            Some("оригин".to_string())
+        );
+        assert_eq!(choose_default_remote(&strings(&["a", "b"]), &[]), None);
+    }
+
+    #[test]
+    fn the_outgoing_base_matches_nested_and_unicode_branch_names_exactly() {
+        let branches = strings(&["origin/feature/ünï", "origin/ветка", "origin/main"]);
+        assert_eq!(
+            direct_outgoing_base("origin", "feature/ünï", &branches).as_deref(),
+            Some("origin/feature/ünï")
+        );
+        assert_eq!(
+            direct_outgoing_base("origin", "ветка", &branches).as_deref(),
+            Some("origin/ветка")
+        );
+        assert_eq!(direct_outgoing_base("origin", "feature", &branches), None);
+        assert_eq!(direct_outgoing_base("origin", "Main", &branches), None);
+        assert_eq!(direct_outgoing_base("origin", "", &branches), None);
+        assert_eq!(direct_outgoing_base("origin", "main", &[]), None);
+    }
+
+    #[test]
+    fn a_default_branch_outside_any_remote_is_no_outgoing_base() {
+        let branches = strings(&["origin/main", "origin/release/2024"]);
+        assert_eq!(
+            default_outgoing_base("origin", Some("origin"), &branches),
+            None
+        );
+        assert_eq!(
+            default_outgoing_base("origin", Some("main"), &branches),
+            None
+        );
+        assert_eq!(
+            default_outgoing_base("", Some("origin/main"), &branches),
+            None
+        );
+        assert_eq!(
+            default_outgoing_base("origin", Some("origin/release/2024"), &branches).as_deref(),
+            Some("origin/release/2024")
+        );
+        assert_eq!(
+            default_outgoing_base("origin", Some("origin/gone"), &branches),
+            None,
+            "a default branch git no longer lists is no base"
+        );
+    }
+
+    #[test]
+    fn the_commit_label_counts_up_to_the_limit() {
+        assert_eq!(
+            commits_to_push_label(PUSH_COMMIT_LIMIT, true),
+            "100+ commits to push"
+        );
+        assert_eq!(commits_to_push_label(2, false), "2 commits to push");
+        assert_eq!(
+            commits_to_push_label(usize::MAX, false),
+            format!("{} commits to push", usize::MAX)
+        );
+    }
+
+    #[test]
+    fn outgoing_commits_past_the_limit_are_cut_and_marked() {
+        for (count, kept, truncated) in [
+            (0, 0, false),
+            (1, 1, false),
+            (PUSH_COMMIT_LIMIT, PUSH_COMMIT_LIMIT, false),
+            (PUSH_COMMIT_LIMIT + 1, PUSH_COMMIT_LIMIT, true),
+        ] {
+            let OutgoingCommits::Loaded {
+                commits: loaded,
+                truncated: was_truncated,
+                relative_to_target,
+            } = loaded_outgoing_commits(commits(count), true)
+            else {
+                panic!("the commits are loaded");
+            };
+            assert_eq!(loaded.len(), kept, "{count}");
+            assert_eq!(was_truncated, truncated, "{count}");
+            assert!(relative_to_target);
+        }
+        assert_eq!(
+            loaded_outgoing_commits(commits(3), true).pushed_commit_count(),
+            Some(3)
+        );
+        assert_eq!(
+            loaded_outgoing_commits(commits(3), false).pushed_commit_count(),
+            None
+        );
+        assert_eq!(
+            loaded_outgoing_commits(commits(PUSH_COMMIT_LIMIT + 1), true).pushed_commit_count(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_push_rejected_message_quotes_the_branch() {
+        assert_eq!(
+            push_rejected_message("feature/ünï"),
+            "Push of the current branch \"feature/ünï\" was rejected. Remote changes need to be merged before pushing."
+        );
+        assert_eq!(
+            push_rejected_answers(UpdateMethod::BranchDefault),
+            ["Merge", "Rebase", "Cancel"]
+        );
+    }
+
+    #[test]
+    fn a_tracked_upstream_with_any_counts_is_kept() {
+        for (ahead, behind) in [(0, 0), (5, 0), (0, 5), (u32::MAX, u32::MAX)] {
+            let tracked = upstream(UpstreamTracking::Tracked(UpstreamTrackingStatus {
+                ahead,
+                behind,
+            }));
+            assert!(!needs_upstream(Some(&tracked)));
+            assert_eq!(push_options(Some(&tracked), false), None);
+            assert_eq!(push_options(Some(&tracked), true), Some(PushOptions::Force));
+        }
+        assert_eq!(
+            push_options(Some(&upstream(UpstreamTracking::Gone)), true),
+            Some(PushOptions::Force)
+        );
     }
 }

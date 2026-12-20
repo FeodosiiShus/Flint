@@ -11,7 +11,8 @@ use theme::ActiveTheme as _;
 use ui::{Tooltip, prelude::*};
 
 use super::{
-    ThreadView, activity_line, format_duration, render_diff, render_output, tool_icon, tool_label,
+    ThreadView, activity_line, format_duration, render_diff_card, render_output, tool_icon,
+    tool_label,
 };
 use crate::thread::{
     PendingPermission, ToolEntry,
@@ -72,7 +73,7 @@ impl ThreadView {
             v_flex()
                 .gap_1()
                 .children(asker)
-                .children(diffs.iter().map(|diff| render_diff(&diff.lines, cx)))
+                .children(diffs.iter().map(|diff| render_diff_card(&diff.lines, cx)))
                 .children(output.map(|output| render_output(&output, cx)))
                 .into_any_element(),
         )
@@ -103,7 +104,8 @@ impl ThreadView {
         } else {
             (IconName::Check, Color::Success)
         };
-        let summary = child_summary(child, child.started.elapsed());
+        let now = cx.background_executor().now();
+        let summary = child_summary(child, now.saturating_duration_since(child.started));
         let stop = (running && child.can_cancel).then(|| {
             let weak_thread = self.thread.downgrade();
             let child_id = child.id.clone();
@@ -200,6 +202,7 @@ impl ThreadView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let thread = self.thread.read(cx);
+        let now = cx.background_executor().now();
         let rows = child
             .entries
             .iter()
@@ -235,7 +238,10 @@ impl ThreadView {
                             format!(
                                 "{} · {}",
                                 grandchild.label(),
-                                child_summary(grandchild, grandchild.started.elapsed())
+                                child_summary(
+                                    grandchild,
+                                    now.saturating_duration_since(grandchild.started),
+                                )
                             )
                         })
                         .unwrap_or_else(|| id.to_string());
@@ -338,4 +344,120 @@ fn child_tool_line(
         |_, _, _| {},
     )
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use agent_client_protocol_schema::v1::ToolKind;
+
+    use super::*;
+
+    fn child(state: ChildState, stop_reason: Option<&str>, tools: usize) -> ChildSession {
+        ChildSession {
+            id: "c".into(),
+            parent: "p".into(),
+            title: None,
+            description: None,
+            state,
+            stop_reason: stop_reason.map(|reason| reason.to_string().into()),
+            error: None,
+            cwd: None,
+            can_cancel: false,
+            task: None,
+            answer: None,
+            entries: (0..tools)
+                .map(|index| {
+                    ChildEntry::Tool(ToolEntry {
+                        id: index.to_string().into(),
+                        title: "Tool".into(),
+                        kind: ToolKind::Other,
+                        status: ToolCallStatus::Completed,
+                        paths: Vec::new(),
+                        diffs: Vec::new(),
+                        output: None,
+                        raw_output: None,
+                        raw_input: None,
+                        tool_name: None,
+                    })
+                })
+                .collect(),
+            started: Instant::now(),
+            duration: None,
+        }
+    }
+
+    #[test]
+    fn a_finished_subagent_says_done() {
+        let summary = child_summary(
+            &child(ChildState::Idle, Some("end_turn"), 12),
+            Duration::from_secs(45),
+        );
+        assert_eq!(summary, "Done (12 tool uses · 45s)");
+    }
+
+    #[test]
+    fn one_tool_use_is_singular() {
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 1), Duration::ZERO),
+            "Done (1 tool use · 0s)"
+        );
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 0), Duration::ZERO),
+            "Done (0 tool uses · 0s)"
+        );
+    }
+
+    #[test]
+    fn the_verb_follows_how_the_subagent_ended() {
+        let verb = |state: ChildState, stop_reason: Option<&str>| {
+            child_summary(&child(state, stop_reason, 0), Duration::ZERO)
+                .split(' ')
+                .next()
+                .map(ToOwned::to_owned)
+        };
+        assert_eq!(
+            verb(ChildState::Idle, Some("error")).as_deref(),
+            Some("Failed")
+        );
+        assert_eq!(
+            verb(ChildState::Idle, Some("cancelled")).as_deref(),
+            Some("Stopped")
+        );
+        assert_eq!(
+            verb(ChildState::Unknown, None).as_deref(),
+            Some("Interrupted")
+        );
+        assert_eq!(verb(ChildState::Running, None).as_deref(), Some("Working"));
+        assert_eq!(
+            verb(ChildState::NeedsInput, None).as_deref(),
+            Some("Working")
+        );
+        assert_eq!(
+            verb(ChildState::Idle, Some("max_tokens")).as_deref(),
+            Some("Done")
+        );
+    }
+
+    #[test]
+    fn a_recorded_duration_wins_over_the_time_elapsed() {
+        let mut finished = child(ChildState::Idle, None, 0);
+        finished.duration = Some(Duration::from_secs(90));
+        assert_eq!(
+            child_summary(&finished, Duration::from_secs(5)),
+            "Done (0 tool uses · 1m 30s)"
+        );
+    }
+
+    #[test]
+    fn only_tools_count_as_tool_uses() {
+        let mut working = child(ChildState::Running, None, 2);
+        working.entries.push(ChildEntry::Message("text".into()));
+        working.entries.push(ChildEntry::Child("grandchild".into()));
+        assert_eq!(
+            child_summary(&working, Duration::from_secs(3)),
+            "Working (2 tool uses · 3s)"
+        );
+    }
 }

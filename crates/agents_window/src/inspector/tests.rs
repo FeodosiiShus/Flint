@@ -517,3 +517,221 @@ async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut
         }
     });
 }
+
+fn changed(path: &str, old_text: Option<&str>, added: usize, removed: usize) -> ChangedFile {
+    let diff = FileDiff {
+        path: PathBuf::from(path),
+        old_text: old_text.map(ToOwned::to_owned),
+        new_text: String::new(),
+    };
+    ChangedFile {
+        lines: diff.lines().into(),
+        diff: Arc::new(diff),
+        added,
+        removed,
+    }
+}
+
+#[test]
+fn created_and_modified_files_are_told_apart() {
+    let changes = [
+        changed("/code/app/new.rs", None, 3, 0),
+        changed("/code/app/old.rs", Some("x"), 1, 1),
+    ];
+    assert_eq!(
+        change_status(&changes, Path::new("/code/app/new.rs")),
+        Some(Color::Created)
+    );
+    assert_eq!(
+        change_status(&changes, Path::new("/code/app/old.rs")),
+        Some(Color::Modified)
+    );
+    assert_eq!(
+        change_status(&changes, Path::new("/code/app/other.rs")),
+        None
+    );
+    assert_eq!(change_status(&[], Path::new("/code/app/new.rs")), None);
+}
+
+#[test]
+fn an_emptied_file_still_counts_as_modified() {
+    let changes = [changed("/a.rs", Some(""), 0, 0)];
+    assert_eq!(
+        change_status(&changes, Path::new("/a.rs")),
+        Some(Color::Modified)
+    );
+}
+
+#[test]
+fn folders_holding_changes_are_marked() {
+    let changes = [changed("/code/app/src/deep/x.rs", None, 1, 0)];
+    assert!(contains_changes(&changes, Path::new("/code/app")));
+    assert!(contains_changes(&changes, Path::new("/code/app/src/deep")));
+    assert!(contains_changes(
+        &changes,
+        Path::new("/code/app/src/deep/x.rs")
+    ));
+    assert!(!contains_changes(&changes, Path::new("/code/app/tests")));
+    assert!(
+        !contains_changes(&changes, Path::new("/code/app/sr")),
+        "whole folder names only"
+    );
+    assert!(!contains_changes(&[], Path::new("/")));
+}
+
+#[test]
+fn total_counts_add_every_change() {
+    assert_eq!(total_line_counts(&[]), (0, 0));
+    assert_eq!(
+        total_line_counts(&[changed("/a", None, 3, 0), changed("/b", Some("x"), 2, 5)]),
+        (5, 5)
+    );
+}
+
+fn entry(path: &str, is_dir: bool) -> TreeEntry {
+    TreeEntry {
+        path: PathBuf::from(path),
+        is_dir,
+    }
+}
+
+fn sorted(mut entries: Vec<TreeEntry>) -> Vec<String> {
+    sort_entries(&mut entries);
+    entries
+        .into_iter()
+        .map(|entry| entry.path.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn folders_come_before_files() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/a.rs", false),
+            entry("/r/z", true),
+            entry("/r/b", true)
+        ]),
+        ["/r/b", "/r/z", "/r/a.rs"]
+    );
+}
+
+#[test]
+fn names_sort_without_regard_to_case() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/b.rs", false),
+            entry("/r/A.rs", false),
+            entry("/r/C.rs", false)
+        ]),
+        ["/r/A.rs", "/r/b.rs", "/r/C.rs"]
+    );
+}
+
+#[test]
+fn hidden_and_unicode_names_sort_by_their_text() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/яблоко", false),
+            entry("/r/.env", false),
+            entry("/r/Арбуз", false),
+            entry("/r/main.rs", false),
+        ]),
+        ["/r/.env", "/r/main.rs", "/r/Арбуз", "/r/яблоко"]
+    );
+}
+
+#[test]
+fn sorting_nothing_or_one_entry_is_fine() {
+    assert!(sorted(Vec::new()).is_empty());
+    assert_eq!(sorted(vec![entry("/", true)]), ["/"]);
+}
+
+#[test]
+fn an_empty_query_matches_every_name() {
+    assert_eq!(match_score("src/a.rs", ""), Some(0));
+}
+
+#[test]
+fn matching_ignores_the_paths_case_but_not_the_querys() {
+    assert_eq!(match_score("Src/Widget.RS", "widget"), Some(0));
+    assert_eq!(
+        match_score("src/widget.rs", "Widget"),
+        None,
+        "the caller lowercases the query"
+    );
+}
+
+#[test]
+fn letters_in_order_match_across_folders() {
+    assert_eq!(match_score("crates/ui/src/button.rs", "cubt"), Some(2));
+    assert_eq!(match_score("crates/ui/src/button.rs", "tbuc"), None);
+}
+
+#[test]
+fn a_match_in_a_folder_name_ranks_below_one_in_the_file_name() {
+    assert_eq!(match_score("tests/fixtures/data.json", "fixtures"), Some(1));
+    assert_eq!(
+        match_score("tests/fixtures/fixtures.json", "fixtures"),
+        Some(0)
+    );
+}
+
+#[test]
+fn unicode_paths_match() {
+    assert_eq!(match_score("доки/Заметки.md", "заметки"), Some(0));
+    assert_eq!(match_score("доки/Заметки.md", "дз"), Some(2));
+}
+
+#[test]
+fn whitespace_in_a_query_is_skipped_only_for_letters_in_order() {
+    assert_eq!(match_score("a b/c.rs", "a b"), Some(1));
+    assert_eq!(match_score("ab/c.rs", "a b"), Some(2));
+    assert_eq!(match_score("x.rs", "   "), Some(2));
+}
+
+#[test]
+fn a_query_longer_than_the_path_does_not_match() {
+    assert_eq!(match_score("a.rs", "a.rs.bak"), None);
+}
+
+#[test]
+fn the_terminal_opens_unicode_folders() {
+    assert_eq!(
+        terminal_command(None, None, Path::new("/код/проект"), true).1,
+        ["-a", "Terminal", "/код/проект"]
+    );
+    assert_eq!(
+        terminal_command(
+            None,
+            Some(PathBuf::from("/bin/ghostty")),
+            Path::new("/код"),
+            false
+        )
+        .1,
+        ["--working-directory=/код"]
+    );
+}
+
+#[test]
+fn ghostty_on_the_path_is_not_used_on_macos() {
+    assert_eq!(
+        terminal_command(
+            None,
+            Some(PathBuf::from("/bin/ghostty")),
+            Path::new("/x"),
+            true
+        )
+        .0,
+        "open"
+    );
+    assert_eq!(
+        terminal_command(
+            Some(PathBuf::from("/Applications/Ghostty.app")),
+            None,
+            Path::new("/x"),
+            false
+        )
+        .0,
+        "x-terminal-emulator"
+    );
+}

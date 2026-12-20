@@ -43,6 +43,7 @@ pub mod branch_operations;
 pub mod branch_picker;
 mod branch_refs;
 pub mod branches_popup;
+pub mod changes_panel;
 mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
@@ -112,6 +113,7 @@ pub fn init(cx: &mut App) {
         branch_diff::BranchDiff::register(workspace, cx);
         CommitModal::register(workspace);
         git_panel::register(workspace);
+        changes_panel::register(workspace);
         repository_selector::register(workspace);
         register_branch_popup_actions(workspace);
 

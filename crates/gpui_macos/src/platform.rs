@@ -1269,6 +1269,10 @@ impl Platform for MacPlatform {
         crate::window::native_glass_available()
     }
 
+    fn set_native_glass_enabled(&self, enabled: bool) {
+        crate::window::set_native_glass_enabled(enabled);
+    }
+
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let state = self.0.lock();
         state.general_pasteboard.read()

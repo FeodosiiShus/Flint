@@ -309,7 +309,9 @@ impl Elicitation {
                         {
                             return Err(format!("{} is out of range", field.title));
                         }
-                        Some(if *integer {
+                        // `as` saturates: a larger whole number would be
+                        // sent as i64::MAX instead of what was typed.
+                        Some(if *integer && number.abs() < i64::MAX as f64 {
                             Value::from(number as i64)
                         } else {
                             Value::from(number)
@@ -804,7 +806,14 @@ mod tests {
             &json!({"message": "Delete?", "requestedSchema": {"type": "object", "properties": {"value": {"type": "boolean"}}, "required": ["value"]}}),
         )
         .unwrap();
-        assert!(confirm.single_confirmation().is_some());
+        assert_eq!(
+            confirm.single_confirmation().map(|field| (
+                field.key.as_str(),
+                field.required,
+                &field.input
+            )),
+            Some(("value", true, &FieldInput::Boolean { default: None }))
+        );
         assert_eq!(
             Value::Object(
                 confirm
@@ -877,5 +886,921 @@ mod tests {
             ElicitationResponse::Decline.to_json(),
             json!({"action": "decline"})
         );
+    }
+
+    fn form(properties: Value) -> Elicitation {
+        Elicitation::parse(
+            json!(1),
+            &json!({"message": "m", "requestedSchema": {"type": "object", "properties": properties}}),
+        )
+        .unwrap()
+    }
+
+    fn form_requiring(properties: Value, required: Value) -> Elicitation {
+        Elicitation::parse(
+            json!(1),
+            &json!({"requestedSchema": {"properties": properties, "required": required}}),
+        )
+        .unwrap()
+    }
+
+    fn refusal(params: Value) -> String {
+        Elicitation::parse(json!(1), &params).unwrap_err()
+    }
+
+    fn answer(form: &Elicitation, values: &[FieldValue]) -> Result<Value, String> {
+        form.content(values, &[]).map(Value::Object)
+    }
+
+    fn option_values(field: &ElicitationField) -> Vec<String> {
+        match &field.input {
+            FieldInput::Choice { options, .. } | FieldInput::MultiChoice { options, .. } => {
+                options.iter().map(|option| option.value.clone()).collect()
+            }
+            other => panic!("not a choice: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_request_id_session_and_tool_call_are_kept() {
+        let form = Elicitation::parse(
+            json!({"nested": "id"}),
+            &json!({"sessionId": "s1", "toolCallId": "t1", "requestedSchema": {"properties": {"a": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert_eq!(form.request_id, json!({"nested": "id"}));
+        assert_eq!(form.session_id.as_deref(), Some("s1"));
+        assert_eq!(form.tool_call_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn ids_that_are_not_text_are_left_out() {
+        let form = Elicitation::parse(
+            json!(1),
+            &json!({"sessionId": 5, "toolCallId": null, "requestedSchema": {"properties": {"a": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert_eq!(form.session_id, None);
+        assert_eq!(form.tool_call_id, None);
+    }
+
+    #[test]
+    fn the_message_is_trimmed_and_may_be_missing() {
+        let trimmed = Elicitation::parse(
+            json!(1),
+            &json!({"message": "  Pick one \n", "requestedSchema": {"properties": {"a": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert_eq!(trimmed.message.as_ref(), "Pick one");
+        let missing = form(json!({"a": {"type": "boolean"}}));
+        assert_eq!(missing.message.as_ref(), "m");
+        let none = Elicitation::parse(
+            json!(1),
+            &json!({"requestedSchema": {"properties": {"a": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert_eq!(none.message.as_ref(), "");
+    }
+
+    #[test]
+    fn a_form_is_the_default_mode() {
+        let form = Elicitation::parse(
+            json!(1),
+            &json!({"requestedSchema": {"properties": {"a": {"type": "boolean"}}}}),
+        )
+        .unwrap();
+        assert!(matches!(form.kind, ElicitationKind::Form(_)));
+    }
+
+    #[test]
+    fn modes_flint_does_not_know_are_refused() {
+        assert_eq!(
+            refusal(json!({"mode": "oauth", "requestedSchema": {"properties": {}}})),
+            "Flint cannot show a oauth elicitation"
+        );
+        assert_eq!(
+            refusal(json!({"mode": "", "requestedSchema": {"properties": {}}})),
+            "Flint cannot show a  elicitation"
+        );
+    }
+
+    #[test]
+    fn a_url_elicitation_needs_a_url() {
+        assert_eq!(
+            refusal(json!({"mode": "url"})),
+            "the elicitation has no url"
+        );
+        assert_eq!(
+            refusal(json!({"mode": "url", "url": "   "})),
+            "the elicitation has no url"
+        );
+        assert_eq!(
+            refusal(json!({"mode": "url", "url": 42})),
+            "the elicitation has no url"
+        );
+    }
+
+    #[test]
+    fn a_url_is_trimmed_and_its_id_is_optional() {
+        let url = Elicitation::parse(
+            json!(1),
+            &json!({"mode": "url", "url": "  https://example.com/a b  "}),
+        )
+        .unwrap();
+        assert_eq!(
+            url.kind,
+            ElicitationKind::Url {
+                url: "https://example.com/a b".into(),
+                elicitation_id: None,
+            }
+        );
+        assert!(url.fields().is_empty());
+        assert!(url.initial_values().is_empty());
+        assert!(url.single_pick().is_none());
+        assert!(url.single_confirmation().is_none());
+        assert_eq!(url.content(&[], &[]), Ok(Map::new()));
+    }
+
+    #[test]
+    fn a_form_without_a_schema_or_properties_is_refused() {
+        assert_eq!(
+            refusal(json!({"mode": "form"})),
+            "the elicitation has no requestedSchema"
+        );
+        assert_eq!(
+            refusal(json!({"requestedSchema": {}})),
+            "the form has no properties"
+        );
+        assert_eq!(
+            refusal(json!({"requestedSchema": {"properties": []}})),
+            "the form has no properties"
+        );
+        assert_eq!(
+            refusal(json!({"requestedSchema": {"properties": {}}})),
+            "the form asks nothing"
+        );
+    }
+
+    #[test]
+    fn untyped_and_object_fields_are_refused_by_name() {
+        assert_eq!(
+            refusal(json!({"requestedSchema": {"properties": {"blob": {"title": "Blob"}}}})),
+            "Flint cannot show the untyped field blob"
+        );
+        assert_eq!(
+            refusal(json!({"requestedSchema": {"properties": {"blob": {"type": "object"}}}})),
+            "Flint cannot show the object field blob"
+        );
+        assert_eq!(
+            refusal(
+                json!({"requestedSchema": {"properties": {"ok": {"type": "boolean"}, "bad": {"type": "null"}}}})
+            ),
+            "Flint cannot show the null field bad"
+        );
+    }
+
+    #[test]
+    fn a_list_without_options_is_refused() {
+        assert_eq!(
+            refusal(json!({"requestedSchema": {"properties": {"tags": {"type": "array"}}}})),
+            "the list tags offers no options"
+        );
+        assert_eq!(
+            refusal(
+                json!({"requestedSchema": {"properties": {"tags": {"type": "array", "items": {"type": "string"}}}}})
+            ),
+            "the list tags offers no options"
+        );
+        assert_eq!(
+            refusal(
+                json!({"requestedSchema": {"properties": {"tags": {"type": "array", "items": {"enum": []}}}}})
+            ),
+            "the list tags offers no options"
+        );
+    }
+
+    #[test]
+    fn fields_keep_the_schemas_order() {
+        let form = form(
+            json!({"zeta": {"type": "boolean"}, "alpha": {"type": "boolean"}, "mid": {"type": "string"}}),
+        );
+        assert_eq!(
+            form.fields()
+                .iter()
+                .map(|field| field.key.as_str())
+                .collect::<Vec<_>>(),
+            ["zeta", "alpha", "mid"]
+        );
+    }
+
+    #[test]
+    fn titles_fall_back_to_the_key_and_are_trimmed() {
+        let form = form(json!({
+            "named": {"type": "boolean", "title": "  Named  "},
+            "blank": {"type": "boolean", "title": "   "},
+            "untitled": {"type": "boolean"},
+            "numeric": {"type": "boolean", "title": 3}
+        }));
+        assert_eq!(
+            form.fields()
+                .iter()
+                .map(|field| field.title.as_ref())
+                .collect::<Vec<_>>(),
+            ["Named", "blank", "untitled", "numeric"]
+        );
+    }
+
+    #[test]
+    fn descriptions_are_trimmed_and_blank_ones_dropped() {
+        let form = form(json!({
+            "a": {"type": "boolean", "description": " Why "},
+            "b": {"type": "boolean", "description": ""},
+            "c": {"type": "boolean"}
+        }));
+        assert_eq!(
+            form.fields()
+                .iter()
+                .map(|field| field.description.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("Why"), None, None]
+        );
+    }
+
+    #[test]
+    fn only_listed_fields_are_required() {
+        let form = form_requiring(
+            json!({"a": {"type": "boolean"}, "b": {"type": "boolean"}}),
+            json!(["b", "not-a-field", 7]),
+        );
+        assert_eq!(
+            form.fields()
+                .iter()
+                .map(|field| field.required)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        let not_a_list = form_requiring(json!({"a": {"type": "boolean"}}), json!("a"));
+        assert!(!not_a_list.fields()[0].required);
+    }
+
+    #[test]
+    fn enum_options_take_their_names_when_given() {
+        let form = form(
+            json!({"size": {"type": "string", "enum": ["s", "m", "l"], "enumNames": ["Small", "Medium"]}}),
+        );
+        let FieldInput::Choice { options, default } = &form.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.title.as_ref())
+                .collect::<Vec<_>>(),
+            ["Small", "Medium", "l"]
+        );
+        assert!(
+            options
+                .iter()
+                .all(|option| option.description.is_none() && option.preview.is_none())
+        );
+        assert_eq!(*default, None);
+    }
+
+    #[test]
+    fn enum_values_that_are_not_text_are_skipped() {
+        let form = form(json!({"pick": {"type": "string", "enum": [1, "one", null, "two", true]}}));
+        assert_eq!(option_values(&form.fields()[0]), ["one", "two"]);
+    }
+
+    #[test]
+    fn an_enum_of_no_text_values_is_a_text_field() {
+        let form = form(json!({"pick": {"type": "string", "enum": [1, 2]}}));
+        assert!(matches!(form.fields()[0].input, FieldInput::Text { .. }));
+    }
+
+    #[test]
+    fn one_of_wins_over_any_of_and_enum() {
+        let form = form(json!({"pick": {
+            "type": "string",
+            "oneOf": [{"const": "a", "title": "A"}],
+            "anyOf": [{"const": "b", "title": "B"}],
+            "enum": ["c"]
+        }}));
+        assert_eq!(option_values(&form.fields()[0]), ["a"]);
+    }
+
+    #[test]
+    fn titled_options_without_text_constants_are_skipped() {
+        let form = form(json!({"pick": {"type": "string", "oneOf": [
+            {"title": "No const"},
+            {"const": 3, "title": "Number"},
+            {"const": "kept", "title": "  "},
+            {"const": "named", "title": "Named", "description": "  "}
+        ]}}));
+        let FieldInput::Choice { options, .. } = &form.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| (
+                    option.value.as_str(),
+                    option.title.as_ref(),
+                    option.description.is_some()
+                ))
+                .collect::<Vec<_>>(),
+            [("kept", "kept", false), ("named", "Named", false)]
+        );
+    }
+
+    #[test]
+    fn titled_options_that_offer_nothing_make_a_text_field() {
+        let form = form(
+            json!({"pick": {"type": "string", "oneOf": [{"title": "No const"}], "enum": ["x"]}}),
+        );
+        assert!(matches!(form.fields()[0].input, FieldInput::Text { .. }));
+    }
+
+    #[test]
+    fn option_descriptions_are_trimmed_and_blank_previews_dropped() {
+        let form = form(json!({"pick": {"type": "string", "anyOf": [
+            {"const": "a", "description": "  first  ", "_meta": {"_claude/askUserQuestionOption": {"preview": "  "}}},
+            {"const": "b", "_meta": {"_claude/askUserQuestionOption": {"preview": " keep "}}},
+            {"const": "c", "_meta": {"other": {"preview": "ignored"}}}
+        ]}}));
+        let FieldInput::Choice { options, .. } = &form.fields()[0].input else {
+            panic!("expected a choice");
+        };
+        assert_eq!(options[0].description.as_deref(), Some("first"));
+        assert_eq!(options[0].preview, None);
+        assert_eq!(
+            options[1].preview.as_deref(),
+            Some(" keep "),
+            "a preview keeps its layout"
+        );
+        assert_eq!(options[2].preview, None);
+    }
+
+    #[test]
+    fn a_choice_default_must_be_one_of_its_options() {
+        let kept = form(json!({"pick": {"type": "string", "enum": ["a", "b"], "default": "b"}}));
+        assert_eq!(
+            kept.initial_values(),
+            [FieldValue::Choice(Some("b".into()))]
+        );
+        let unknown = form(json!({"pick": {"type": "string", "enum": ["a", "b"], "default": "z"}}));
+        assert_eq!(unknown.initial_values(), [FieldValue::Choice(None)]);
+        let not_text = form(json!({"pick": {"type": "string", "enum": ["a"], "default": 1}}));
+        assert_eq!(not_text.initial_values(), [FieldValue::Choice(None)]);
+    }
+
+    #[test]
+    fn multi_choice_defaults_keep_only_known_options() {
+        let form = form(
+            json!({"tags": {"type": "array", "items": {"enum": ["a", "b", "c"]}, "default": ["c", "zz", 1, "a"]}}),
+        );
+        assert_eq!(
+            form.initial_values(),
+            [FieldValue::MultiChoice(vec!["c".into(), "a".into()])]
+        );
+        let not_a_list = Elicitation::parse(
+            json!(1),
+            &json!({"requestedSchema": {"properties": {"tags": {"type": "array", "items": {"enum": ["a"]}, "default": "a"}}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            not_a_list.initial_values(),
+            [FieldValue::MultiChoice(Vec::new())]
+        );
+    }
+
+    #[test]
+    fn boolean_defaults_are_read_only_from_booleans() {
+        let form = form(
+            json!({"a": {"type": "boolean", "default": true}, "b": {"type": "boolean", "default": "true"}, "c": {"type": "boolean"}}),
+        );
+        assert_eq!(
+            form.initial_values(),
+            [
+                FieldValue::Boolean(Some(true)),
+                FieldValue::Boolean(None),
+                FieldValue::Boolean(None)
+            ]
+        );
+    }
+
+    #[test]
+    fn text_fields_read_their_default_and_limits() {
+        let form = form(
+            json!({"name": {"type": "string", "default": "Ann", "minLength": 2, "maxLength": 5}}),
+        );
+        assert_eq!(
+            form.fields()[0].input,
+            FieldInput::Text {
+                default: Some("Ann".into()),
+                min_length: Some(2),
+                max_length: Some(5)
+            }
+        );
+        assert_eq!(form.initial_values(), [FieldValue::Text("Ann".into())]);
+    }
+
+    #[test]
+    fn negative_or_fractional_text_limits_are_ignored() {
+        let form = form(json!({"name": {"type": "string", "minLength": -1, "maxLength": 2.5}}));
+        assert_eq!(
+            form.fields()[0].input,
+            FieldInput::Text {
+                default: None,
+                min_length: None,
+                max_length: None
+            }
+        );
+    }
+
+    #[test]
+    fn number_fields_read_their_bounds_and_kind() {
+        let form = form(json!({
+            "ratio": {"type": "number", "minimum": 0.5, "maximum": 1.5, "default": 0.75},
+            "count": {"type": "integer"}
+        }));
+        assert_eq!(
+            form.fields()[0].input,
+            FieldInput::Number {
+                default: Some(0.75),
+                minimum: Some(0.5),
+                maximum: Some(1.5),
+                integer: false
+            }
+        );
+        assert_eq!(
+            form.fields()[1].input,
+            FieldInput::Number {
+                default: None,
+                minimum: None,
+                maximum: None,
+                integer: true
+            }
+        );
+        assert_eq!(
+            form.initial_values(),
+            [
+                FieldValue::Text("0.75".into()),
+                FieldValue::Text(String::new())
+            ]
+        );
+    }
+
+    #[test]
+    fn numbers_start_as_the_text_people_type() {
+        let cases = [
+            (0., "0"),
+            (-3., "-3"),
+            (2.5, "2.5"),
+            (-0.125, "-0.125"),
+            (1e14, "100000000000000"),
+            (1e15, "1000000000000000"),
+            (1e20, "100000000000000000000"),
+            (-0., "0"),
+        ];
+        for (number, text) in cases {
+            assert_eq!(format_number(number), text, "{number}");
+        }
+    }
+
+    #[test]
+    fn an_other_property_only_joins_a_text_field() {
+        let form = form(json!({
+            "pick": {"type": "string", "enum": ["a", "b"]},
+            "pick__other": {"type": "boolean"}
+        }));
+        assert_eq!(form.fields().len(), 2);
+        assert_eq!(form.fields()[0].other_key, None);
+    }
+
+    #[test]
+    fn an_other_property_does_not_join_a_text_or_boolean_question() {
+        let form = form(json!({
+            "name": {"type": "string"},
+            "name__other": {"type": "string"},
+            "flag": {"type": "boolean"},
+            "flag__other": {"type": "string"}
+        }));
+        assert_eq!(
+            form.fields()
+                .iter()
+                .map(|field| (field.key.as_str(), field.other_key.is_some()))
+                .collect::<Vec<_>>(),
+            [
+                ("name", false),
+                ("flag", false),
+                ("name__other", false),
+                ("flag__other", false)
+            ],
+            "typed answers that belong to nothing are asked after the rest"
+        );
+    }
+
+    #[test]
+    fn a_choice_takes_only_one_typed_answer() {
+        let form = form(json!({
+            "pick": {"type": "string", "enum": ["a"]},
+            "pick__other": {"type": "string"},
+            "custom": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": {"questionId": "pick"}}}
+        }));
+        assert_eq!(form.fields()[0].other_key.as_deref(), Some("pick__other"));
+        assert_eq!(form.fields().len(), 2);
+        assert_eq!(form.fields()[1].key, "custom");
+    }
+
+    #[test]
+    fn a_bare_other_suffix_names_no_choice() {
+        let form = form(json!({"__other": {"type": "string"}}));
+        assert_eq!(form.fields()[0].key, "__other");
+        assert_eq!(form.fields()[0].other_key, None);
+    }
+
+    #[test]
+    fn a_custom_answer_for_an_unknown_question_stays_a_question() {
+        let form = form(json!({
+            "pick": {"type": "string", "enum": ["a"]},
+            "custom": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": {"questionId": "nope"}}}
+        }));
+        assert_eq!(form.fields().len(), 2);
+        assert_eq!(form.fields()[0].other_key, None);
+    }
+
+    #[test]
+    fn a_custom_answer_names_its_question_over_its_suffix() {
+        let form = form(json!({
+            "first": {"type": "string", "enum": ["a"]},
+            "second": {"type": "string", "enum": ["b"]},
+            "first__other": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": {"questionId": "second"}}}
+        }));
+        assert_eq!(form.fields()[0].other_key, None);
+        assert_eq!(form.fields()[1].other_key.as_deref(), Some("first__other"));
+    }
+
+    #[test]
+    fn a_multi_choice_takes_a_typed_answer_too() {
+        let form = form(json!({
+            "tags": {"type": "array", "items": {"enum": ["a"]}},
+            "tags__other": {"type": "string"}
+        }));
+        assert_eq!(form.fields().len(), 1);
+        assert_eq!(form.fields()[0].other_key.as_deref(), Some("tags__other"));
+    }
+
+    #[test]
+    fn a_single_pick_is_one_choice_without_a_typed_answer() {
+        let pick = form(json!({"value": {"type": "string", "enum": ["a", "b"]}}));
+        assert_eq!(
+            pick.single_pick().map(|(_, options)| options.len()),
+            Some(2)
+        );
+        let with_other = form(
+            json!({"value": {"type": "string", "enum": ["a"]}, "value__other": {"type": "string"}}),
+        );
+        assert!(with_other.single_pick().is_none());
+        let two = form(
+            json!({"a": {"type": "string", "enum": ["x"]}, "b": {"type": "string", "enum": ["y"]}}),
+        );
+        assert!(two.single_pick().is_none());
+        let multi = form(json!({"tags": {"type": "array", "items": {"enum": ["a"]}}}));
+        assert!(multi.single_pick().is_none());
+        let text = form(json!({"name": {"type": "string"}}));
+        assert!(text.single_pick().is_none());
+    }
+
+    #[test]
+    fn a_single_confirmation_is_one_boolean() {
+        assert!(
+            form(json!({"ok": {"type": "boolean"}}))
+                .single_confirmation()
+                .is_some()
+        );
+        assert!(
+            form(json!({"ok": {"type": "boolean"}, "also": {"type": "boolean"}}))
+                .single_confirmation()
+                .is_none()
+        );
+        assert!(
+            form(json!({"name": {"type": "string"}}))
+                .single_confirmation()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn responses_carry_the_action_agents_expect() {
+        let mut content = Map::new();
+        content.insert("a".into(), json!(1));
+        assert_eq!(
+            ElicitationResponse::Accept(content).to_json(),
+            json!({"action": "accept", "content": {"a": 1}})
+        );
+        assert_eq!(
+            ElicitationResponse::Accept(Map::new()).to_json(),
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            ElicitationResponse::Cancel.to_json(),
+            json!({"action": "cancel"})
+        );
+        assert_eq!(
+            ElicitationResponse::Decline.to_json(),
+            json!({"action": "decline"})
+        );
+    }
+
+    #[test]
+    fn unanswered_optional_fields_are_left_out() {
+        let form = form(json!({
+            "pick": {"type": "string", "enum": ["a"]},
+            "flag": {"type": "boolean"},
+            "name": {"type": "string"},
+            "count": {"type": "integer"}
+        }));
+        assert_eq!(
+            answer(
+                &form,
+                &[
+                    FieldValue::Choice(None),
+                    FieldValue::Boolean(None),
+                    FieldValue::Text(String::new()),
+                    FieldValue::Text("   ".into()),
+                ]
+            ),
+            Ok(json!({}))
+        );
+        assert_eq!(answer(&form, &[]), Ok(json!({})), "no values at all");
+    }
+
+    #[test]
+    fn required_fields_need_an_answer_of_their_own_kind() {
+        let form = form_requiring(
+            json!({"flag": {"type": "boolean", "title": "Flag"}}),
+            json!(["flag"]),
+        );
+        assert_eq!(answer(&form, &[]), Err("Flag needs an answer".to_string()));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("true".into())]),
+            Err("Flag needs an answer".to_string()),
+            "a value of another kind is no answer"
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Boolean(Some(true))]),
+            Ok(json!({"flag": true}))
+        );
+    }
+
+    #[test]
+    fn a_required_multi_choice_needs_a_pick_or_a_typed_answer() {
+        let form = form_requiring(
+            json!({"tags": {"type": "array", "title": "Tags", "items": {"enum": ["a", "b"]}}, "tags__other": {"type": "string"}}),
+            json!(["tags"]),
+        );
+        assert_eq!(
+            form.content(&[FieldValue::MultiChoice(Vec::new())], &[String::new()]),
+            Err("Tags needs an answer".to_string())
+        );
+        assert_eq!(
+            form.content(&[FieldValue::MultiChoice(Vec::new())], &["  mine  ".into()])
+                .map(Value::Object),
+            Ok(json!({"tags__other": "mine"}))
+        );
+        assert_eq!(
+            answer(
+                &form,
+                &[FieldValue::MultiChoice(vec!["b".into(), "a".into()])]
+            ),
+            Ok(json!({"tags": ["b", "a"]}))
+        );
+    }
+
+    #[test]
+    fn typed_answers_are_only_sent_for_choices_that_offer_them() {
+        let form = form(json!({"name": {"type": "string"}}));
+        assert_eq!(
+            form.content(&[FieldValue::Text("Ann".into())], &["stray".into()])
+                .map(Value::Object),
+            Ok(json!({"name": "Ann"}))
+        );
+    }
+
+    #[test]
+    fn a_blank_typed_answer_is_no_answer() {
+        let form = form_requiring(
+            json!({"pick": {"type": "string", "title": "Pick", "enum": ["a"]}, "pick__other": {"type": "string"}}),
+            json!(["pick"]),
+        );
+        assert_eq!(
+            form.content(&[FieldValue::Choice(None)], &["   ".into()]),
+            Err("Pick needs an answer".to_string())
+        );
+    }
+
+    #[test]
+    fn a_choice_and_its_typed_answer_are_both_sent() {
+        let form = form(
+            json!({"pick": {"type": "string", "enum": ["a"]}, "pick__other": {"type": "string"}}),
+        );
+        assert_eq!(
+            form.content(&[FieldValue::Choice(Some("a".into()))], &["more".into()])
+                .map(Value::Object),
+            Ok(json!({"pick__other": "more", "pick": "a"}))
+        );
+    }
+
+    #[test]
+    fn text_lengths_count_characters_not_bytes() {
+        let form = form(
+            json!({"name": {"type": "string", "title": "Name", "minLength": 2, "maxLength": 3}}),
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("ёж".into())]),
+            Ok(json!({"name": "ёж"}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("🦀🦀🦀".into())]),
+            Ok(json!({"name": "🦀🦀🦀"}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("я".into())]),
+            Err("Name needs at least 2 characters".to_string())
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("abcd".into())]),
+            Err("Name takes at most 3 characters".to_string())
+        );
+    }
+
+    #[test]
+    fn text_length_limits_are_inclusive() {
+        let form = form(json!({"code": {"type": "string", "minLength": 4, "maxLength": 4}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("1234".into())]),
+            Ok(json!({"code": "1234"}))
+        );
+        assert!(answer(&form, &[FieldValue::Text("123".into())]).is_err());
+        assert!(answer(&form, &[FieldValue::Text("12345".into())]).is_err());
+    }
+
+    #[test]
+    fn an_empty_text_skips_its_length_limits() {
+        let form = form(json!({"code": {"type": "string", "minLength": 4}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text(String::new())]),
+            Ok(json!({}))
+        );
+    }
+
+    #[test]
+    fn a_very_long_text_is_sent_whole() {
+        let long = "x".repeat(100_000);
+        let form = form(json!({"body": {"type": "string"}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text(long.clone())]),
+            Ok(json!({"body": long}))
+        );
+    }
+
+    #[test]
+    fn numbers_are_trimmed_and_read_as_numbers() {
+        let form = form(json!({"ratio": {"type": "number"}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text(" 2.5 ".into())]),
+            Ok(json!({"ratio": 2.5}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("-1e3".into())]),
+            Ok(json!({"ratio": -1000.0}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("3".into())]),
+            Ok(json!({"ratio": 3.0}))
+        );
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_are_refused() {
+        let form = form(json!({"ratio": {"type": "number", "title": "Ratio"}}));
+        for text in ["NaN", "inf", "-infinity", "1e999", "1,5", "0x10", "½"] {
+            assert_eq!(
+                answer(&form, &[FieldValue::Text(text.into())]),
+                Err("Ratio needs a number".to_string()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn number_bounds_are_inclusive() {
+        let form =
+            form(json!({"n": {"type": "number", "title": "N", "minimum": -1, "maximum": 1}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("-1".into())]),
+            Ok(json!({"n": -1.0}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("1".into())]),
+            Ok(json!({"n": 1.0}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("-1.01".into())]),
+            Err("N is out of range".to_string())
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("1.0001".into())]),
+            Err("N is out of range".to_string())
+        );
+    }
+
+    #[test]
+    fn integers_are_sent_as_integers() {
+        let form = form(json!({"count": {"type": "integer"}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("7".into())]),
+            Ok(json!({"count": 7}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("7.0".into())]),
+            Ok(json!({"count": 7}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("-0".into())]),
+            Ok(json!({"count": 0}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("1e3".into())]),
+            Ok(json!({"count": 1000}))
+        );
+    }
+
+    #[test]
+    fn an_integer_too_large_for_64_bits_keeps_its_value() {
+        let form = form(json!({"count": {"type": "integer"}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("1e20".into())]),
+            Ok(json!({"count": 1e20}))
+        );
+        assert_eq!(
+            answer(&form, &[FieldValue::Text("-1e20".into())]),
+            Ok(json!({"count": -1e20}))
+        );
+    }
+
+    #[test]
+    fn a_number_field_reads_only_text_values() {
+        let form = form_requiring(json!({"n": {"type": "number", "title": "N"}}), json!(["n"]));
+        assert_eq!(
+            answer(&form, &[FieldValue::Boolean(Some(true))]),
+            Err("N needs an answer".to_string())
+        );
+    }
+
+    #[test]
+    fn the_first_problem_is_reported_in_field_order() {
+        let form = form_requiring(
+            json!({"a": {"type": "string", "title": "A", "minLength": 3}, "b": {"type": "boolean", "title": "B"}}),
+            json!(["b"]),
+        );
+        assert_eq!(
+            answer(
+                &form,
+                &[FieldValue::Text("x".into()), FieldValue::Boolean(None)]
+            ),
+            Err("A needs at least 3 characters".to_string())
+        );
+    }
+
+    #[test]
+    fn unicode_keys_and_values_travel_unchanged() {
+        let form =
+            form(json!({"Какой цвет?": {"type": "string", "enum": ["красный 🔴", "синий"]}}));
+        assert_eq!(form.fields()[0].title.as_ref(), "Какой цвет?");
+        assert_eq!(
+            answer(&form, &[FieldValue::Choice(Some("красный 🔴".into()))]),
+            Ok(json!({"Какой цвет?": "красный 🔴"}))
+        );
+    }
+
+    #[test]
+    fn a_choice_sends_whatever_value_it_holds() {
+        let form = form(json!({"pick": {"type": "string", "enum": ["a"]}}));
+        assert_eq!(
+            answer(&form, &[FieldValue::Choice(Some("not offered".into()))]),
+            Ok(json!({"pick": "not offered"}))
+        );
+    }
+
+    #[test]
+    fn many_fields_are_read() {
+        let properties = (0..200)
+            .map(|index| (format!("field{index:03}"), json!({"type": "boolean"})))
+            .collect::<Map<_, _>>();
+        let form = form(Value::Object(properties));
+        assert_eq!(form.fields().len(), 200);
+        assert_eq!(form.fields()[199].key, "field199");
     }
 }

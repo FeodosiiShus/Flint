@@ -28,9 +28,24 @@ use super::{
 const STEER_METHOD: &str = "_session/steer";
 const OPEN_URL_METHOD: &str = "_kiro/openExternalUrl";
 const FORK_METHOD: &str = "session/fork";
-const SESSIONLESS_METHODS: [&str; 2] = [
+/// The sign-in Kiro lists when no one is logged in.
+const KIRO_LOGIN: &str = "kiro-login";
+const SESSIONLESS_METHODS: &[&str] = &[
     "_kiro/permissions/presets/list",
     "_kiro/permissions/presets/stores",
+    "_kiro/permissions/presets/add",
+    "_kiro/permissions/presets/remove",
+    "_kiro/mcp/identityProvider/signOut",
+    "_kiro/configuration/set",
+    "_kiro/workflow/listRecipes",
+    "_kiro/workflow/list",
+    "_kiro/workflow/new",
+    "_kiro/workflow/invoke",
+    "_kiro/workflow/inspect",
+    "_kiro/workflow/pause",
+    "_kiro/workflow/resume",
+    "_kiro/workflow/retry",
+    "_kiro/workflow/cancel",
 ];
 /// Where `kiro-cli settings` keeps the settings its terminal sends to the
 /// agent.
@@ -45,7 +60,11 @@ const PLAN_AGENT: &str = "plan";
 /// The terminal's commands that work in the agents window, with the words
 /// its own `/help` uses.
 pub const COMMANDS: &[(&str, &str, Option<&str>)] = &[
-    ("agent", "List or switch agents", Some("[name]")),
+    (
+        "agent",
+        "List, switch, create or edit agents",
+        Some("[name | create <name> | edit [name] | swap <name> | set-default <name>]"),
+    ),
     (
         "autonomous",
         "Turn autonomous mode on or off",
@@ -54,7 +73,12 @@ pub const COMMANDS: &[(&str, &str, Option<&str>)] = &[
     (
         "chat",
         "Load a previous session, or start a new one",
-        Some("[new]"),
+        Some("[new [prompt] | save [--force] <path> | load <path> | <session-id>]"),
+    ),
+    (
+        "checkpoint",
+        "List, compare and restore the files of earlier turns",
+        Some("[list | expand <tag> | diff <tag> [tag] | restore <tag> [--hard] | clean]"),
     ),
     (
         "clear",
@@ -88,18 +112,42 @@ pub const COMMANDS: &[(&str, &str, Option<&str>)] = &[
         "Manage knowledge bases",
         Some("show, add <name> <path>, remove <name>, update <path>, clear"),
     ),
-    ("mcp", "Show MCP server status", None),
+    (
+        "jobs",
+        "List, read and cancel background jobs",
+        Some("[output <id> | cancel <id|all> | background]"),
+    ),
+    (
+        "mcp",
+        "Show MCP server status and sign in to servers",
+        Some("[list | auth <server> | cancel-auth <server> | logout [server]]"),
+    ),
     (
         "memories",
         "Manage repo-scoped memories from previous sessions",
-        None,
+        Some(
+            "[list | show <id> | add <title>: <text> | edit <id> <text> | delete <id> | import <file> | export <file>]",
+        ),
     ),
-    ("model", "List or switch models", Some("[model]")),
-    ("permissions", "Show how Kiro handles permissions", None),
+    (
+        "model",
+        "List or switch models",
+        Some("[model | fallback [model|clear] | set-current-as-default]"),
+    ),
+    (
+        "permissions",
+        "Show or change how Kiro handles permissions",
+        Some("[policies [ask-for-approval|approve-for-me] | add <preset> | remove <preset>]"),
+    ),
     (
         "plan",
         "Switch to plan mode to break ideas into an implementation plan",
         Some("[prompt]"),
+    ),
+    (
+        "powers",
+        "Install or uninstall powers",
+        Some("[install <name|path> | uninstall <name>]"),
     ),
     ("prompts", "Select or list available prompts", None),
     ("recap", "Summarize the session so far", None),
@@ -113,9 +161,26 @@ pub const COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("rewind", "Fork the session at an earlier turn", None),
     ("sandbox", "Show the command sandbox's status", None),
     ("session-id", "Show the session's id", None),
+    (
+        "spawn",
+        "Run a task in a new session beside this one",
+        Some("<task> [--name <name>]"),
+    ),
+    (
+        "tangent",
+        "Branch a side conversation, switch between them or merge one back",
+        Some("[name | ls | root | merge [name]]"),
+    ),
     ("title", "Rename the session", Some("<title>")),
     ("tools", "List available tools", Some("[trust-all]")),
     ("usage", "Show plan usage and billing information", None),
+    (
+        "workflow",
+        "Run, list, create and manage workflows",
+        Some(
+            "[list | run <recipe> | new <description> | retry | pause | resume | status | cancel]",
+        ),
+    ),
 ];
 
 /// Options Kiro's terminal sets with `kiro-cli settings` rather than in the
@@ -413,9 +478,43 @@ pub struct KiroState {
     /// The panel tab a command asked the view to show.
     pub requested_tab: Option<KiroTab>,
     pub compacting: bool,
+    pub cli: Option<CliHandle>,
+    /// What a command does once the session it switched to shows.
+    pub follow_up: Option<commands::FollowUp>,
+    pub merge: Option<commands::Merge>,
+    /// When Kiro says each replayed user message was sent, by its entry.
+    user_timestamps: Vec<(usize, SharedString)>,
+    pub jobs: Vec<commands::Job>,
+    /// Whether the user's settings start checkpoints in git repositories.
+    pub checkpoints_on_start: bool,
+    pub checkpoints: Option<checkpoints::Checkpoints>,
+    /// The checkpoints of the session being switched away from, until the
+    /// switch settles.
+    previous_checkpoints: Option<checkpoints::Checkpoints>,
+    /// Whether the switch under way is a restore that keeps them.
+    keep_checkpoints: bool,
+    /// Files a command asked the view to open in the editor.
+    pub requested_files: Vec<std::path::PathBuf>,
+}
+
+/// The `kiro-cli` the terminal's commands run, kept in [`KiroState`].
+#[derive(Clone)]
+pub struct CliHandle(pub std::sync::Arc<dyn commands::KiroCli>);
+
+impl std::fmt::Debug for CliHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CliHandle")
+    }
 }
 
 impl KiroState {
+    pub fn new(cli: std::sync::Arc<dyn commands::KiroCli>) -> Self {
+        Self {
+            cli: Some(CliHandle(cli)),
+            ..Self::default()
+        }
+    }
+
     pub fn message_id(&self, entry_index: usize) -> Option<&SharedString> {
         self.message_ids
             .iter()
@@ -448,6 +547,12 @@ impl KiroState {
         self.turn_error_shown = false;
         self.turn_usage = None;
         self.compacting = false;
+        self.merge = None;
+        self.user_timestamps.clear();
+        self.jobs.clear();
+        if let Some(checkpoints) = self.checkpoints.take() {
+            self.previous_checkpoints = Some(checkpoints);
+        }
     }
 }
 
@@ -566,6 +671,74 @@ pub fn agent_settings(settings_file: Option<&Value>) -> Map<String, Value> {
 pub fn read_settings_file(home: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(home.join(SETTINGS_FILE)).ok()?;
     serde_json::from_str(&text).log_err()
+}
+
+/// `/permissions`: the presets Kiro offers, each with what it allows.
+pub fn presets_report(response: &Value) -> String {
+    let presets = response
+        .get("presets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|preset| {
+            let name = text(preset, "name").or_else(|| text(preset, "id"))?;
+            Some(match text(preset, "description") {
+                Some(description) => format!("{name} — {description}"),
+                None => name.to_string(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if presets.is_empty() {
+        "Kiro offers no permission presets.".to_string()
+    } else {
+        format!(
+            "Permission presets (turn one on with /permissions add <preset>):\n{}",
+            presets.join("\n")
+        )
+    }
+}
+
+/// An option's choices as `/model`, `/effort` and `/agent` list them, the
+/// current one marked.
+pub fn choices_report(option: &ThreadOption) -> String {
+    let choices = option
+        .choices
+        .iter()
+        .map(|choice| {
+            let marker = if choice.value == option.current {
+                "●"
+            } else {
+                "○"
+            };
+            match &choice.description {
+                Some(description) => format!("{marker} {} — {description}", choice.name),
+                None => format!("{marker} {}", choice.name),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{}:\n{choices}", option.name)
+}
+
+/// The choice typed after `/model`, `/effort` or `/agent`, by its value or
+/// its name, in any case.
+pub fn matching_choice<'a>(option: &'a ThreadOption, typed: &str) -> Option<&'a OptionChoice> {
+    let wanted = typed.trim().to_lowercase();
+    option.choices.iter().find(|choice| {
+        choice.value.to_lowercase() == wanted || choice.name.to_lowercase() == wanted
+    })
+}
+
+/// Kiro lists its login as an agent sign-in that tells the user to run
+/// `kiro-cli login` in a terminal, and turns `authenticate` down for it, so
+/// the window runs it as a terminal sign-in of Kiro's own program.
+pub fn run_sign_in_in_terminal(features: &mut super::sessions::AgentFeatures, program: &Path) {
+    for sign_in in &mut features.auth_methods {
+        if sign_in.id == KIRO_LOGIN && sign_in.terminal_command.is_none() {
+            let program = super::sessions::shell_quote(&program.to_string_lossy());
+            sign_in.terminal_command = Some(format!("{program} login").into());
+        }
+    }
 }
 
 /// Splits `/name args` into the name and what follows it.
@@ -814,25 +987,42 @@ pub fn decorate_options(options: &mut [ThreadOption], raw: &[schema::SessionConf
     }
 }
 
+/// The agent, model and effort of the session being left, so the next one
+/// Kiro starts (on `/clear` or a new conversation) carries them over.
+pub fn new_session_meta(options: &[ThreadOption]) -> Option<Map<String, Value>> {
+    let mut kiro = Map::new();
+    for option in options {
+        let key = if option.id == "mode" {
+            "modeId"
+        } else if option.id == "effortLevel" {
+            "effortLevel"
+        } else if option.category == OptionCategory::Model {
+            "modelId"
+        } else {
+            continue;
+        };
+        if option.current.is_empty() || kiro.contains_key(key) {
+            continue;
+        }
+        kiro.insert(key.into(), json!(option.current.as_ref()));
+    }
+    if kiro.is_empty() {
+        return None;
+    }
+    let mut meta = Map::new();
+    meta.insert("kiro".into(), Value::Object(kiro));
+    Some(meta)
+}
+
 impl AgentThread {
     pub fn kiro(&self) -> Option<&KiroState> {
         self.kiro.as_ref()
     }
 
-    /// What `session/new` tells Kiro beyond the folder: the agent the
-    /// session starts with.
+    /// What `session/new` tells Kiro beyond the folder.
     pub(super) fn kiro_new_session_meta(&self) -> Option<Map<String, Value>> {
         self.kiro.as_ref()?;
-        let mode = self
-            .options
-            .iter()
-            .find(|option| option.id == "mode")
-            .map(|option| option.current.clone())?;
-        let mut kiro = Map::new();
-        kiro.insert("modeId".into(), json!(mode.as_ref()));
-        let mut meta = Map::new();
-        meta.insert("kiro".into(), Value::Object(kiro));
-        Some(meta)
+        new_session_meta(&self.options)
     }
 
     /// Handles Kiro's `_kiro/…` notifications; returns whether it was one.
@@ -876,47 +1066,10 @@ impl AgentThread {
                 }
                 kiro.mcp_servers = servers;
             }
-            "tools/didChange" => {
-                kiro.tool_tags = params
-                    .get("tags")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|tag| {
-                        Some(ToolTag {
-                            tag: text(tag, "tag")?,
-                            source: text(tag, "source").unwrap_or_else(|| "builtin".into()),
-                            description: text(tag, "description"),
-                        })
-                    })
-                    .collect();
-            }
-            "steering/documents_changed" => {
-                kiro.steering = params
-                    .get("documents")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|document| {
-                        Some(SteeringDocument {
-                            name: text(document, "name")?,
-                            scope: text(document, "scope"),
-                            inclusion: text(document, "inclusion"),
-                            uri: text(document, "uri"),
-                        })
-                    })
-                    .collect();
-            }
+            "tools/didChange" => kiro.tool_tags = parse_tool_tags(params),
+            "steering/documents_changed" => kiro.steering = parse_steering_documents(params),
             "hooks/didChange" => kiro.hooks = parse_hooks(params),
-            "powers/items_changed" => {
-                kiro.powers = params
-                    .get("powers")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|power| text(power, "name").or_else(|| text(power, "id")))
-                    .collect();
-            }
+            "powers/items_changed" => kiro.powers = parse_powers(params),
             "sandbox/status" => {
                 if let Some(status) = text(params, "status") {
                     kiro.sandbox = Some((status, text(params, "reason")));
@@ -947,6 +1100,11 @@ impl AgentThread {
                 ),
                 true,
             )),
+            "job/update" => {
+                if let Some(notice) = self.note_kiro_job(params) {
+                    notices.push(notice);
+                }
+            }
             "mcp/governance_disabled" => notices.push((
                 "Your organization turned MCP servers off.".to_string(),
                 false,
@@ -1036,24 +1194,7 @@ impl AgentThread {
                 ));
             }
             "model_fallback" | "model_fallback_promoted" if !replayed => {
-                if info.get("agentSubtaskId").and_then(Value::as_str).is_none() {
-                    let from = text(&info, "from").unwrap_or_else(|| "the model".into());
-                    let cause = match info.get("trigger").and_then(Value::as_str) {
-                        Some("refusal") => "refused",
-                        Some("availability") => "is unavailable",
-                        _ => "failed",
-                    };
-                    notice = Some((
-                        match text(&info, "to") {
-                            Some(to) if kind == "model_fallback_promoted" => {
-                                format!("{to} now answers for {from} in this session.")
-                            }
-                            Some(to) => format!("{from} {cause}; {to} answered instead."),
-                            None => format!("{from} {cause}."),
-                        },
-                        false,
-                    ));
-                }
+                notice = fallback_notice(&info, kind).map(|text| (text, false));
             }
             "steering_queued" => {
                 if let (Some(id), Some(content)) =
@@ -1135,6 +1276,7 @@ impl AgentThread {
 
     /// A replayed or echoed user message carries its id in `_meta.kiro`.
     pub(super) fn note_kiro_user_message(&mut self, meta: Option<&Map<String, Value>>) {
+        self.note_kiro_user_timestamp(meta);
         let Some(kiro) = meta.and_then(|meta| meta.get("kiro")) else {
             return;
         };
@@ -1422,37 +1564,50 @@ impl AgentThread {
             }
             "compact" => self.compact_kiro(Some(args).filter(|args| !args.is_empty()), cx),
             "context" => self.run_kiro_context(&args, cx),
-            "usage" => self.kiro_run("_kiro/account/getUsage", json!({}), cx, |this, response, _| {
-                let message = text(&response, "message")
-                    .map(|message| message.to_string())
-                    .unwrap_or_default();
-                let data = response.get("data").map(usage_lines).unwrap_or_default();
-                let report = [message, data]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                this.push_notice(
-                    if report.is_empty() {
-                        "Kiro reported no usage.".to_string()
-                    } else {
-                        report
-                    },
-                    false,
-                );
-            }),
+            "usage" => self.kiro_run(
+                "_kiro/account/getUsage",
+                json!({}),
+                cx,
+                |this, response, _| {
+                    let message = text(&response, "message")
+                        .map(|message| message.to_string())
+                        .unwrap_or_default();
+                    let data = response.get("data").map(usage_lines).unwrap_or_default();
+                    let report = [message, data]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    this.push_notice(
+                        if report.is_empty() {
+                            "Kiro reported no usage.".to_string()
+                        } else {
+                            report
+                        },
+                        false,
+                    );
+                },
+            ),
             "clear" => self.new_conversation(cx),
-            "chat" => {
-                if args == "new" {
-                    self.new_conversation(cx);
-                } else {
-                    self.open_kiro_tab(KiroTab::Rewind, cx);
+            "chat" => self.run_kiro_chat(&args, cx),
+            "tangent" => self.run_kiro_tangent(&args, cx),
+            "spawn" => self.spawn_kiro_session(&args, cx),
+            "checkpoint" => self.run_kiro_checkpoint(&args, cx),
+            "powers" => self.run_kiro_powers(&args, cx),
+            "workflow" => self.run_kiro_workflow(&args, cx),
+            "jobs" => self.run_kiro_jobs(&args, cx),
+            "rewind" => self.open_kiro_tab(KiroTab::Rewind, cx),
+            "model" => {
+                if !self.run_kiro_model_subcommand(&args, cx) {
+                    self.choose_by_command("model", OptionCategory::Model, &args, cx);
                 }
             }
-            "rewind" => self.open_kiro_tab(KiroTab::Rewind, cx),
-            "model" => self.choose_by_command("model", OptionCategory::Model, &args, cx),
             "effort" => self.choose_by_command("effortLevel", OptionCategory::Thinking, &args, cx),
-            "agent" => self.choose_by_command("mode", OptionCategory::Mode, &args, cx),
+            "agent" => {
+                if !self.run_kiro_agent_subcommand(&args, cx) {
+                    self.choose_by_command("mode", OptionCategory::Mode, &args, cx);
+                }
+            }
             "plan" => {
                 self.set_option("mode", PLAN_AGENT.into(), cx);
                 if !args.is_empty() {
@@ -1465,7 +1620,7 @@ impl AgentThread {
                 "" => self.open_kiro_tab(KiroTab::Tools, cx),
                 _ => self.push_notice("Usage: /tools [trust-all]", true),
             },
-            "mcp" => self.open_kiro_tab(KiroTab::Mcp, cx),
+            "mcp" => self.run_kiro_mcp(&args, cx),
             "config" | "sandbox" => self.open_kiro_tab(KiroTab::Tools, cx),
             "session-id" => match self.session_id.clone() {
                 Some(id) => self.push_notice(format!("Session id: {}", id.0), false),
@@ -1497,61 +1652,23 @@ impl AgentThread {
                     "_kiro/codeIntelligence",
                     json!({ "subcommand": subcommand }),
                     cx,
-                    |this, response, _| this.push_notice(code_intelligence_report(&response), false),
+                    |this, response, _| {
+                        this.push_notice(code_intelligence_report(&response), false)
+                    },
                 );
             }
             "prompts" => self.open_kiro_tab(KiroTab::Steering, cx),
-            "permissions" => self.kiro_run(
-                "_kiro/permissions/presets/list",
-                json!({}),
-                cx,
-                |this, response, _| {
-                    let presets = response
-                        .get("presets")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|preset| {
-                            Some(format!(
-                                "{} — {}",
-                                text(preset, "name")?,
-                                text(preset, "description").unwrap_or_default()
-                            ))
-                        })
-                        .collect::<Vec<_>>();
-                    this.push_notice(
-                        if presets.is_empty() {
-                            "Kiro offers no permission presets.".to_string()
-                        } else {
-                            format!(
-                                "Permission presets (set them in ~/.kiro/settings/permissions.yaml):\n{}",
-                                presets.join("\n")
-                            )
-                        },
-                        false,
+            "permissions" => {
+                if !self.run_kiro_permissions(&args, cx) {
+                    self.kiro_run(
+                        "_kiro/permissions/presets/list",
+                        json!({}),
+                        cx,
+                        |this, response, _| this.push_notice(presets_report(&response), false),
                     );
-                },
-            ),
-            "memories" => {
-                self.kiro_run("_kiro/memory/list", json!({}), cx, |this, response, _| {
-                    let memories = response
-                        .get("memories")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|memory| text(memory, "content").or_else(|| text(memory, "title")))
-                        .map(|memory| format!("• {memory}"))
-                        .collect::<Vec<_>>();
-                    this.push_notice(
-                        if memories.is_empty() {
-                            "No memories yet.".to_string()
-                        } else {
-                            memories.join("\n")
-                        },
-                        false,
-                    );
-                })
+                }
             }
+            "memories" => self.run_kiro_memories(&args, cx),
             "recap" => self.kiro_run("_kiro/session/recap", json!({}), cx, |this, response, _| {
                 if let Some(recap) = text(&response, "text") {
                     this.push_notice(format!("Recap: {recap}"), false);
@@ -1620,29 +1737,10 @@ impl AgentThread {
             return;
         };
         if args.is_empty() {
-            let choices = option
-                .choices
-                .iter()
-                .map(|choice| {
-                    let marker = if choice.value == option.current {
-                        "●"
-                    } else {
-                        "○"
-                    };
-                    match &choice.description {
-                        Some(description) => format!("{marker} {} — {description}", choice.name),
-                        None => format!("{marker} {}", choice.name),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.push_notice(format!("{}:\n{choices}", option.name), false);
+            self.push_notice(choices_report(&option), false);
             return;
         }
-        let wanted = args.to_lowercase();
-        let Some(choice) = option.choices.iter().find(|choice| {
-            choice.value.to_lowercase() == wanted || choice.name.to_lowercase() == wanted
-        }) else {
+        let Some(choice) = matching_choice(&option, args) else {
             self.push_notice(
                 format!(
                     "Unknown {}: {args}. Run /{} to see the choices.",
@@ -1939,6 +2037,7 @@ impl AgentThread {
                 }
                 Err(error) => {
                     this.push_notice(format!("Rewind failed: {error:#}"), true);
+                    this.finish_kiro_switch(false, cx);
                     cx.notify();
                 }
             })
@@ -1978,6 +2077,73 @@ impl AgentThread {
 
 /// The tokens of a `turn_completion`, which Kiro puts at its top level or
 /// under `tokenUsage`, `usage` or `metrics`.
+/// A `_kiro/tools/didChange`'s tool tags.
+pub fn parse_tool_tags(params: &Value) -> Vec<ToolTag> {
+    params
+        .get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tag| {
+            Some(ToolTag {
+                tag: text(tag, "tag")?,
+                source: text(tag, "source").unwrap_or_else(|| "builtin".into()),
+                description: text(tag, "description"),
+            })
+        })
+        .collect()
+}
+
+/// A `_kiro/steering/documents_changed`'s documents.
+pub fn parse_steering_documents(params: &Value) -> Vec<SteeringDocument> {
+    params
+        .get("documents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|document| {
+            Some(SteeringDocument {
+                name: text(document, "name")?,
+                scope: text(document, "scope"),
+                inclusion: text(document, "inclusion"),
+                uri: text(document, "uri"),
+            })
+        })
+        .collect()
+}
+
+/// A `_kiro/powers/items_changed`'s powers, by name or id.
+pub fn parse_powers(params: &Value) -> Vec<SharedString> {
+    params
+        .get("powers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|power| text(power, "name").or_else(|| text(power, "id")))
+        .collect()
+}
+
+/// What a `model_fallback` or `model_fallback_promoted` session info says
+/// about the main turn; a subagent's fallback is not shown.
+pub fn fallback_notice(info: &Value, kind: &str) -> Option<String> {
+    if info.get("agentSubtaskId").and_then(Value::as_str).is_some() {
+        return None;
+    }
+    let from = text(info, "from").unwrap_or_else(|| "the model".into());
+    let cause = match info.get("trigger").and_then(Value::as_str) {
+        Some("refusal") => "refused",
+        Some("availability") => "is unavailable",
+        _ => "failed",
+    };
+    Some(match text(info, "to") {
+        Some(to) if kind == "model_fallback_promoted" => {
+            format!("{to} now answers for {from} in this session.")
+        }
+        Some(to) => format!("{from} {cause}; {to} answered instead."),
+        None => format!("{from} {cause}."),
+    })
+}
+
 pub fn parse_turn_usage(info: &Value) -> Option<schema::Usage> {
     let source = ["tokenUsage", "usage", "metrics"]
         .into_iter()
@@ -2128,6 +2294,8 @@ fn collect_usage_lines(value: &Value, prefix: &str, lines: &mut Vec<String>) {
     }
 }
 
+pub mod checkpoints;
+pub mod commands;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]

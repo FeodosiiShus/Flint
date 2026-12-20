@@ -130,4 +130,30 @@ mod tests {
             "Your local changes to the following files would be overwritten by merge"
         );
     }
+
+    #[test]
+    fn plain_git_errors_are_shown_trimmed() {
+        for (message, shown) in [
+            (
+                "fatal: not a git repository\n",
+                "fatal: not a git repository",
+            ),
+            ("  \n error: ветка занята \n", "error: ветка занята"),
+            ("", ""),
+            ("\n\n", ""),
+        ] {
+            assert_eq!(
+                format_git_error_toast_message(&anyhow::anyhow!("{message}")),
+                shown,
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrapped_local_error_shows_only_the_outermost_message() {
+        let error = anyhow::anyhow!("fatal: bad revision").context("Failed to checkout ");
+        assert_eq!(format_git_error_toast_message(&error), "Failed to checkout");
+        assert_eq!(rpc_error_raw_message_from_chain(&error), None);
+    }
 }

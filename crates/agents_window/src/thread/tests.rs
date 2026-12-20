@@ -1,5 +1,6 @@
 use super::*;
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
+use child_sessions::ChildState;
 use gpui::TestAppContext;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -498,6 +499,115 @@ async fn an_agent_that_exits_closes_the_thread(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(matches!(thread.status, ThreadStatus::Closed(_)));
         assert!(!thread.status.is_running());
+    });
+}
+
+/// Starts a turn that leaves a thought open, a subagent running, and a
+/// permission and a form waiting on the user.
+fn agent_waiting_on_everything() -> Arc<FakeLauncher> {
+    agent(|_, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "pondering"}}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                "capabilities": {"cancel": {}}, "state": {"state": "running"}}),
+        );
+        agent.ask(
+            "permission-1",
+            "session/request_permission",
+            json!({
+                "sessionId": "session-1",
+                "toolCall": {"toolCallId": "run-1", "title": "pnpm test", "kind": "execute", "status": "pending"},
+                "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}],
+            }),
+        );
+        agent.ask(
+            "form-1",
+            "elicitation/create",
+            json!({"mode": "form", "sessionId": "session-1", "message": "Pick one",
+                "requestedSchema": {"type": "object", "properties": {"value": {"type": "string",
+                    "enum": ["a", "b"]}}, "required": ["value"]}}),
+        );
+    })
+}
+
+#[gpui::test]
+async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
+    let launcher = agent_waiting_on_everything();
+    let thread = start_harness(Harness::Codex, &launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("and then this".into(), cx));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::NeedsApproval);
+        assert_eq!(thread.permissions.len(), 1);
+        assert_eq!(thread.elicitations.len(), 1);
+        assert_eq!(thread.queued_prompt.as_deref(), Some("and then this"));
+        let child = thread
+            .children
+            .get("child-1")
+            .map(|child| (child.state, child.can_cancel));
+        assert_eq!(child, Some((ChildState::Running, true)));
+        assert!(
+            thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::Thought { .. }))
+        );
+    });
+
+    launcher.agent().exit();
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            matches!(thread.status, ThreadStatus::Closed(_)),
+            "{:?}",
+            thread.status
+        );
+        assert!(thread.permissions.is_empty());
+        assert!(thread.elicitations.is_empty());
+        assert_eq!(thread.queued_prompt, None);
+        let child = thread
+            .children
+            .get("child-1")
+            .map(|child| (child.state, child.can_cancel));
+        assert_eq!(child, Some((ChildState::Unknown, false)));
+        assert!(!thread.children.any_running());
+        assert!(
+            thread
+                .entries
+                .iter()
+                .all(|entry| !matches!(entry, ThreadEntry::Thought { duration: None, .. })),
+            "the open thought is closed"
+        );
+    });
+}
+
+#[gpui::test]
+async fn subagent_durations_follow_the_executor_clock(cx: &mut TestAppContext) {
+    let launcher = agent(|_, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                "state": {"state": "running"}}),
+        );
+    });
+    let thread = start(&launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(42));
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"state": "idle", "stopReason": "end_turn"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.children.get("child-1").map(|child| child.duration),
+            Some(Some(Duration::from_secs(42)))
+        );
     });
 }
 
@@ -1880,4 +1990,1008 @@ async fn a_failed_probe_reports_the_error(cx: &mut TestAppContext) {
     )
     .await;
     assert!(result.is_err());
+}
+
+fn file_diff(old_text: Option<&str>, new_text: &str) -> FileDiff {
+    FileDiff {
+        path: PathBuf::from("/code/a.rs"),
+        old_text: old_text.map(ToOwned::to_owned),
+        new_text: new_text.to_string(),
+    }
+}
+
+#[test]
+fn a_new_file_is_all_additions() {
+    let diff = file_diff(None, "one\ntwo\n");
+    assert_eq!(
+        diff.lines(),
+        [
+            DiffLine::Hunk("@@ -0,0 +1,2 @@".into()),
+            DiffLine::Added("one".into()),
+            DiffLine::Added("two".into()),
+        ]
+    );
+    assert_eq!(diff.line_counts(), (2, 0));
+}
+
+#[test]
+fn an_emptied_file_is_all_removals() {
+    let diff = file_diff(Some("one\ntwo\n"), "");
+    assert_eq!(diff.line_counts(), (0, 2));
+    assert!(matches!(diff.lines().first(), Some(DiffLine::Hunk(_))));
+}
+
+#[test]
+fn unchanged_text_has_no_diff() {
+    assert!(file_diff(Some("same\n"), "same\n").lines().is_empty());
+    assert!(file_diff(None, "").lines().is_empty());
+    assert!(file_diff(Some(""), "").lines().is_empty());
+}
+
+#[test]
+fn a_changed_line_shows_its_context() {
+    let diff = file_diff(Some("a\nb\nc\n"), "a\nB\nc\n");
+    assert_eq!(
+        diff.lines(),
+        [
+            DiffLine::Hunk("@@ -1,3 +1,3 @@".into()),
+            DiffLine::Context("a".into()),
+            DiffLine::Removed("b".into()),
+            DiffLine::Added("B".into()),
+            DiffLine::Context("c".into()),
+        ]
+    );
+}
+
+#[test]
+fn distant_changes_get_hunks_of_their_own() {
+    let old_text = (1..=40).map(|line| format!("{line}\n")).collect::<String>();
+    let new_text = (1..=40)
+        .map(|line| match line {
+            2 => "two\n".to_string(),
+            39 => "thirty-nine\n".to_string(),
+            line => format!("{line}\n"),
+        })
+        .collect::<String>();
+    let lines = file_diff(Some(&old_text), &new_text).lines();
+    let hunks = lines
+        .iter()
+        .filter(|line| matches!(line, DiffLine::Hunk(_)))
+        .count();
+    assert_eq!(hunks, 2);
+    assert_eq!(count_lines(&lines), (2, 2));
+}
+
+#[test]
+fn diff_lines_drop_their_line_endings() {
+    let lines = file_diff(Some("a\r\n"), "b\r\n").lines();
+    assert!(lines.contains(&DiffLine::Removed("a".into())), "{lines:?}");
+    assert!(lines.contains(&DiffLine::Added("b".into())), "{lines:?}");
+}
+
+#[test]
+fn a_last_line_without_a_newline_is_kept() {
+    let lines = file_diff(Some("a"), "a\nb").lines();
+    assert!(lines.contains(&DiffLine::Added("b".into())), "{lines:?}");
+}
+
+#[test]
+fn diffs_keep_unicode() {
+    let lines = file_diff(Some("привет\n"), "привет 🌍\n").lines();
+    assert!(
+        lines.contains(&DiffLine::Added("привет 🌍".into())),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn newlines_are_trimmed_once() {
+    let cases = [
+        ("a\n", "a"),
+        ("a\r\n", "a"),
+        ("a\n\n", "a\n"),
+        ("a\r", "a\r"),
+        ("a", "a"),
+        ("", ""),
+        ("\n", ""),
+        ("\r\n", ""),
+    ];
+    for (text, trimmed) in cases {
+        assert_eq!(trim_newline(text), trimmed, "{text:?}");
+    }
+}
+
+#[test]
+fn line_counts_add_and_remove_only() {
+    assert_eq!(count_lines(&[]), (0, 0));
+    assert_eq!(
+        count_lines(&[
+            DiffLine::Hunk("@@".into()),
+            DiffLine::Context("c".into()),
+            DiffLine::Added("a".into()),
+            DiffLine::Added("a".into()),
+            DiffLine::Removed("r".into()),
+        ]),
+        (2, 1)
+    );
+}
+
+#[test]
+fn a_computed_diff_counts_its_lines_once() {
+    let computed = ComputedDiff::new(file_diff(Some("a\n"), "b\nc\n"));
+    assert_eq!((computed.added, computed.removed), (2, 1));
+    assert_eq!(computed.path(), Path::new("/code/a.rs"));
+    assert_eq!(
+        &*computed.lines,
+        file_diff(Some("a\n"), "b\nc\n").lines().as_slice()
+    );
+}
+
+#[test]
+fn a_computed_diff_knows_its_texts() {
+    let computed = ComputedDiff::new(file_diff(Some("a\n"), "b\n"));
+    assert!(computed.has_texts(Some("a\n"), "b\n"));
+    assert!(!computed.has_texts(None, "b\n"));
+    assert!(!computed.has_texts(Some("a\n"), "c\n"));
+    let created = ComputedDiff::new(file_diff(None, "b\n"));
+    assert!(created.has_texts(None, "b\n"));
+    assert!(!created.has_texts(Some(""), "b\n"));
+}
+
+#[test]
+fn context_usage_is_a_whole_percent() {
+    let percent = |used: u64, size: u64| ContextUsage { used, size }.percent();
+    assert_eq!(percent(0, 100), 0);
+    assert_eq!(percent(1, 3), 33);
+    assert_eq!(percent(2, 3), 66);
+    assert_eq!(percent(50, 100), 50);
+    assert_eq!(percent(100, 100), 100);
+}
+
+#[test]
+fn context_usage_stays_within_bounds() {
+    let percent = |used: u64, size: u64| ContextUsage { used, size }.percent();
+    assert_eq!(percent(10, 0), 0, "an unknown window size");
+    assert_eq!(percent(250, 100), 100, "over the window");
+    assert_eq!(
+        percent(u64::MAX, u64::MAX),
+        1,
+        "saturates instead of overflowing"
+    );
+    assert_eq!(percent(u64::MAX, 1), 100);
+}
+
+#[test]
+fn tokens_per_second_need_output_and_time() {
+    let stats = |output_tokens: Option<u64>, milliseconds: u64| TurnStats {
+        duration: Duration::from_millis(milliseconds),
+        output_tokens,
+        ..TurnStats::default()
+    };
+    assert_eq!(stats(Some(100), 2_000).tokens_per_second(), Some(50.));
+    assert_eq!(stats(Some(1), 500).tokens_per_second(), Some(2.));
+    assert_eq!(stats(Some(0), 2_000).tokens_per_second(), None);
+    assert_eq!(stats(None, 2_000).tokens_per_second(), None);
+    assert_eq!(stats(Some(100), 0).tokens_per_second(), None);
+}
+
+#[test]
+fn running_statuses_are_the_ones_that_still_change() {
+    assert!(ThreadStatus::Starting.is_running());
+    assert!(
+        ThreadStatus::Working {
+            since: Instant::now()
+        }
+        .is_running()
+    );
+    assert!(ThreadStatus::NeedsApproval.is_running());
+    assert!(!ThreadStatus::Idle.is_running());
+    assert!(!ThreadStatus::Failed("x".into()).is_running());
+    assert!(!ThreadStatus::Closed("x".into()).is_running());
+}
+
+fn choice_named(value: &str, name: &str) -> OptionChoice {
+    OptionChoice {
+        value: value.to_string().into(),
+        name: name.to_string().into(),
+        description: None,
+        group: None,
+    }
+}
+
+fn option_with(current: &str, choices: Vec<OptionChoice>) -> ThreadOption {
+    ThreadOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: OptionCategory::Model,
+        current: current.to_string().into(),
+        choices,
+        source: OptionSource::ConfigOption,
+    }
+}
+
+#[test]
+fn an_options_current_name_comes_from_its_choice() {
+    let option = option_with(
+        "b",
+        vec![choice_named("a", "Alpha"), choice_named("b", "Beta")],
+    );
+    assert_eq!(option.current_name().as_ref(), "Beta");
+}
+
+#[test]
+fn an_unknown_current_value_is_shown_as_is() {
+    assert_eq!(
+        option_with("zeta", vec![choice_named("a", "Alpha")])
+            .current_name()
+            .as_ref(),
+        "zeta"
+    );
+    assert_eq!(option_with("", Vec::new()).current_name().as_ref(), "");
+}
+
+#[test]
+fn commands_are_typed_with_a_slash_and_skills_with_a_dollar() {
+    let command = |name: &str| SlashCommand {
+        name: name.to_string().into(),
+        description: "".into(),
+        hint: None,
+    };
+    assert_eq!(command("compact").invocation(), "/compact");
+    assert_eq!(command("$review").invocation(), "$review");
+    assert_eq!(command("").invocation(), "/");
+    assert_eq!(command("ревью").invocation(), "/ревью");
+}
+
+#[test]
+fn agent_commands_lose_their_slash_and_blank_hints() {
+    let command =
+        SlashCommand::from_agent("  /compact ", "Compact".into(), Some("  ".into())).unwrap();
+    assert_eq!(command.name.as_ref(), "compact");
+    assert_eq!(command.hint, None);
+    let hinted = SlashCommand::from_agent("model", String::new(), Some(" <name> ".into())).unwrap();
+    assert_eq!(hinted.hint.as_deref(), Some("<name>"));
+    assert_eq!(hinted.description.as_ref(), "");
+}
+
+#[test]
+fn agent_commands_without_a_name_are_dropped() {
+    for name in ["", "   ", "/", "//", " / "] {
+        assert_eq!(
+            SlashCommand::from_agent(name, "d".into(), None),
+            None,
+            "{name:?}"
+        );
+    }
+}
+
+fn task_tool(details: Value) -> ToolEntry {
+    ToolEntry {
+        id: "task".into(),
+        title: "Task".into(),
+        kind: ToolKind::Other,
+        status: ToolCallStatus::InProgress,
+        paths: Vec::new(),
+        diffs: Vec::new(),
+        output: None,
+        raw_output: Some(json!({"details": details})),
+        raw_input: None,
+        tool_name: Some("task".into()),
+    }
+}
+
+#[test]
+fn a_tool_without_details_runs_no_subagents() {
+    let mut tool = task_tool(json!({}));
+    tool.raw_output = None;
+    assert!(tool.subagents().is_empty());
+    assert!(task_tool(json!({})).subagents().is_empty());
+    assert!(
+        task_tool(json!({"progress": "x", "results": {}}))
+            .subagents()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_running_subagent_says_what_it_does() {
+    let subagents = task_tool(json!({"progress": [{
+        "id": "0-Scout", "agent": "scout", "status": "running", "description": " Map the code ",
+        "task": "ignored", "currentToolIntent": "Reading files", "lastIntent": "older",
+        "recentTools": [{"intent": "Read a.rs"}, {"tool": "grep"}, {"other": 1}],
+        "toolCount": 4, "tokens": 1200, "contextTokens": 50, "contextWindow": 200,
+        "cost": 0.02, "durationMs": 1500
+    }]}))
+    .subagents();
+    let subagent = &subagents[0];
+    assert_eq!(subagent.id.as_ref(), "0-Scout");
+    assert_eq!(subagent.task.as_ref(), "Map the code");
+    assert_eq!(subagent.status, SubagentStatus::Running);
+    assert_eq!(subagent.activity.as_deref(), Some("Reading files"));
+    assert_eq!(
+        subagent.recent_tools,
+        vec![SharedString::from("Read a.rs"), "grep".into()]
+    );
+    assert_eq!((subagent.tool_count, subagent.tokens), (4, 1200));
+    assert_eq!(
+        subagent.context,
+        Some(ContextUsage {
+            used: 50,
+            size: 200
+        })
+    );
+    assert_eq!(subagent.cost, Some(0.02));
+    assert_eq!(subagent.duration, Some(Duration::from_millis(1500)));
+}
+
+#[test]
+fn subagent_statuses_default_to_pending() {
+    let statuses = task_tool(json!({"progress": [
+        {"status": "pending"}, {"status": "running"}, {"status": "completed"},
+        {"status": "failed"}, {"status": "aborted"}, {"status": "weird"}, {}
+    ]}))
+    .subagents()
+    .iter()
+    .map(|subagent| subagent.status)
+    .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        [
+            SubagentStatus::Pending,
+            SubagentStatus::Running,
+            SubagentStatus::Completed,
+            SubagentStatus::Failed,
+            SubagentStatus::Aborted,
+            SubagentStatus::Pending,
+            SubagentStatus::Pending,
+        ]
+    );
+}
+
+#[test]
+fn a_subagent_without_an_id_is_named_by_its_index() {
+    let subagents =
+        task_tool(json!({"progress": [{"index": 3}, {}, {"id": "  ", "index": 1}]})).subagents();
+    assert_eq!(
+        subagents
+            .iter()
+            .map(|subagent| subagent.id.to_string())
+            .collect::<Vec<_>>(),
+        ["3", "0", "1"]
+    );
+    assert!(
+        subagents
+            .iter()
+            .all(|subagent| subagent.agent.as_ref() == "agent")
+    );
+}
+
+#[test]
+fn a_subagents_activity_falls_back_to_its_last_intent_then_tool() {
+    let activity = |progress: Value| {
+        task_tool(json!({"progress": [progress]})).subagents()[0]
+            .activity
+            .clone()
+    };
+    assert_eq!(
+        activity(json!({"lastIntent": "Thinking", "currentTool": "bash"})).as_deref(),
+        Some("Thinking")
+    );
+    assert_eq!(
+        activity(json!({"currentTool": "bash"})).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(
+        activity(json!({"currentToolIntent": "  ", "currentTool": "bash"})).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(activity(json!({})), None);
+}
+
+#[test]
+fn a_subagents_context_needs_a_window() {
+    let context = |progress: Value| {
+        task_tool(json!({"progress": [progress]})).subagents()[0]
+            .context
+            .clone()
+    };
+    assert_eq!(context(json!({"contextTokens": 5})), None);
+    assert_eq!(context(json!({"contextWindow": 5})), None);
+    assert_eq!(
+        context(json!({"contextTokens": 5, "contextWindow": 0})),
+        None
+    );
+}
+
+#[test]
+fn a_subagent_names_the_model_it_resolved() {
+    let subagent = &task_tool(json!({"progress": [{
+        "resolvedModel": "a/b", "resolvedModelIdentity": "a/b-2025", "resolvedThinkingLevel": "high",
+        "modelRole": "smol", "resolvedModelIsFallback": true
+    }]}))
+    .subagents()[0];
+    assert_eq!(subagent.model.as_deref(), Some("a/b-2025"));
+    assert_eq!(subagent.thinking.as_deref(), Some("high"));
+    assert_eq!(subagent.role.as_deref(), Some("smol"));
+    assert!(subagent.model_is_fallback);
+    let plain = &task_tool(
+        json!({"progress": [{"resolvedModel": "a/b", "resolvedModelIsFallback": "yes"}]}),
+    )
+    .subagents()[0];
+    assert_eq!(plain.model.as_deref(), Some("a/b"));
+    assert!(!plain.model_is_fallback);
+}
+
+#[test]
+fn a_result_without_progress_adds_its_subagent() {
+    let subagents = task_tool(json!({"results": [{
+        "id": "9", "agent": "fixer", "task": "Fix it", "lastIntent": "Fixing", "output": " done ",
+        "tokens": 7, "durationMs": 70, "usage": {"cost": {"total": 0.5}},
+        "contextTokens": 1, "contextWindow": 10
+    }]}))
+    .subagents();
+    let subagent = &subagents[0];
+    assert_eq!(subagent.agent.as_ref(), "fixer");
+    assert_eq!(subagent.task.as_ref(), "Fix it");
+    assert_eq!(subagent.activity.as_deref(), Some("Fixing"));
+    assert_eq!(subagent.status, SubagentStatus::Completed);
+    assert_eq!(subagent.output.as_deref(), Some("done"));
+    assert_eq!((subagent.tokens, subagent.cost), (7, Some(0.5)));
+    assert_eq!(subagent.duration, Some(Duration::from_millis(70)));
+    assert_eq!(subagent.context, Some(ContextUsage { used: 1, size: 10 }));
+}
+
+#[test]
+fn a_result_decides_how_the_subagent_ended() {
+    let status = |result: Value| task_tool(json!({"results": [result]})).subagents()[0].status;
+    assert_eq!(status(json!({})), SubagentStatus::Completed);
+    assert_eq!(
+        status(json!({"exitCode": 0, "error": null})),
+        SubagentStatus::Completed
+    );
+    assert_eq!(status(json!({"exitCode": 2})), SubagentStatus::Failed);
+    assert_eq!(status(json!({"error": "boom"})), SubagentStatus::Failed);
+    assert_eq!(
+        status(json!({"error": "boom", "aborted": true})),
+        SubagentStatus::Aborted
+    );
+    assert_eq!(
+        status(json!({"aborted": "true"})),
+        SubagentStatus::Completed
+    );
+}
+
+#[test]
+fn a_result_keeps_what_progress_knew_unless_it_says_more() {
+    let subagent = &task_tool(json!({
+        "progress": [{"id": "x", "tokens": 5, "resolvedModel": "a/b", "modelRole": "smol", "resolvedModelIsFallback": true}],
+        "results": [{"id": "x", "resolvedModelIsFallback": false}]
+    }))
+    .subagents()[0];
+    assert_eq!(subagent.tokens, 5);
+    assert_eq!(subagent.model.as_deref(), Some("a/b"));
+    assert_eq!(subagent.role.as_deref(), Some("smol"));
+    assert!(!subagent.model_is_fallback);
+}
+
+#[test]
+fn an_empty_result_output_falls_back_to_its_error() {
+    let output = |result: Value| {
+        task_tool(json!({"results": [result]})).subagents()[0]
+            .output
+            .clone()
+    };
+    assert_eq!(
+        output(json!({"output": "  ", "error": "why"})).as_deref(),
+        Some("why")
+    );
+    assert_eq!(output(json!({"output": "", "error": ""})), None);
+}
+
+fn select_option(value: Value) -> SessionConfigOption {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn select_options_become_thread_options() {
+    let options = thread_options(
+        &[select_option(json!({
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "plan",
+            "options": [{"value": "plan", "name": "Plan", "description": "Think first"}, {"value": "act", "name": "Act"}]
+        }))],
+        None,
+    );
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].id.as_ref(), "mode");
+    assert_eq!(options[0].category, OptionCategory::Mode);
+    assert_eq!(options[0].current.as_ref(), "plan");
+    assert_eq!(options[0].source, OptionSource::ConfigOption);
+    assert_eq!(
+        options[0].choices[0].description.as_deref(),
+        Some("Think first")
+    );
+    assert_eq!(options[0].current_name().as_ref(), "Plan");
+}
+
+#[test]
+fn option_categories_follow_the_agent() {
+    let category = |category: Value| {
+        thread_options(
+            &[select_option(json!({
+                "id": "x", "name": "X", "category": category, "type": "select", "currentValue": "a",
+                "options": [{"value": "a", "name": "A"}]
+            }))],
+            None,
+        )[0]
+        .category
+    };
+    assert_eq!(category(json!("model")), OptionCategory::Model);
+    assert_eq!(category(json!("mode")), OptionCategory::Mode);
+    assert_eq!(category(json!("thought_level")), OptionCategory::Thinking);
+    assert_eq!(category(json!(null)), OptionCategory::Other);
+}
+
+#[test]
+fn grouped_options_keep_their_group_names() {
+    let options = thread_options(
+        &[select_option(json!({
+            "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "a",
+            "options": [
+                {"group": "fast", "name": "Fast", "options": [{"value": "a", "name": "A"}]},
+                {"group": "smart", "name": "Smart", "options": [{"value": "b", "name": "B"}, {"value": "c", "name": "C"}]}
+            ]
+        }))],
+        None,
+    );
+    assert_eq!(
+        options[0]
+            .choices
+            .iter()
+            .map(|choice| (choice.value.as_ref(), choice.group.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("a", Some("Fast")),
+            ("b", Some("Smart")),
+            ("c", Some("Smart"))
+        ]
+    );
+}
+
+#[test]
+fn routed_models_are_grouped_by_provider_but_other_options_are_not() {
+    let option = |category: &str| {
+        select_option(json!({
+            "id": category, "name": category, "category": category, "type": "select", "currentValue": "a/x",
+            "options": [{"value": "a/x", "name": "X"}, {"value": "b/y", "name": "Y"}]
+        }))
+    };
+    let options = thread_options(&[option("model"), option("mode")], None);
+    assert_eq!(
+        options[0]
+            .choices
+            .iter()
+            .map(|choice| choice.group.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("a"), Some("b")]
+    );
+    assert!(
+        options[1]
+            .choices
+            .iter()
+            .all(|choice| choice.group.is_none())
+    );
+}
+
+fn modes(current: &str, available: Value) -> schema::SessionModeState {
+    serde_json::from_value(json!({"currentModeId": current, "availableModes": available})).unwrap()
+}
+
+#[test]
+fn legacy_modes_stand_in_for_a_mode_option() {
+    let modes = modes(
+        "ask",
+        json!([{"id": "ask", "name": "Ask", "description": "Asks first"}, {"id": "code", "name": "Code"}]),
+    );
+    let options = thread_options(&[], Some(&modes));
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].source, OptionSource::LegacyMode);
+    assert_eq!(options[0].id.as_ref(), "mode");
+    assert_eq!(options[0].current_name().as_ref(), "Ask");
+    assert_eq!(
+        options[0].choices[0].description.as_deref(),
+        Some("Asks first")
+    );
+}
+
+#[test]
+fn legacy_modes_give_way_to_a_mode_option_or_nothing() {
+    let modes_option = select_option(json!({
+        "id": "m", "name": "M", "category": "mode", "type": "select", "currentValue": "a",
+        "options": [{"value": "a", "name": "A"}]
+    }));
+    let options = thread_options(
+        &[modes_option],
+        Some(&modes("ask", json!([{"id": "ask", "name": "Ask"}]))),
+    );
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].source, OptionSource::ConfigOption);
+    assert!(thread_options(&[], Some(&modes("ask", json!([])))).is_empty());
+    assert!(thread_options(&[], None).is_empty());
+}
+
+#[test]
+fn an_empty_model_list_takes_no_groups() {
+    assert!(with_provider_groups(Vec::new()).is_empty());
+}
+
+#[test]
+fn a_model_with_nested_slashes_is_grouped_by_its_first_part() {
+    let grouped = with_provider_groups(vec![choice_named("openrouter/anthropic/claude", "Claude")]);
+    assert_eq!(grouped[0].group.as_deref(), Some("openrouter"));
+}
+
+#[test]
+fn legacy_models_read_names_and_descriptions() {
+    let option = legacy_models(
+        &json!({"models": {"currentModelId": "b", "availableModels": [
+            {"modelId": " a ", "name": "  ", "description": " Fast "},
+            {"modelId": "b", "name": "Bee"},
+            {"name": "no id"},
+            {"modelId": "  "}
+        ]}}),
+    )
+    .unwrap();
+    assert_eq!(option.source, OptionSource::LegacyModel);
+    assert_eq!(option.category, OptionCategory::Model);
+    assert_eq!(
+        option
+            .choices
+            .iter()
+            .map(|choice| (
+                choice.value.as_ref(),
+                choice.name.as_ref(),
+                choice.description.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [("a", "a", Some("Fast")), ("b", "Bee", None)]
+    );
+    assert_eq!(option.current_name().as_ref(), "Bee");
+}
+
+#[test]
+fn routed_legacy_models_are_grouped() {
+    let option = legacy_models(&json!({"models": {"currentModelId": "x/a", "availableModels": [{"modelId": "x/a"}, {"modelId": "y/b"}]}})).unwrap();
+    assert_eq!(
+        option
+            .choices
+            .iter()
+            .map(|choice| choice.group.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("x"), Some("y")]
+    );
+}
+
+#[test]
+fn tool_names_come_from_acp_or_claude_codes_meta() {
+    let meta = serde_json::from_value::<schema::Meta>(json!({"claudeCode": {"toolName": "Grep"}}))
+        .unwrap();
+    assert_eq!(
+        tool_name_of(Some("bash"), Some(&meta)).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(tool_name_of(None, Some(&meta)).as_deref(), Some("Grep"));
+    assert_eq!(tool_name_of(None, None), None);
+    assert_eq!(tool_name_of(Some("  "), None), None);
+    let wrong =
+        serde_json::from_value::<schema::Meta>(json!({"claudeCode": {"toolName": 5}})).unwrap();
+    assert_eq!(tool_name_of(None, Some(&wrong)), None);
+    let other =
+        serde_json::from_value::<schema::Meta>(json!({"codex": {"toolName": "x"}})).unwrap();
+    assert_eq!(tool_name_of(None, Some(&other)), None);
+}
+
+fn tool_content(value: Value) -> Vec<ToolCallContent> {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn tool_output_joins_its_text_and_links() {
+    let content = tool_content(json!([
+        {"type": "content", "content": {"type": "text", "text": "line one"}},
+        {"type": "diff", "path": "/a", "newText": "x"},
+        {"type": "content", "content": {"type": "resource_link", "name": "doc", "uri": "file:///doc"}},
+        {"type": "content", "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}}
+    ]));
+    assert_eq!(
+        output_of(&content).as_deref(),
+        Some("line one\n[doc](file:///doc)")
+    );
+}
+
+#[test]
+fn blank_tool_output_is_none() {
+    assert_eq!(output_of(&[]), None);
+    let blank =
+        tool_content(json!([{"type": "content", "content": {"type": "text", "text": "  \n "}}]));
+    assert_eq!(output_of(&blank), None);
+}
+
+#[test]
+fn tool_diffs_are_worked_out_from_diff_content() {
+    let content = tool_content(json!([
+        {"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "b\n"},
+        {"type": "content", "content": {"type": "text", "text": "ok"}},
+        {"type": "diff", "path": "/b.rs", "newText": "new\n"}
+    ]));
+    let diffs = diffs_of(&content, &[]);
+    assert_eq!(
+        diffs
+            .iter()
+            .map(|diff| (diff.path().to_path_buf(), diff.added, diff.removed))
+            .collect::<Vec<_>>(),
+        [
+            (PathBuf::from("/a.rs"), 1, 1),
+            (PathBuf::from("/b.rs"), 1, 0)
+        ]
+    );
+}
+
+#[test]
+fn unchanged_tool_diffs_reuse_the_lines_worked_out_before() {
+    let content = tool_content(
+        json!([{"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "b\n"}]),
+    );
+    let first = diffs_of(&content, &[]);
+    let again = diffs_of(&content, &first);
+    assert!(Arc::ptr_eq(&first[0].lines, &again[0].lines));
+    let changed = tool_content(
+        json!([{"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "c\n"}]),
+    );
+    let redone = diffs_of(&changed, &first);
+    assert!(!Arc::ptr_eq(&first[0].lines, &redone[0].lines));
+    let moved = tool_content(
+        json!([{"type": "diff", "path": "/other.rs", "oldText": "a\n", "newText": "b\n"}]),
+    );
+    assert!(!Arc::ptr_eq(
+        &first[0].lines,
+        &diffs_of(&moved, &first)[0].lines
+    ));
+}
+
+fn tool_update(value: Value) -> schema::ToolCallUpdate {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn a_tool_first_heard_of_in_an_update_starts_pending() {
+    let tool = new_tool(&tool_update(json!({"toolCallId": "t1"})));
+    assert_eq!(tool.id.as_ref(), "t1");
+    assert_eq!(tool.title.as_ref(), "");
+    assert_eq!(tool.kind, ToolKind::Other);
+    assert_eq!(tool.status, ToolCallStatus::Pending);
+    let titled = new_tool(&tool_update(
+        json!({"toolCallId": "t2", "title": "Run", "kind": "execute", "status": "in_progress"}),
+    ));
+    assert_eq!(
+        (titled.title.as_ref(), titled.kind, titled.status),
+        ("Run", ToolKind::Execute, ToolCallStatus::InProgress)
+    );
+}
+
+#[test]
+fn tool_updates_change_only_what_they_carry() {
+    let mut tool = new_tool(&tool_update(json!({
+        "toolCallId": "t", "title": "Edit", "kind": "edit", "status": "in_progress",
+        "locations": [{"path": "/a.rs"}]
+    })));
+    update_tool(
+        &mut tool,
+        &tool_update(json!({
+            "toolCallId": "t", "title": "Edit", "kind": "edit", "status": "in_progress",
+            "locations": [{"path": "/a.rs"}]
+        })),
+    );
+    tool.output = Some("kept".into());
+    update_tool(
+        &mut tool,
+        &tool_update(json!({"toolCallId": "t", "status": "completed"})),
+    );
+    assert_eq!(tool.status, ToolCallStatus::Completed);
+    assert_eq!(tool.title.as_ref(), "Edit");
+    assert_eq!(tool.kind, ToolKind::Edit);
+    assert_eq!(tool.paths, [PathBuf::from("/a.rs")]);
+    assert_eq!(tool.output.as_deref(), Some("kept"));
+}
+
+#[test]
+fn tool_updates_replace_content_and_raw_data() {
+    let mut tool = new_tool(&tool_update(json!({"toolCallId": "t"})));
+    update_tool(
+        &mut tool,
+        &tool_update(json!({
+            "toolCallId": "t",
+            "content": [{"type": "content", "content": {"type": "text", "text": "out"}}],
+            "rawInput": {"command": "ls"},
+            "rawOutput": {"exit": 0},
+            "locations": []
+        })),
+    );
+    assert_eq!(tool.output.as_deref(), Some("out"));
+    assert_eq!(tool.raw_input, Some(json!({"command": "ls"})));
+    assert_eq!(tool.raw_output, Some(json!({"exit": 0})));
+    assert!(tool.paths.is_empty());
+    update_tool(
+        &mut tool,
+        &tool_update(json!({"toolCallId": "t", "content": []})),
+    );
+    assert_eq!(tool.output, None, "new content replaces the old");
+}
+
+#[test]
+fn a_tool_keeps_its_name_unless_an_update_names_it() {
+    let mut tool = new_tool(&tool_update(json!({"toolCallId": "t"})));
+    update_tool(
+        &mut tool,
+        &tool_update(json!({"toolCallId": "t", "_meta": {"claudeCode": {"toolName": "Bash"}}})),
+    );
+    assert_eq!(tool.tool_name.as_deref(), Some("Bash"));
+    update_tool(
+        &mut tool,
+        &tool_update(json!({"toolCallId": "t", "status": "completed"})),
+    );
+    assert_eq!(tool.tool_name.as_deref(), Some("Bash"));
+}
+
+fn tool_call(value: Value) -> schema::ToolCall {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn a_whole_tool_call_replaces_what_was_known() {
+    let call = tool_call(json!({
+        "toolCallId": "t", "title": "Read a", "kind": "read", "status": "completed",
+        "locations": [{"path": "/a"}, {"path": "/b"}],
+        "content": [{"type": "content", "content": {"type": "text", "text": "body"}}],
+        "rawInput": {"path": "/a"}
+    }));
+    let tool = tool_from_call(call, None);
+    assert_eq!(tool.title.as_ref(), "Read a");
+    assert_eq!(tool.kind, ToolKind::Read);
+    assert_eq!(tool.paths, [PathBuf::from("/a"), PathBuf::from("/b")]);
+    assert_eq!(tool.output.as_deref(), Some("body"));
+    assert_eq!(tool.raw_input, Some(json!({"path": "/a"})));
+    assert_eq!(tool.tool_name, None);
+}
+
+#[test]
+fn a_whole_tool_call_keeps_the_name_and_diffs_known_before() {
+    let previous = tool_from_call(
+        tool_call(json!({
+            "toolCallId": "t", "title": "Edit", "_meta": {"claudeCode": {"toolName": "Edit"}},
+            "content": [{"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "b\n"}]
+        })),
+        None,
+    );
+    let again = tool_from_call(
+        tool_call(json!({
+            "toolCallId": "t", "title": "Edit",
+            "content": [{"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "b\n"}]
+        })),
+        Some(&previous),
+    );
+    assert_eq!(again.tool_name.as_deref(), Some("Edit"));
+    assert!(Arc::ptr_eq(&previous.diffs[0].lines, &again.diffs[0].lines));
+}
+
+#[test]
+fn text_of_content_reads_text_and_links_only() {
+    let block = |value: Value| serde_json::from_value::<ContentBlock>(value).unwrap();
+    assert_eq!(
+        text_of(&block(json!({"type": "text", "text": "hi"}))).as_deref(),
+        Some("hi")
+    );
+    assert_eq!(
+        text_of(&block(
+            json!({"type": "resource_link", "name": "n", "uri": "u"})
+        ))
+        .as_deref(),
+        Some("[n](u)")
+    );
+    assert_eq!(
+        text_of(&block(
+            json!({"type": "image", "data": "AA==", "mimeType": "image/png"})
+        )),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_silent_agent_fails_the_thread_after_a_minute(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|_, _| {}));
+    let thread = start(&launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(59));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Starting)
+    });
+
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| match &thread.status {
+        ThreadStatus::Failed(reason) => assert_eq!(
+            reason.as_ref(),
+            "The agent did not answer initialize within 60 seconds."
+        ),
+        other => panic!("expected a failure, got {other:?}"),
+    });
+}
+
+fn weak_connection(
+    thread: &Entity<AgentThread>,
+    cx: &mut TestAppContext,
+) -> std::rc::Weak<AcpConnection> {
+    thread.read_with(cx, |thread, _| {
+        Rc::downgrade(thread.connection.as_ref().expect("the agent started"))
+    })
+}
+
+#[gpui::test]
+async fn a_steer_left_unanswered_does_not_keep_the_agent_running(cx: &mut TestAppContext) {
+    let launcher = steering_agent(|_, _| {}, Arc::new(Mutex::new(None)));
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "_session/steering").len(), 1);
+
+    let connection = weak_connection(&thread, cx);
+    drop(thread);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(connection.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn closing_a_session_left_unanswered_does_not_keep_the_agent_running(
+    cx: &mut TestAppContext,
+) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}),
+        json!({"sessionId": "session-1"}),
+        |_, _| {},
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/close").len(), 1);
+
+    let connection = weak_connection(&thread, cx);
+    drop(thread);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(connection.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn listing_sessions_left_unanswered_does_not_keep_the_agent_running(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"list": {}}}}),
+        json!({"sessionId": "session-1"}),
+        |_, _| {},
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let listing = thread.update(cx, |thread, cx| thread.list_sessions(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/list").len(), 1);
+
+    let connection = weak_connection(&thread, cx);
+    drop(thread);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(connection.upgrade().is_none());
+    let error = listing.await.unwrap_err();
+    assert_eq!(format!("{error:#}"), "The agent stopped.");
 }

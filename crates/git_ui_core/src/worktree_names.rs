@@ -168,4 +168,33 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn every_generated_name_is_a_valid_branch_and_folder_name() {
+        for adjective in ADJECTIVES {
+            for noun in NOUNS {
+                let name = format!("{adjective}-{noun}");
+                assert!(
+                    crate::worktree_dialog::is_valid_branch_name(&name),
+                    "{name} is a valid branch name"
+                );
+                assert_eq!(crate::worktree_dialog::folder_name_problem(&name), None);
+                assert_eq!(crate::worktree_dialog::worktree_folder_name(&name), name);
+            }
+        }
+    }
+
+    #[gpui::test(iterations = 20)]
+    fn a_name_is_found_while_a_single_one_is_left(mut rng: StdRng) {
+        let all_names: Vec<String> = ADJECTIVES
+            .iter()
+            .flat_map(|adjective| NOUNS.iter().map(move |noun| format!("{adjective}-{noun}")))
+            .collect();
+        let existing: Vec<&str> = all_names.iter().skip(1).map(String::as_str).collect();
+        let found = generate_worktree_name(&existing, &mut rng);
+        assert!(
+            found.is_none() || found.as_deref() == all_names.first().map(String::as_str),
+            "ten tries may miss the one free name but never return a taken one"
+        );
+    }
 }

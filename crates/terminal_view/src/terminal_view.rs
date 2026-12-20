@@ -1362,6 +1362,8 @@ impl Item for TerminalView {
 
         let self_handle = self.self_handle.clone();
         h_flex()
+            .min_w_0()
+            .overflow_hidden()
             .when(!params.selected, |this| {
                 this.track_focus(&self.focus_handle)
             })
@@ -1373,9 +1375,11 @@ impl Item for TerminalView {
             .child(
                 div()
                     .relative()
+                    .min_w_0()
                     .child(
                         Label::new(title)
                             .single_line()
+                            .truncate()
                             .size(params.label_size.unwrap_or_default())
                             .color(params.text_color())
                             .when(self.is_renaming(), |this| this.alpha(0.)),

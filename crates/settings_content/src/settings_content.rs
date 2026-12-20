@@ -832,17 +832,23 @@ pub struct GlassSettingsContent {
     /// to read.
     ///
     /// Default: 50 for the glass Flint draws, which is the same on every Mac; 30 for the system's
-    /// own glass, which only `FLINT_NATIVE_GLASS` turns on.
+    /// own glass, which `native` turns on.
     pub tint: Option<u32>,
-    /// How far the blurred backdrop spreads, in pixels. The system's own glass, when
-    /// `FLINT_NATIVE_GLASS` turns it on, blurs with its own radius, which this does not change.
+    /// Whether macOS 26 and later draw the glass with the system's own Liquid Glass, which bends
+    /// and lights what lies behind it. Off, or on an older macOS, Flint draws a frosted glass of
+    /// its own that looks the same on every Mac.
+    ///
+    /// Default: true
+    pub native: Option<bool>,
+    /// How far the blurred backdrop spreads, in pixels. The system's own glass, when `native`
+    /// turns it on, blurs with its own radius, which this does not change.
     ///
     /// Default: 20
     pub blur_radius: Option<f32>,
     /// How far the rim of the glass bends what lies behind it, in pixels, like the lensing of
     /// Liquid Glass: at the edge the blurred backdrop is shown from this far outside the surface,
     /// and the shift fades out over a band a few times as wide. 0 draws a flat frosted pane. The
-    /// system's own glass, when `FLINT_NATIVE_GLASS` turns it on, bends light itself.
+    /// system's own glass, when `native` turns it on, bends light itself.
     ///
     /// Default: 0
     pub refraction: Option<f32>,

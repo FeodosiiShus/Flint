@@ -45,13 +45,7 @@ impl ModelPickerDelegate {
         let candidates = choices
             .iter()
             .enumerate()
-            .map(|(index, choice)| {
-                let group = choice.group.as_deref().unwrap_or_default();
-                StringMatchCandidate::new(
-                    index,
-                    &format!("{} {group} {}", choice.name, choice.value),
-                )
-            })
+            .map(|(index, choice)| StringMatchCandidate::new(index, &candidate_text(choice)))
             .collect();
         let mut delegate = Self {
             thread,
@@ -64,12 +58,8 @@ impl ModelPickerDelegate {
             selected_index: 0,
         };
         delegate.entries = grouped_entries(&delegate.choices);
-        delegate.selected_index = delegate
-            .entries
-            .iter()
-            .position(|entry| matches!(entry, ModelEntry::Choice { index, .. } if delegate.choices.get(*index).is_some_and(|choice| choice.value == delegate.current)))
-            .or_else(|| first_choice(&delegate.entries))
-            .unwrap_or(0);
+        delegate.selected_index =
+            current_entry(&delegate.entries, &delegate.choices, &delegate.current);
         delegate
     }
 
@@ -79,12 +69,8 @@ impl ModelPickerDelegate {
         let mut delegate = Self::new(WeakEntity::new_invalid(), option);
         delegate.on_pick = Some(on_pick);
         delegate.current = current;
-        delegate.selected_index = delegate
-            .entries
-            .iter()
-            .position(|entry| matches!(entry, ModelEntry::Choice { index, .. } if delegate.choices.get(*index).is_some_and(|choice| choice.value == delegate.current)))
-            .or_else(|| first_choice(&delegate.entries))
-            .unwrap_or(0);
+        delegate.selected_index =
+            current_entry(&delegate.entries, &delegate.choices, &delegate.current);
         delegate
     }
 
@@ -94,6 +80,25 @@ impl ModelPickerDelegate {
             ModelEntry::Header(_) => None,
         }
     }
+}
+
+/// What a model is found by: its name first, so its letters are the ones
+/// highlighted, then its group and value.
+fn candidate_text(choice: &OptionChoice) -> String {
+    let group = choice.group.as_deref().unwrap_or_default();
+    format!("{} {group} {}", choice.name, choice.value)
+}
+
+/// The row of the `current` model, else the first model's row.
+fn current_entry(entries: &[ModelEntry], choices: &[OptionChoice], current: &str) -> usize {
+    entries
+        .iter()
+        .position(|entry| {
+            matches!(entry, ModelEntry::Choice { index, .. }
+                if choices.get(*index).is_some_and(|choice| choice.value.as_ref() == current))
+        })
+        .or_else(|| first_choice(entries))
+        .unwrap_or(0)
 }
 
 /// Every model in the agent's order, under a header whenever the group
@@ -502,6 +507,145 @@ mod tests {
                 index: 0,
                 positions: vec![0, 1]
             }]
+        );
+    }
+
+    #[test]
+    fn a_group_that_comes_back_gets_its_header_again() {
+        let choices = [
+            choice("a/1", "One", Some("a")),
+            choice("b/2", "Two", Some("b")),
+            choice("a/3", "Three", Some("a")),
+        ];
+        let headers = grouped_entries(&choices)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                ModelEntry::Header(group) => Some(group.to_string()),
+                ModelEntry::Choice { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(headers, ["a", "b", "a"]);
+    }
+
+    #[test]
+    fn ungrouped_models_have_no_headers() {
+        let choices = [choice("x", "X", None), choice("y", "Y", None)];
+        assert_eq!(
+            grouped_entries(&choices),
+            [
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new()
+                },
+            ]
+        );
+        assert_eq!(first_choice(&grouped_entries(&choices)), Some(0));
+    }
+
+    #[test]
+    fn a_grouped_model_after_ungrouped_ones_gets_a_header() {
+        let choices = [choice("x", "X", None), choice("a/1", "One", Some("a"))];
+        assert_eq!(grouped_entries(&choices)[1], ModelEntry::Header("a".into()));
+    }
+
+    #[test]
+    fn a_list_of_headers_only_has_no_first_choice() {
+        assert_eq!(first_choice(&[ModelEntry::Header("a".into())]), None);
+        assert_eq!(first_choice(&[]), None);
+    }
+
+    #[test]
+    fn models_are_found_by_name_group_and_value() {
+        assert_eq!(
+            candidate_text(&choice("anthropic/opus", "Opus", Some("anthropic"))),
+            "Opus anthropic anthropic/opus"
+        );
+        assert_eq!(candidate_text(&choice("auto", "Auto", None)), "Auto  auto");
+    }
+
+    #[test]
+    fn the_current_models_row_is_selected() {
+        let choices = [
+            choice("a/1", "One", Some("a")),
+            choice("b/2", "Two", Some("b")),
+        ];
+        let entries = grouped_entries(&choices);
+        assert_eq!(current_entry(&entries, &choices, "b/2"), 3);
+        assert_eq!(current_entry(&entries, &choices, "a/1"), 1);
+    }
+
+    #[test]
+    fn an_unknown_current_model_selects_the_first_row() {
+        let choices = [choice("a/1", "One", Some("a"))];
+        let entries = grouped_entries(&choices);
+        assert_eq!(current_entry(&entries, &choices, "gone"), 1);
+        assert_eq!(current_entry(&entries, &choices, ""), 1);
+        assert_eq!(current_entry(&[], &[], "x"), 0);
+    }
+
+    #[test]
+    fn rows_that_name_missing_models_are_skipped() {
+        let entries = [
+            ModelEntry::Choice {
+                index: 9,
+                positions: Vec::new(),
+            },
+            ModelEntry::Choice {
+                index: 0,
+                positions: Vec::new(),
+            },
+        ];
+        assert_eq!(current_entry(&entries, &[choice("x", "X", None)], "x"), 1);
+    }
+
+    #[test]
+    fn matches_keep_the_order_of_their_scores() {
+        let choices = [choice("a", "A", None), choice("b", "B", None)];
+        let found = |candidate_id: usize| StringMatch {
+            candidate_id,
+            score: 1.,
+            positions: Vec::new(),
+            string: String::new(),
+        };
+        assert_eq!(
+            matched_entries(&choices, vec![found(1), found(0)]),
+            [
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new()
+                },
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new()
+                },
+            ]
+        );
+        assert!(matched_entries(&choices, Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn highlights_of_unicode_names_stop_at_the_names_bytes() {
+        let choices = [choice("x/опус", "Опус", None)];
+        let entries = matched_entries(
+            &choices,
+            vec![StringMatch {
+                candidate_id: 0,
+                score: 1.,
+                positions: vec![0, 2, 7, 9],
+                string: String::new(),
+            }],
+        );
+        assert_eq!(
+            entries,
+            [ModelEntry::Choice {
+                index: 0,
+                positions: vec![0, 2, 7]
+            }],
+            "\"Опус\" is eight bytes long"
         );
     }
 }

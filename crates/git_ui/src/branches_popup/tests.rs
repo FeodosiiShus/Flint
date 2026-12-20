@@ -2357,3 +2357,116 @@ fn platform_keystrokes(keystrokes: &[&str]) -> Vec<String> {
         })
         .collect()
 }
+
+#[test]
+fn commit_count_labels_at_the_edges() {
+    assert_eq!(delegate::commit_count_label(0), "0");
+    assert_eq!(delegate::commit_count_label(98), "98");
+    assert_eq!(delegate::commit_count_label(u32::MAX), "99+");
+}
+
+#[test]
+fn commit_count_tooltips_at_the_edges() {
+    assert_eq!(delegate::commit_counts_tooltip(0, 0), "0 outgoing commits");
+    assert_eq!(
+        delegate::commit_counts_tooltip(1, 1),
+        "1 incoming and 1 outgoing commits"
+    );
+    assert_eq!(
+        delegate::commit_counts_tooltip(u32::MAX, 0),
+        format!("{} incoming commits", u32::MAX)
+    );
+}
+
+#[test]
+fn ref_row_icons_offer_a_hollow_star_only_on_a_selected_non_favorite() {
+    for is_current in [false, true] {
+        for is_tag in [false, true] {
+            assert_eq!(
+                delegate::ref_row_icon(is_current, false, is_tag, true),
+                IconName::FavoriteOutline
+            );
+            for is_favorite in [false, true] {
+                assert_eq!(
+                    delegate::ref_row_icon(is_current, is_favorite, is_tag, false),
+                    delegate::ref_icon(is_current, is_favorite, is_tag),
+                    "an unselected row shows its plain icon"
+                );
+            }
+            assert_eq!(
+                delegate::ref_row_icon(is_current, true, is_tag, true),
+                delegate::ref_icon(is_current, true, is_tag)
+            );
+        }
+    }
+    assert_eq!(
+        delegate::ref_icon(false, true, true),
+        IconName::StarFilled,
+        "a favorite tag shows the star"
+    );
+}
+
+#[test]
+fn byte_offsets_follow_multi_byte_characters_and_keep_the_order_given() {
+    assert_eq!(
+        delegate::char_positions_to_byte_offsets("ветка🚀x", &[0, 1, 5, 6]),
+        vec![0, 2, 10, 14]
+    );
+    assert_eq!(
+        delegate::char_positions_to_byte_offsets("abc", &[2, 0, 2]),
+        vec![2, 0, 2]
+    );
+    assert!(delegate::char_positions_to_byte_offsets("", &[0]).is_empty());
+}
+
+#[test]
+fn fetch_failures_list_every_repository_on_its_own_line() {
+    let failures = vec![
+        (
+            SharedString::from("api"),
+            "fatal: could not read".to_string(),
+        ),
+        (SharedString::from("мой репо"), String::new()),
+    ];
+    let several = delegate::fetch_result_notice(&failures, true);
+    assert_eq!(&*several.message, "api: fatal: could not read\nмой репо: ");
+    let single = delegate::fetch_result_notice(&failures, false);
+    assert_eq!(&*single.message, "fatal: could not read\n");
+}
+
+#[test]
+fn the_gear_menu_marks_each_toggle_with_its_value() {
+    let toggles = state::PopupToggles {
+        show_actions_in_search: false,
+        show_repositories_in_search: true,
+        group_by_directory: false,
+        show_recent: true,
+        show_tags: false,
+    };
+    let items = delegate::gear_menu_items(delegate::GearMenuOptions {
+        toggles,
+        several_repositories: true,
+        user_resized: false,
+    });
+    let checked: Vec<(&str, bool)> = items
+        .iter()
+        .filter_map(|item| match item {
+            delegate::GearMenuItem::Toggle { label, checked, .. } => Some((*label, *checked)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        checked,
+        [
+            ("Actions", false),
+            ("Repositories", true),
+            ("Group by Directory", false),
+            ("Show Recent Branches", true),
+            ("Show Tags", false),
+        ]
+    );
+    assert_eq!(
+        items.last(),
+        Some(&delegate::GearMenuItem::RestorePopupSize { enabled: false })
+    );
+}

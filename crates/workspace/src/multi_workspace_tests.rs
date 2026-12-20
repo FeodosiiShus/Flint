@@ -1970,8 +1970,8 @@ async fn test_project_tabs_tell_projects_with_the_same_name_apart_like_intellij(
     assert_eq!(
         titles,
         vec![
-            "flint [/work/flint]".to_string(),
-            "flint [/worktrees/feature/flint]".to_string(),
+            "flint [work]".to_string(),
+            "flint [feature]".to_string(),
             "zed".to_string(),
         ],
         "same-named projects get their folder in brackets, and an empty workspace gets no tab"

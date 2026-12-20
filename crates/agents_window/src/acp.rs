@@ -1,11 +1,13 @@
 use std::{
     collections::HashMap,
+    future::Future,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use agent_client_protocol_schema::v1::{
@@ -14,12 +16,13 @@ use agent_client_protocol_schema::v1::{
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::{
-    AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _,
+    AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
+    future::Either,
     io::BufReader,
     stream::BoxStream,
 };
-use gpui::{BackgroundExecutor, Task};
+use gpui::{App, BackgroundExecutor, Task};
 use parking_lot::Mutex;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -27,6 +30,19 @@ use util::ResultExt as _;
 
 /// How many lines of the agent's stderr are kept to explain why it stopped.
 const STDERR_LINES_KEPT: usize = 40;
+
+/// How long the agent may take to answer a request before the request fails,
+/// so that an agent that hangs does not leave the thread starting forever.
+/// Prompts and the rest wait as long as the agent works: a turn has no limit.
+fn request_timeout(method: &str) -> Option<Duration> {
+    match method {
+        "initialize" | "session/new" => Some(Duration::from_secs(60)),
+        // Replaying a long session takes a while.
+        "session/load" | "session/resume" => Some(Duration::from_secs(120)),
+        "session/list" | "_omp/usage" => Some(Duration::from_secs(20)),
+        _ => None,
+    }
+}
 
 /// A message from the agent that the window has to act on.
 #[derive(Debug)]
@@ -92,6 +108,7 @@ pub struct AcpConnection {
     pending: Arc<Mutex<PendingResponses>>,
     next_id: AtomicU64,
     stderr: Arc<Mutex<Vec<String>>>,
+    executor: BackgroundExecutor,
     _keep_alive: Box<dyn std::any::Any + Send>,
     _reader: Task<()>,
 }
@@ -143,31 +160,54 @@ impl AcpConnection {
             pending,
             next_id: AtomicU64::new(0),
             stderr: transport.stderr,
+            executor: executor.clone(),
             _keep_alive: transport.keep_alive,
             _reader: reader,
         });
         (connection, events)
     }
 
-    pub async fn request<Params: Serialize, Response: DeserializeOwned>(
+    /// Sends the request at once. The answer it waits for does not hold the
+    /// connection, so a task that is left waiting for it does not keep the
+    /// agent running once the thread is gone.
+    pub fn request<Params: Serialize, Response: DeserializeOwned>(
         &self,
         method: &str,
         params: Params,
-    ) -> Result<Response> {
+    ) -> impl Future<Output = Result<Response>> + use<Params, Response> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         self.pending.lock().insert(id, sender);
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if let Err(error) = self.send(message) {
+        let sent = self.send(message);
+        if sent.is_err() {
             self.pending.lock().remove(&id);
-            return Err(error);
         }
-        let result = receiver
-            .await
-            .map_err(|_| anyhow!("{}", closed_reason(&self.stderr.lock())))?
-            .map_err(anyhow::Error::from)
-            .with_context(|| format!("{method} failed"))?;
-        serde_json::from_value(result).with_context(|| format!("reading the {method} response"))
+        let timeout = request_timeout(method).map(|limit| (limit, self.executor.timer(limit)));
+        let pending = Arc::downgrade(&self.pending);
+        let stderr = self.stderr.clone();
+        let method = method.to_string();
+        async move {
+            sent?;
+            let response = match timeout {
+                None => receiver.await,
+                Some((limit, timer)) => match futures::future::select(receiver, timer).await {
+                    Either::Left((response, _)) => response,
+                    Either::Right(_) => {
+                        forget_request(&pending, id);
+                        bail!(
+                            "The agent did not answer {method} within {} seconds.",
+                            limit.as_secs()
+                        );
+                    }
+                },
+            };
+            let result = response
+                .map_err(|_| anyhow!("{}", closed_reason(&stderr.lock())))?
+                .map_err(anyhow::Error::from)
+                .with_context(|| format!("{method} failed"))?;
+            serde_json::from_value(result).with_context(|| format!("reading the {method} response"))
+        }
     }
 
     pub fn notify<Params: Serialize>(&self, method: &str, params: Params) -> Result<()> {
@@ -233,6 +273,12 @@ pub(crate) fn client_capabilities() -> schema::ClientCapabilities {
                 .url(schema::ElicitationUrlCapabilities::new()),
         )
         .subagents(schema::SubagentCapabilities::new())
+}
+
+fn forget_request(pending: &Weak<Mutex<PendingResponses>>, id: u64) {
+    if let Some(pending) = pending.upgrade() {
+        pending.lock().remove(&id);
+    }
 }
 
 fn handle_message(
@@ -302,7 +348,11 @@ fn handle_message(
             }
         }
         (None, Some(id)) => {
-            let Some(id) = id.as_u64() else {
+            // Flint sends numbers; some agents echo them back as strings.
+            let Some(id) = id
+                .as_u64()
+                .or_else(|| id.as_str().and_then(|id| id.parse().ok()))
+            else {
                 return;
             };
             let Some(sender) = pending.lock().remove(&id) else {
@@ -388,39 +438,104 @@ pub trait AgentLauncher: Send + Sync {
         directory: &Path,
         executor: &BackgroundExecutor,
     ) -> Result<AgentTransport>;
+
+    /// The home folder whose harness settings the agents read, so tests
+    /// never see the settings of whoever runs them.
+    fn home_directory(&self) -> PathBuf;
 }
 
-pub struct ProcessLauncher;
+/// The agents running now. Quitting does not wait for everything that holds
+/// an agent to let go of it, so whatever is left is stopped on quit, or the
+/// agents would outlive Flint.
+#[derive(Clone, Default)]
+pub struct AgentProcesses(Arc<Mutex<Vec<Weak<Mutex<util::process::Child>>>>>);
+
+impl gpui::Global for AgentProcesses {}
+
+impl AgentProcesses {
+    fn track(&self, child: &Arc<Mutex<util::process::Child>>) {
+        let mut processes = self.0.lock();
+        processes.retain(|process| process.strong_count() > 0);
+        processes.push(Arc::downgrade(child));
+    }
+
+    pub fn kill_all(&self) {
+        for process in self.0.lock().drain(..) {
+            if let Some(process) = process.upgrade() {
+                process.lock().kill().log_err();
+            }
+        }
+    }
+
+    pub fn kill_on_quit(&self, cx: &App) {
+        let processes = self.clone();
+        cx.on_app_quit(move |_| {
+            processes.kill_all();
+            futures::future::ready(())
+        })
+        .detach();
+    }
+}
+
+/// An agent started in a process group of its own and stopped with all of
+/// it: an npx adapter runs node, which runs the harness's CLI and its MCP
+/// servers, and those outlive an agent that is killed alone.
+struct AgentProcess(Arc<Mutex<util::process::Child>>);
+
+impl Drop for AgentProcess {
+    fn drop(&mut self) {
+        self.0.lock().kill().log_err();
+    }
+}
+
+pub struct ProcessLauncher {
+    processes: AgentProcesses,
+}
+
+impl ProcessLauncher {
+    pub fn new(processes: AgentProcesses) -> Self {
+        Self { processes }
+    }
+}
 
 impl AgentLauncher for ProcessLauncher {
+    fn home_directory(&self) -> PathBuf {
+        util::paths::home_dir().clone()
+    }
+
     fn launch(
         &self,
         command: &AgentCommand,
         directory: &Path,
         executor: &BackgroundExecutor,
     ) -> Result<AgentTransport> {
-        let mut process = util::command::new_command(&command.program);
+        let mut process = util::command::new_std_command(&command.program);
         process
             .args(&command.arguments)
             .envs(command.environment.iter().cloned())
-            .current_dir(directory)
-            .stdin(util::command::Stdio::piped())
-            .stdout(util::command::Stdio::piped())
-            .stderr(util::command::Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = process
-            .spawn()
-            .with_context(|| format!("starting {}", command.program.display()))?;
+            .current_dir(directory);
+        let mut child = util::process::Child::spawn(
+            process,
+            std::process::Stdio::piped(),
+            std::process::Stdio::piped(),
+            std::process::Stdio::piped(),
+        )
+        .with_context(|| format!("starting {}", command.program.display()))?;
         let stdin = child.stdin.take().context("the agent has no stdin")?;
         let stdout = child.stdout.take().context("the agent has no stdout")?;
         let stderr_pipe = child.stderr.take().context("the agent has no stderr")?;
+        let child = Arc::new(Mutex::new(child));
+        self.processes.track(&child);
+        let process = AgentProcess(child);
 
         let stderr = Arc::new(Mutex::new(Vec::new()));
+        // Read to the end whatever the agent prints: a pipe nobody reads
+        // fills up, and the agent then stops in the middle of a write.
         let stderr_task = executor.spawn({
             let stderr = stderr.clone();
             async move {
-                let mut lines = BufReader::new(stderr_pipe).lines();
-                while let Some(Ok(line)) = lines.next().await {
+                let mut lines = lossy_lines(stderr_pipe);
+                while let Some(line) = lines.next().await {
                     log::debug!("agent stderr: {line}");
                     let mut kept = stderr.lock();
                     kept.push(line);
@@ -442,18 +557,36 @@ impl AgentLauncher for ProcessLauncher {
                 stdin.flush().await.log_err();
             }
         });
-        let incoming = BufReader::new(stdout)
-            .lines()
-            .take_while(|line| futures::future::ready(line.is_ok()))
-            .filter_map(|line| futures::future::ready(line.ok()))
-            .boxed();
         Ok(AgentTransport {
-            incoming,
+            incoming: lossy_lines(stdout),
             outgoing,
-            keep_alive: Box::new((child, stderr_task, writer_task)),
+            keep_alive: Box::new((process, stderr_task, writer_task)),
             stderr,
         })
     }
+}
+
+/// The lines of a pipe, without their line ends. Bytes that are not UTF-8
+/// read as replacement characters instead of ending the stream, which would
+/// stop reading from an agent that still runs.
+fn lossy_lines(reader: impl AsyncRead + Unpin + Send + 'static) -> BoxStream<'static, String> {
+    futures::stream::unfold(BufReader::new(reader), |mut reader| async move {
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) => None,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line)
+                    .trim_end_matches(['\n', '\r'])
+                    .to_string();
+                Some((text, reader))
+            }
+            Err(error) => {
+                log::warn!("reading from the agent failed: {error}");
+                None
+            }
+        }
+    })
+    .boxed()
 }
 
 pub fn ensure_supported_protocol(response: &schema::InitializeResponse) -> Result<()> {
@@ -466,5 +599,7 @@ pub fn ensure_supported_protocol(response: &schema::InitializeResponse) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
+mod process_tests;
 #[cfg(test)]
 pub(crate) mod tests;

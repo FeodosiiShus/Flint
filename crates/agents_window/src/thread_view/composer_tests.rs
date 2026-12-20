@@ -121,6 +121,7 @@ fn open<'a>(
                         home: PathBuf::from("/home/nobody"),
                         claude_config_dir: None,
                         codex_home: None,
+                        data_home: None,
                         use_keychain: false,
                     },
                 ),
@@ -1117,7 +1118,7 @@ async fn long_model_names_keep_the_send_button_in_the_composer(cx: &mut TestAppC
         ],
     }]);
     let launcher = agent(json!([]), models);
-    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);

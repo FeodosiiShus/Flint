@@ -153,6 +153,7 @@ mod window {
                 home: PathBuf::from("/home/nobody"),
                 claude_config_dir: None,
                 codex_home: None,
+                data_home: None,
                 use_keychain: false,
             },
             search_path: Some(std::ffi::OsString::new()),
@@ -636,6 +637,7 @@ mod window {
                 home: PathBuf::from("/home/nobody"),
                 claude_config_dir: None,
                 codex_home: None,
+                data_home: None,
                 use_keychain: false,
             },
             search_path,
@@ -768,19 +770,17 @@ mod window {
         cx.run_until_parked();
     }
 
-    /// Waits for the database to hold what the window wrote to it.
+    /// Waits for the database to hold what the window wrote to it. Writes
+    /// go through one queue on the database's own thread, so once a later
+    /// write has landed, every write the window queued before it has too.
     fn stored(key: &str, cx: &mut VisualTestContext) -> Option<String> {
-        for _ in 0..200 {
-            cx.run_until_parked();
-            let value = cx
-                .update(|_, cx| db::kvp::KeyValueStore::global(cx).read_kvp(key))
-                .unwrap();
-            if value.is_some() {
-                return value;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        None
+        cx.run_until_parked();
+        let store = cx.update(|_, cx| db::kvp::KeyValueStore::global(cx));
+        futures::executor::block_on(
+            store.write_kvp("agents_window_test_barrier".into(), String::new()),
+        )
+        .unwrap();
+        store.read_kvp(key).unwrap()
     }
 
     fn open_start_model_picker(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
@@ -2260,6 +2260,42 @@ mod window {
         cx.simulate_mouse_move(titlebar, None, gpui::Modifiers::none());
         cx.run_until_parked();
     }
+
+    #[gpui::test]
+    async fn kiros_spawn_opens_a_session_beside_the_one_that_asked(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        let first = add_session(&view, Harness::KiroCli, "start", &mut cx);
+        cx.run_until_parked();
+        let thread = view.read_with(&cx, |this, _| this.sessions[0].thread.clone());
+        thread.update(&mut cx, |thread, cx| {
+            thread.send("/spawn review the diff --name reviewer".into(), cx)
+        });
+        cx.run_until_parked();
+
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(this.sessions.len(), 2);
+            let spawned = &this.sessions[0];
+            assert_ne!(spawned.id, first);
+            assert_eq!(this.active_session, Some(spawned.id));
+            assert_eq!(spawned.harness, Harness::KiroCli);
+            assert_eq!(spawned.directory, PathBuf::from("/code/app"));
+            assert_eq!(spawned.project, PathBuf::from("/code/app"));
+            let thread = spawned.thread.read(cx);
+            assert_eq!(thread.title.as_ref(), "reviewer");
+            assert!(matches!(
+                thread.entries.first(),
+                Some(thread::ThreadEntry::User { text }) if text == "review the diff"
+            ));
+            assert_eq!(this.sessions[1].id, first, "the asking session stays");
+        });
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
@@ -2354,6 +2390,7 @@ mod keyboard {
                     home: PathBuf::from("/home/nobody"),
                     claude_config_dir: None,
                     codex_home: None,
+                    data_home: None,
                     use_keychain: false,
                 },
                 search_path: Some(std::ffi::OsString::new()),

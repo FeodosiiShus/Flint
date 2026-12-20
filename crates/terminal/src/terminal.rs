@@ -3404,7 +3404,7 @@ fn agent_session_title(terminal_title: &str) -> Option<String> {
             title = rest.trim_start();
         }
     }
-    (!title.is_empty()).then(|| title.to_string())
+    (!title.is_empty() && title.is_ascii()).then(|| title.to_string())
 }
 
 fn ai_harness_for_command(command: &str) -> Option<&'static AiHarness> {
@@ -3757,6 +3757,7 @@ mod tests {
             agent_session_title("3 tests failing").as_deref(),
             Some("3 tests failing")
         );
+        assert_eq!(agent_session_title("π > Проверить tsconfig"), None);
     }
 
     #[test]

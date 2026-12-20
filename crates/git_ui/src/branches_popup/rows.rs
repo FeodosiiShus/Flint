@@ -1032,4 +1032,257 @@ mod tests {
         assert!(menu_handles.contains_key(&(SectionKind::Recent, main.clone())));
         assert!(menu_handles.contains_key(&(SectionKind::Local, main)));
     }
+
+    fn ref_row(section: SectionKind, name: &str, depth: usize, score: i64) -> PopupRow {
+        PopupRow::Ref(RefEntry {
+            row: RefRow {
+                target: RefTarget::local(name.to_string()),
+                label: SharedString::from(name.to_string()),
+                depth,
+                section,
+                is_current: false,
+                is_favorite: false,
+                tracked: None,
+                incoming: 0,
+                outgoing: 0,
+                highlight_positions: Vec::new(),
+                score,
+            },
+            menu_handle: PopoverMenuHandle::default(),
+        })
+    }
+
+    fn section_row(kind: SectionKind, expanded: bool) -> PopupRow {
+        PopupRow::Section(SectionRow { kind, expanded })
+    }
+
+    fn folder_row(section: SectionKind, path: &str, depth: usize, expanded: bool) -> PopupRow {
+        PopupRow::Folder(FolderRow {
+            path: SharedString::from(path.to_string()),
+            label: SharedString::from(path.rsplit('/').next().unwrap_or(path).to_string()),
+            depth,
+            section,
+            expanded,
+        })
+    }
+
+    fn action_row(matched: bool, score: i64) -> PopupRow {
+        PopupRow::Action {
+            action: TopAction {
+                kind: TopActionKind::NewBranch,
+                label: SharedString::new_static("New Branch…"),
+                icon: None,
+                enabled: true,
+                disabled_reason: None,
+            },
+            highlight_positions: Vec::new(),
+            score,
+            matched,
+        }
+    }
+
+    fn repository_row(matched: bool, score: i64) -> PopupRow {
+        PopupRow::Repository(RepositoryRow {
+            choice: repositories(&["мой репо"]).remove(0),
+            highlight_positions: Vec::new(),
+            score,
+            matched,
+        })
+    }
+
+    #[test]
+    fn filtering_needs_more_than_blanks_or_a_lone_slash() {
+        for (query, filtering) in [
+            ("", false),
+            ("   ", false),
+            ("\t\n", false),
+            ("/", false),
+            (" / ", false),
+            ("//", true),
+            ("a", true),
+            (" a ", true),
+            ("/a", true),
+            ("ветка", true),
+            ("🚀", true),
+        ] {
+            assert_eq!(is_filtering(query), filtering, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn every_row_kind_reports_its_tree_role() {
+        let rows = [
+            PopupRow::Separator,
+            action_row(true, 1),
+            repository_row(false, 0),
+            section_row(SectionKind::Local, true),
+            folder_row(SectionKind::Local, "feature/ui", 2, false),
+            ref_row(SectionKind::Local, "feature/ui/x", 3, 0),
+        ];
+        let roles: Vec<(bool, Option<usize>, bool, Option<bool>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.is_selectable(),
+                    row.tree_depth(),
+                    row.is_tree_container(),
+                    row.is_expanded(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (false, None, false, None),
+                (true, None, false, None),
+                (true, None, false, None),
+                (true, Some(0), true, Some(true)),
+                (true, Some(2), true, Some(false)),
+                (true, Some(3), false, None),
+            ]
+        );
+        let node_ids: Vec<Option<SharedString>> = rows.iter().map(PopupRow::node_id).collect();
+        assert_eq!(
+            node_ids,
+            [
+                None,
+                None,
+                None,
+                Some(tree::node_id_for_section(SectionKind::Local)),
+                Some(tree::node_id_for_folder(SectionKind::Local, "feature/ui")),
+                None,
+            ]
+        );
+        assert_eq!(PopupRow::Separator.key(), None);
+        assert_eq!(
+            rows.get(4).and_then(PopupRow::key),
+            Some(RowKey::Folder(
+                SectionKind::Local,
+                SharedString::new_static("feature/ui")
+            ))
+        );
+    }
+
+    #[test]
+    fn while_filtering_only_matched_actions_and_repositories_are_selectable() {
+        assert!(action_row(true, 0).is_selectable_while_filtering());
+        assert!(!action_row(false, 0).is_selectable_while_filtering());
+        assert!(repository_row(true, 0).is_selectable_while_filtering());
+        assert!(!repository_row(false, 0).is_selectable_while_filtering());
+        assert!(ref_row(SectionKind::Tags, "v1", 1, 0).is_selectable_while_filtering());
+        for container in [
+            PopupRow::Separator,
+            section_row(SectionKind::Remote, true),
+            folder_row(SectionKind::Remote, "origin", 1, true),
+        ] {
+            assert!(!container.is_selectable_while_filtering());
+        }
+    }
+
+    #[test]
+    fn navigation_helpers_answer_nothing_outside_the_rows() {
+        let empty: Vec<PopupRow> = Vec::new();
+        assert_eq!(first_selectable(&empty), None);
+        assert_eq!(best_match(&empty), None);
+        assert_eq!(parent_index(&empty, 0), None);
+        assert_eq!(first_child_index(&empty, 0), None);
+        assert_eq!(position_of_current_branch(&empty), None);
+        assert_eq!(position_of_local_branch(&empty, "main"), None);
+        assert_eq!(
+            position_of_key(&empty, &RowKey::Section(SectionKind::Local)),
+            None
+        );
+
+        let rows = vec![
+            section_row(SectionKind::Local, true),
+            ref_row(SectionKind::Local, "main", 1, 0),
+        ];
+        assert_eq!(parent_index(&rows, 99), None);
+        assert_eq!(first_child_index(&rows, 99), None);
+        assert_eq!(parent_index(&rows, 0), None, "a section has no parent");
+        assert_eq!(first_child_index(&rows, 1), None, "a leaf has no child");
+        assert_eq!(first_child_index(&rows, 0), Some(1));
+        assert_eq!(parent_index(&rows, 1), Some(0));
+    }
+
+    #[test]
+    fn only_separators_leave_nothing_to_select() {
+        let rows = vec![PopupRow::Separator, PopupRow::Separator];
+        assert_eq!(first_selectable(&rows), None);
+        assert_eq!(best_match(&rows), None);
+    }
+
+    #[test]
+    fn an_expanded_container_without_children_below_it_has_no_first_child() {
+        let rows = vec![
+            section_row(SectionKind::Local, true),
+            section_row(SectionKind::Remote, true),
+            ref_row(SectionKind::Remote, "origin/main", 1, 0),
+        ];
+        assert_eq!(first_child_index(&rows, 0), None);
+        assert_eq!(first_child_index(&rows, 1), Some(2));
+    }
+
+    #[test]
+    fn best_match_keeps_the_first_of_equal_scores() {
+        let rows = vec![
+            section_row(SectionKind::Local, true),
+            ref_row(SectionKind::Local, "a", 1, 50),
+            ref_row(SectionKind::Local, "b", 1, 50),
+            ref_row(SectionKind::Local, "c", 1, 49),
+        ];
+        assert_eq!(best_match(&rows), Some(1));
+        let with_repository = vec![
+            ref_row(SectionKind::Recent, "a", 1, i64::MAX),
+            repository_row(true, i64::MIN),
+            action_row(false, i64::MAX),
+        ];
+        assert_eq!(
+            best_match(&with_repository),
+            Some(1),
+            "a matched repository beats any ref, an unmatched action counts for nothing"
+        );
+    }
+
+    #[test]
+    fn summaries_indent_folders_and_refs_by_depth() {
+        let rows = vec![
+            PopupRow::Separator,
+            action_row(true, 0),
+            repository_row(true, 0),
+            section_row(SectionKind::Tags, false),
+            folder_row(SectionKind::Tags, "release", 1, true),
+            ref_row(SectionKind::Tags, "ветка", 2, 0),
+        ];
+        assert_eq!(
+            summarize(&rows),
+            [
+                "---",
+                "action:New Branch…",
+                "repo:мой репо",
+                "section:Tags:closed",
+                "  folder:release:open",
+                "    ref:ветка"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repository_without_branches_shows_only_the_actions() {
+        let fixture = Fixture {
+            local: Vec::new(),
+            remote: Vec::new(),
+            recent: Vec::new(),
+            current_branch: None,
+            has_commits: false,
+            ..Fixture::new()
+        };
+        let rows = fixture.rows("");
+        assert!(
+            rows.iter()
+                .all(|row| matches!(row, PopupRow::Action { .. } | PopupRow::Separator))
+        );
+        assert_eq!(position_of_current_branch(&rows), None);
+        assert!(fixture.rows("zzz-no-match").is_empty());
+    }
 }

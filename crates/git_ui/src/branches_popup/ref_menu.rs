@@ -1352,4 +1352,167 @@ mod tests {
             "Checkout and Rebase onto 'HEAD'"
         );
     }
+
+    fn plain(action: MenuAction) -> MenuItemPlan {
+        item(action, "label")
+    }
+
+    #[test]
+    fn empty_groups_leave_no_separator_behind() {
+        assert_eq!(join_groups(Vec::new()), Vec::new());
+        assert_eq!(join_groups(vec![Vec::new(), Vec::new()]), Vec::new());
+        assert_eq!(
+            join_groups(vec![
+                Vec::new(),
+                vec![plain(MenuAction::Checkout)],
+                Vec::new(),
+                vec![plain(MenuAction::Rename), plain(MenuAction::Delete)],
+                Vec::new(),
+            ]),
+            vec![
+                plain(MenuAction::Checkout),
+                MenuItemPlan::Separator,
+                plain(MenuAction::Rename),
+                plain(MenuAction::Delete),
+            ]
+        );
+    }
+
+    #[test]
+    fn retargeting_reaches_every_item_of_every_submenu() {
+        let target = RefTarget::remote("origin/ветка");
+        let mut plan = vec![
+            plain(MenuAction::Checkout),
+            MenuItemPlan::Separator,
+            MenuItemPlan::Submenu {
+                label: "Tracked Branch".to_string(),
+                items: vec![
+                    plain(MenuAction::Update),
+                    MenuItemPlan::Submenu {
+                        label: "Nested".to_string(),
+                        items: vec![plain(MenuAction::Push)],
+                    },
+                ],
+            },
+        ];
+        retarget(&mut plan, &target);
+        fn targets(plan: &[MenuItemPlan], found: &mut Vec<Option<RefTarget>>) {
+            for item in plan {
+                match item {
+                    MenuItemPlan::Separator => {}
+                    MenuItemPlan::Item(menu_item) => found.push(menu_item.target.clone()),
+                    MenuItemPlan::Submenu { items, .. } => targets(items, found),
+                }
+            }
+        }
+        let mut found = Vec::new();
+        targets(&plan, &mut found);
+        assert_eq!(found, vec![Some(target); 3]);
+    }
+
+    #[test]
+    fn an_item_acts_on_its_own_target_or_the_menus() {
+        let menu_target = RefTarget::local("main");
+        let MenuItemPlan::Item(mut menu_item) = plain(MenuAction::Update) else {
+            panic!("an item");
+        };
+        assert_eq!(menu_item.target_or(&menu_target), &menu_target);
+        menu_item.target = Some(RefTarget::remote("origin/main"));
+        assert_eq!(
+            menu_item.target_or(&menu_target),
+            &RefTarget::remote("origin/main")
+        );
+        let enabled = MenuItem::new(MenuAction::Push, "Push").enabled_unless(false, "reason");
+        assert!(enabled.enabled);
+        assert_eq!(enabled.tooltip, None);
+        let disabled = MenuItem::new(MenuAction::Push, "Push").enabled_unless(true, "reason");
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.tooltip.as_deref(), Some("reason"));
+    }
+
+    #[test]
+    fn new_worktree_labels_quote_the_name_verbatim() {
+        for (name, label) in [
+            ("main", "New Worktree from 'main'…"),
+            ("ветка/🚀", "New Worktree from 'ветка/🚀'…"),
+            ("it's", "New Worktree from 'it's'…"),
+            ("", "New Worktree from ''…"),
+        ] {
+            assert_eq!(new_worktree_from_label(name), label);
+        }
+    }
+
+    #[test]
+    fn worktree_prefills_keep_unicode_and_nested_refs() {
+        assert_eq!(
+            worktree_prefill(&RefTarget::local("ветка/фикс"))
+                .git_ref
+                .as_deref(),
+            Some("ветка/фикс")
+        );
+        assert_eq!(
+            worktree_prefill(&RefTarget::tag("релиз/1.0"))
+                .git_ref
+                .as_deref(),
+            Some("refs/tags/релиз/1.0")
+        );
+        for target in [
+            RefTarget::local("a"),
+            RefTarget::remote("o/a"),
+            RefTarget::tag("t"),
+        ] {
+            let prefill = worktree_prefill(&target);
+            assert_eq!(prefill.repository, None);
+            assert_eq!(prefill.branch_name, None);
+        }
+    }
+
+    #[test]
+    fn a_branch_without_an_upstream_tracks_nothing() {
+        let tracked = |upstream: Option<&str>, ahead: u32| Branch {
+            is_head: false,
+            ref_name: SharedString::from("refs/heads/ветка"),
+            upstream: upstream.map(|upstream| git::repository::Upstream {
+                ref_name: SharedString::from(upstream.to_string()),
+                tracking: UpstreamTracking::Tracked(git::repository::UpstreamTrackingStatus {
+                    ahead,
+                    behind: 3,
+                }),
+            }),
+            most_recent_commit: None,
+        };
+        assert_eq!(tracked_remote_branch(&tracked(None, 0)), None);
+        assert_eq!(
+            tracked_remote_branch(&tracked(Some("refs/remotes/оригин/ветка/🚀"), 5)).as_deref(),
+            Some("оригин/ветка/🚀")
+        );
+        assert_eq!(
+            tracked_remote_branch(&tracked(Some("refs/tags/v1"), 0)),
+            None
+        );
+    }
+
+    #[test]
+    fn worktrees_on_detached_heads_or_tags_hold_no_branch() {
+        let worktree = |path: &str, ref_name: Option<&str>| Worktree {
+            path: PathBuf::from(path),
+            ref_name: ref_name.map(|name| SharedString::from(name.to_string())),
+            sha: SharedString::from("abc"),
+            is_main: false,
+            is_bare: false,
+        };
+        let worktrees = vec![
+            worktree("/work/detached", None),
+            worktree("/work/tag", Some("refs/tags/main")),
+            worktree("/work/ветка", Some("refs/heads/ветка/🚀")),
+        ];
+        assert_eq!(worktree_with_branch("main", &worktrees), None);
+        assert_eq!(
+            worktree_with_branch("ветка/🚀", &worktrees),
+            Some(Path::new("/work/ветка"))
+        );
+        assert_eq!(worktree_with_branch("ветка", &worktrees), None);
+        assert_eq!(worktree_with_branch("", &worktrees), None);
+        assert_eq!(worktree_with_branch("main", &[]), None);
+    }
 }

@@ -504,6 +504,7 @@ impl RenderOnce for Tab {
                 .div
                 .h(strip_height)
                 .flex()
+                .flex_none()
                 .items_center()
                 .pl(first_tab_offset + metrics.pill_inset)
                 .pr(metrics.pill_inset - TAB_BORDER_WIDTH)
@@ -545,6 +546,7 @@ impl RenderOnce for Tab {
 
         self.div
             .h(Tab::container_height(cx))
+            .flex_none()
             .bg(tab_bg)
             .child(crate::background_image_layer(
                 crate::BackgroundImageTarget::EditorAndTools,

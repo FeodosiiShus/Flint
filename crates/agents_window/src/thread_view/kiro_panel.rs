@@ -44,13 +44,27 @@ impl ThreadView {
         true
     }
 
-    /// Shows the tab a command asked for, once.
+    /// Shows the tab a command asked for, once, and opens the files a
+    /// command asked to edit, where Kiro's terminal opens `$EDITOR`.
     pub(super) fn take_requested_kiro_tab(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self
-            .thread
-            .update(cx, |thread, _| thread.take_requested_kiro_tab())
-        {
+        let (tab, files) = self.thread.update(cx, |thread, _| {
+            (
+                thread.take_requested_kiro_tab(),
+                thread.take_requested_kiro_files(),
+            )
+        });
+        if let Some(tab) = tab {
             self.kiro_tab = Some(tab);
+        }
+        if files.is_empty() {
+            return;
+        }
+        match workspace::AppState::try_global(cx) {
+            Some(app_state) => {
+                workspace::open_paths(&files, app_state, workspace::OpenOptions::default(), cx)
+                    .detach_and_log_err(cx)
+            }
+            None => log::error!("no app state to open {} files", files.len()),
         }
     }
 

@@ -2380,6 +2380,9 @@
     // clear, 100 hides the blurred backdrop behind the colour. Lower values show more of the
     // backdrop but also let bright code behind a popup through. Unset: 50.
     // "tint": 50,
+    // Whether macOS 26 and later draw the glass with the system's own Liquid Glass. Off, or on
+    // an older macOS, Flint draws a frosted glass of its own. Unset: true.
+    // "native": true,
     // How far the blurred backdrop spreads, in pixels. Unset: 20.
     // "blur_radius": 20,
     // How far the rim of the glass bends what lies behind it, in pixels, like the lensing of

@@ -1,10 +1,9 @@
 use std::rc::Rc;
 
-use gpui::{
-    Action, AnyView, ClickEvent, CursorStyle, Hsla, KeyDownEvent, MouseButton, Role, Toggled,
-};
+use gpui::{Action, AnyView, ClickEvent, CursorStyle, KeyDownEvent, MouseButton, Role, Toggled};
 use ui::{
-    COMPONENT_CORNER_RADII, ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, prelude::*,
+    COMPONENT_CORNER_RADII, ChromeRegion, CommonAnimationExt, KeyBinding, ToolbarWidgetColors,
+    Tooltip, prelude::*,
 };
 
 pub(crate) const TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR: &str = "title_bar_widget_icon";
@@ -21,26 +20,6 @@ const TOOLBAR_WIDGET_CHEVRON_GAP: Pixels = px(2.);
 pub const SEARCH_FIELD_DEBUG_SELECTOR: &str = "title_bar_search_field";
 const TOOLBAR_SEARCH_FIELD_WIDTH: Pixels = px(260.);
 const TOOLBAR_SEARCH_FIELD_PADDING: Pixels = px(8.);
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ToolbarWidgetColors {
-    pub(crate) rest: Hsla,
-    pub(crate) hover: Hsla,
-    pub(crate) open: Hsla,
-    pub(crate) border: Hsla,
-}
-
-impl ToolbarWidgetColors {
-    pub(crate) fn current(cx: &App) -> Self {
-        let colors = cx.theme().colors();
-        Self {
-            rest: colors.element_background,
-            hover: colors.element_hover,
-            open: colors.element_active,
-            border: colors.border_variant,
-        }
-    }
-}
 
 /// The colour of the widget icons and the chevron: IntelliJ recolours the `#CED0D6` stroke of
 /// the expui icons to `icon-default-stroke`, which is the theme's `icon` colour.

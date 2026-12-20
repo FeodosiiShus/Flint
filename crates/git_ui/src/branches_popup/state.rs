@@ -480,4 +480,274 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.contains("/work/one/.git"));
     }
+
+    #[test]
+    fn persisted_refs_keep_their_kind_and_unicode_names() {
+        for target in [
+            RefTarget::local("feature/ünï"),
+            RefTarget::remote("origin/ветка"),
+            RefTarget::tag("v1.0/🚀"),
+        ] {
+            let persisted = PersistedRef::from(&target);
+            assert_eq!(RefTarget::from(&persisted), target);
+        }
+        assert_ne!(
+            PersistedRef::from(&RefTarget::local("x")),
+            PersistedRef::from(&RefTarget::tag("x"))
+        );
+    }
+
+    #[test]
+    fn persisted_state_refuses_what_it_cannot_read() {
+        for raw in [
+            "",
+            "null",
+            "[1]",
+            "\"state\"",
+            r#"{"toggles": {"show_tags": "yes"}}"#,
+            r#"{"added_favorites": [{"kind": "branch", "name": "main"}]}"#,
+            r#"{"added_favorites": [{"kind": "local"}]}"#,
+            r#"{"size": {"width": -1, "height": 10}}"#,
+            r#"{"expanded": "section:Local"}"#,
+        ] {
+            assert_eq!(deserialize(raw), None, "{raw:?}");
+        }
+        // serde reads a struct from a JSON array too, so an empty array is the default state.
+        assert_eq!(deserialize("[]"), Some(PersistedPopupState::default()));
+    }
+
+    #[test]
+    fn persisted_state_ignores_fields_it_does_not_know() {
+        let state =
+            deserialize(r#"{"written_by": "a later Flint", "size": {"width": 1, "height": 2}}"#)
+                .expect("readable");
+        assert_eq!(
+            state.size,
+            Some(PopupSize {
+                width: 1,
+                height: 2
+            })
+        );
+        assert_eq!(state.toggles, PopupToggles::default());
+        assert_eq!(state.expanded, None);
+    }
+
+    #[test]
+    fn an_unknown_expanded_node_is_kept_and_harmless() {
+        let state = PopupState::from_persisted(PersistedPopupState {
+            expanded: Some(vec!["folder:Gone:x".to_string(), String::new()]),
+            ..PersistedPopupState::default()
+        });
+        assert!(state.is_expanded(&SharedString::new_static("folder:Gone:x")));
+        assert!(!state.is_expanded(&node_id_for_section(SectionKind::Recent)));
+        assert_eq!(state.expanded().len(), 2);
+    }
+
+    #[test]
+    fn expanding_twice_and_collapsing_what_is_not_open_change_nothing() {
+        let mut state = PopupState::default();
+        let folder = node_id_for_folder(SectionKind::Local, "ветка");
+        state.set_expanded(folder.clone(), true);
+        state.set_expanded(folder.clone(), true);
+        assert_eq!(state.expanded().len(), 2);
+        state.set_expanded(node_id_for_section(SectionKind::Tags), false);
+        assert_eq!(state.expanded().len(), 2);
+        state.set_expanded(folder.clone(), false);
+        assert!(!state.is_expanded(&folder));
+    }
+
+    #[test]
+    fn toggling_a_favorite_twice_restores_the_state() {
+        let defaults = defaults();
+        for target in [RefTarget::local("main"), RefTarget::tag("v1")] {
+            let mut state = PopupState::default();
+            let before = state.clone();
+            let first = state.toggle_favorite(&target, &defaults);
+            let second = state.toggle_favorite(&target, &defaults);
+            assert_ne!(first, second, "{target:?}");
+            assert_eq!(state, before, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn the_toggles_map_onto_the_tree_options() {
+        let toggles = PopupToggles {
+            show_actions_in_search: false,
+            show_repositories_in_search: false,
+            group_by_directory: false,
+            show_recent: true,
+            show_tags: false,
+        };
+        assert_eq!(
+            toggles.tree_options(),
+            TreeOptions {
+                group_by_directory: false,
+                show_recent: true,
+                show_tags: false
+            }
+        );
+        assert_eq!(
+            PopupToggles::default().tree_options(),
+            TreeOptions::default()
+        );
+    }
+
+    #[test]
+    fn keys_keep_unicode_paths_and_differ_between_kinds() {
+        let path = Path::new("/work/мой репо/.git");
+        assert_eq!(
+            serialization_key(path),
+            "branches_popup-/work/мой репо/.git"
+        );
+        assert_eq!(
+            previous_branch_key(Path::new("/work/мой репо")),
+            "branches_popup_previous_branch-/work/мой репо"
+        );
+        assert_ne!(serialization_key(path), previous_branch_key(path));
+    }
+
+    #[test]
+    fn serialized_state_reads_back_equal() {
+        let mut state = PopupState::default();
+        state.toggle_favorite(&RefTarget::remote("origin/ветка"), &defaults());
+        state.toggle_favorite(&RefTarget::local("main"), &defaults());
+        state.set_expanded(node_id_for_folder(SectionKind::Remote, "origin"), true);
+        state.size = Some(PopupSize {
+            width: u32::MAX,
+            height: 0,
+        });
+        let raw = serialize(&state.to_persisted()).expect("serializable");
+        let read_back = PopupState::from_persisted(deserialize(&raw).expect("readable"));
+        assert_eq!(read_back, state);
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn targets() -> Vec<RefTarget> {
+            vec![
+                RefTarget::local("main"),
+                RefTarget::local("feature/ünï"),
+                RefTarget::remote("origin/main"),
+                RefTarget::remote("origin/ветка"),
+                RefTarget::tag("main"),
+                RefTarget::tag("v1.0"),
+            ]
+        }
+
+        fn defaults_from(mask: u8) -> HashSet<RefTarget> {
+            targets()
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, target)| target)
+                .collect()
+        }
+
+        #[derive(Clone, Debug)]
+        enum Operation {
+            ToggleFavorite(usize),
+            SetExpanded(usize, bool),
+            Resize(u32, u32),
+            ToggleTags,
+        }
+
+        fn operation() -> impl Strategy<Value = Operation> {
+            prop_oneof![
+                (0..6usize).prop_map(Operation::ToggleFavorite),
+                (0..4usize, any::<bool>())
+                    .prop_map(|(node, expanded)| Operation::SetExpanded(node, expanded)),
+                (any::<u32>(), any::<u32>())
+                    .prop_map(|(width, height)| Operation::Resize(width, height)),
+                Just(Operation::ToggleTags),
+            ]
+        }
+
+        fn state_after(operations: &[Operation], defaults: &HashSet<RefTarget>) -> PopupState {
+            let nodes = ["section:Local", "folder:feature", "folder:ветка/x", ""];
+            let targets = targets();
+            let mut state = PopupState::default();
+            for operation in operations {
+                match operation {
+                    Operation::ToggleFavorite(index) => {
+                        if let Some(target) = targets.get(*index) {
+                            state.toggle_favorite(target, defaults);
+                        }
+                    }
+                    Operation::SetExpanded(index, expanded) => {
+                        if let Some(node) = nodes.get(*index) {
+                            state.set_expanded(SharedString::new_static(node), *expanded);
+                        }
+                    }
+                    Operation::Resize(width, height) => {
+                        state.size = Some(PopupSize {
+                            width: *width,
+                            height: *height,
+                        });
+                    }
+                    Operation::ToggleTags => state.toggles.show_tags = !state.toggles.show_tags,
+                }
+            }
+            state
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 512,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn any_popup_state_reads_back_equal(
+                operations in prop::collection::vec(operation(), 0..24),
+                mask in any::<u8>(),
+            ) {
+                let defaults = defaults_from(mask);
+                let state = state_after(&operations, &defaults);
+                let raw = serialize(&state.to_persisted()).expect("serializes");
+                let read_back = deserialize(&raw).map(PopupState::from_persisted);
+                prop_assert_eq!(read_back, Some(state));
+            }
+
+            #[test]
+            fn the_resolved_favorites_are_exactly_the_favorite_refs(
+                operations in prop::collection::vec(operation(), 0..24),
+                mask in any::<u8>(),
+            ) {
+                let defaults = defaults_from(mask);
+                let state = state_after(&operations, &defaults);
+                let resolved = state.resolve_favorites(&defaults);
+                for target in targets() {
+                    prop_assert_eq!(
+                        resolved.contains(&target),
+                        state.is_favorite(&target, &defaults),
+                        "{:?}",
+                        target
+                    );
+                }
+            }
+
+            #[test]
+            fn toggling_a_favorite_flips_it_and_twice_restores_the_state(
+                operations in prop::collection::vec(operation(), 0..24),
+                mask in any::<u8>(),
+                index in 0..6usize,
+            ) {
+                let defaults = defaults_from(mask);
+                let original = state_after(&operations, &defaults);
+                let target = targets().swap_remove(index);
+                let mut state = original.clone();
+                let was_favorite = state.is_favorite(&target, &defaults);
+                prop_assert_eq!(state.toggle_favorite(&target, &defaults), !was_favorite);
+                prop_assert_eq!(state.is_favorite(&target, &defaults), !was_favorite);
+                prop_assert_eq!(state.toggle_favorite(&target, &defaults), was_favorite);
+                prop_assert_eq!(
+                    state.resolve_favorites(&defaults),
+                    original.resolve_favorites(&defaults)
+                );
+            }
+        }
+    }
 }

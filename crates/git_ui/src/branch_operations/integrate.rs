@@ -527,9 +527,10 @@ pub(crate) fn protected_branch_patterns(cx: &App) -> Vec<String> {
 }
 
 // IntelliJ's `GitSharedSettings.isBranchProtected` anchors each pattern so that
-// "master" matches only "master" and not "any-master-here".
+// "master" matches only "master" and not "any-master-here". The group keeps an alternation such
+// as "main|master" anchored on both sides.
 fn matches_whole_branch_name(name: &str, pattern: &str) -> bool {
-    match Regex::new(&format!("^{pattern}$")) {
+    match Regex::new(&format!("^(?:{pattern})$")) {
         Ok(regex) => regex.is_match(name),
         Err(error) => {
             log::debug!("invalid protected branch pattern {pattern:?}: {error}");
@@ -1968,5 +1969,235 @@ mod tests {
     fn update_project_label_has_an_ellipsis_only_while_the_options_dialog_is_shown() {
         assert_eq!(update_project_label(true), "Update Project…");
         assert_eq!(update_project_label(false), "Update Project");
+    }
+
+    #[test]
+    fn an_alternation_pattern_still_matches_only_whole_names() {
+        let patterns = vec!["main|master".to_string()];
+        assert!(is_protected_branch_name("main", &patterns));
+        assert!(is_protected_branch_name("master", &patterns));
+        for unprotected in ["main-feature", "my-master", "mainmaster", "feature/main"] {
+            assert!(
+                !is_protected_branch_name(unprotected, &patterns),
+                "{unprotected} is not protected"
+            );
+        }
+        let release = vec!["release/.*|hotfix-\\d+".to_string()];
+        assert!(is_protected_branch_name("release/1.0", &release));
+        assert!(is_protected_branch_name("hotfix-12", &release));
+        assert!(!is_protected_branch_name("hotfix-12-wip", &release));
+        assert!(!is_protected_branch_name("pre-release/1.0", &release));
+    }
+
+    #[test]
+    fn protected_patterns_cover_empty_unicode_and_broken_patterns() {
+        assert!(!is_protected_branch_name("main", &[]));
+        let empty = vec![String::new()];
+        assert!(is_protected_branch_name("", &empty));
+        assert!(!is_protected_branch_name("main", &empty));
+        let unicode = vec!["ветка/.+".to_string()];
+        assert!(is_protected_branch_name("ветка/🚀", &unicode));
+        assert!(!is_protected_branch_name("ветка/", &unicode));
+        for broken in ["(", "[a-", "*", "a{2,1}", ")"] {
+            assert!(
+                !is_protected_branch_name(broken, &[broken.to_string()]),
+                "{broken:?} matches nothing"
+            );
+        }
+        let mixed = vec!["(".to_string(), "main".to_string()];
+        assert!(
+            is_protected_branch_name("main", &mixed),
+            "one broken pattern does not hide the others"
+        );
+    }
+
+    #[test]
+    fn a_remote_reference_is_split_at_its_first_slash() {
+        let patterns = vec!["main".to_string(), "release/.*".to_string()];
+        assert!(is_protected_remote_reference("fork/main", &patterns));
+        assert!(is_protected_remote_reference(
+            "origin/release/2024",
+            &patterns
+        ));
+        assert!(!is_protected_remote_reference("origin/", &patterns));
+        assert!(!is_protected_remote_reference("/main", &[String::new()]));
+        assert!(is_protected_remote_reference("/main", &patterns));
+        assert!(!is_protected_remote_reference("", &patterns));
+    }
+
+    #[test]
+    fn stored_update_methods_are_read_strictly_after_trimming() {
+        for (stored, method) in [
+            (Some(" rebase\n"), UpdateMethod::Rebase),
+            (Some("\tbranch_default "), UpdateMethod::BranchDefault),
+            (Some("REBASE"), UpdateMethod::Merge),
+            (Some("Rebase"), UpdateMethod::Merge),
+            (Some("branch-default"), UpdateMethod::Merge),
+            (Some(""), UpdateMethod::Merge),
+            (Some("merge"), UpdateMethod::Merge),
+            (None, UpdateMethod::Merge),
+        ] {
+            assert_eq!(UpdateMethod::from_stored(stored), method, "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn rebase_preferences_are_case_insensitive_and_refuse_other_words() {
+        for (value, preference) in [
+            ("M", Some(true)),
+            ("I", Some(true)),
+            ("Merges", Some(true)),
+            ("INTERACTIVE", Some(true)),
+            ("OFF", Some(false)),
+            ("\tno\n", Some(false)),
+            ("2", None),
+            ("-1", None),
+            ("t", None),
+            ("y", None),
+            ("preserve", None),
+            ("true false", None),
+            ("ветка", None),
+        ] {
+            assert_eq!(parse_rebase_preference(value), preference, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_rebase_publishes_nothing_without_protected_branches_or_commits() {
+        assert!(!rebases_published_commit(&shas(&["a"]), &[]));
+        assert!(!rebases_published_commit(&shas(&[]), &[shas(&[])]));
+        assert!(!rebases_published_commit(
+            &shas(&["a", "b"]),
+            &[shas(&["a", "b", "c"]), shas(&["a", "b"])]
+        ));
+        assert!(rebases_published_commit(
+            &shas(&["a", "b"]),
+            &[shas(&["a", "b"]), shas(&["a"])]
+        ));
+    }
+
+    #[test]
+    fn counts_are_pluralized_for_zero_one_and_many() {
+        for (count, text) in [
+            (0, "0 files"),
+            (1, "1 file"),
+            (2, "2 files"),
+            (1_000_000, "1000000 files"),
+        ] {
+            assert_eq!(pluralize(count, "file", "files"), text);
+        }
+        assert_eq!(update_title(Some(0), 0), "0 files updated in 0 commits");
+        assert_eq!(update_title(None, 1), "Updated in 1 commit");
+    }
+
+    #[test]
+    fn update_messages_need_a_branch_to_name_the_source() {
+        assert_eq!(
+            update_message(None, Some("origin/main")),
+            "Updated the current branch"
+        );
+        assert_eq!(
+            update_message(Some("feature/ünï"), Some("origin/feature/ünï")),
+            "Updated feature/ünï from origin/feature/ünï"
+        );
+    }
+
+    #[test]
+    fn no_commit_range_is_shown_without_both_ends() {
+        assert_eq!(updated_commits_range(Some("c1"), None), None);
+        assert_eq!(updated_commits_range(None, None), None);
+        assert_eq!(
+            updated_commits_range(Some(""), Some("c2")).as_deref(),
+            Some("..c2")
+        );
+    }
+
+    #[test]
+    fn operations_are_named_in_git_terms() {
+        for (operation, name) in [
+            (RepositoryOperation::Merge, "merge"),
+            (RepositoryOperation::Rebase, "rebase"),
+            (RepositoryOperation::CherryPick, "cherry-pick"),
+            (RepositoryOperation::Revert, "revert"),
+        ] {
+            assert_eq!(operation_name(operation), name);
+            assert!(
+                unfinished_operation_message(operation, "мой репо", "checking out").starts_with(
+                    &format!("There is an unfinished {name} process in мой репо.")
+                )
+            );
+            assert!(
+                rebase_not_allowed_message(operation, "app")
+                    .starts_with(&format!("There is an unfinished {name} process in app.\n"))
+            );
+        }
+    }
+
+    #[test]
+    fn labels_and_messages_keep_branch_names_verbatim() {
+        assert_eq!(
+            delete_merged_branch_label("feature/ünï"),
+            "Delete feature/ünï"
+        );
+        assert_eq!(
+            merge_success_message("origin/ветка", "main"),
+            "Merged origin/ветка to main"
+        );
+        assert_eq!(
+            no_tracked_branch_message("feature/x"),
+            "feature/x has no tracked branch"
+        );
+        assert_eq!(
+            reset_confirmation_message("ветка", "origin/ветка"),
+            "Do you want to reset local branch ветка to origin/ветка? Local commits will be dropped"
+        );
+        assert_eq!(fetched_targets_message(0), "Fetched 0 targets");
+        assert_eq!(
+            untracked_files_message("rebase", &["a b.txt".to_string(), "ünï".to_string()]),
+            "Move or commit them before rebase\na b.txt\nünï"
+        );
+    }
+
+    #[test]
+    fn unmerged_or_ignored_changes_decide_the_stash_on_their_own_terms() {
+        use git::status::{TrackedStatus, UnmergedStatus, UnmergedStatusCode};
+        let path = |name: &str| git::repository::repo_path(name);
+        let incoming: HashSet<RepoPath> = [path("shared.rs")].into_iter().collect();
+        let unmerged = FileStatus::Unmerged(UnmergedStatus {
+            first_head: UnmergedStatusCode::Updated,
+            second_head: UnmergedStatusCode::Updated,
+        });
+        assert!(merge_update_needs_stash(
+            &[(path("other.rs"), unmerged)],
+            &incoming
+        ));
+        assert!(!merge_update_needs_stash(
+            &[(path("shared.rs"), FileStatus::Ignored)],
+            &incoming
+        ));
+        let deleted_in_worktree = FileStatus::Tracked(TrackedStatus {
+            index_status: StatusCode::Unmodified,
+            worktree_status: StatusCode::Deleted,
+        });
+        assert!(merge_update_needs_stash(
+            &[(path("shared.rs"), deleted_in_worktree)],
+            &incoming
+        ));
+        assert!(!merge_update_needs_stash(
+            &[(path("shared.rs"), deleted_in_worktree)],
+            &HashSet::default()
+        ));
+    }
+
+    #[test]
+    fn a_tracked_upstream_needs_a_remote_and_a_branch() {
+        let tracked = tracked_upstream(&branch_tracking(Some("refs/remotes/origin/feature/ünï")))
+            .expect("a remote upstream");
+        assert_eq!(tracked.remote, "origin");
+        assert_eq!(tracked.branch_name, "feature/ünï");
+        assert_eq!(tracked.reference, "origin/feature/ünï");
+        assert!(tracked_upstream(&branch_tracking(Some("refs/remotes/origin"))).is_none());
+        assert!(tracked_upstream(&branch_tracking(Some("refs/heads/main"))).is_none());
+        assert!(tracked_upstream(&branch_tracking(None)).is_none());
     }
 }

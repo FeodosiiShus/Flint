@@ -2062,4 +2062,255 @@ mod tests {
             "current branches"
         );
     }
+
+    fn remote(remote_name: &str, branch_name: &str) -> RemoteBranchName {
+        RemoteBranchName {
+            remote_name: remote_name.to_string(),
+            branch_name: branch_name.to_string(),
+        }
+    }
+
+    #[test]
+    fn remote_branch_names_split_at_the_first_slash() {
+        for (name, parsed) in [
+            ("a/b", Some(remote("a", "b"))),
+            ("origin/feature/x/y", Some(remote("origin", "feature/x/y"))),
+            ("refs/remotes/a/b", Some(remote("a", "b"))),
+            (
+                "refs/remotes/refs/remotes/x",
+                Some(remote("refs", "remotes/x")),
+            ),
+            ("оригин/ветка", Some(remote("оригин", "ветка"))),
+            ("origin/HEAD", Some(remote("origin", "HEAD"))),
+            ("origin/🚀", Some(remote("origin", "🚀"))),
+            ("refs/remotes/", None),
+            ("refs/remotes/origin", None),
+            ("/", None),
+            ("//", None),
+            ("origin", None),
+            ("ветка", None),
+        ] {
+            assert_eq!(RemoteBranchName::parse(name), parsed, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn remote_branch_names_read_back_from_their_display_name() {
+        for name in ["origin/main", "upstream/feature/x", "fork/ветка/🚀"] {
+            let parsed = RemoteBranchName::parse(name).expect("a remote branch name");
+            assert_eq!(parsed.display_name(), name);
+            assert_eq!(
+                RemoteBranchName::parse(&parsed.display_name()),
+                Some(parsed)
+            );
+        }
+        let long_branch = "x".repeat(500);
+        let parsed = RemoteBranchName::parse(&format!("origin/{long_branch}"));
+        assert_eq!(parsed.map(|remote| remote.branch_name), Some(long_branch));
+    }
+
+    #[test]
+    fn create_targets_become_branch_targets() {
+        assert_eq!(
+            WorktreeCreateTarget::CurrentBranch.branch_target(),
+            NewWorktreeBranchTarget::CurrentBranch
+        );
+        assert_eq!(
+            WorktreeCreateTarget::DefaultBranch(remote("upstream", "release/2024")).branch_target(),
+            NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: "upstream".to_string(),
+                branch_name: "release/2024".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_detached_head_is_offered_beside_the_default_branch() {
+        assert_eq!(
+            worktree_create_targets(false, Some(remote("origin", "main")), None),
+            vec![
+                WorktreeCreateTarget::DefaultBranch(remote("origin", "main")),
+                WorktreeCreateTarget::CurrentBranch,
+            ]
+        );
+        assert_eq!(
+            worktree_create_targets(false, None, None),
+            vec![WorktreeCreateTarget::CurrentBranch]
+        );
+        assert_eq!(
+            worktree_create_targets(true, None, None),
+            vec![WorktreeCreateTarget::CurrentBranch]
+        );
+    }
+
+    #[test]
+    fn the_current_branch_matches_the_default_by_branch_name_only() {
+        assert_eq!(
+            worktree_create_targets(false, Some(remote("upstream", "main")), Some("main")),
+            vec![WorktreeCreateTarget::DefaultBranch(remote(
+                "upstream", "main"
+            ))],
+            "a current main is the default branch whatever the remote is called"
+        );
+        assert_eq!(
+            worktree_create_targets(
+                false,
+                Some(remote("origin", "feature/x")),
+                Some("feature/x")
+            ),
+            vec![WorktreeCreateTarget::DefaultBranch(remote(
+                "origin",
+                "feature/x"
+            ))]
+        );
+        assert_eq!(
+            worktree_create_targets(false, Some(remote("origin", "main")), Some("Main")).len(),
+            2,
+            "names compare exactly"
+        );
+    }
+
+    #[test]
+    fn branch_labels_name_the_default_branch_whatever_the_repositories() {
+        let default = WorktreeCreateTarget::DefaultBranch(remote("origin", "ветка/🚀"));
+        assert_eq!(default.branch_label(true, None), "origin/ветка/🚀");
+        assert_eq!(default.branch_label(false, Some("x")), "origin/ветка/🚀");
+        assert_eq!(
+            WorktreeCreateTarget::CurrentBranch.branch_label(false, Some("ветка")),
+            "ветка"
+        );
+        assert_eq!(
+            WorktreeCreateTarget::CurrentBranch.branch_label(true, None),
+            "current branches"
+        );
+        assert_eq!(
+            WorktreeCreateTarget::CurrentBranch.branch_label(false, Some("")),
+            ""
+        );
+    }
+
+    #[test]
+    fn branch_targets_resolve_to_the_ref_the_worktree_starts_from() {
+        assert_eq!(
+            resolve_worktree_branch_target(&NewWorktreeBranchTarget::CurrentBranch),
+            None
+        );
+        for (name, resolved) in [
+            ("feature", "feature"),
+            ("refs/tags/v1", "refs/tags/v1"),
+            ("ветка/фикс", "ветка/фикс"),
+        ] {
+            assert_eq!(
+                resolve_worktree_branch_target(&NewWorktreeBranchTarget::ExistingBranch {
+                    name: name.to_string()
+                })
+                .as_deref(),
+                Some(resolved)
+            );
+        }
+        assert_eq!(
+            resolve_worktree_branch_target(&NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: "upstream".to_string(),
+                branch_name: "feature/x".to_string(),
+            })
+            .as_deref(),
+            Some("refs/remotes/upstream/feature/x")
+        );
+    }
+
+    #[test]
+    fn the_current_branch_always_starts_a_detached_worktree_at_head() {
+        use git::repository::CreateWorktreeTarget;
+        for check_out_branch in [false, true] {
+            assert_eq!(
+                worktree_creation_target(&NewWorktreeBranchTarget::CurrentBranch, check_out_branch),
+                CreateWorktreeTarget::Detached { base_sha: None }
+            );
+        }
+    }
+
+    #[test]
+    fn full_refs_and_remote_branches_start_detached_unless_the_branch_is_checked_out() {
+        use git::repository::CreateWorktreeTarget;
+        let full_ref = NewWorktreeBranchTarget::ExistingBranch {
+            name: "refs/heads/feature".to_string(),
+        };
+        assert_eq!(
+            worktree_creation_target(&full_ref, true),
+            CreateWorktreeTarget::Detached {
+                base_sha: Some("refs/heads/feature".to_string())
+            },
+            "only a short branch name is checked out"
+        );
+        let remote_branch = NewWorktreeBranchTarget::RemoteBranch {
+            remote_name: "origin".to_string(),
+            branch_name: "ветка".to_string(),
+        };
+        assert_eq!(
+            worktree_creation_target(&remote_branch, false),
+            CreateWorktreeTarget::Detached {
+                base_sha: Some("refs/remotes/origin/ветка".to_string())
+            }
+        );
+        assert_eq!(
+            worktree_creation_target(&remote_branch, true),
+            CreateWorktreeTarget::NewBranch {
+                branch_name: "ветка".to_string(),
+                base_sha: Some("refs/remotes/origin/ветка".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn only_remote_branches_are_fetched_first() {
+        assert_eq!(
+            remote_branch_to_fetch(&NewWorktreeBranchTarget::CurrentBranch),
+            None
+        );
+        assert_eq!(
+            remote_branch_to_fetch(&NewWorktreeBranchTarget::ExistingBranch {
+                name: "origin/main".to_string()
+            }),
+            None,
+            "a local branch named like a remote one is not fetched"
+        );
+        assert_eq!(
+            remote_branch_to_fetch(&NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: "upstream".to_string(),
+                branch_name: "feature/x".to_string(),
+            }),
+            Some(("upstream", "feature/x"))
+        );
+        assert!(RemoteBranchFetchMode::Fetch.should_fetch());
+        assert!(!RemoteBranchFetchMode::UseLocal.should_fetch());
+    }
+
+    #[test]
+    fn fetch_errors_name_the_remote_branch_and_keep_gits_message() {
+        let error = WorktreeFetchError {
+            remote_name: "origin".to_string(),
+            branch_name: "feature/x".to_string(),
+            source: anyhow::anyhow!("fatal: unable to access 'https://example.com/'")
+                .context("fetching origin"),
+        };
+        assert_eq!(error.remote_branch_name(), "origin/feature/x");
+        assert_eq!(
+            error.to_string(),
+            "git fetch origin failed while creating worktree from origin/feature/x: fetching origin"
+        );
+        assert_eq!(
+            error.output(),
+            "git fetch origin failed:\nfetching origin: fatal: unable to access 'https://example.com/'"
+        );
+        assert_eq!(
+            error.source().map(|source| source.to_string()).as_deref(),
+            Some("fetching origin")
+        );
+        let wrapped = anyhow::Error::new(error).context("creating worktree");
+        assert!(
+            wrapped
+                .chain()
+                .any(|cause| cause.downcast_ref::<WorktreeFetchError>().is_some())
+        );
+    }
 }

@@ -16,6 +16,7 @@ use crate::application_menu::{
 };
 
 use git::repository::RepositoryOperation;
+use git::status::GitSummary;
 use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EntityId, Focusable, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
@@ -164,7 +165,26 @@ pub struct TitleBar {
     project_tab_menu: Option<ProjectTabMenu>,
     repository_states: HashMap<RepositoryId, RepositoryWidgetState>,
     repository_state_tasks: HashMap<RepositoryId, Task<()>>,
+    head_tags: HashMap<RepositoryId, HeadTagLookup>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The tag a detached HEAD was found on, for the commit it was looked up at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeadTagLookup {
+    head_sha: Option<SharedString>,
+    tag: Option<SharedString>,
+}
+
+/// Listing tags runs git, so a detached HEAD reuses the tag found for the same commit when only
+/// the working tree's statuses changed. `None` when the tags have to be listed.
+fn reusable_head_tag(
+    lookup: Option<&HeadTagLookup>,
+    head_sha: Option<&SharedString>,
+) -> Option<Option<SharedString>> {
+    lookup
+        .filter(|lookup| lookup.head_sha.as_ref() == head_sha)
+        .map(|lookup| lookup.tag.clone())
 }
 
 /// What the branch widget shows beyond the branch, which git reports only asynchronously.
@@ -506,10 +526,11 @@ impl TitleBar {
                 }
                 GitStoreEvent::RepositoryUpdated(
                     id,
-                    RepositoryEvent::StatusesChanged | RepositoryEvent::HeadChanged,
+                    event @ (RepositoryEvent::StatusesChanged | RepositoryEvent::HeadChanged),
                     is_active,
                 ) => {
-                    this.refresh_repository_state(&git_store, *id, cx);
+                    let head_changed = matches!(event, RepositoryEvent::HeadChanged);
+                    this.refresh_repository_state(&git_store, *id, head_changed, cx);
                     if *is_active {
                         cx.notify();
                     }
@@ -520,6 +541,7 @@ impl TitleBar {
                 GitStoreEvent::RepositoryRemoved(id) => {
                     this.repository_states.remove(id);
                     this.repository_state_tasks.remove(id);
+                    this.head_tags.remove(id);
                 }
                 _ => {}
             },
@@ -559,6 +581,7 @@ impl TitleBar {
             project_tab_menu: None,
             repository_states: HashMap::default(),
             repository_state_tasks: HashMap::default(),
+            head_tags: HashMap::default(),
             _subscriptions: subscriptions,
         };
         if let Some(multi_workspace) = multi_workspace {
@@ -571,7 +594,7 @@ impl TitleBar {
     fn refresh_repository_states(&mut self, git_store: &Entity<GitStore>, cx: &mut Context<Self>) {
         let ids: Vec<RepositoryId> = git_store.read(cx).repositories().keys().copied().collect();
         for id in ids {
-            self.refresh_repository_state(git_store, id, cx);
+            self.refresh_repository_state(git_store, id, true, cx);
         }
     }
 
@@ -580,6 +603,7 @@ impl TitleBar {
         &mut self,
         git_store: &Entity<GitStore>,
         id: RepositoryId,
+        head_changed: bool,
         cx: &mut Context<Self>,
     ) {
         // Remote repositories cannot report an operation in progress.
@@ -594,9 +618,20 @@ impl TitleBar {
             .head_commit
             .as_ref()
             .map(|commit| commit.sha.clone());
+        // A refresh for a moved HEAD can be replaced by one for statuses before it lists the
+        // tags, so the lookup is dropped up front rather than when the new one arrives.
+        if head_changed {
+            self.head_tags.remove(&id);
+        }
+        let detached = repository.read(cx).branch.is_none();
+        // Only a detached HEAD shows a tag.
+        let known_head_tag = if detached {
+            reusable_head_tag(self.head_tags.get(&id), head_sha.as_ref())
+        } else {
+            Some(None)
+        };
         let (operation, tags, rebased_branch) = repository.update(cx, |repository, _| {
-            let detached = repository.branch.is_none();
-            let tags = detached.then(|| repository.tags());
+            let tags = known_head_tag.is_none().then(|| repository.tags());
             let rebased_branch = detached.then(|| repository.rebased_branch());
             (repository.operation_in_progress(), tags, rebased_branch)
         });
@@ -606,17 +641,23 @@ impl TitleBar {
                 .ok()
                 .and_then(|result| result.log_err())
                 .flatten();
-            let head_tag = match tags {
+            let head_tag_lookup = match tags {
                 Some(tags) => tags
                     .await
                     .ok()
                     .and_then(|result| result.log_err())
-                    .and_then(|tags| {
-                        tags.into_iter()
+                    .map(|tags| HeadTagLookup {
+                        tag: tags
+                            .into_iter()
                             .find(|tag| Some(&tag.commit_sha) == head_sha.as_ref())
-                    })
-                    .map(|tag| tag.name),
+                            .map(|tag| tag.name),
+                        head_sha: head_sha.clone(),
+                    }),
                 None => None,
+            };
+            let head_tag = match &head_tag_lookup {
+                Some(lookup) => lookup.tag.clone(),
+                None => known_head_tag.flatten(),
             };
             let rebased_branch = match rebased_branch {
                 Some(rebased_branch) if operation == Some(RepositoryOperation::Rebase) => {
@@ -630,6 +671,9 @@ impl TitleBar {
                 _ => None,
             };
             this.update(cx, |this, cx| {
+                if let Some(lookup) = head_tag_lookup {
+                    this.head_tags.insert(id, lookup);
+                }
                 let state = RepositoryWidgetState {
                     operation,
                     head_tag,
@@ -788,12 +832,8 @@ impl TitleBar {
                 || Some(id) == self.hovered_project_tab
                 || Some(id) == menu_workspace_id
         };
-        let separator_after: Vec<bool> = tabs
-            .iter()
-            .zip(tabs.iter().skip(1))
-            .map(|(tab, next_tab)| !highlighted(tab) && !highlighted(next_tab))
-            .chain(std::iter::once(false))
-            .collect();
+        let separator_after =
+            project_tab_separators(&tabs.iter().map(highlighted).collect::<Vec<_>>());
         let shows_close_button: Vec<bool> = tabs
             .iter()
             .map(|tab| {
@@ -1145,13 +1185,10 @@ impl TitleBar {
 
         let (presentation, branch_tooltip_name, root_name, upstream, incoming_outgoing, icon_info) = {
             let repo = repository.read(cx);
-            let short_sha = repo.head_commit.as_ref().map(|commit| {
-                commit
-                    .sha
-                    .chars()
-                    .take(MAX_SHORT_SHA_LENGTH)
-                    .collect::<String>()
-            });
+            let short_sha = repo
+                .head_commit
+                .as_ref()
+                .map(|commit| short_sha(&commit.sha));
             let widget_state = self
                 .repository_states
                 .get(&repo.id)
@@ -1181,19 +1218,7 @@ impl TitleBar {
             let incoming_outgoing = tracking_status
                 .and_then(|status| incoming_outgoing_tooltip(status.behind, status.ahead));
 
-            let status = repo.status_summary();
-            let tracked = status.index + status.worktree;
-            let icon_info = if status.conflict > 0 {
-                (IconName::Warning, Color::VersionControlConflict)
-            } else if tracked.modified > 0 {
-                (IconName::SquareDot, Color::VersionControlModified)
-            } else if tracked.added > 0 || status.untracked > 0 {
-                (IconName::SquarePlus, Color::VersionControlAdded)
-            } else if tracked.deleted > 0 {
-                (IconName::SquareMinus, Color::VersionControlDeleted)
-            } else {
-                (IconName::GitBranch, icon_color)
-            };
+            let icon_info = branch_status_icon(repo.status_summary(), icon_color);
 
             (
                 presentation,
@@ -1221,15 +1246,8 @@ impl TitleBar {
             .unwrap_or((None, false));
         let is_creating = creation_in_progress.is_some();
 
-        let display_label: SharedString = if let Some(ref name) = creation_in_progress {
-            if is_switch {
-                format!("Loading {}…", name).into()
-            } else {
-                format!("Creating {}…", name).into()
-            }
-        } else {
-            worktree_label.clone()
-        };
+        let display_label =
+            worktree_display_label(&worktree_label, creation_in_progress.as_ref(), is_switch);
 
         let worktree_button = settings.show_worktree_name.then(|| {
             let project = self.project.clone();
@@ -1291,28 +1309,13 @@ impl TitleBar {
                 }
                 .tab_index(0)
                 .tooltip(move |_window, cx| {
-                    let branch = match (tooltip_kind, &branch_tooltip_name) {
-                        (BranchWidgetTooltip::DetachedHead, _) | (_, None) => {
-                            return Tooltip::for_action(
-                                DETACHED_HEAD_TOOLTIP,
-                                &zed_actions::git::Branch,
-                                cx,
-                            );
-                        }
-                        (BranchWidgetTooltip::RebaseInProgress, _) => {
-                            return Tooltip::for_action(
-                                REBASE_IN_PROGRESS_TOOLTIP,
-                                &zed_actions::git::Branch,
-                                cx,
-                            );
-                        }
-                        (BranchWidgetTooltip::Branch, Some(branch)) => branch,
-                    };
-                    let title = branch_widget_tooltip_title(branch);
-                    match branch_widget_tooltip_meta(
+                    let (title, meta) = branch_widget_tooltip_text(
+                        tooltip_kind,
+                        branch_tooltip_name.as_deref(),
                         root_name.as_deref(),
                         incoming_outgoing.as_deref(),
-                    ) {
+                    );
+                    match meta {
                         Some(meta) => {
                             Tooltip::with_meta(title, Some(&zed_actions::git::Branch), meta, cx)
                         }
@@ -1405,6 +1408,72 @@ fn close_project_tab(
     );
 }
 
+/// Whether a separator follows each project tab: only between two tabs that are neither
+/// active, hovered nor showing their menu, and never after the last one.
+fn project_tab_separators(highlighted: &[bool]) -> Vec<bool> {
+    highlighted
+        .iter()
+        .zip(highlighted.iter().skip(1))
+        .map(|(tab, next_tab)| !tab && !next_tab)
+        .chain((!highlighted.is_empty()).then_some(false))
+        .collect()
+}
+
+fn short_sha(sha: &str) -> String {
+    sha.chars().take(MAX_SHORT_SHA_LENGTH).collect()
+}
+
+/// The branch icon when it shows the working tree status: conflicts win over modifications,
+/// which win over additions, which win over deletions.
+fn branch_status_icon(status: GitSummary, clean_color: Color) -> (IconName, Color) {
+    let tracked = status.index + status.worktree;
+    if status.conflict > 0 {
+        (IconName::Warning, Color::VersionControlConflict)
+    } else if tracked.modified > 0 {
+        (IconName::SquareDot, Color::VersionControlModified)
+    } else if tracked.added > 0 || status.untracked > 0 {
+        (IconName::SquarePlus, Color::VersionControlAdded)
+    } else if tracked.deleted > 0 {
+        (IconName::SquareMinus, Color::VersionControlDeleted)
+    } else {
+        (IconName::GitBranch, clean_color)
+    }
+}
+
+/// The worktree widget's text: the worktree, or the one being created or switched to.
+fn worktree_display_label(
+    worktree_label: &SharedString,
+    creation_in_progress: Option<&SharedString>,
+    is_switch: bool,
+) -> SharedString {
+    match creation_in_progress {
+        Some(name) if is_switch => format!("Loading {name}…").into(),
+        Some(name) => format!("Creating {name}…").into(),
+        None => worktree_label.clone(),
+    }
+}
+
+/// The branch widget tooltip's title and the lines under it.
+fn branch_widget_tooltip_text(
+    tooltip: BranchWidgetTooltip,
+    branch_name: Option<&str>,
+    root_name: Option<&str>,
+    incoming_outgoing: Option<&str>,
+) -> (SharedString, Option<String>) {
+    match (tooltip, branch_name) {
+        (BranchWidgetTooltip::DetachedHead, _) | (_, None) => {
+            (SharedString::new_static(DETACHED_HEAD_TOOLTIP), None)
+        }
+        (BranchWidgetTooltip::RebaseInProgress, _) => {
+            (SharedString::new_static(REBASE_IN_PROGRESS_TOOLTIP), None)
+        }
+        (BranchWidgetTooltip::Branch, Some(branch)) => (
+            branch_widget_tooltip_title(branch).into(),
+            branch_widget_tooltip_meta(root_name, incoming_outgoing),
+        ),
+    }
+}
+
 /// IntelliJ's VCS widget tooltip title (`tooltip.branch.widget.vcs.branch.name.text`).
 fn branch_widget_tooltip_title(branch_name: &str) -> String {
     format!("Git Branch: {branch_name}")
@@ -1449,7 +1518,7 @@ mod tests {
     };
     use settings::{SettingsContent, SettingsStore};
     use std::{cell::RefCell, rc::Rc};
-    use toolbar_widgets::ToolbarWidgetColors;
+    use ui::ToolbarWidgetColors;
     use util::paths::PathStyle;
     use workspace::AppState;
 
@@ -2001,10 +2070,7 @@ mod tests {
             cx.debug_bounds("PROJECT_TAB-flint [/flint]").is_some(),
             "a project that shares its name gets its folder in brackets, like IntelliJ's frame title"
         );
-        assert!(
-            cx.debug_bounds("PROJECT_TAB-flint [/worktrees/feature/flint]")
-                .is_some()
-        );
+        assert!(cx.debug_bounds("PROJECT_TAB-flint [feature]").is_some());
         assert_eq!(cx.debug_bounds("PROJECT_TAB-flint"), None);
     }
 
@@ -3009,6 +3075,76 @@ mod tests {
         assert_eq!(cx.debug_bounds("TOOLBAR_WIDGET-01234567"), None);
     }
 
+    #[gpui::test]
+    async fn a_detached_head_lists_tags_again_only_when_head_moves(cx: &mut TestAppContext) {
+        const RETAGGED_SHA: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const NEXT_HEAD_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
+        let dot_git = Path::new(PROJECT_ROOT).join(".git");
+        let mut fake_fs = None;
+        let cx = open_title_bar_with_configured_repository(cx, |fs, dot_git| {
+            fake_fs = Some(project::Fs::as_fake(fs));
+            fs.set_head_for_repo(dot_git, &[], DETACHED_HEAD_SHA);
+            fs.set_branch_name(dot_git, None::<String>);
+            fs.insert_tags(dot_git, &[("v2.0", DETACHED_HEAD_SHA)]);
+        })
+        .await;
+        let fs = fake_fs.expect("the repository should be configured");
+        assert!(cx.debug_bounds("TOOLBAR_WIDGET-v2.0").is_some());
+
+        // Listing the tags again would find none on HEAD and show its hash.
+        fs.insert_tags(&dot_git, &[("v2.0", RETAGGED_SHA)]);
+        fs.insert_file(Path::new(PROJECT_ROOT).join("notes.txt"), b"draft".to_vec())
+            .await;
+        fs.set_status_for_repo(
+            &dot_git,
+            &[("notes.txt", git::status::FileStatus::Untracked)],
+        );
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("TOOLBAR_WIDGET-v2.0").is_some(),
+            "a change to the statuses keeps the tag found for the same HEAD"
+        );
+
+        fs.insert_tags(&dot_git, &[("v3.0", NEXT_HEAD_SHA)]);
+        fs.set_head_for_repo(&dot_git, &[], NEXT_HEAD_SHA);
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("TOOLBAR_WIDGET-v3.0").is_some(),
+            "a moved HEAD lists the tags again"
+        );
+    }
+
+    #[test]
+    fn a_head_tag_is_reused_only_for_the_commit_it_was_found_at() {
+        let lookup = HeadTagLookup {
+            head_sha: Some(SharedString::new_static("aaaa")),
+            tag: Some(SharedString::new_static("v1")),
+        };
+        let untagged = HeadTagLookup {
+            head_sha: Some(SharedString::new_static("aaaa")),
+            tag: None,
+        };
+        let head = SharedString::new_static("aaaa");
+        let other_head = SharedString::new_static("bbbb");
+
+        assert_eq!(
+            reusable_head_tag(Some(&lookup), Some(&head)),
+            Some(Some(SharedString::new_static("v1")))
+        );
+        assert_eq!(
+            reusable_head_tag(Some(&untagged), Some(&head)),
+            Some(None),
+            "a commit without a tag is remembered too"
+        );
+        assert_eq!(reusable_head_tag(Some(&lookup), Some(&other_head)), None);
+        assert_eq!(reusable_head_tag(Some(&lookup), None), None);
+        assert_eq!(reusable_head_tag(None, Some(&head)), None);
+    }
+
     #[test]
     fn the_branch_widget_text_follows_intellij_for_operations_and_detached_heads() {
         let state = |operation, head_tag: Option<&str>| RepositoryWidgetState {
@@ -3160,5 +3296,451 @@ mod tests {
             }),
             Some("plum-warbler".into())
         );
+    }
+
+    mod pure_logic {
+        use super::*;
+        use git::status::TrackedSummary;
+        use proptest::prelude::*;
+
+        fn shared(text: &str) -> SharedString {
+            SharedString::from(text.to_string())
+        }
+
+        fn widget_state(
+            operation: Option<RepositoryOperation>,
+            head_tag: Option<&str>,
+            rebased_branch: Option<&str>,
+        ) -> RepositoryWidgetState {
+            RepositoryWidgetState {
+                operation,
+                head_tag: head_tag.map(shared),
+                rebased_branch: rebased_branch.map(shared),
+            }
+        }
+
+        fn tracked(added: usize, modified: usize, deleted: usize) -> TrackedSummary {
+            TrackedSummary {
+                added,
+                modified,
+                deleted,
+            }
+        }
+
+        fn summary(
+            index: TrackedSummary,
+            worktree: TrackedSummary,
+            conflict: usize,
+            untracked: usize,
+        ) -> GitSummary {
+            GitSummary {
+                index,
+                worktree,
+                conflict,
+                untracked,
+                count: 0,
+            }
+        }
+
+        #[test]
+        fn separators_sit_only_between_two_plain_tabs() {
+            for (highlighted, expected) in [
+                (vec![], vec![]),
+                (vec![false], vec![false]),
+                (vec![true], vec![false]),
+                (vec![false, false], vec![true, false]),
+                (vec![true, false], vec![false, false]),
+                (vec![false, true], vec![false, false]),
+                (vec![false, false, false], vec![true, true, false]),
+                (vec![false, true, false], vec![false, false, false]),
+                (vec![true, false, false], vec![false, true, false]),
+                (vec![false, false, true], vec![true, false, false]),
+                (vec![true, true, true], vec![false, false, false]),
+            ] {
+                assert_eq!(
+                    project_tab_separators(&highlighted),
+                    expected,
+                    "{highlighted:?}"
+                );
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 256,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn a_separator_follows_a_tab_exactly_when_it_and_the_next_are_plain(
+                highlighted in prop::collection::vec(any::<bool>(), 0..20),
+            ) {
+                let separators = project_tab_separators(&highlighted);
+                prop_assert_eq!(separators.len(), highlighted.len());
+                prop_assert_eq!(separators.last().copied().unwrap_or(false), false);
+                for (index, separator) in separators.iter().enumerate() {
+                    let next_plain = highlighted.get(index + 1).is_some_and(|next| !next);
+                    prop_assert_eq!(*separator, !highlighted[index] && next_plain);
+                }
+            }
+
+            #[test]
+            fn incoming_and_outgoing_counts_read_back_from_the_tooltip(
+                incoming in 0u32..5_000,
+                outgoing in 0u32..5_000,
+            ) {
+                let tooltip = incoming_outgoing_tooltip(incoming, outgoing);
+                prop_assert_eq!(tooltip.is_none(), incoming == 0 && outgoing == 0);
+                if let Some(tooltip) = tooltip {
+                    let numbers: Vec<u32> = tooltip
+                        .split(' ')
+                        .filter_map(|word| word.parse().ok())
+                        .collect();
+                    let expected: Vec<u32> =
+                        [incoming, outgoing].into_iter().filter(|count| *count > 0).collect();
+                    prop_assert_eq!(numbers, expected);
+                }
+            }
+        }
+
+        #[test]
+        fn the_short_sha_is_the_first_eight_characters() {
+            for (sha, expected) in [
+                ("", ""),
+                ("abc", "abc"),
+                ("0123abcd", "0123abcd"),
+                ("0123abcd9", "0123abcd"),
+                ("0123456789abcdef0123456789abcdef01234567", "01234567"),
+                ("ünïcödé-sha", "ünïcödé-"),
+            ] {
+                assert_eq!(short_sha(sha), expected, "{sha:?}");
+            }
+        }
+
+        #[test]
+        fn the_branch_icon_shows_the_worst_working_tree_change() {
+            let clean = TrackedSummary::UNCHANGED;
+            let fallback = Color::Muted;
+            for (status, expected) in [
+                (
+                    summary(clean, clean, 0, 0),
+                    (IconName::GitBranch, Color::Muted),
+                ),
+                (
+                    summary(clean, clean, 1, 0),
+                    (IconName::Warning, Color::VersionControlConflict),
+                ),
+                (
+                    summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1),
+                    (IconName::Warning, Color::VersionControlConflict),
+                ),
+                (
+                    summary(tracked(0, 1, 0), clean, 0, 0),
+                    (IconName::SquareDot, Color::VersionControlModified),
+                ),
+                (
+                    summary(clean, tracked(0, 1, 0), 0, 0),
+                    (IconName::SquareDot, Color::VersionControlModified),
+                ),
+                (
+                    summary(tracked(1, 0, 1), tracked(0, 1, 0), 0, 3),
+                    (IconName::SquareDot, Color::VersionControlModified),
+                ),
+                (
+                    summary(tracked(1, 0, 0), clean, 0, 0),
+                    (IconName::SquarePlus, Color::VersionControlAdded),
+                ),
+                (
+                    summary(clean, clean, 0, 1),
+                    (IconName::SquarePlus, Color::VersionControlAdded),
+                ),
+                (
+                    summary(clean, tracked(1, 0, 1), 0, 0),
+                    (IconName::SquarePlus, Color::VersionControlAdded),
+                ),
+                (
+                    summary(tracked(0, 0, 1), clean, 0, 0),
+                    (IconName::SquareMinus, Color::VersionControlDeleted),
+                ),
+                (
+                    summary(clean, tracked(0, 0, usize::MAX), 0, 0),
+                    (IconName::SquareMinus, Color::VersionControlDeleted),
+                ),
+            ] {
+                assert_eq!(branch_status_icon(status, fallback), expected, "{status:?}");
+            }
+        }
+
+        #[test]
+        fn the_worktree_widget_names_the_worktree_being_made() {
+            let main = SharedString::new_static("main");
+            assert_eq!(worktree_display_label(&main, None, false), main);
+            assert_eq!(worktree_display_label(&main, None, true), main);
+            let feature = shared("feature/ветка");
+            assert_eq!(
+                worktree_display_label(&main, Some(&feature), false),
+                shared("Creating feature/ветка…")
+            );
+            assert_eq!(
+                worktree_display_label(&main, Some(&feature), true),
+                shared("Loading feature/ветка…")
+            );
+            assert_eq!(
+                worktree_display_label(&main, Some(&SharedString::default()), false),
+                shared("Creating …")
+            );
+        }
+
+        #[test]
+        fn the_branch_tooltip_text_follows_the_widget_state() {
+            let text = |tooltip, branch, root, incoming_outgoing| {
+                let (title, meta) =
+                    branch_widget_tooltip_text(tooltip, branch, root, incoming_outgoing);
+                (title.to_string(), meta)
+            };
+            let detached = (DETACHED_HEAD_TOOLTIP.to_string(), None);
+            let rebasing = (REBASE_IN_PROGRESS_TOOLTIP.to_string(), None);
+            assert_eq!(
+                text(
+                    BranchWidgetTooltip::DetachedHead,
+                    Some("main"),
+                    Some("flint"),
+                    Some("1 incoming commit")
+                ),
+                detached
+            );
+            assert_eq!(
+                text(BranchWidgetTooltip::Branch, None, Some("flint"), None),
+                detached
+            );
+            assert_eq!(
+                text(BranchWidgetTooltip::RebaseInProgress, None, None, None),
+                detached
+            );
+            assert_eq!(
+                text(
+                    BranchWidgetTooltip::RebaseInProgress,
+                    Some("main"),
+                    Some("flint"),
+                    None
+                ),
+                rebasing
+            );
+            assert_eq!(
+                text(BranchWidgetTooltip::Branch, Some("main"), None, None),
+                ("Git Branch: main".to_string(), None)
+            );
+            assert_eq!(
+                text(
+                    BranchWidgetTooltip::Branch,
+                    Some("feature/ü"),
+                    Some("flint"),
+                    None
+                ),
+                (
+                    "Git Branch: feature/ü".to_string(),
+                    Some("Root: flint".to_string())
+                )
+            );
+            assert_eq!(
+                text(
+                    BranchWidgetTooltip::Branch,
+                    Some("main"),
+                    Some("flint"),
+                    Some("2 incoming and 1 outgoing commits")
+                ),
+                (
+                    "Git Branch: main".to_string(),
+                    Some("Root: flint\n2 incoming and 1 outgoing commits".to_string())
+                )
+            );
+        }
+
+        #[test]
+        fn the_tooltip_meta_lists_the_root_then_the_commits() {
+            assert_eq!(branch_widget_tooltip_meta(None, None), None);
+            assert_eq!(
+                branch_widget_tooltip_meta(Some("flint"), None).as_deref(),
+                Some("Root: flint")
+            );
+            assert_eq!(
+                branch_widget_tooltip_meta(None, Some("3 outgoing commits")).as_deref(),
+                Some("3 outgoing commits")
+            );
+            assert_eq!(
+                branch_widget_tooltip_meta(Some(""), Some("")).as_deref(),
+                Some("Root: \n")
+            );
+            assert_eq!(branch_widget_tooltip_title(""), "Git Branch: ");
+            assert_eq!(branch_widget_tooltip_title("ветка"), "Git Branch: ветка");
+        }
+
+        #[test]
+        fn incoming_and_outgoing_lines_pluralize_each_direction() {
+            for (incoming, outgoing, expected) in [
+                (0, 0, None),
+                (1, 0, Some("1 incoming commit")),
+                (2, 0, Some("2 incoming commits")),
+                (0, 1, Some("1 outgoing commit")),
+                (0, 7, Some("7 outgoing commits")),
+                (1, 1, Some("1 incoming and 1 outgoing commits")),
+                (
+                    u32::MAX,
+                    u32::MAX,
+                    Some("4294967295 incoming and 4294967295 outgoing commits"),
+                ),
+            ] {
+                assert_eq!(
+                    incoming_outgoing_tooltip(incoming, outgoing).as_deref(),
+                    expected,
+                    "{incoming} in, {outgoing} out"
+                );
+            }
+        }
+
+        #[test]
+        fn a_tab_without_a_path_shows_its_name_as_the_tooltip() {
+            let name = shared("flint");
+            assert_eq!(project_widget_tooltip(&name, None), name);
+            assert_eq!(
+                project_widget_tooltip(&name, Some(Path::new("/opt/projects/ветка"))),
+                shared("/opt/projects/ветка")
+            );
+        }
+
+        #[test]
+        fn the_name_anchor_prefers_the_main_worktree() {
+            let main = Path::new("/repo");
+            let identity = Path::new("/repo/.git");
+            for (main_path, identity_path, linked, expected) in [
+                (Some(main), Some(identity), true, Some(main)),
+                (Some(main), Some(identity), false, Some(main)),
+                (Some(main), None, true, Some(main)),
+                (None, Some(identity), true, Some(identity)),
+                (None, Some(identity), false, None),
+                (None, None, true, None),
+                (None, None, false, None),
+            ] {
+                assert_eq!(
+                    linked_worktree_name_anchor(main_path, identity_path, linked),
+                    expected,
+                    "{main_path:?} {identity_path:?} {linked}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_branch_widget_has_no_text_without_a_branch_tag_or_commit() {
+            assert_eq!(
+                branch_widget_presentation(None, None, &RepositoryWidgetState::default()),
+                None
+            );
+            assert_eq!(
+                branch_widget_presentation(
+                    None,
+                    None,
+                    &widget_state(Some(RepositoryOperation::Merge), None, None)
+                ),
+                None
+            );
+            assert_eq!(
+                branch_widget_presentation(None, Some(""), &RepositoryWidgetState::default()),
+                Some(BranchWidgetPresentation {
+                    text: String::new(),
+                    icon: BranchWidgetIcon::Warning,
+                    tooltip: BranchWidgetTooltip::DetachedHead,
+                })
+            );
+        }
+
+        #[test]
+        fn only_a_rebase_names_the_rebased_branch() {
+            for (operation, expected_text) in [
+                (RepositoryOperation::Merge, "Merging 0123abcd"),
+                (
+                    RepositoryOperation::CherryPick,
+                    "Cherry-picking in 0123abcd",
+                ),
+                (RepositoryOperation::Revert, "Reverting in 0123abcd"),
+                (RepositoryOperation::Rebase, "Rebasing feature"),
+            ] {
+                let presentation = branch_widget_presentation(
+                    None,
+                    Some("0123abcd"),
+                    &widget_state(Some(operation), Some("v1.0"), Some("feature")),
+                );
+                let expected_tooltip = if operation == RepositoryOperation::Rebase {
+                    BranchWidgetTooltip::RebaseInProgress
+                } else {
+                    BranchWidgetTooltip::DetachedHead
+                };
+                assert_eq!(
+                    presentation,
+                    Some(BranchWidgetPresentation {
+                        text: expected_text.to_string(),
+                        icon: BranchWidgetIcon::Warning,
+                        tooltip: expected_tooltip,
+                    }),
+                    "{operation:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_checked_out_branch_wins_over_a_tag_and_the_rebased_branch() {
+            assert_eq!(
+                branch_widget_presentation(
+                    Some("main"),
+                    Some("0123abcd"),
+                    &widget_state(None, Some("v1.0"), Some("feature"))
+                ),
+                Some(BranchWidgetPresentation {
+                    text: "main".to_string(),
+                    icon: BranchWidgetIcon::Branch,
+                    tooltip: BranchWidgetTooltip::Branch,
+                })
+            );
+            assert_eq!(
+                branch_widget_presentation(
+                    Some("main"),
+                    None,
+                    &widget_state(Some(RepositoryOperation::Rebase), None, Some("feature"))
+                )
+                .map(|presentation| presentation.text),
+                Some("Rebasing main".to_string())
+            );
+        }
+
+        #[test]
+        fn long_names_are_cut_in_every_widget_text() {
+            let long_name = format!("{}-tail5", "x".repeat(200));
+            let cut = git_ui_core::truncate_branch_name(&long_name, MAX_BRANCH_NAME_LENGTH);
+            assert_eq!(cut.chars().count(), MAX_BRANCH_NAME_LENGTH - 1);
+            assert_eq!(
+                branch_widget_presentation(None, None, &widget_state(None, Some(&long_name), None))
+                    .map(|presentation| presentation.text),
+                Some(cut.clone())
+            );
+            assert_eq!(
+                branch_widget_presentation(
+                    Some(&long_name),
+                    None,
+                    &widget_state(Some(RepositoryOperation::Merge), None, None)
+                )
+                .map(|presentation| presentation.text),
+                Some(format!("Merging {cut}"))
+            );
+            assert_eq!(
+                branch_widget_presentation(
+                    None,
+                    Some(&long_name),
+                    &RepositoryWidgetState::default()
+                )
+                .map(|presentation| presentation.text),
+                Some(long_name.clone()),
+                "a hash is never cut"
+            );
+        }
     }
 }

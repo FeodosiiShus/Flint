@@ -1017,6 +1017,18 @@ impl MacWindowState {
         self.renderer.set_presents_with_transaction(true);
     }
 
+    /// Builds the window's glass levels when the `glass.native` setting turned on since the last
+    /// frame, and drops them when it turned off, so the window follows the setting without being
+    /// reopened.
+    fn follow_native_glass_setting(&mut self) {
+        if native_glass_available() {
+            self.prewarm_glass_levels();
+        } else if !self.glass_levels.is_empty() {
+            self.remove_glass_levels();
+            self.renderer.set_presents_with_transaction(false);
+        }
+    }
+
     /// Whether the window draws through native glass layers. Once prewarmed the window keeps
     /// its levels (hidden while unused), so the present mode stays put for the window's
     /// lifetime instead of flapping with popups.
@@ -2535,6 +2547,7 @@ impl PlatformWindow for MacWindow {
 
     fn draw(&self, scene: &gpui::Scene) {
         let mut this = self.0.lock();
+        this.follow_native_glass_setting();
         if this.has_native_glass_levels() {
             // The window's standing present mode is transactional while it has native
             // glass: prewarming sets the layers' flags once, and every frame below
@@ -4195,16 +4208,27 @@ const MAX_GLASS_LEVELS: usize = 6;
 /// a frame asks for them, which flashes.
 const PREWARMED_GLASS_VIEWS_PER_LEVEL: usize = 4;
 
+/// Whether the app wants the system's glass where the system has it: the `glass.native` setting,
+/// which is on unless the user turned it off.
+static NATIVE_GLASS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_native_glass_enabled(enabled: bool) {
+    NATIVE_GLASS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 /// Whether glass surfaces use AppKit's `NSGlassEffectView` (macOS 26) rather than the
-/// renderer's own glass. The system's material looks different from one Mac to the next, with the
-/// macOS version and the Liquid Glass setting, and its views and layers reach the screen apart
-/// from the window's frame, so Flint draws the glass itself unless `FLINT_NATIVE_GLASS` asks for
-/// the system's.
+/// renderer's own glass: the system has to have it and the app has to want it.
 pub(crate) fn native_glass_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        !window_classes().glass_view.is_null() && std::env::var_os("FLINT_NATIVE_GLASS").is_some()
-    })
+    static SYSTEM_HAS_GLASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let system_has_glass = *SYSTEM_HAS_GLASS.get_or_init(|| !window_classes().glass_view.is_null());
+    native_glass_in_use(
+        system_has_glass,
+        NATIVE_GLASS_ENABLED.load(Ordering::Relaxed),
+    )
+}
+
+fn native_glass_in_use(system_has_glass: bool, enabled: bool) -> bool {
+    system_has_glass && enabled
 }
 
 /// The draw orders of the frame's glass levels, lowest first, or none when the frame draws its
@@ -4585,6 +4609,20 @@ fn capture_window_image(window_number: u32) -> anyhow::Result<RgbaImage> {
 #[cfg(test)]
 mod native_glass_tests {
     use super::*;
+
+    #[test]
+    fn the_system_glass_needs_both_macos_26_and_the_setting() {
+        assert!(native_glass_in_use(true, true));
+        assert!(
+            !native_glass_in_use(true, false),
+            "glass.native off draws Flint's own glass on macOS 26"
+        );
+        assert!(
+            !native_glass_in_use(false, true),
+            "an older macOS has no NSGlassEffectView"
+        );
+        assert!(!native_glass_in_use(false, false));
+    }
     use gpui::{Backdrop, ContentMask, Corners, ScaledPixels, point, size};
 
     fn backdrop(order: DrawOrder, origin: (f32, f32), extent: (f32, f32)) -> Backdrop {

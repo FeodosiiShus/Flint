@@ -475,4 +475,207 @@ mod tests {
         };
         assert_eq!(session_title(&session).as_ref(), "Fix the build");
     }
+
+    fn past(id: &str, title: Option<&str>) -> PastSession {
+        PastSession {
+            id: id.to_string().into(),
+            cwd: "/repo".into(),
+            title: title.map(|title| title.to_string().into()),
+            updated_at: None,
+        }
+    }
+
+    fn picker(
+        sessions: Option<Result<Vec<PastSession>, SharedString>>,
+        query: &str,
+    ) -> SessionPickerDelegate {
+        let mut delegate = SessionPickerDelegate {
+            thread: WeakEntity::new_invalid(),
+            can_resume: true,
+            sessions,
+            rows: Vec::new(),
+            query: query.to_string(),
+            selected_index: 0,
+            _load: Task::ready(()),
+        };
+        delegate.filter();
+        delegate
+    }
+
+    fn three_sessions() -> Option<Result<Vec<PastSession>, SharedString>> {
+        Some(Ok(vec![
+            past("aaaa1111", Some("Fix the build")),
+            past("bbbb2222", Some("Write tests")),
+            past("cccc3333", None),
+        ]))
+    }
+
+    #[test]
+    fn without_a_query_every_session_follows_the_new_conversation_row() {
+        let picker = picker(three_sessions(), "");
+        assert_eq!(
+            picker.rows,
+            [
+                SessionRow::NewConversation,
+                SessionRow::Past(0),
+                SessionRow::Past(1),
+                SessionRow::Past(2)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_newest_session_is_selected_for_resume() {
+        assert_eq!(picker(three_sessions(), "").selected_index, 1);
+        assert_eq!(
+            picker(three_sessions(), "   ").selected_index,
+            1,
+            "a blank query"
+        );
+    }
+
+    #[test]
+    fn without_sessions_the_new_conversation_row_is_selected() {
+        let empty = picker(Some(Ok(Vec::new())), "");
+        assert_eq!(empty.rows, [SessionRow::NewConversation]);
+        assert_eq!(empty.selected_index, 0);
+    }
+
+    #[test]
+    fn sessions_still_loading_or_failed_show_only_the_new_conversation_row() {
+        assert_eq!(picker(None, "").rows, [SessionRow::NewConversation]);
+        assert_eq!(
+            picker(Some(Err("boom".into())), "").rows,
+            [SessionRow::NewConversation]
+        );
+    }
+
+    #[test]
+    fn a_query_filters_by_title_without_regard_to_case() {
+        let picker = picker(three_sessions(), "BUILD");
+        assert_eq!(picker.rows, [SessionRow::Past(0)]);
+        assert_eq!(picker.selected_index, 0, "a search selects its first row");
+    }
+
+    #[test]
+    fn a_query_finds_sessions_by_id() {
+        assert_eq!(picker(three_sessions(), "bbbb").rows, [SessionRow::Past(1)]);
+    }
+
+    #[test]
+    fn an_untitled_session_is_found_by_its_shown_name() {
+        assert_eq!(
+            picker(three_sessions(), "session cccc").rows,
+            [SessionRow::Past(2)]
+        );
+    }
+
+    #[test]
+    fn the_new_conversation_row_matches_its_words() {
+        for query in ["new", "conversation", "clear", "CLEAR", " new con "] {
+            assert!(
+                picker(three_sessions(), query)
+                    .rows
+                    .contains(&SessionRow::NewConversation),
+                "{query}"
+            );
+        }
+        assert!(
+            !picker(three_sessions(), "tests")
+                .rows
+                .contains(&SessionRow::NewConversation)
+        );
+    }
+
+    #[test]
+    fn a_query_that_matches_nothing_leaves_no_rows() {
+        let picker = picker(three_sessions(), "zzz");
+        assert!(picker.rows.is_empty());
+        assert_eq!(picker.selected_index, 0);
+    }
+
+    #[test]
+    fn unicode_titles_are_searched() {
+        let sessions = Some(Ok(vec![past("1", Some("Починить СБОРКУ"))]));
+        assert_eq!(picker(sessions, "сборку").rows, [SessionRow::Past(0)]);
+    }
+
+    #[test]
+    fn short_and_unicode_ids_name_untitled_sessions_whole() {
+        assert_eq!(session_title(&past("abc", None)).as_ref(), "Session abc");
+        assert_eq!(session_title(&past("", None)).as_ref(), "Session ");
+        assert_eq!(
+            session_title(&past("12345678", None)).as_ref(),
+            "Session 12345678"
+        );
+        assert_eq!(
+            session_title(&past("сессия-01", None)).as_ref(),
+            "Session сесс",
+            "eight bytes are four Cyrillic letters"
+        );
+        assert_eq!(
+            session_title(&past("ab🎉cdefgh", None)).as_ref(),
+            "Session ab🎉cd"
+        );
+    }
+
+    #[test]
+    fn an_empty_title_is_still_the_title() {
+        assert_eq!(session_title(&past("abc", Some(""))).as_ref(), "");
+    }
+
+    fn noon() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-05-10T12:00:00Z")
+            .map(|time| time.with_timezone(&Utc))
+            .unwrap()
+    }
+
+    #[test]
+    fn times_at_the_unit_boundaries() {
+        let read = |time: &str| relative_time(time, noon());
+        assert_eq!(read("2026-05-10T11:59:00Z").as_deref(), Some("1m ago"));
+        assert_eq!(read("2026-05-10T11:00:01Z").as_deref(), Some("59m ago"));
+        assert_eq!(read("2026-05-10T11:00:00Z").as_deref(), Some("1h ago"));
+        assert_eq!(read("2026-05-09T12:00:01Z").as_deref(), Some("23h ago"));
+        assert_eq!(read("2026-05-09T12:00:00Z").as_deref(), Some("1d ago"));
+        assert_eq!(read("2026-04-10T12:00:01Z").as_deref(), Some("29d ago"));
+        assert_eq!(
+            read("2026-04-10T12:00:00Z").as_deref(),
+            Some("Apr 10, 2026")
+        );
+    }
+
+    #[test]
+    fn future_times_read_as_just_now() {
+        assert_eq!(
+            relative_time("2026-05-11T12:00:00Z", noon()).as_deref(),
+            Some("just now")
+        );
+    }
+
+    #[test]
+    fn times_in_other_zones_are_compared_in_utc() {
+        assert_eq!(
+            relative_time("2026-05-10T13:30:00+02:00", noon()).as_deref(),
+            Some("30m ago")
+        );
+        assert_eq!(
+            relative_time("2025-12-31T23:00:00-05:00", noon()).as_deref(),
+            Some("Dec 31, 2025"),
+            "old dates read in the zone they were written in"
+        );
+    }
+
+    #[test]
+    fn times_that_are_not_rfc_3339_are_not_shown() {
+        for time in [
+            "",
+            "2026-05-10",
+            "2026-05-10 12:00:00",
+            "12:00",
+            "1715342400",
+        ] {
+            assert_eq!(relative_time(time, noon()), None, "{time}");
+        }
+    }
 }

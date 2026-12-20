@@ -541,6 +541,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let project_panel = ProjectPanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
+        let changes_panel = git_ui::changes_panel::ChangesPanel::load(workspace_handle.clone(), cx.clone());
         let search_panel = SearchPanel::load(workspace_handle.clone(), cx.clone());
         let project_diagnostics_panel =
             ProjectDiagnosticsPanel::load(workspace_handle.clone(), cx.clone());
@@ -566,6 +567,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(project_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(changes_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(search_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(project_diagnostics_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(language_services_panel, workspace_handle.clone(), cx.clone()),

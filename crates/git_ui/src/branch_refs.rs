@@ -91,4 +91,49 @@ mod tests {
         assert_eq!(tag.full_ref_name(), "refs/tags/v1.0.0");
         assert!(!tag.is_branch());
     }
+
+    #[test]
+    fn a_remote_target_without_a_slash_is_all_branch_and_no_remote() {
+        let target = RefTarget::remote("origin");
+        assert_eq!(target.remote_name(), None);
+        assert_eq!(target.name_without_remote(), "origin");
+        assert!(target.is_branch());
+        let empty_branch = RefTarget::remote("origin/");
+        assert_eq!(empty_branch.remote_name(), Some("origin"));
+        assert_eq!(empty_branch.name_without_remote(), "");
+    }
+
+    #[test]
+    fn targets_keep_unicode_and_long_names_whole() {
+        let long = format!("team/{}", "x".repeat(500));
+        for (target, full_ref) in [
+            (
+                RefTarget::local("ветка/🚀"),
+                "refs/heads/ветка/🚀".to_string(),
+            ),
+            (
+                RefTarget::remote("оригин/ветка"),
+                "refs/remotes/оригин/ветка".to_string(),
+            ),
+            (RefTarget::tag("релиз-1"), "refs/tags/релиз-1".to_string()),
+            (RefTarget::local(long.clone()), format!("refs/heads/{long}")),
+        ] {
+            assert_eq!(target.full_ref_name(), full_ref);
+        }
+        assert_eq!(
+            RefTarget::remote("оригин/ветка").remote_name(),
+            Some("оригин")
+        );
+    }
+
+    #[test]
+    fn targets_of_one_name_differ_by_kind() {
+        let local = RefTarget::local("x");
+        let remote = RefTarget::remote("x");
+        let tag = RefTarget::tag("x");
+        assert_ne!(local, remote);
+        assert_ne!(local, tag);
+        assert_ne!(remote, tag);
+        assert!(local.is_branch() && remote.is_branch() && !tag.is_branch());
+    }
 }
