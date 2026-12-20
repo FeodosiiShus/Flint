@@ -60,7 +60,7 @@ impl ThreadView {
     /// The pasted images whose marker is still in `text`; the rest were
     /// deleted with their marker.
     pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<schema::ImageContent> {
-        images_still_marked(std::mem::take(&mut self.pasted_images), text)
+        drain_marked_images(&mut self.pasted_images, text)
     }
 }
 
@@ -85,6 +85,13 @@ pub(crate) fn images_still_marked(
         .filter(|image| text.contains(&image_marker(image.number)))
         .map(|image| image.content)
         .collect()
+}
+
+pub(crate) fn drain_marked_images(
+    pasted: &mut Vec<PastedImage>,
+    text: &str,
+) -> Vec<schema::ImageContent> {
+    images_still_marked(std::mem::take(pasted), text)
 }
 
 #[cfg(test)]
@@ -320,5 +327,41 @@ mod tests {
         let first = pasted(1);
         assert_eq!(first, pasted(1));
         assert_ne!(first, pasted(2));
+    }
+
+    #[test]
+    fn images_still_marked_keeps_only_marked_images_in_order_and_drops_removed() {
+        let kept = images_still_marked(
+            vec![pasted(1), pasted(2), pasted(3)],
+            "before [Image #3] after [Image #1]",
+        );
+        assert_eq!(data(kept), ["data-1", "data-3"]);
+    }
+
+    #[test]
+    fn repeated_paste_numbers_do_not_reuse_deleted_numbers_while_later_remain() {
+        let remaining = vec![pasted(2), pasted(3)];
+        assert_eq!(next_image_number(&remaining), 4);
+        assert_eq!(next_image_number(&[pasted(3)]), 4);
+    }
+
+    #[test]
+    fn drain_marked_images_returns_none_when_markers_absent_and_clears() {
+        let mut pasted_images = vec![pasted(1), pasted(2)];
+        let taken = drain_marked_images(&mut pasted_images, "no image markers");
+        assert!(taken.is_empty());
+        assert!(pasted_images.is_empty());
+    }
+
+    #[test]
+    fn paste_two_remove_first_marker_then_empty_text_returns_none() {
+        let mut pasted_images = vec![pasted(1), pasted(2)];
+        let remaining = drain_marked_images(&mut pasted_images, "keep [Image #2]");
+        assert_eq!(data(remaining), ["data-2"]);
+        assert!(pasted_images.is_empty());
+
+        let after_clear = drain_marked_images(&mut pasted_images, "");
+        assert!(after_clear.is_empty());
+        assert!(pasted_images.is_empty());
     }
 }

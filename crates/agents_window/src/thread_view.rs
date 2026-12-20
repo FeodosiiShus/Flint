@@ -305,10 +305,12 @@ impl ThreadView {
         if text.trim().is_empty() {
             return;
         }
-        let images = self.take_pasted_images(&text);
-        if !self.run_kiro_view_command(&text, window, cx)
-            && !self.run_flint_command(&text, window, cx)
-        {
+        let consumed = self.run_kiro_view_command(&text, window, cx)
+            || self.run_flint_command(&text, window, cx);
+        if consumed {
+            self.pasted_images.clear();
+        } else {
+            let images = self.take_pasted_images(&text);
             self.thread.update(cx, |thread, cx| {
                 thread.attach_images(images);
                 thread.send(text, cx)
