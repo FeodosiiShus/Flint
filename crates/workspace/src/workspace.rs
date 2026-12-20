@@ -8043,13 +8043,23 @@ impl Workspace {
         show: bool,
         islands: IslandsSettings,
         workspace_area: Stateful<Div>,
+        background: Hsla,
     ) -> AnyElement {
         let frame = div()
+            .relative()
             .flex()
             .flex_row()
             .flex_1()
             .w_full()
             .overflow_hidden()
+            .bg(background)
+            .child(background_image_layer(
+                BackgroundImageTarget::EditorAndTools,
+                BackgroundImageArea::Window,
+                background,
+                false,
+                gpui::Corners::default(),
+            ))
             .when(islands.enabled, |this| this.pb(ISLANDS_EMPTY_GAP));
         if !show {
             return frame
@@ -9128,6 +9138,7 @@ impl Render for Workspace {
                                     })
                                 }))
                                 .children(self.render_notifications(window, cx)),
+                            colors.background,
                         ),
                     ),
             )

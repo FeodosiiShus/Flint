@@ -2153,67 +2153,67 @@ impl AgentsWindow {
                         h_flex()
                             .gap_1()
                             .child(
-                                Button::new(
-                                    "toggle-review",
-                                    if changed_files == 0 {
-                                        "Review".to_string()
-                                    } else {
-                                        format!("Review · {changed_files}")
-                                    },
-                                )
-                                .style(ButtonStyle::Subtle)
-                                .label_size(LabelSize::Small)
-                                .toggle_state(review_open)
-                                .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
-                                .tooltip(Tooltip::for_action_title("Review Changes", &ToggleReview))
-                                .on_click({
-                                    let view = session.view.downgrade();
-                                    move |_, window, cx| {
-                                        view.update(cx, |view, cx| {
-                                            view.toggle_review(&ToggleReview, window, cx)
-                                        })
-                                        .ok();
-                                    }
-                                }),
-                            )
-                            .child(
-                                IconButton::new("browse-session-files", IconName::FolderOpen)
-                                    .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Browse Files"))
-                                    .on_click({
-                                        let view = session.view.downgrade();
-                                        move |_, window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.browse_files(window, cx)
-                                            })
-                                            .ok();
-                                        }
-                                    }),
-                            )
-                            .child(
-                                IconButton::new("open-session-terminal", IconName::Terminal)
-                                    .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Open Terminal Here"))
-                                    .on_click({
-                                        let view = session.view.downgrade();
-                                        move |_, window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.open_terminal(window, cx)
-                                            })
-                                            .ok();
-                                        }
-                                    }),
-                            )
-                            .child(
-                                IconButton::new("open-session-folder", IconName::ArrowUpRight)
-                                    .icon_size(IconSize::Small)
+                                div().debug_selector(|| "toggle-review".into()).child(
+                                    Button::new(
+                                        "toggle-review",
+                                        if changed_files == 0 {
+                                            "Review".to_string()
+                                        } else {
+                                            format!("Review · {changed_files}")
+                                        },
+                                    )
+                                    .style(ButtonStyle::Subtle)
+                                    .label_size(LabelSize::Small)
+                                    .toggle_state(review_open)
+                                    .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
                                     .tooltip(Tooltip::for_action_title(
-                                        "Open Folder in Flint",
-                                        &OpenSessionFolder,
+                                        "Review Changes",
+                                        &ToggleReview,
                                     ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_session_folder(&OpenSessionFolder, window, cx)
-                                    })),
+                                    .on_click({
+                                        let view = session.view.downgrade();
+                                        move |_, window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.toggle_review(&ToggleReview, window, cx)
+                                            })
+                                            .ok();
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "browse-session-files".into())
+                                    .child(
+                                        IconButton::new(
+                                            "browse-session-files",
+                                            IconName::FolderOpen,
+                                        )
+                                        .icon_size(IconSize::Small)
+                                        .tooltip(Tooltip::text("Browse Files"))
+                                        .on_click({
+                                            let view = session.view.downgrade();
+                                            move |_, window, cx| {
+                                                view.update(cx, |view, cx| {
+                                                    view.browse_files(window, cx)
+                                                })
+                                                .ok();
+                                            }
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div().debug_selector(|| "open-session-folder".into()).child(
+                                    IconButton::new("open-session-folder", IconName::ArrowUpRight)
+                                        .icon_size(IconSize::Small)
+                                        .tooltip(Tooltip::for_action_title(
+                                            "Open Folder in Flint",
+                                            &OpenSessionFolder,
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_session_folder(&OpenSessionFolder, window, cx)
+                                        })),
+                                ),
                             )
                             .child(
                                 CloseButton::new("close-session", CloseButtonSize::Header)

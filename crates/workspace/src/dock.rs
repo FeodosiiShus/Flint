@@ -1422,7 +1422,11 @@ impl Render for Dock {
             let position_key = position.key();
             let resizable = self.resizable(cx);
             let centered_in_gutter = islands.enabled;
-            let divider_color = dock_divider_color(cx);
+            let divider_color = if islands.enabled {
+                cx.theme().colors().border_variant
+            } else {
+                dock_divider_color(cx)
+            };
             let divider_hover_color = dock_divider_hover_color(cx);
             let divider_active_color = dock_divider_active_color(cx);
             let divider_group: SharedString = format!("dock-resize-handle-{position_key}").into();
@@ -1602,6 +1606,15 @@ impl Render for Dock {
                             BackgroundImageArea::Window,
                             panel_background,
                             true,
+                            gpui::Corners::all(islands.corner_radius),
+                        ))
+                    })
+                    .when(glass, |this| {
+                        this.child(background_image_layer(
+                            BackgroundImageTarget::EditorAndTools,
+                            BackgroundImageArea::Window,
+                            panel_background,
+                            false,
                             gpui::Corners::all(islands.corner_radius),
                         ))
                     })

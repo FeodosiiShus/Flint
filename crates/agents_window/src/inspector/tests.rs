@@ -744,6 +744,36 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+async fn find_file_button_focuses_filter_without_terminal_button(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+    cx.run_until_parked();
+    draw(cx);
+
+    assert!(
+        cx.debug_bounds("ICON-Terminal").is_none(),
+        "terminal button should be removed from the inspector"
+    );
+    let find_file = cx
+        .debug_bounds("ICON-Plus")
+        .expect("find file button bounds");
+    cx.simulate_click(find_file.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        assert!(
+            inspector
+                .read(cx)
+                .filter_editor
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+}
+
 fn bounds_for(cx: &mut VisualTestContext, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
     cx.debug_bounds_with_prefix(selector)
         .into_iter()

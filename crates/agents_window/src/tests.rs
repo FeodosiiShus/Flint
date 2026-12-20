@@ -2491,6 +2491,111 @@ mod window {
             }
         }
     }
+
+    #[gpui::test]
+    async fn session_header_buttons_open_review_and_browse_without_terminal_button(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "check ui", &mut cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+
+        let session_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        session_view.read_with(&cx, |view, _| {
+            assert!(!view.review_open);
+        });
+
+        assert!(
+            cx.debug_bounds("ICON-Terminal").is_none(),
+            "terminal button should be removed from the session header"
+        );
+        assert!(
+            cx.debug_bounds("browse-session-files").is_some(),
+            "browse files button should be present"
+        );
+        assert!(
+            cx.debug_bounds("open-session-folder").is_some(),
+            "open folder button should be present"
+        );
+        assert!(
+            cx.debug_bounds("CLOSE_BUTTON-close-session").is_some(),
+            "close session button should be present"
+        );
+
+        let browse = cx
+            .debug_bounds("browse-session-files")
+            .expect("browse files button bounds");
+        cx.simulate_click(browse.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        session_view.read_with(&cx, |view, _| {
+            assert!(view.review_open);
+        });
+
+        let review = cx
+            .debug_bounds("toggle-review")
+            .expect("review button bounds");
+        cx.simulate_click(review.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        session_view.read_with(&cx, |view, _| {
+            assert!(!view.review_open);
+        });
+
+        cx.simulate_click(review.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        session_view.read_with(&cx, |view, _| {
+            assert!(view.review_open);
+        });
+    }
+
+    #[gpui::test]
+    async fn close_session_button_removes_a_closed_session(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "close me", &mut cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.run_until_parked();
+
+        view.update_in(&mut cx, |this, _, cx| {
+            let session = this.active_session().expect("a session is active");
+            session.thread.update(cx, |thread, _| {
+                thread.status = thread::ThreadStatus::Closed("done".into());
+            });
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+
+        let close = cx
+            .debug_bounds("CLOSE_BUTTON-close-session")
+            .expect("close session button bounds");
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        view.read_with(&cx, |this, _| {
+            assert!(this.sessions.is_empty());
+            assert!(this.active_session.is_none());
+        });
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding

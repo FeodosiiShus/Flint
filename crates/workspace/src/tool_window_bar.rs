@@ -790,14 +790,16 @@ impl Render for ToolWindowBar {
                 ToolWindowBarSide::Left => this.border_r_1(),
                 ToolWindowBarSide::Right => this.border_l_1(),
             })
-            .bar_surface(background, cx)
-            .child(background_image_layer(
-                BackgroundImageTarget::EditorAndTools,
-                BackgroundImageArea::Window,
-                background,
-                false,
-                gpui::Corners::default(),
-            ))
+            .sidebar_glass_surface(background, cx)
+            .when(!bar_is_glass(cx), |this| {
+                this.child(background_image_layer(
+                    BackgroundImageTarget::EditorAndTools,
+                    BackgroundImageArea::Window,
+                    background,
+                    false,
+                    gpui::Corners::default(),
+                ))
+            })
             .child(
                 v_flex()
                     .flex_1()

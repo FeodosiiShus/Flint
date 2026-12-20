@@ -340,15 +340,15 @@ async fn every_surface_of_the_app_follows_the_ui_standard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn every_tool_window_is_glass_but_the_project_panel(cx: &mut TestAppContext) {
+async fn every_tool_window_is_glass(cx: &mut TestAppContext) {
     let project = open_project(cx).await;
     project.workspace.read_with(&project.cx, |workspace, cx| {
         let project_panel = workspace
             .panel::<project_panel::ProjectPanel>(cx)
             .expect("the Project panel is part of the window");
         assert!(
-            !project_panel.read(cx).glass_background(cx),
-            "the Project panel reads like the editor, so it stays opaque"
+            project_panel.read(cx).glass_background(cx),
+            "the Project panel is part of the window and is glass"
         );
 
         let glass_panels = [
@@ -891,7 +891,7 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
 
     let divider_color = project
         .cx
-        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border);
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
     assert!(divider_color.a >= 0.9);
     assert_ne!(divider_color, workspace::stripe_separator_color(false));
     assert_ne!(divider_color, workspace::stripe_separator_color(true));
@@ -939,8 +939,14 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
     assert!(content.right() <= divider.left());
     assert_eq!(handle.size.width, px(6.));
     assert!(handle.contains(&divider.center()));
+    let classic_divider_color = project
+        .cx
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border);
     let classic_quad = painted_quad_at(&mut project, divider.center());
-    assert_eq!(classic_quad.background.as_solid(), Some(divider_color));
+    assert_eq!(
+        classic_quad.background.as_solid(),
+        Some(classic_divider_color)
+    );
     let editor = project
         .workspace
         .read_with(&project.cx, |workspace, cx| {
