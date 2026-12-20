@@ -351,6 +351,48 @@ async fn approvals_pause_the_turn_until_answered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn cancelling_while_starting_closes_the_thread_without_sending(cx: &mut TestAppContext) {
+    let pending_session = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_session = pending_session.clone();
+        move |message, agent| match method(message) {
+            Some("initialize") => agent.respond(&message["id"], json!({"protocolVersion": 1})),
+            Some("session/new") => *pending_session.lock() = Some(message["id"].clone()),
+            _ => {}
+        }
+    }));
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Starting);
+        assert!(thread.session_id().is_none());
+    });
+
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Closed(_)));
+        assert!(thread.session_id().is_none());
+        assert!(thread.queued_prompt.is_none());
+    });
+
+    if let Some(session_new) = pending_session.lock().take() {
+        launcher
+            .agent()
+            .respond(&session_new, json!({"sessionId": "session-1"}));
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Closed(_)));
+        assert!(thread.session_id().is_none());
+    });
+    assert!(
+        requests(&launcher, "session/prompt").is_empty(),
+        "the queued prompt is not sent"
+    );
+}
+
+#[gpui::test]
 async fn messages_sent_during_a_turn_wait_for_it(cx: &mut TestAppContext) {
     let pending_turn = Arc::new(Mutex::new(None::<Value>));
     let launcher = agent({
@@ -1693,4 +1735,149 @@ async fn options_change_only_on_a_live_session_and_for_new_values(cx: &mut TestA
         ["initialize", "session/new"],
         "without a session nothing reaches the agent"
     );
+}
+
+fn probe_command() -> AgentCommand {
+    AgentCommand {
+        program: PathBuf::from("kiro-cli"),
+        arguments: vec!["acp".to_string()],
+        environment: Vec::new(),
+    }
+}
+
+#[gpui::test]
+async fn probing_reads_the_models_without_opening_a_session(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let option = probe_model_option(
+        Harness::KiroCli,
+        probe_command(),
+        PathBuf::from("/code/app"),
+        "0.0.0".into(),
+        launcher.clone(),
+        &cx.executor(),
+    )
+    .await
+    .expect("the probe answers")
+    .expect("the models are listed");
+    assert_eq!(option.source, OptionSource::ConfigOption);
+    assert_eq!(option.current, "auto");
+    assert_eq!(
+        option
+            .choices
+            .iter()
+            .map(|choice| choice.name.to_string())
+            .collect::<Vec<_>>(),
+        ["Auto", "Claude Sonnet 4.5"]
+    );
+    assert_eq!(
+        launcher.agent().received_methods(),
+        ["initialize", "session/new"],
+        "probing does not start a turn"
+    );
+}
+
+#[gpui::test]
+async fn probing_reads_kiro_legacy_models(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let option = probe_model_option(
+        Harness::KiroCli,
+        probe_command(),
+        PathBuf::from("/code/app"),
+        "0.0.0".into(),
+        launcher.clone(),
+        &cx.executor(),
+    )
+    .await
+    .expect("the probe answers")
+    .expect("the models are listed");
+    assert_eq!(option.source, OptionSource::LegacyModel);
+    assert_eq!(option.current, "auto");
+    assert_eq!(
+        option
+            .choices
+            .iter()
+            .map(|choice| choice.name.to_string())
+            .collect::<Vec<_>>(),
+        ["Auto", "Claude Sonnet 5", "claude-opus-5"]
+    );
+}
+
+#[gpui::test]
+async fn probing_decorates_kiro_models_with_their_rates(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(
+                id,
+                json!({
+                    "sessionId": "session-1",
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "auto",
+                        "options": [
+                            {
+                                "value": "auto",
+                                "name": "Auto",
+                                "description": "Picks one",
+                                "_meta": {"kiro": {"rateMultiplier": 2, "rateUnit": "credits"}},
+                            },
+                            {
+                                "value": "sonnet",
+                                "name": "Sonnet",
+                                "_meta": {"kiro": {"rateMultiplier": 0.5}},
+                            },
+                        ],
+                    }],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let option = probe_model_option(
+        Harness::KiroCli,
+        probe_command(),
+        PathBuf::from("/code/app"),
+        "0.0.0".into(),
+        launcher.clone(),
+        &cx.executor(),
+    )
+    .await
+    .expect("the probe answers")
+    .expect("the models are listed");
+    assert_eq!(
+        option.choices[0].description.as_deref(),
+        Some("Picks one · 2× credits")
+    );
+    assert_eq!(
+        option.choices[1].description.as_deref(),
+        Some("0.5× credits")
+    );
+}
+
+#[gpui::test]
+async fn a_failed_probe_reports_the_error(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.fail(id, "no models here"),
+            _ => {}
+        }
+    }));
+    let result = probe_model_option(
+        Harness::Codex,
+        probe_command(),
+        PathBuf::from("/code/app"),
+        "0.0.0".into(),
+        launcher.clone(),
+        &cx.executor(),
+    )
+    .await;
+    assert!(result.is_err());
 }

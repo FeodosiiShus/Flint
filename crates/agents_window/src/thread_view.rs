@@ -50,7 +50,7 @@ mod child_session_view;
 mod elicitation_card;
 mod image_paste;
 mod kiro_panel;
-mod model_picker;
+pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
 mod session_controls;
@@ -262,6 +262,14 @@ impl ThreadView {
             self.accept_selected_suggestion(window, cx);
             return;
         }
+        self.send_composer_text(window, cx);
+    }
+
+    fn send_composer_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_send(cx) {
+            return;
+        }
+        self.suggestions = None;
         let text = self.composer.read(cx).text(cx);
         if text.trim().is_empty() {
             return;
@@ -282,6 +290,15 @@ impl ThreadView {
         cx.notify();
     }
 
+    pub(crate) fn can_send(&self, cx: &App) -> bool {
+        let thread = self.thread.read(cx);
+        !thread.omp.in_terminal
+            && !matches!(
+                thread.status,
+                ThreadStatus::Failed(_) | ThreadStatus::Closed(_)
+            )
+    }
+
     pub fn stop(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
         if self.suggestions.take().is_some() {
             cx.notify();
@@ -291,7 +308,16 @@ impl ThreadView {
             cx.propagate();
             return;
         }
+        self.cancel_turn(cx);
+    }
+
+    fn cancel_turn(&mut self, cx: &mut Context<Self>) {
+        if !self.thread.read(cx).status.is_running() {
+            return;
+        }
+        self.suggestions = None;
         self.thread.update(cx, |thread, cx| thread.cancel(cx));
+        cx.notify();
     }
 
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
@@ -995,7 +1021,7 @@ impl ThreadView {
                                 PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
                             );
                             Button::new(
-                                ("permission-option", index * 16 + option_index),
+                                permission_option_id(index, option_index),
                                 option.name.clone(),
                             )
                             .style(if allows {
@@ -1286,28 +1312,34 @@ impl ThreadView {
             Some(provider) => format!("{} · {provider}", option.name).into(),
             None => option.name.clone(),
         };
-        PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))
-            .menu(move |window, cx| {
-                let delegate = ModelPickerDelegate::new(weak_thread.clone(), &option);
-                Some(cx.new(|cx| {
-                    Picker::list(delegate, window, cx)
-                        .popover()
-                        .initial_width(rems(26.))
-                        .max_height(rems(28.))
-                }))
-            })
-            .trigger_with_tooltip(
-                Button::new("model-picker-trigger", label)
-                    .style(ButtonStyle::Transparent)
-                    .size(ButtonSize::Compact)
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    ),
-                Tooltip::text(tooltip),
+        div()
+            .min_w_0()
+            .debug_selector(|| "thread-model-picker".into())
+            .child(
+                PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))
+                    .menu(move |window, cx| {
+                        let delegate = ModelPickerDelegate::new(weak_thread.clone(), &option);
+                        Some(cx.new(|cx| {
+                            Picker::list(delegate, window, cx)
+                                .popover()
+                                .initial_width(rems(26.))
+                                .max_height(rems(28.))
+                        }))
+                    })
+                    .trigger_with_tooltip(
+                        Button::new("model-picker-trigger", label)
+                            .style(ButtonStyle::Transparent)
+                            .size(ButtonSize::Compact)
+                            .truncate(true)
+                            .end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                        Tooltip::text(tooltip),
+                    )
+                    .anchor(gpui::Anchor::BottomLeft),
             )
-            .anchor(gpui::Anchor::BottomLeft)
             .into_any_element()
     }
 
@@ -1318,24 +1350,19 @@ impl ThreadView {
         let colors = cx.theme().colors();
         let thread = self.thread.read(cx);
         let running = thread.status.is_running();
-        let can_send = !matches!(
-            thread.status,
-            ThreadStatus::Failed(_) | ThreadStatus::Closed(_)
-        );
+        let can_send = self.can_send(cx);
         let action_button = if running {
             IconButton::new("stop-turn", IconName::Stop)
                 .style(ButtonStyle::Filled)
                 .icon_color(Color::Error)
                 .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
-                .on_click(cx.listener(|this, _, window, cx| this.stop(&StopTurn, window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx)))
         } else {
             IconButton::new("send-message", IconName::ArrowUp)
                 .style(ButtonStyle::Filled)
                 .disabled(!can_send)
                 .tooltip(Tooltip::for_action_title("Send", &SendMessage))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.send_message(&SendMessage, window, cx)),
-                )
+                .on_click(cx.listener(|this, _, window, cx| this.send_composer_text(window, cx)))
         };
         v_flex()
             .key_context("AgentComposer")
@@ -1629,6 +1656,13 @@ impl ThreadView {
         }
         self.review_open = true;
         cx.notify();
+    }
+
+    pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspector(window, cx).is_some() {
+            self.review_open = true;
+            cx.notify();
+        }
     }
 
     pub fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2258,6 +2292,10 @@ fn render_suggestion(
         .into_any_element()
 }
 
+fn permission_option_id(card_index: usize, option_index: usize) -> SharedString {
+    SharedString::from(format!("permission-option-{card_index}-{option_index}"))
+}
+
 fn format_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     if seconds < 60 {
@@ -2483,5 +2521,18 @@ mod tests {
         assert_eq!(values("GPT"), ["openai/gpt-5"], "names match too");
         assert_eq!(values("openai/"), ["openai/gpt-5"]);
         assert!(values("gemini").is_empty());
+    }
+
+    #[test]
+    fn permission_option_ids_stay_unique_past_sixteen_options() {
+        let mut ids = HashSet::new();
+        for card_index in 0..3 {
+            for option_index in 0..24 {
+                assert!(
+                    ids.insert(permission_option_id(card_index, option_index)),
+                    "every permission option has its own id"
+                );
+            }
+        }
     }
 }

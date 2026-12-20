@@ -12,7 +12,7 @@ use language::{LanguageRegistry, ProjectFit, ServerActivationRule, ServerProject
 use lsp::LanguageServerName;
 use parking_lot::Mutex;
 use settings::WorktreeId;
-use worktree::{PathChange, Snapshot, UpdatedEntriesSet};
+use worktree::{PathChange, Snapshot, UpdatedEntriesSet, UpdatedExcludedPathsSet};
 
 const PACKAGE_MANIFEST_NAME: &str = "package.json";
 const MAX_PACKAGE_MANIFESTS: usize = 64;
@@ -113,6 +113,10 @@ impl ServerProbe {
                 .fit
                 .as_ref()
                 .is_some_and(|fit| changes.iter().any(|(path, _, _)| fit.reads(path.as_ref())))
+    }
+
+    fn affected_by_excluded_churn(&self, changes: &UpdatedExcludedPathsSet) -> bool {
+        self.pins_installation() && changes_affect_excluded_installation(changes)
     }
 }
 
@@ -257,6 +261,41 @@ impl ServerActivationGate {
             }
         }
     }
+
+    pub(crate) fn reprobe_excluded_affected(
+        &self,
+        worktree_id: WorktreeId,
+        changes: &UpdatedExcludedPathsSet,
+        snapshot: &Snapshot,
+    ) {
+        if !changes_affect_excluded_installation(changes) {
+            return;
+        }
+        let mut entries = self.entries.lock();
+        for ((entry_worktree_id, server_name), entry) in entries.iter_mut() {
+            if *entry_worktree_id != worktree_id {
+                continue;
+            }
+            if entry.probing && entry.stale {
+                continue;
+            }
+            let probe = ServerProbe::for_server(&self.languages, server_name);
+            if !probe.affected_by_excluded_churn(changes) {
+                continue;
+            }
+            if entry.probing {
+                entry.stale = true;
+            } else {
+                entry.send_probe(
+                    &self.probe_requests,
+                    worktree_id,
+                    server_name,
+                    probe,
+                    snapshot.clone(),
+                );
+            }
+        }
+    }
 }
 
 fn changes_affect_installation(changes: &UpdatedEntriesSet) -> bool {
@@ -264,6 +303,44 @@ fn changes_affect_installation(changes: &UpdatedEntriesSet) -> bool {
         path.file_name()
             .is_some_and(|file_name| INSTALLATION_FILES.contains(&file_name))
     })
+}
+
+fn changes_affect_excluded_installation(changes: &UpdatedExcludedPathsSet) -> bool {
+    changes
+        .iter()
+        .any(|(path, change)| path_affects_excluded_installation(path, *change))
+}
+
+fn path_affects_excluded_installation(path: &util::rel_path::RelPath, change: PathChange) -> bool {
+    let boundary_change = matches!(
+        change,
+        PathChange::Added | PathChange::Removed | PathChange::AddedOrUpdated
+    );
+    let mut components = path
+        .components()
+        .skip_while(|component| *component != "node_modules");
+    if components.next().is_none() {
+        return false;
+    }
+    let Some(first) = components.next() else {
+        return boundary_change;
+    };
+    if first == ".package-lock.json" {
+        return true;
+    }
+    if first.starts_with('.') {
+        return false;
+    }
+    let Some(second) = components.next() else {
+        return boundary_change;
+    };
+    if first.starts_with('@') {
+        let Some(third) = components.next() else {
+            return boundary_change;
+        };
+        return third == PACKAGE_MANIFEST_NAME && components.next().is_none();
+    }
+    second == PACKAGE_MANIFEST_NAME && components.next().is_none()
 }
 
 /// The version of the first of `project_packages` that Node resolves from the worktree, looking
@@ -664,6 +741,47 @@ mod tests {
             !gate.record_installation(worktree_id, &type_checker, Some("typescript@7.0.0".into())),
             "the same version again is no change"
         );
+    }
+
+    fn excluded_changes(entries: &[(&str, PathChange)]) -> UpdatedExcludedPathsSet {
+        Arc::from(
+            entries
+                .iter()
+                .map(|(path, change)| (Arc::from(util::rel_path::rel_path(path)), *change))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn excluded_package_installs_affect_installation_probes() {
+        assert!(changes_affect_excluded_installation(&excluded_changes(&[
+            ("node_modules", PathChange::Added),
+            ("node_modules", PathChange::Removed),
+            ("node_modules/oxlint", PathChange::Added),
+            ("node_modules/oxlint", PathChange::Removed),
+            ("node_modules/oxlint", PathChange::AddedOrUpdated),
+            ("node_modules/oxlint/package.json", PathChange::Added),
+            ("node_modules/oxlint/package.json", PathChange::Updated),
+            ("node_modules/@biomejs/biome", PathChange::Added),
+            ("node_modules/@biomejs/biome", PathChange::Removed),
+            (
+                "node_modules/@biomejs/biome/package.json",
+                PathChange::Updated
+            ),
+            ("node_modules/.package-lock.json", PathChange::Updated),
+            ("packages/web/node_modules/eslint", PathChange::Added),
+            (
+                "packages/web/node_modules/eslint/package.json",
+                PathChange::Added
+            ),
+        ])));
+        assert!(!changes_affect_excluded_installation(&excluded_changes(&[
+            ("node_modules/oxlint", PathChange::Updated),
+            ("node_modules/oxlint/index.js", PathChange::Added),
+            ("node_modules/oxlint/bin/oxlint", PathChange::Updated),
+            ("node_modules/.bin/oxlint", PathChange::Updated),
+            ("node_modules/.cache/chunk.js", PathChange::Added),
+        ])));
     }
 
     #[gpui::test]

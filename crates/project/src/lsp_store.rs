@@ -294,6 +294,7 @@ struct LanguageServerSeed {
     name: LanguageServerName,
     toolchain: Option<Toolchain>,
     settings: LanguageServerSeedSettings,
+    installation: Option<Option<SharedString>>,
 }
 
 #[derive(Debug)]
@@ -416,6 +417,7 @@ impl LocalLspStore {
                 initialization_options: disposition.settings.initialization_options.clone(),
             },
             toolchain: disposition.toolchain.clone(),
+            installation: disposition.installation.clone(),
         };
         let server_id = if let Some(state) = self.language_server_ids.get(&key) {
             state.id
@@ -504,9 +506,7 @@ impl LocalLspStore {
 
         // A project that pins its own version (TypeScript 7, Biome, oxlint in its
         // `node_modules`) keeps a server of that version; folders share only the same version.
-        let installation = self
-            .server_activation
-            .installation(key.worktree_id, &key.name)?;
+        let installation = key.installation.as_ref()?;
         let worktree_store = self.worktree_store.read(cx);
         self.language_server_ids
             .iter()
@@ -515,11 +515,7 @@ impl LocalLspStore {
                     && seed.name == key.name
                     && seed.toolchain == key.toolchain
                     && seed.settings == key.settings
-                    && self
-                        .server_activation
-                        .installation(seed.worktree_id, &seed.name)
-                        .as_ref()
-                        == Some(&installation)
+                    && seed.installation.as_ref() == Some(installation)
                     && worktree_store
                         .worktree_for_id(seed.worktree_id, cx)
                         .is_some_and(|worktree| worktree.read(cx).is_visible())
@@ -537,6 +533,41 @@ impl LocalLspStore {
                 None => false,
             })
             .min()
+    }
+
+    fn remove_language_server_seeds(&mut self, key: &LanguageServerSeed) {
+        let seeds: Vec<LanguageServerSeed> = self
+            .language_server_ids
+            .keys()
+            .filter(|seed| {
+                seed.worktree_id == key.worktree_id
+                    && seed.name == key.name
+                    && seed.toolchain == key.toolchain
+                    && seed.settings == key.settings
+            })
+            .cloned()
+            .collect();
+        for seed in seeds {
+            let Some(state) = self.language_server_ids.remove(&seed) else {
+                continue;
+            };
+            let folders_to_remove: Vec<Uri> = state
+                .workspace_folders
+                .iter()
+                .filter(|folder| {
+                    !self.language_server_ids.values().any(|other_state| {
+                        other_state.id == state.id
+                            && other_state.workspace_folders.contains(*folder)
+                    })
+                })
+                .cloned()
+                .collect();
+            for folder in folders_to_remove {
+                if let Some(server_state) = self.language_servers.get(&state.id) {
+                    server_state.remove_workspace_folder(folder);
+                }
+            }
+        }
     }
 
     fn update_binary_status(&self, server_name: LanguageServerName, status: BinaryStatus) {
@@ -5276,6 +5307,7 @@ impl LspStore {
                             },
                             cx,
                         );
+                        this.refresh_server_activation_for_excluded_paths(&worktree, changes, cx);
                     }
                     worktree::Event::UpdatedGitRepositories(_)
                     | worktree::Event::DeletedEntry(_)
@@ -5360,6 +5392,23 @@ impl LspStore {
             worktree_id,
             changes,
             &worktree.read(cx).snapshot(),
+        );
+    }
+
+    fn refresh_server_activation_for_excluded_paths(
+        &self,
+        worktree: &Entity<Worktree>,
+        changes: &worktree::UpdatedExcludedPathsSet,
+        cx: &App,
+    ) {
+        let Some(local) = self.as_local() else {
+            return;
+        };
+        let worktree = worktree.read(cx);
+        local.server_activation.reprobe_excluded_affected(
+            worktree.id(),
+            changes,
+            &worktree.snapshot(),
         );
     }
 
@@ -6786,8 +6835,9 @@ impl LspStore {
                                     &path.path,
                                     language.name(),
                                 ),
+                                installation: disposition.installation.clone(),
                             };
-                            local.language_server_ids.remove(&key);
+                            local.remove_language_server_seeds(&key);
 
                             local.get_or_insert_language_server(
                                 &worktree,

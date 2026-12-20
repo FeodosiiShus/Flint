@@ -7,7 +7,7 @@ mod usage;
 mod worktree;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -22,12 +22,13 @@ use git_ui_core::worktree_dialog::{
     recent_repositories,
 };
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, Global, KeyContext, PathPromptOptions, PromptLevel,
-    Render, SharedString, Subscription, Task, TextStyle, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
-    actions, ease_out_quint, point, px, size,
+    Anchor, Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _,
+    Context, Entity, EventEmitter, FocusHandle, Focusable, Global, KeyContext, PathPromptOptions,
+    PromptLevel, Render, SharedString, Subscription, Task, TextStyle, TitlebarOptions, WeakEntity,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle,
+    WindowOptions, actions, ease_out_quint, point, px, size,
 };
+use picker::Picker;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
@@ -41,8 +42,12 @@ pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
 
 use acp::{AgentCommand, AgentLauncher, ProcessLauncher};
 use harness::Harness;
-use thread::{AgentThread, StartOptions, ThreadEvent, ThreadStatus};
+use thread::{
+    AgentThread, OptionCategory, OptionChoice, StartOptions, ThreadEvent, ThreadOption,
+    ThreadStatus,
+};
 use thread_view::ThreadView;
+use thread_view::model_picker::{ModelPickerDelegate, OnPick};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -74,9 +79,9 @@ const SIDEBAR_WIDTH: f32 = 260.;
 const TITLEBAR_HEIGHT: f32 = 38.;
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
-const SIDEBAR_OPACITY: f32 = 0.38;
-const CONTENT_OPACITY: f32 = 0.6;
 const COMPOSER_CORNER_RADIUS: f32 = 18.;
+const DEFAULT_MODEL_LABEL: &str = "Default";
+const DEFAULT_MODEL_VALUE: &str = "";
 const LAST_HARNESS_KEY: &str = "agents_window_last_harness";
 const LAST_MODEL_KEY_PREFIX: &str = "agents_window_last_model_";
 
@@ -290,7 +295,7 @@ fn load_remembered_choices(cx: &App) -> RememberedChoices {
         .into_iter()
         .filter_map(|harness| {
             let model = store.read_kvp(&model_key(harness)).log_err().flatten()?;
-            Some((harness, SharedString::from(model)))
+            (!model.is_empty()).then(|| (harness, SharedString::from(model)))
         })
         .collect();
     RememberedChoices { harness, models }
@@ -299,6 +304,11 @@ fn load_remembered_choices(cx: &App) -> RememberedChoices {
 fn remember(key: String, value: String, cx: &App) {
     let store = KeyValueStore::global(cx);
     db::write_and_log(cx, move || async move { store.write_kvp(key, value).await });
+}
+
+fn forget(key: String, cx: &App) {
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move { store.delete_kvp(key).await });
 }
 
 pub struct AgentsWindow {
@@ -312,6 +322,7 @@ pub struct AgentsWindow {
     folders: Vec<PathBuf>,
     selected_folder: Option<PathBuf>,
     checkouts: FolderCheckouts,
+    checkouts_folder: Option<PathBuf>,
     /// How to start each harness, or `None` when it is not installed.
     installed: Vec<(Harness, Option<AgentCommand>)>,
     selected_harness: Harness,
@@ -320,6 +331,10 @@ pub struct AgentsWindow {
     /// The model last picked inside a session of each harness, applied when
     /// the next session of that harness starts.
     remembered_models: HashMap<Harness, SharedString>,
+    model_catalogs: HashMap<Harness, ThreadOption>,
+    model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
+    probed_model_harnesses: HashSet<Harness>,
+    probing_model_harness: Option<Harness>,
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
     prompt_editor: Entity<Editor>,
@@ -337,6 +352,7 @@ pub struct AgentsWindow {
     close_confirmed: bool,
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
+    _probe_models: Task<()>,
     _clock: Task<()>,
     _worktree_form_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -422,6 +438,7 @@ impl AgentsWindow {
             folders: Vec::new(),
             selected_folder: None,
             checkouts: FolderCheckouts::default(),
+            checkouts_folder: None,
             installed: Harness::ALL
                 .iter()
                 .map(|harness| (*harness, None))
@@ -429,6 +446,10 @@ impl AgentsWindow {
             selected_harness: remembered.harness.unwrap_or(Harness::ALL[0]),
             prompt_keyword_stops: Vec::new(),
             remembered_models: remembered.models,
+            model_catalogs: HashMap::new(),
+            model_menu: PopoverMenuHandle::default(),
+            probed_model_harnesses: HashSet::new(),
+            probing_model_harness: None,
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
             prompt_editor,
@@ -443,6 +464,7 @@ impl AgentsWindow {
             close_confirmed: false,
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
+            _probe_models: Task::ready(()),
             _clock: Task::ready(()),
             _worktree_form_subscription: None,
             _subscriptions: subscriptions,
@@ -465,9 +487,18 @@ impl AgentsWindow {
         let Some(first) = folders.first().cloned() else {
             return;
         };
+        let previous_folders = self.folders.clone();
         for folder in folders.into_iter().rev() {
             self.folders.retain(|existing| existing != &folder);
             self.folders.insert(0, folder);
+        }
+        if self.selected_folder.as_ref() == Some(&first)
+            && self.checkouts_folder.as_ref() == Some(&first)
+        {
+            if self.folders != previous_folders {
+                cx.notify();
+            }
+            return;
         }
         self.select_folder(first, cx);
     }
@@ -481,6 +512,12 @@ impl AgentsWindow {
         if self.selected_folder.as_ref() != Some(&folder) {
             self.selected_worktree = None;
             self.checkouts = FolderCheckouts::default();
+            self.checkouts_folder = None;
+            if self.probing_model_harness.is_some() {
+                self.probing_model_harness = None;
+                self._probe_models = Task::ready(());
+            }
+            self.probed_model_harnesses.clear();
         }
         self.selected_folder = Some(folder.clone());
         let fs = self.app_state.fs.clone();
@@ -529,6 +566,7 @@ impl AgentsWindow {
                         this.selected_worktree = None;
                     }
                     this.checkouts = checkouts;
+                    this.checkouts_folder = Some(folder.clone());
                     cx.notify();
                     Some(this.window_handle)
                 })
@@ -656,7 +694,9 @@ impl AgentsWindow {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                let installed_changed = this.installed != installed;
                 this.installed = installed;
+                let previous_harness = this.selected_harness;
                 if !this.is_installed(this.selected_harness)
                     && let Some(harness) = this
                         .installed
@@ -667,7 +707,14 @@ impl AgentsWindow {
                     this.selected_harness = harness;
                     this.paint_prompt_keywords(cx);
                 }
-                cx.notify();
+                let selected_changed = this.selected_harness != previous_harness;
+                if selected_changed {
+                    this.cancel_model_probe(previous_harness);
+                    this.cancel_model_probe(this.selected_harness);
+                }
+                if installed_changed || selected_changed {
+                    cx.notify();
+                }
             })
             .ok();
         });
@@ -696,6 +743,10 @@ impl AgentsWindow {
     }
 
     fn select_harness(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        if self.selected_harness != harness {
+            self.cancel_model_probe(self.selected_harness);
+            self.cancel_model_probe(harness);
+        }
         self.selected_harness = harness;
         self.error = None;
         self.paint_prompt_keywords(cx);
@@ -715,21 +766,217 @@ impl AgentsWindow {
         self.remembered_models.insert(harness, model);
     }
 
+    fn choose_start_model(
+        &mut self,
+        harness: Harness,
+        value: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if value.is_empty() {
+            if self.remembered_models.remove(&harness).is_some() {
+                forget(model_key(harness), cx);
+            }
+        } else {
+            self.remember_model(harness, value, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_model_option(&self, harness: Harness, catalog: Option<&ThreadOption>) -> ThreadOption {
+        let remembered = self.remembered_models.get(&harness);
+        let mut choices = vec![OptionChoice {
+            value: DEFAULT_MODEL_VALUE.into(),
+            name: DEFAULT_MODEL_LABEL.into(),
+            description: None,
+            group: None,
+        }];
+        if let Some(catalog) = catalog {
+            choices.extend(catalog.choices.iter().cloned());
+        } else if let Some(remembered) = remembered
+            && !remembered.is_empty()
+            && !choices.iter().any(|choice| &choice.value == remembered)
+        {
+            choices.push(OptionChoice {
+                value: SharedString::clone(remembered),
+                name: SharedString::clone(remembered),
+                description: None,
+                group: None,
+            });
+        }
+        let current = match remembered {
+            Some(remembered) if !remembered.is_empty() => SharedString::clone(remembered),
+            _ => catalog
+                .map(|catalog| catalog.current.clone())
+                .unwrap_or_else(|| DEFAULT_MODEL_VALUE.into()),
+        };
+        ThreadOption {
+            id: catalog
+                .map(|catalog| catalog.id.clone())
+                .unwrap_or_else(|| "model".into()),
+            name: catalog
+                .map(|catalog| catalog.name.clone())
+                .unwrap_or_else(|| "Model".into()),
+            category: OptionCategory::Model,
+            current,
+            choices,
+            source: catalog
+                .map(|catalog| catalog.source)
+                .unwrap_or(thread::OptionSource::ConfigOption),
+        }
+    }
+
+    fn start_model_label(&self, harness: Harness, catalog: Option<&ThreadOption>) -> SharedString {
+        let Some(catalog) = catalog else {
+            if self.probing_model_harness != Some(harness)
+                && let Some(remembered) = self.remembered_models.get(&harness)
+            {
+                return SharedString::clone(remembered);
+            }
+            return DEFAULT_MODEL_LABEL.into();
+        };
+        if let Some(remembered) = self.remembered_models.get(&harness) {
+            return catalog
+                .choices
+                .iter()
+                .find(|choice| &choice.value == remembered)
+                .map(|choice| choice.name.clone())
+                .unwrap_or_else(|| SharedString::clone(remembered));
+        }
+        catalog.current_name()
+    }
+
+    fn start_model_menu_builder(
+        weak_this: WeakEntity<Self>,
+        harness: Harness,
+        option: ThreadOption,
+        current: SharedString,
+    ) -> Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<Picker<ModelPickerDelegate>>>> {
+        Rc::new(move |window, cx| {
+            let weak_this = weak_this.clone();
+            let option = option.clone();
+            let current = current.clone();
+            let on_pick: OnPick = Rc::new(move |value, _window, cx| {
+                weak_this
+                    .update(cx, |this, cx| this.choose_start_model(harness, value, cx))
+                    .ok();
+            });
+            let delegate = ModelPickerDelegate::picking(&option, current, on_pick);
+            Some(cx.new(|cx| {
+                Picker::list(delegate, window, cx)
+                    .popover()
+                    .initial_width(rems(26.))
+                    .max_height(rems(28.))
+            }))
+        })
+    }
+
+    fn refresh_start_model_menu(
+        &self,
+        weak_this: WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !self.model_menu.is_deployed() {
+            return;
+        }
+        let harness = self.selected_harness;
+        let catalog = self.model_catalogs.get(&harness);
+        let option = self.start_model_option(harness, catalog);
+        let current = option.current.clone();
+        let builder = Self::start_model_menu_builder(weak_this, harness, option, current);
+        self.model_menu.refresh_menu(window, cx, builder);
+    }
+
+    fn cancel_model_probe(&mut self, harness: Harness) {
+        if self.probing_model_harness == Some(harness) {
+            self.probing_model_harness = None;
+            self._probe_models = Task::ready(());
+        }
+        self.probed_model_harnesses.remove(&harness);
+    }
+
+    fn ensure_model_catalog(&mut self, cx: &mut Context<Self>) {
+        let harness = self.selected_harness;
+        if self.model_catalogs.contains_key(&harness)
+            || self.probing_model_harness == Some(harness)
+            || self.probed_model_harnesses.contains(&harness)
+        {
+            return;
+        }
+        let Some(command) = self.agent_command(harness).cloned() else {
+            return;
+        };
+        let Some(directory) = self.selected_folder.clone() else {
+            return;
+        };
+        let launcher = self.services.launcher.clone();
+        let client_version = release_channel::AppVersion::global(cx).to_string();
+        let executor = cx.background_executor().clone();
+        self.probed_model_harnesses.insert(harness);
+        self.probing_model_harness = Some(harness);
+        self._probe_models = cx.spawn(async move |this, cx| {
+            let model = thread::probe_model_option(
+                harness,
+                command,
+                directory,
+                client_version,
+                launcher,
+                &executor,
+            )
+            .await
+            .log_err()
+            .flatten();
+            this.update(cx, |this, cx| {
+                if this.probing_model_harness == Some(harness) {
+                    this.probing_model_harness = None;
+                }
+                let catalog_changed = if let Some(model) = model {
+                    let changed = this.model_catalogs.get(&harness) != Some(&model);
+                    this.model_catalogs.insert(harness, model);
+                    changed
+                } else {
+                    false
+                };
+                if catalog_changed && this.model_menu.is_deployed() {
+                    let window_handle = this.window_handle;
+                    let weak_this = cx.weak_entity();
+                    cx.update_window(window_handle, |_, window, cx| {
+                        this.refresh_start_model_menu(weak_this, window, cx);
+                    })
+                    .log_err();
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
     /// Remembers the model when the user picks another one inside a session.
     fn note_session_model(&mut self, id: SessionId, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) else {
             return;
         };
-        let model = session
+        let harness = session.harness;
+        let option = session
             .thread
             .read(cx)
-            .option(thread::OptionCategory::Model)
-            .map(|option| option.current.clone());
-        if model == session.model {
-            return;
+            .option(OptionCategory::Model)
+            .cloned();
+        let model = option.as_ref().map(|option| option.current.clone());
+        let previous = if model == session.model {
+            None
+        } else {
+            Some(std::mem::replace(&mut session.model, model.clone()))
+        };
+        if let Some(option) = option.as_ref()
+            && self.model_catalogs.get(&harness) != Some(option)
+        {
+            self.model_catalogs.insert(harness, option.clone());
         }
-        let previous = std::mem::replace(&mut session.model, model.clone());
-        let harness = session.harness;
+        let Some(previous) = previous else {
+            return;
+        };
         // The first model a session reports is the one it started with, not
         // one the user picked.
         if previous.is_none() {
@@ -1171,6 +1418,7 @@ impl AgentsWindow {
                 this.note_session_model(id, cx);
                 cx.notify();
             }),
+            cx.observe(&view, |_, _, cx| cx.notify()),
         ];
         self.sessions.insert(
             0,
@@ -1213,6 +1461,7 @@ impl AgentsWindow {
                     this.should_move_window = !window.default_prevented();
                 }),
             )
+            .on_mouse_down_out(cx.listener(|this, _, _, _| this.should_move_window = false))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, _| this.should_move_window = false),
@@ -1246,7 +1495,8 @@ impl AgentsWindow {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
-            .bar_surface(colors.panel_background.opacity(SIDEBAR_OPACITY), cx)
+            .debug_selector(|| "agents-window-sidebar".into())
+            .bar_surface(sidebar_surface(cx), cx)
             .border_r_1()
             .border_color(colors.border_variant.opacity(0.35))
             .child(div().h(px(TITLEBAR_HEIGHT)).flex_none())
@@ -1376,6 +1626,46 @@ impl AgentsWindow {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)))
             .into_any_element()
+    }
+
+    fn render_start_model_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let harness = self.selected_harness;
+        let catalog = self.model_catalogs.get(&harness);
+        let label = self.start_model_label(harness, catalog);
+        let option = self.start_model_option(harness, catalog);
+        let current = option.current.clone();
+        let weak_this = cx.weak_entity();
+        let builder = Self::start_model_menu_builder(weak_this.clone(), harness, option, current);
+        let open_weak_this = weak_this;
+        div()
+            .debug_selector(|| "start-page-model-picker".into())
+            .child(
+                PopoverMenu::new("start-page-model-menu")
+                    .with_handle(self.model_menu.clone())
+                    .anchor(Anchor::TopLeft)
+                    .on_open(Rc::new(move |_window, cx| {
+                        let weak_this = open_weak_this.clone();
+                        cx.defer(move |cx| {
+                            weak_this
+                                .update(cx, |this, cx| this.ensure_model_catalog(cx))
+                                .ok();
+                        });
+                    }))
+                    .menu(move |window, cx| builder(window, cx))
+                    .trigger(
+                        Button::new("start-page-model-picker-trigger", label)
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .truncate(true)
+                            .end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .tooltip(Tooltip::text("Model")),
+                    ),
+            )
     }
 
     fn render_folder_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1526,6 +1816,7 @@ impl AgentsWindow {
         let missing_harness = (!self.is_installed(self.selected_harness))
             .then(|| missing_harness_message(self.selected_harness));
         let is_repository = self.checkouts.is_repository;
+        let model_picker = self.render_start_model_picker(cx).into_any_element();
         let folder_chip = self.render_folder_chip(cx).into_any_element();
         let checkout_chip = is_repository.then(|| self.render_checkout_chip(cx).into_any_element());
         let worktree_form = self
@@ -1572,6 +1863,7 @@ impl AgentsWindow {
             .w_full()
             .px_1()
             .gap_1()
+            .child(model_picker)
             .child(folder_chip)
             .children(checkout_chip);
         let worktree_card = worktree_form.map(|form| {
@@ -1715,8 +2007,10 @@ impl AgentsWindow {
                                     .on_click({
                                         let view = session.view.downgrade();
                                         move |_, window, cx| {
-                                            view.update(cx, |view, cx| view.show_panel(window, cx))
-                                                .ok();
+                                            view.update(cx, |view, cx| {
+                                                view.browse_files(window, cx)
+                                            })
+                                            .ok();
                                         }
                                     }),
                             )
@@ -1900,10 +2194,11 @@ impl Render for AgentsWindow {
             .child(sidebar)
             .child(
                 div()
+                    .debug_selector(|| "agents-window-content".into())
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .bg(colors.editor_background.opacity(CONTENT_OPACITY))
+                    .bg(content_surface(cx))
                     .child(content),
             )
     }
@@ -1974,6 +2269,14 @@ fn render_status(id: SessionId, status: &ThreadStatus) -> impl IntoElement {
         .flex_none()
         .justify_center()
         .child(indicator)
+}
+
+fn sidebar_surface(cx: &App) -> gpui::Hsla {
+    cx.theme().colors().panel_background
+}
+
+fn content_surface(cx: &App) -> gpui::Hsla {
+    cx.theme().colors().editor_background
 }
 
 /// The surface of the composer's cards: glass like the other islands of the

@@ -2512,6 +2512,63 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_cmd_t_opens_a_terminal_tab_in_the_center_pane(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.update(|_, cx| {
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(
+                    settings::DEFAULT_KEYMAP_PATH,
+                    cx,
+                )
+                .expect("the shipped keymap loads"),
+            );
+        });
+        let pane_focus_handle = window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace();
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.read_with(cx, |pane, cx| pane.focus_handle(cx))
+            })
+            .expect("the workspace window is open");
+        cx.update(|window, cx| {
+            window.focus(&pane_focus_handle, cx);
+        });
+
+        cx.simulate_keystrokes("cmd-t");
+        cx.run_until_parked();
+
+        let center_pane = window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).active_pane().clone()
+            })
+            .expect("the workspace window is open");
+        center_pane.read_with(cx, |pane, _| {
+            assert_eq!(
+                pane.items_len(),
+                1,
+                "cmd-t opens a terminal tab in the editor"
+            );
+            assert!(
+                pane.active_item()
+                    .and_then(|item| item.downcast::<TerminalView>())
+                    .is_some(),
+                "the editor tab holds a terminal"
+            );
+        });
+        terminal_panel.read_with(cx, |panel, cx| {
+            assert_eq!(
+                panel.active_pane.read(cx).items_len(),
+                0,
+                "the terminal panel stays empty"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn test_new_terminal_opens_in_panel_when_panel_focused(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         init_test(cx);

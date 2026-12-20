@@ -2145,6 +2145,7 @@ pub struct NewWorktreeModal {
     repositories: Vec<Entity<Repository>>,
     focused_dock: Option<DockPosition>,
     _subscription: Subscription,
+    _form_observation: Subscription,
 }
 
 impl NewWorktreeModal {
@@ -2178,12 +2179,14 @@ impl NewWorktreeModal {
         let form =
             cx.new(|cx| NewWorktreeForm::new(backend, fs, form_repositories, prefill, window, cx));
         let subscription = cx.subscribe_in(&form, window, Self::handle_form_event);
+        let form_observation = cx.observe(&form, |_, _, cx| cx.notify());
         Self {
             form,
             workspace,
             repositories,
             focused_dock,
             _subscription: subscription,
+            _form_observation: form_observation,
         }
     }
 
@@ -2310,14 +2313,23 @@ impl Render for NewWorktreeModal {
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
                             .end_button(
-                                DialogButton::new("new-worktree-create", "Create")
-                                    .default_button(true)
-                                    .disabled(!can_create)
-                                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                        let in_new_window = event.modifiers().secondary();
-                                        this.form
-                                            .update(cx, |form, cx| form.submit(in_new_window, cx));
-                                    })),
+                                div()
+                                    .debug_selector(|| "new-worktree-create".into())
+                                    .flex_none()
+                                    .child(
+                                        DialogButton::new("new-worktree-create", "Create")
+                                            .default_button(true)
+                                            .disabled(!can_create)
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, _, cx| {
+                                                    let in_new_window =
+                                                        event.modifiers().secondary();
+                                                    this.form.update(cx, |form, cx| {
+                                                        form.submit(in_new_window, cx)
+                                                    });
+                                                },
+                                            )),
+                                    ),
                             ),
                     ),
             )
@@ -2972,6 +2984,44 @@ mod tests {
             "{worktrees:?}"
         );
         assert_eq!(active_roots(&multi_workspace, cx), [expected_path]);
+    }
+
+    #[gpui::test]
+    async fn the_create_button_enables_once_the_form_is_valid(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                git_ref: Some("topic".to_string()),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "login", cx);
+        assert!(request(&form, cx).is_ok());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let create_button = cx
+            .debug_bounds("new-worktree-create")
+            .expect("the Create button is rendered");
+        cx.simulate_click(create_button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            dialog_form(&workspace, cx).is_none(),
+            "clicking Create closes the dialog"
+        );
+        let expected_path = PathBuf::from(path!("/root/worktrees/project/login"));
+        let worktrees = worktree_refs(&repository, cx).await;
+        assert!(
+            worktrees.contains(&(expected_path, Some("refs/heads/login".to_string()))),
+            "{worktrees:?}"
+        );
     }
 
     #[gpui::test]

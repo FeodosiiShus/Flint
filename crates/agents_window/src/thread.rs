@@ -551,6 +551,57 @@ pub struct StartOptions {
     pub client_version: String,
 }
 
+fn client_meta_for(harness: Harness) -> Option<serde_json::Map<String, Value>> {
+    match harness {
+        Harness::KiroCli => Some(kiro::client_meta(
+            kiro::read_settings_file(util::paths::home_dir()).as_ref(),
+        )),
+        Harness::ClaudeCode => Some(claude::client_meta()),
+        Harness::Omp | Harness::Codex => None,
+    }
+}
+
+pub(crate) async fn probe_model_option(
+    harness: Harness,
+    command: AgentCommand,
+    directory: PathBuf,
+    client_version: String,
+    launcher: Arc<dyn AgentLauncher>,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<Option<ThreadOption>> {
+    let transport = launcher.launch(&command, &directory, executor)?;
+    let (connection, _events) = AcpConnection::new(transport, executor);
+    let initialize = connection
+        .initialize(client_version, client_meta_for(harness))
+        .await?;
+    acp::ensure_supported_protocol(&initialize)?;
+    let raw_session: Value = connection
+        .request(
+            AGENT_METHOD_NAMES.session_new,
+            schema::NewSessionRequest::new(directory),
+        )
+        .await?;
+    let session: schema::NewSessionResponse =
+        serde_json::from_value(raw_session.clone()).context("reading the session/new response")?;
+    let config_options = session.config_options.as_deref().unwrap_or_default();
+    let mut options = thread_options(config_options, session.modes.as_ref());
+    if options
+        .iter()
+        .all(|option| option.category != OptionCategory::Model)
+        && let Some(models) = legacy_models(&raw_session)
+    {
+        options.push(models);
+    }
+    if harness == Harness::KiroCli && !config_options.is_empty() {
+        kiro::decorate_options(&mut options, config_options);
+    }
+    let model = options
+        .into_iter()
+        .find(|option| option.category == OptionCategory::Model);
+    drop(connection);
+    Ok(model)
+}
+
 /// What a session is called until the agent or the first message names it.
 pub const UNTITLED: &str = "New session";
 /// How often omp's subscription numbers are fetched while nothing happens.
@@ -725,13 +776,7 @@ impl AgentThread {
                 }
             }
         });
-        let client_meta = match harness {
-            Harness::KiroCli => Some(kiro::client_meta(
-                kiro::read_settings_file(util::paths::home_dir()).as_ref(),
-            )),
-            Harness::ClaudeCode => Some(claude::client_meta()),
-            Harness::Omp | Harness::Codex => None,
-        };
+        let client_meta = client_meta_for(harness);
         this._turn = cx.spawn(async move |this, cx| {
             let session = async {
                 let initialize = connection.initialize(client_version, client_meta).await?;
@@ -826,6 +871,9 @@ impl AgentThread {
     /// Sends a message: it starts a turn, joins the running turn when the
     /// agent supports steering, or waits for the running turn to end.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.harness == Harness::Omp && self.omp.in_terminal {
+            return;
+        }
         let text = text.trim().to_string();
         if text.is_empty()
             || self.run_kiro_command(&text, cx)
@@ -1110,6 +1158,19 @@ impl AgentThread {
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.queued_prompt = None;
+        if self.status == ThreadStatus::Starting {
+            self.connection = None;
+            self._turn = Task::ready(());
+            self._events = Task::ready(());
+            self._quota_fetch = Task::ready(());
+            self._quota_timer = Task::ready(());
+            self.permissions.clear();
+            self.cancel_elicitations();
+            self.status = ThreadStatus::Closed("Stopped".into());
+            cx.emit(ThreadEvent::StatusChanged);
+            cx.notify();
+            return;
+        }
         let (Some(connection), Some(session_id)) =
             (self.connection.clone(), self.session_id.clone())
         else {

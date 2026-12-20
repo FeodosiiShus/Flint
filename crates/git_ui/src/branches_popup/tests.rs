@@ -1375,6 +1375,165 @@ fn search_matches_use_the_intellij_search_match_colors(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn the_new_worktree_shortcut_uses_the_popup_repository_and_dismisses(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let first_root = path!("/branches-popup-worktree-shortcut-alpha");
+    let second_root = path!("/branches-popup-worktree-shortcut-beta");
+    create_repository(&fs, first_root, |fs, dot_git| {
+        fs.insert_branches(dot_git, &["main", "alpha-branch"]);
+    })
+    .await;
+    create_repository(&fs, second_root, |fs, dot_git| {
+        fs.insert_branches(dot_git, &["trunk", "beta-branch"]);
+    })
+    .await;
+    let project = Project::test(
+        fs.clone(),
+        [Path::new(first_root), Path::new(second_root)],
+        cx,
+    )
+    .await;
+    cx.run_until_parked();
+
+    let (popup_repository, popup_repository_path, active_repository_path) = cx.read(|cx| {
+        let project = project.read(cx);
+        let active = project.active_repository(cx);
+        let active_path = active
+            .as_ref()
+            .map(|repository| repository.read(cx).work_directory_abs_path.to_path_buf())
+            .expect("the project has an active repository");
+        let other = project
+            .repositories(cx)
+            .values()
+            .find(|repository| {
+                active
+                    .as_ref()
+                    .is_none_or(|active| repository.entity_id() != active.entity_id())
+            })
+            .cloned()
+            .expect("the project has another repository");
+        let other_path = other.read(cx).work_directory_abs_path.to_path_buf();
+        (other, other_path, active_path)
+    });
+    assert_ne!(
+        popup_repository_path, active_repository_path,
+        "the popup is opened on a repository other than the active one"
+    );
+
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("window is alive");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        let workspace_handle = workspace.weak_handle();
+        let repository = popup_repository.clone();
+        workspace.toggle_modal(window, cx, move |window, cx| {
+            BranchesPopup::new(
+                workspace_handle,
+                Some(repository),
+                BranchesPopupStyle::Modal,
+                window,
+                cx,
+            )
+        });
+    });
+    cx.run_until_parked();
+    let popup = workspace
+        .read_with(&cx, |workspace, cx| {
+            workspace.active_modal::<BranchesPopup>(cx)
+        })
+        .expect("the popup modal is open");
+    let dismissed = Rc::new(Cell::new(false));
+    let _subscription = cx.update(|_, cx| {
+        let dismissed = dismissed.clone();
+        cx.subscribe(&popup, move |_, _: &DismissEvent, _| dismissed.set(true))
+    });
+
+    cx.dispatch_action(git_ui_core::worktree_dialog::NewWorktree);
+    cx.run_until_parked();
+
+    assert!(
+        dismissed.get(),
+        "the New Worktree shortcut dismisses the popup"
+    );
+    let form = workspace
+        .read_with(&cx, |workspace, cx| {
+            workspace
+                .active_modal::<git_ui_core::worktree_dialog::NewWorktreeModal>(cx)
+                .map(|modal| modal.read(cx).form().clone())
+        })
+        .expect("New Worktree opens its dialog");
+    form.read_with(&cx, |form, _| {
+        assert_eq!(
+            form.repository()
+                .map(|repository| repository.work_directory.clone()),
+            Some(popup_repository_path),
+            "the dialog starts on the popup's repository"
+        );
+    });
+}
+
+#[gpui::test]
+async fn disabled_top_action_shortcuts_do_nothing_while_enabled_ones_run(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-disabled-shortcut"),
+        standard_repository,
+    )
+    .await;
+    fixture.open_in_modal_layer();
+    fixture.update_picker(|picker, window, cx| {
+        picker.delegate.data.has_commits = false;
+        picker.refresh(window, cx);
+    });
+    let dismissed = Rc::new(Cell::new(false));
+    let _subscription = fixture.cx.update(|_, cx| {
+        let dismissed = dismissed.clone();
+        cx.subscribe(&fixture.popup, move |_, _: &DismissEvent, _| {
+            dismissed.set(true)
+        })
+    });
+
+    fixture.cx.dispatch_action(git::NewBranch);
+    fixture.cx.run_until_parked();
+    assert!(!dismissed.get(), "a disabled New Branch does nothing");
+    let popup_open = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace.active_modal::<BranchesPopup>(cx).is_some()
+    });
+    assert!(popup_open);
+
+    fixture.cx.dispatch_action(git::CheckoutTagOrRevision);
+    fixture.cx.run_until_parked();
+    assert!(
+        !dismissed.get(),
+        "a disabled Checkout Tag or Revision does nothing"
+    );
+    let popup_open = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace.active_modal::<BranchesPopup>(cx).is_some()
+    });
+    assert!(popup_open);
+
+    fixture
+        .cx
+        .dispatch_action(git_ui_core::worktree_dialog::NewWorktree);
+    fixture.cx.run_until_parked();
+    assert!(
+        dismissed.get(),
+        "an enabled action still runs and dismisses"
+    );
+    let dialog_open = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace
+            .active_modal::<git_ui_core::worktree_dialog::NewWorktreeModal>(cx)
+            .is_some()
+    });
+    assert!(dialog_open, "New Worktree still opens its dialog");
+}
+
+#[gpui::test]
 async fn new_worktree_opens_the_new_worktree_dialog(cx: &mut TestAppContext) {
     let mut fixture = Fixture::open(
         cx,

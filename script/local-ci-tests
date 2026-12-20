@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+if ! command -v rustup >/dev/null 2>&1 && [[ -d "${HOME}/.cargo/bin" ]]; then
+    export PATH="${HOME}/.cargo/bin:${PATH}"
+fi
+
+if ! command -v rustup >/dev/null 2>&1; then
+    echo "rustup is required. Install it from https://rustup.rs" >&2
+    exit 1
+fi
+
+if [[ "$(uname -s)" == "Darwin" ]] && ! xcrun -sdk macosx --find metal >/dev/null 2>&1; then
+    if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+        export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    fi
+    if ! xcrun -sdk macosx --find metal >/dev/null 2>&1; then
+        echo "The Metal shader compiler is missing. Install Xcode and run: xcodebuild -downloadComponent MetalToolchain" >&2
+        exit 1
+    fi
+fi
+
+nightly="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+stable="$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)"
+
+if ! rustup toolchain list | grep -q "^${stable}"; then
+    echo "Installing Rust ${stable} from rust-toolchain.toml"
+    rustup toolchain install
+fi
+
+if ! rustup toolchain list | grep -q "^${nightly}"; then
+    echo "Cargo ${nightly} is needed for workspace feature unification:" >&2
+    echo "  rustup toolchain install ${nightly} --profile minimal" >&2
+    exit 1
+fi
+
+if command -v cargo-sweep >/dev/null 2>&1; then
+    cargo sweep --maxsize "${LOCAL_CI_TARGET_MAXSIZE:-100GB}" .
+fi
+
+export CARGO_UNSTABLE_FEATURE_UNIFICATION=true
+export CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
+export RUSTC="$(rustup which rustc)"
+
+if [[ $# -gt 0 ]]; then
+    exec cargo "+${nightly}" test --locked "$@"
+fi
+
+exec cargo "+${nightly}" test --locked --no-fail-fast \
+    --workspace --exclude zed --exclude gpui --tests \
+    --features fs/test-support,project/test-support

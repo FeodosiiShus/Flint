@@ -485,6 +485,11 @@ impl Render for BranchesPopup {
             .on_action(cx.listener(|this, _: &git::NewBranch, window, cx| {
                 this.run_top_action_shortcut(TopActionKind::NewBranch, window, cx)
             }))
+            .on_action(cx.listener(
+                |this, _: &git_ui_core::worktree_dialog::NewWorktree, window, cx| {
+                    this.run_top_action_shortcut(TopActionKind::NewWorktree, window, cx)
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &git::CheckoutTagOrRevision, window, cx| {
                     this.run_top_action_shortcut(TopActionKind::CheckoutTagOrRevision, window, cx)

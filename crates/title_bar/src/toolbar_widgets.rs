@@ -1,19 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyView, BoxShadow, ClickEvent, CursorStyle, Hsla, KeyDownEvent, MouseButton, Role,
-    Toggled, hsla,
+    Action, AnyView, ClickEvent, CursorStyle, Hsla, KeyDownEvent, MouseButton, Role, Toggled,
 };
-use ui::{ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, bar_is_glass, prelude::*};
-
-const DARK_GLASS_FILLS: [f32; 3] = [0.06, 0.1, 0.14];
-const DARK_GLASS_HAIRLINE: f32 = 0.12;
-// Over a light bar a white fill is what lifts the capsule off the glass, so light themes fill
-// with white and draw the hairline in black.
-const LIGHT_GLASS_FILLS: [f32; 3] = [0.5, 0.75, 0.9];
-const LIGHT_GLASS_HAIRLINE: f32 = 0.1;
-const GLASS_RIM: f32 = 0.08;
-const CAPSULE_HAIRLINE_WIDTH: Pixels = px(1.);
+use ui::{
+    COMPONENT_CORNER_RADII, ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, prelude::*,
+};
 
 pub(crate) const TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR: &str = "title_bar_widget_icon";
 pub(crate) const TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR: &str = "title_bar_widget_chevron";
@@ -30,61 +22,23 @@ pub const SEARCH_FIELD_DEBUG_SELECTOR: &str = "title_bar_search_field";
 const TOOLBAR_SEARCH_FIELD_WIDTH: Pixels = px(260.);
 const TOOLBAR_SEARCH_FIELD_PADDING: Pixels = px(8.);
 
-/// The Liquid Glass capsule the title bar widgets and the search field sit in: a translucent
-/// fill over the glass bar with a hairline edge. With Reduce Transparency the bar is opaque, so
-/// the capsule takes the theme's opaque element colours instead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ToolbarWidgetColors {
     pub(crate) rest: Hsla,
     pub(crate) hover: Hsla,
     pub(crate) open: Hsla,
-    pub(crate) hairline: Hsla,
-    pub(crate) rim: Option<Hsla>,
+    pub(crate) border: Hsla,
 }
 
 impl ToolbarWidgetColors {
     pub(crate) fn current(cx: &App) -> Self {
-        if !bar_is_glass(cx) {
-            let colors = cx.theme().colors();
-            return Self {
-                rest: colors.element_background,
-                hover: colors.element_hover,
-                open: colors.element_active,
-                hairline: colors.border_variant,
-                rim: None,
-            };
-        }
-        let [rest, hover, open] = if cx.theme().appearance().is_light() {
-            LIGHT_GLASS_FILLS
-        } else {
-            DARK_GLASS_FILLS
-        };
-        let hairline = if cx.theme().appearance().is_light() {
-            hsla(0., 0., 0., LIGHT_GLASS_HAIRLINE)
-        } else {
-            hsla(0., 0., 1., DARK_GLASS_HAIRLINE)
-        };
+        let colors = cx.theme().colors();
         Self {
-            rest: hsla(0., 0., 1., rest),
-            hover: hsla(0., 0., 1., hover),
-            open: hsla(0., 0., 1., open),
-            hairline,
-            rim: Some(hsla(0., 0., 1., GLASS_RIM)),
+            rest: colors.element_background,
+            hover: colors.element_hover,
+            open: colors.element_active,
+            border: colors.border_variant,
         }
-    }
-
-    /// The hairline edge and the specular rim along the top of the glass. Both are inset
-    /// shadows, so they take no room from the padding and leave the border free for the focus
-    /// ring.
-    fn capsule_shadows(&self) -> Vec<BoxShadow> {
-        let hairline = BoxShadow::new(px(0.), px(0.), self.hairline)
-            .spread_radius(CAPSULE_HAIRLINE_WIDTH)
-            .inset();
-        let mut shadows = vec![hairline];
-        if let Some(rim) = self.rim {
-            shadows.push(BoxShadow::new(px(0.), px(1.), rim).inset());
-        }
-        shadows
     }
 }
 
@@ -232,8 +186,7 @@ impl RenderOnce for ToolbarWidget {
             .pl(TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
             .pr(TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
             .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded_full()
-            .shadow(colors.capsule_shadows())
+            .rounded(COMPONENT_CORNER_RADII.toolbar_widget)
             // IntelliJ's combo paints its hover colour while the popup is shown and has no
             // pressed state (`ToolbarComboButtonUI.paintBackground`).
             .bg(if toggled { colors.hover } else { colors.rest })
@@ -331,10 +284,9 @@ impl RenderOnce for ToolbarSearchField {
             .h(ui::utils::title_bar_widget_height(cx))
             .px(TOOLBAR_SEARCH_FIELD_PADDING)
             .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded_full()
+            .rounded(COMPONENT_CORNER_RADII.toolbar_widget)
             .border_1()
-            .border_color(gpui::transparent_black())
-            .shadow(colors.capsule_shadows())
+            .border_color(colors.border)
             .bg(colors.rest)
             .cursor(CursorStyle::IBeam)
             .hover(move |style| style.bg(colors.hover))
@@ -425,6 +377,22 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn test_toolbar_widget_colours_are_opaque_theme_colours(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            let colors = ToolbarWidgetColors::current(cx);
+            let theme_colors = cx.theme().colors();
+            assert_eq!(colors.rest, theme_colors.element_background);
+            assert_eq!(colors.hover, theme_colors.element_hover);
+            assert_eq!(colors.open, theme_colors.element_active);
+            assert_eq!(colors.border, theme_colors.border_variant);
+            assert_eq!(colors.rest.a, 1., "the rest fill is opaque");
+            assert_eq!(colors.hover.a, 1., "the hover fill is opaque");
+            assert_eq!(colors.open.a, 1., "the active fill is opaque");
         });
     }
 
@@ -575,7 +543,7 @@ mod tests {
         );
         assert!(
             has_focus_ring(cx),
-            "keyboard focus draws IntelliJ's focus ring around the pill"
+            "keyboard focus draws IntelliJ's focus ring around the control"
         );
 
         cx.simulate_keystrokes("shift-down");

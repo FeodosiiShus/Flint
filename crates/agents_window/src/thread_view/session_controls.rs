@@ -78,7 +78,7 @@ impl ThreadView {
         let thread = self.thread.read(cx);
         if !matches!(
             thread.harness,
-            Harness::ClaudeCode | Harness::Codex | Harness::KiroCli
+            Harness::ClaudeCode | Harness::Codex | Harness::KiroCli | Harness::Omp
         ) || thread.session_id().is_none()
         {
             return None;

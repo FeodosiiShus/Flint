@@ -556,14 +556,20 @@ impl PickerDelegate for StashListDelegate {
 
         let view_button = {
             let focus_handle = self.focus_handle.clone();
-            IconButton::new(("view-stash", ix), IconName::Eye)
-                .icon_size(IconSize::Small)
-                .tooltip(move |_, cx| {
-                    Tooltip::for_action_in("View Stash", &ShowStashItem, &focus_handle, cx)
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.delegate.show_stash_at(ix, window, cx);
-                }))
+            div()
+                .debug_selector(move || format!("stash-view-row-{ix}"))
+                .flex_none()
+                .child(
+                    IconButton::new(("view-stash", ix), IconName::Eye)
+                        .icon_size(IconSize::Small)
+                        .tooltip(move |_, cx| {
+                            Tooltip::for_action_in("View Stash", &ShowStashItem, &focus_handle, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delegate.show_stash_at(ix, window, cx);
+                            cx.emit(DismissEvent);
+                        })),
+                )
         };
 
         let pop_button = {
@@ -608,6 +614,7 @@ impl PickerDelegate for StashListDelegate {
                         .child(
                             v_flex()
                                 .id(format!("stash-tooltip-{ix}"))
+                                .debug_selector(move || format!("stash-row-{ix}"))
                                 .min_w_0()
                                 .w_full()
                                 .child(stash_label)
@@ -679,20 +686,26 @@ impl PickerDelegate for StashListDelegate {
                         }),
                 )
                 .child(
-                    Button::new("view-stash", "View")
-                        .key_binding(
-                            KeyBinding::for_action_in(
-                                &stash_picker::ShowStashItem,
-                                &focus_handle,
-                                cx,
-                            )
-                            .map(|kb| kb.size(rems_from_px(12_f32))),
-                        )
-                        .on_click(cx.listener(move |picker, _, window, cx| {
-                            cx.stop_propagation();
-                            let selected_ix = picker.delegate.selected_index();
-                            picker.delegate.show_stash_at(selected_ix, window, cx);
-                        })),
+                    div()
+                        .debug_selector(|| "stash-view-footer".into())
+                        .flex_none()
+                        .child(
+                            Button::new("view-stash", "View")
+                                .key_binding(
+                                    KeyBinding::for_action_in(
+                                        &stash_picker::ShowStashItem,
+                                        &focus_handle,
+                                        cx,
+                                    )
+                                    .map(|kb| kb.size(rems_from_px(12_f32))),
+                                )
+                                .on_click(cx.listener(move |picker, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let selected_ix = picker.delegate.selected_index();
+                                    picker.delegate.show_stash_at(selected_ix, window, cx);
+                                    cx.emit(DismissEvent);
+                                })),
+                        ),
                 )
                 .child(
                     Button::new("pop-stash", "Pop")
@@ -806,6 +819,59 @@ mod tests {
 
         workspace.update(cx, |workspace, cx| {
             assert!(workspace.active_modal::<StashList>(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_view_stash_row_button_dismisses(cx: &mut TestAppContext) {
+        let mut fixture = open_stash_list(cx, vec![stash_entry(0, "stash #0", Some("main"))]).await;
+        fixture.cx.update(|window, _| window.refresh());
+        fixture.cx.run_until_parked();
+        let row = fixture
+            .cx
+            .debug_bounds("stash-row-0")
+            .expect("the stash row is rendered");
+        fixture
+            .cx
+            .simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        fixture.cx.update(|window, _| window.refresh());
+        fixture.cx.run_until_parked();
+        let row_button = fixture
+            .cx
+            .debug_bounds("stash-view-row-0")
+            .expect("the row view button is rendered on hover");
+        fixture
+            .cx
+            .simulate_click(row_button.center(), gpui::Modifiers::none());
+        fixture.cx.run_until_parked();
+
+        fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<StashList>(cx).is_none(),
+                "View on a stash row closes the stash picker"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_view_stash_footer_button_dismisses(cx: &mut TestAppContext) {
+        let mut fixture = open_stash_list(cx, vec![stash_entry(0, "stash #0", Some("main"))]).await;
+        fixture.cx.update(|window, _| window.refresh());
+        fixture.cx.run_until_parked();
+        let view_button = fixture
+            .cx
+            .debug_bounds("stash-view-footer")
+            .expect("the footer View button is rendered");
+        fixture
+            .cx
+            .simulate_click(view_button.center(), gpui::Modifiers::none());
+        fixture.cx.run_until_parked();
+
+        fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<StashList>(cx).is_none(),
+                "the footer View button closes the stash picker"
+            );
         });
     }
 

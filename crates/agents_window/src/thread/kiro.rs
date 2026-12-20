@@ -1361,6 +1361,7 @@ impl AgentThread {
             _ => Map::new(),
         };
         let call = self.kiro_call(method, params, cx);
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {

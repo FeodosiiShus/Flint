@@ -659,6 +659,119 @@ async fn test_folders_share_a_server_only_with_the_same_project_version(cx: &mut
     assert_eq!(started_servers, 2);
 }
 
+#[gpui::test]
+async fn test_changing_a_folders_package_version_restarts_its_server(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let typescript = |version: &str| json!({ "typescript": { "package.json": format!(r#"{{ "version": "{version}" }}"#) } });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/projects"),
+        json!({
+            "web": {
+                "package.json": r#"{ "name": "web" }"#,
+                "node_modules": typescript("7.0.1"),
+                "main.rs": "fn main() {}",
+            },
+            "admin": {
+                "package.json": r#"{ "name": "admin" }"#,
+                "node_modules": typescript("7.0.1"),
+                "main.rs": "fn main() {}",
+            },
+        }),
+    )
+    .await;
+    let project = Project::test(
+        fs.clone(),
+        [
+            path!("/projects/web").as_ref(),
+            path!("/projects/admin").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_project_packages(
+        LanguageServerName::new_static("the-type-checker"),
+        &["typescript"],
+    );
+    let mut type_checkers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-type-checker",
+            capabilities: workspace_folder_capabilities(),
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (web_buffer, _web_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/web/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let (admin_buffer, _admin_handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/projects/admin/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    let web_servers = running_server_ids(&project, &web_buffer, cx);
+    assert_eq!(web_servers.len(), 1);
+    assert_eq!(running_server_ids(&project, &admin_buffer, cx), web_servers);
+    let shared_server = type_checkers.next().await.unwrap();
+    cx.run_until_parked();
+    assert!(type_checkers.next().now_or_never().is_none());
+
+    fs.save(
+        path!("/projects/web/node_modules/typescript/package.json").as_ref(),
+        &r#"{ "version": "7.1.0" }"#.into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    fs.save(
+        path!("/projects/web/package.json").as_ref(),
+        &r#"{ "name": "web", "version": "1.0.0" }"#.into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+
+    let new_server = type_checkers.next().await.unwrap();
+    cx.run_until_parked();
+
+    let new_web_servers = running_server_ids(&project, &web_buffer, cx);
+    assert_eq!(new_web_servers.len(), 1);
+    assert_ne!(
+        new_web_servers, web_servers,
+        "the folder whose TypeScript version changed gets a fresh server"
+    );
+    assert_eq!(
+        running_server_ids(&project, &admin_buffer, cx),
+        web_servers,
+        "the folder on the old TypeScript keeps its server"
+    );
+    assert_eq!(
+        shared_server.server.workspace_folders(),
+        [Uri::from_file_path(path!("/projects/admin")).unwrap()]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(
+        new_server.server.workspace_folders(),
+        [Uri::from_file_path(path!("/projects/web")).unwrap()]
+            .into_iter()
+            .collect()
+    );
+    assert!(type_checkers.next().now_or_never().is_none());
+}
+
 /// Serves the folders whose `checker.json` names it, like the TypeScript servers that each serve
 /// the projects whose TypeScript they check like.
 struct CheckerFileFit {
@@ -684,6 +797,35 @@ impl language::ServerProjectFit for CheckerFileFit {
         language::ProjectFit {
             serves,
             installation: None,
+        }
+    }
+}
+
+struct InstalledPackageFit {
+    package: &'static str,
+    pins_version: bool,
+    probes: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl language::ServerProjectFit for InstalledPackageFit {
+    async fn probe(
+        &self,
+        worktree_root: &Path,
+        _: &[PathBuf],
+        fs: &dyn Fs,
+    ) -> language::ProjectFit {
+        self.probes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match language::find_installed_package(fs, worktree_root, self.package).await {
+            Some(installed) => language::ProjectFit {
+                serves: true,
+                installation: self.pins_version.then(|| installed.installation()),
+            },
+            None => language::ProjectFit {
+                serves: false,
+                installation: None,
+            },
         }
     }
 }
@@ -766,6 +908,95 @@ async fn test_a_project_fit_picks_one_of_the_alternative_servers(cx: &mut TestAp
         running_server_names(&project, &buffer, cx),
         ["native-checker"],
         "a change to a file the fit reads moves the project to the server that fits it now"
+    );
+}
+
+#[gpui::test]
+async fn test_installing_into_excluded_node_modules_reprobes_the_linter(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/project"),
+        json!({
+            "package.json": r#"{ "name": "app" }"#,
+            ".oxlintrc.json": "{}",
+            "main.rs": "fn main() {}",
+        }),
+    )
+    .await;
+    let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_server_activation(
+        LanguageServerName::new_static("the-linter"),
+        language::ServerActivationRule::new(&["**/.oxlintrc.json"], &[]),
+    );
+    let fit = Arc::new(InstalledPackageFit {
+        package: "oxlint",
+        pins_version: true,
+        probes: std::sync::atomic::AtomicUsize::new(0),
+    });
+    language_registry
+        .register_server_project_fit(LanguageServerName::new_static("the-linter"), fit.clone());
+    let mut linters = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            name: "the-linter",
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/project/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(running_server_ids(&project, &buffer, cx).is_empty());
+    let probes_before = fit.probes.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(probes_before > 0);
+
+    fs.insert_tree(
+        path!("/project/node_modules/oxlint"),
+        json!({ "package.json": r#"{ "name": "oxlint", "version": "1.0.0" }"# }),
+    )
+    .await;
+    cx.run_until_parked();
+    let _server = linters.next().await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(running_server_ids(&project, &buffer, cx).len(), 1);
+    let probes_after_install = fit.probes.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(probes_after_install > probes_before);
+
+    fs.insert_tree(
+        path!("/project/node_modules/oxlint/lib"),
+        json!({ "helper.js": "" }),
+    )
+    .await;
+    fs.insert_tree(
+        path!("/project/node_modules/.cache"),
+        json!({ "chunk.js": "" }),
+    )
+    .await;
+    cx.run_until_parked();
+    assert_eq!(
+        fit.probes.load(std::sync::atomic::Ordering::Relaxed),
+        probes_after_install,
+        "files inside installed packages and dot directories do not re-probe"
+    );
+
+    fs.remove_file(
+        path!("/project/node_modules/oxlint/package.json").as_ref(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        running_server_ids(&project, &buffer, cx).is_empty(),
+        "removing the package makes the linter inactive"
     );
 }
 

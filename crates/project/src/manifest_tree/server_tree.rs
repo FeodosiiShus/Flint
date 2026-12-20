@@ -12,7 +12,7 @@ use std::{
 };
 
 use collections::IndexMap;
-use gpui::{App, Entity};
+use gpui::{App, Entity, SharedString};
 use language::{
     CachedLspAdapter, LanguageName, LanguageRegistry, ManifestDelegate, ManifestName, Toolchain,
     language_settings::{AllLanguageSettings, LanguageSettings},
@@ -60,6 +60,7 @@ pub(crate) struct LaunchDisposition {
     pub(crate) path: ProjectPath,
     pub(crate) settings: Arc<LspSettings>,
     pub(crate) toolchain: Option<Toolchain>,
+    pub(crate) installation: Option<Option<SharedString>>,
 }
 
 impl LanguageServerTreeNode {
@@ -105,6 +106,7 @@ impl InnerTreeNode {
         path: ProjectPath,
         settings: LspSettings,
         toolchain: Option<Toolchain>,
+        installation: Option<Option<SharedString>>,
     ) -> Self {
         InnerTreeNode {
             id: Default::default(),
@@ -113,6 +115,7 @@ impl InnerTreeNode {
                 path,
                 settings: settings.into(),
                 toolchain,
+                installation,
             }),
         }
     }
@@ -175,6 +178,10 @@ impl LanguageServerTree {
     ) -> impl Iterator<Item = LanguageServerTreeNode> + 'a {
         adapters.into_iter().map(move |(_, (settings, adapter))| {
             let root_path = root_path.clone();
+            let server_name = adapter.name();
+            let installation = self
+                .activation
+                .installation(root_path.worktree_id, &server_name);
             let inner_node = self
                 .instances
                 .entry(root_path.worktree_id)
@@ -182,7 +189,7 @@ impl LanguageServerTree {
                 .roots
                 .entry(root_path.path.clone())
                 .or_default()
-                .entry(adapter.name());
+                .entry(server_name.clone());
             let (node, languages) = inner_node.or_insert_with(|| {
                 let toolchain = self.toolchains.read(cx).active_toolchain(
                     root_path.worktree_id,
@@ -192,10 +199,11 @@ impl LanguageServerTree {
 
                 (
                     Arc::new(InnerTreeNode::new(
-                        adapter.name(),
+                        server_name,
                         root_path.clone(),
                         settings.clone(),
                         toolchain,
+                        installation,
                     )),
                     Default::default(),
                 )
@@ -481,6 +489,7 @@ impl ServerTreeRebase {
                             && disposition.settings.binary == old_node.disposition.settings.binary
                             && disposition.settings.initialization_options
                                 == old_node.disposition.settings.initialization_options
+                            && disposition.installation == old_node.disposition.installation
                     })
                 else {
                     return Some(node);

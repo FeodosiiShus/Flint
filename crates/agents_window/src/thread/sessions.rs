@@ -178,13 +178,13 @@ const FLINT_COMMANDS: &[(&str, &str, FlintCommand, &[Harness])] = &[
         "resume",
         "Resume a past conversation",
         FlintCommand::Resume,
-        &[Harness::ClaudeCode, Harness::Codex],
+        &[Harness::ClaudeCode, Harness::Codex, Harness::Omp],
     ),
     (
         "diff",
         "Show the changes the session made",
         FlintCommand::ShowChanges,
-        &[Harness::ClaudeCode, Harness::Codex],
+        &[Harness::ClaudeCode, Harness::Codex, Harness::Omp],
     ),
     (
         "memory",

@@ -90,6 +90,19 @@ mod window {
             let app_state = AppState::test(cx);
             cx.set_global(db::AppDatabase::test_new());
             editor::init(cx);
+            let bindings = match settings::KeymapFile::load(
+                include_str!("../../../assets/keymaps/default-macos.json"),
+                cx,
+            ) {
+                settings::KeymapFileLoadResult::Success { key_bindings }
+                | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                    key_bindings
+                }
+                settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                    panic!("the default keymap does not parse: {error}")
+                }
+            };
+            cx.bind_keys(bindings);
             app_state
         })
     }
@@ -650,6 +663,42 @@ mod window {
         })
     }
 
+    fn start_page_model_options(current: &str) -> Value {
+        json!([{
+            "id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": current,
+            "options": [
+                {"value": "auto", "name": "Auto"},
+                {"value": "opus", "name": "Opus"},
+                {"value": "sonnet", "name": "Sonnet"},
+            ],
+        }])
+    }
+
+    fn start_page_models_agent() -> Arc<FakeLauncher> {
+        Arc::new(FakeLauncher::new(
+            |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "s", "configOptions": start_page_model_options("auto")}),
+                ),
+                Some("session/set_config_option") => {
+                    let value = message["params"]["value"].as_str().unwrap_or("auto");
+                    agent.respond(
+                        id,
+                        json!({"configOptions": start_page_model_options(value)}),
+                    );
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+            },
+        ))
+    }
+
     /// An agent that offers a model choice and takes whichever it is set to.
     fn agent_with_models() -> Arc<FakeLauncher> {
         let model_option = |current: &str| {
@@ -732,6 +781,43 @@ mod window {
             std::thread::sleep(Duration::from_millis(5));
         }
         None
+    }
+
+    fn open_start_model_picker(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
+        view.update(&mut *cx, |_, cx| cx.notify());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let trigger = cx
+            .debug_bounds("start-page-model-picker")
+            .expect("the start page shows a model picker");
+        cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        for _ in 0..8 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+            if view.read_with(&*cx, |this, _| this.probing_model_harness.is_none())
+                && view.update_in(&mut *cx, |this, window, cx| {
+                    this.model_menu.is_focused(window, cx)
+                })
+            {
+                break;
+            }
+        }
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn close_start_model_picker(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
+        view.update(&mut *cx, |this, cx| this.model_menu.hide(cx));
+        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -1105,7 +1191,6 @@ mod window {
             );
         });
 
-        // Choosing the folder again from the folder chip moves the form back too.
         view.update_in(&mut cx, |this, _, cx| {
             this.select_folder(PathBuf::from("/code/app/src"), cx)
         });
@@ -1185,6 +1270,741 @@ mod window {
                 Some(PathBuf::from("/code/trees/topic"))
             );
         });
+    }
+
+    #[gpui::test]
+    async fn the_start_page_model_picker_offers_and_saves_the_harness_models(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
+            .await;
+        let launcher = start_page_models_agent();
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            launcher.launched.lock().is_empty(),
+            "the catalog is not probed before the picker opens"
+        );
+        view.read_with(&cx, |this, _| {
+            assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
+            assert_eq!(this.start_model_label(Harness::KiroCli, None), "Default");
+        });
+        open_start_model_picker(&view, &mut cx);
+        assert_eq!(
+            launcher.launched.lock().len(),
+            1,
+            "opening the picker probes the harness"
+        );
+        assert!(
+            view.read_with(&cx, |this, _| this.model_menu.is_deployed()),
+            "the model picker opens"
+        );
+        view.read_with(&cx, |this, _| {
+            let catalog = this
+                .model_catalogs
+                .get(&Harness::KiroCli)
+                .expect("the probe cached the models");
+            assert_eq!(catalog.current, "auto");
+            assert_eq!(
+                catalog
+                    .choices
+                    .iter()
+                    .map(|choice| choice.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["Auto", "Opus", "Sonnet"]
+            );
+            let option = this.start_model_option(Harness::KiroCli, Some(catalog));
+            assert_eq!(
+                option
+                    .choices
+                    .iter()
+                    .map(|choice| choice.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["Default", "Auto", "Opus", "Sonnet"]
+            );
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, Some(catalog)),
+                "Auto"
+            );
+        });
+        cx.simulate_input("sonnet");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.remembered_models
+                    .get(&Harness::KiroCli)
+                    .map(|model| model.as_ref()),
+                Some("sonnet")
+            );
+            assert_eq!(
+                this.start_model_label(
+                    Harness::KiroCli,
+                    this.model_catalogs.get(&Harness::KiroCli)
+                ),
+                "Sonnet"
+            );
+        });
+        assert_eq!(
+            stored(&model_key(Harness::KiroCli), &mut cx).as_deref(),
+            Some("sonnet")
+        );
+
+        view.update_in(&mut cx, |this, window, cx| {
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            chosen_models(&launcher.agent()),
+            ["model=sonnet"],
+            "Start sends the chosen model"
+        );
+        view.read_with(&cx, |this, _| assert_eq!(this.sessions.len(), 1));
+    }
+
+    #[gpui::test]
+    async fn switching_harnesses_switches_the_start_page_catalogs_and_picks(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let calls = Arc::new(parking_lot::Mutex::new(0usize));
+        let launcher = Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => {
+                        let index = {
+                            let mut count = calls.lock();
+                            let index = *count;
+                            *count += 1;
+                            index
+                        };
+                        let (current, options) = if index == 0 {
+                            (
+                                "kiro-auto",
+                                json!([
+                                    {"value": "kiro-auto", "name": "Kiro Auto"},
+                                    {"value": "kiro-pro", "name": "Kiro Pro"},
+                                ]),
+                            )
+                        } else {
+                            (
+                                "omp-fast",
+                                json!([{"value": "omp-fast", "name": "omp Fast"}]),
+                            )
+                        };
+                        agent.respond(
+                            id,
+                            json!({
+                                "sessionId": format!("s{index}"),
+                                "configOptions": [{
+                                    "id": "model", "name": "Model", "category": "model",
+                                    "type": "select", "currentValue": current, "options": options,
+                                }],
+                            }),
+                        );
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![
+                (Harness::KiroCli, Some(kiro_command())),
+                (Harness::Omp, Some(kiro_command())),
+            ];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        assert!(launcher.launched.lock().is_empty());
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        assert_eq!(launcher.launched.lock().len(), 1);
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::Omp, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        assert_eq!(launcher.launched.lock().len(), 2);
+        view.read_with(&cx, |this, _| {
+            let kiro = this
+                .model_catalogs
+                .get(&Harness::KiroCli)
+                .expect("Kiro's catalog");
+            assert_eq!(kiro.current, "kiro-auto");
+            assert_eq!(
+                kiro.choices
+                    .iter()
+                    .map(|choice| choice.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["Kiro Auto", "Kiro Pro"]
+            );
+            let omp = this
+                .model_catalogs
+                .get(&Harness::Omp)
+                .expect("omp's catalog");
+            assert_eq!(omp.current, "omp-fast");
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, Some(kiro)),
+                "Kiro Auto"
+            );
+            assert_eq!(this.start_model_label(Harness::Omp, Some(omp)), "omp Fast");
+        });
+
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::KiroCli, cx);
+            this.choose_start_model(Harness::KiroCli, "kiro-pro".into(), cx);
+        });
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::Omp, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.start_model_label(Harness::Omp, this.model_catalogs.get(&Harness::Omp)),
+                "omp Fast",
+                "omp has its own choice"
+            );
+        });
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.start_model_label(
+                    Harness::KiroCli,
+                    this.model_catalogs.get(&Harness::KiroCli)
+                ),
+                "Kiro Pro",
+                "Kiro keeps the model picked for it"
+            );
+            let option = this
+                .start_model_option(Harness::KiroCli, this.model_catalogs.get(&Harness::KiroCli));
+            assert_eq!(option.current, "kiro-pro");
+        });
+        assert_eq!(
+            launcher.launched.lock().len(),
+            2,
+            "cached catalogs are not probed again"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_failed_catalog_probe_leaves_the_start_page_usable(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let calls = Arc::new(parking_lot::Mutex::new(0usize));
+        let launcher = Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => {
+                        let index = {
+                            let mut count = calls.lock();
+                            let index = *count;
+                            *count += 1;
+                            index
+                        };
+                        if index == 0 {
+                            agent.fail(id, "no models here");
+                        } else {
+                            agent.respond(
+                                id,
+                                json!({
+                                    "sessionId": "s",
+                                    "configOptions": start_page_model_options("auto"),
+                                }),
+                            );
+                        }
+                    }
+                    Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                    _ => {}
+                }
+            },
+        ));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        assert_eq!(launcher.launched.lock().len(), 1);
+        assert!(view.read_with(&cx, |this, _| this.model_menu.is_deployed()));
+        view.read_with(&cx, |this, _| {
+            assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
+            assert_eq!(this.start_model_label(Harness::KiroCli, None), "Default");
+            assert_eq!(
+                this.start_model_option(Harness::KiroCli, None)
+                    .choices
+                    .iter()
+                    .map(|choice| choice.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["Default"]
+            );
+        });
+        close_start_model_picker(&view, &mut cx);
+        view.update_in(&mut cx, |this, window, cx| {
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.sessions.len(), 1);
+            assert!(this.active_session().is_some());
+            assert_eq!(this.error, None);
+        });
+        assert_eq!(launcher.launched.lock().len(), 2);
+        assert!(chosen_models(&launcher.agent()).is_empty());
+    }
+
+    #[gpui::test]
+    async fn a_cached_model_catalog_is_not_probed_again(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = start_page_models_agent();
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = Harness::ALL
+                .iter()
+                .map(|harness| (*harness, Some(kiro_command())))
+                .collect();
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        assert!(launcher.launched.lock().is_empty());
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        assert_eq!(launcher.launched.lock().len(), 1);
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::KiroCli, cx);
+            this.select_folder(PathBuf::from("/code/app"), cx);
+            this.add_folders(vec![PathBuf::from("/code/app")], cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        assert_eq!(
+            launcher.launched.lock().len(),
+            1,
+            "the cached catalog is reused"
+        );
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::Omp, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        assert_eq!(launcher.launched.lock().len(), 2);
+        view.update(&mut cx, |this, cx| {
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        assert_eq!(
+            launcher.launched.lock().len(),
+            2,
+            "returning to a harness keeps its cached catalog"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_live_session_updates_the_model_catalog(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let calls = Arc::new(parking_lot::Mutex::new(0usize));
+        let launcher = Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => {
+                        let index = {
+                            let mut count = calls.lock();
+                            let index = *count;
+                            *count += 1;
+                            index
+                        };
+                        let current = if index == 0 { "auto" } else { "opus" };
+                        agent.respond(
+                            id,
+                            json!({
+                                "sessionId": "s",
+                                "configOptions": start_page_model_options(current),
+                            }),
+                        );
+                    }
+                    Some("session/set_config_option") => {
+                        let value = message["params"]["value"].as_str().unwrap_or("auto");
+                        agent.respond(
+                            id,
+                            json!({"configOptions": start_page_model_options(value)}),
+                        );
+                    }
+                    Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                    _ => {}
+                }
+            },
+        ));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        assert!(launcher.launched.lock().is_empty());
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.model_catalogs
+                    .get(&Harness::KiroCli)
+                    .map(|catalog| catalog.current.as_ref()),
+                Some("auto")
+            );
+        });
+        view.update_in(&mut cx, |this, window, cx| {
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.model_catalogs
+                    .get(&Harness::KiroCli)
+                    .map(|catalog| catalog.current.as_ref()),
+                Some("opus"),
+                "the session's model enters the catalog"
+            );
+            assert!(!this.remembered_models.contains_key(&Harness::KiroCli));
+        });
+        let thread = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .thread
+                .clone()
+        });
+        thread.update(&mut cx, |thread, cx| {
+            thread.set_option("model", "sonnet".into(), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.model_catalogs
+                    .get(&Harness::KiroCli)
+                    .map(|catalog| catalog.current.as_ref()),
+                Some("sonnet")
+            );
+            assert_eq!(
+                this.remembered_models
+                    .get(&Harness::KiroCli)
+                    .map(|model| model.as_ref()),
+                Some("sonnet")
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn reopening_the_same_folder_does_not_reload_its_checkouts(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        fs.insert_tree("/code/other", json!({".git": {}, "b.rs": ""}))
+            .await;
+        fs.insert_tree("/code/third", json!({".git": {}, "c.rs": ""}))
+            .await;
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        let before = fs.metadata_call_count();
+        view.update(&mut cx, |this, cx| {
+            this.add_folders(
+                vec![PathBuf::from("/code/app"), PathBuf::from("/code/other")],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fs.metadata_call_count(),
+            before,
+            "the same folder keeps its checkouts"
+        );
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.folders,
+                [PathBuf::from("/code/app"), PathBuf::from("/code/other")]
+            );
+        });
+
+        view.update(&mut cx, |this, cx| {
+            this.add_folders(
+                vec![PathBuf::from("/code/other"), PathBuf::from("/code/app")],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(
+            fs.metadata_call_count() > before,
+            "a changed folder reloads its checkouts"
+        );
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.folders,
+                [PathBuf::from("/code/other"), PathBuf::from("/code/app")]
+            );
+            assert_eq!(this.selected_folder, Some(PathBuf::from("/code/other")));
+        });
+
+        let before_reorder = fs.metadata_call_count();
+        view.update(&mut cx, |this, cx| {
+            this.add_folders(
+                vec![PathBuf::from("/code/other"), PathBuf::from("/code/third")],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fs.metadata_call_count(),
+            before_reorder,
+            "reordering folders with the same first folder keeps its checkouts"
+        );
+        view.read_with(&cx, |this, _| {
+            assert_eq!(
+                this.folders,
+                [
+                    PathBuf::from("/code/other"),
+                    PathBuf::from("/code/third"),
+                    PathBuf::from("/code/app"),
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn the_window_paints_readable_surfaces(cx: &mut TestAppContext) {
+        use settings::Settings as _;
+        use theme::ActiveTheme as _;
+        let app_state = init(cx);
+        let (_view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let sidebar_bounds = cx
+            .debug_bounds("agents-window-sidebar")
+            .expect("the sidebar is painted");
+        let content_bounds = cx
+            .debug_bounds("agents-window-content")
+            .expect("the content area is painted");
+        let colors = cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            (colors.panel_background, colors.editor_background)
+        });
+        let sidebar = cx.update(|_, cx| sidebar_surface(cx));
+        let content = cx.update(|_, cx| content_surface(cx));
+        let (expected_sidebar, native_glass, reduce_transparency, scale) =
+            cx.update(|window, cx| {
+                let glass = theme_settings::GlassSettings::get_global(cx);
+                let native = cx.supports_native_glass();
+                let reduce_transparency = cx.should_reduce_transparency();
+                let tint = if reduce_transparency {
+                    1.0
+                } else {
+                    glass.tint(native)
+                };
+                (
+                    sidebar.opacity(tint),
+                    native,
+                    reduce_transparency,
+                    window.scale_factor(),
+                )
+            });
+        assert_eq!(sidebar, colors.0);
+        assert_eq!(content, colors.1);
+        assert!(
+            content.is_opaque(),
+            "the content area paints an opaque theme background"
+        );
+        let quads = cx.update(|window, _| window.painted_quads());
+        let backdrops = cx.update(|window, _| window.painted_backdrops());
+        let close = |left: f32, right: f32| (left - right).abs() < 1.5;
+        let content_quad = quads.iter().any(|quad| {
+            quad.background.as_solid() == Some(content)
+                && close(
+                    quad.bounds.origin.x.as_f32() / scale,
+                    content_bounds.origin.x.as_f32(),
+                )
+                && close(
+                    quad.bounds.origin.y.as_f32() / scale,
+                    content_bounds.origin.y.as_f32(),
+                )
+                && close(
+                    quad.bounds.size.width.as_f32() / scale,
+                    content_bounds.size.width.as_f32(),
+                )
+                && close(
+                    quad.bounds.size.height.as_f32() / scale,
+                    content_bounds.size.height.as_f32(),
+                )
+        });
+        assert!(content_quad, "the content paints its theme background");
+        let sidebar_quad = quads.iter().any(|quad| {
+            quad.background.as_solid() == Some(expected_sidebar)
+                && close(
+                    quad.bounds.origin.x.as_f32() / scale,
+                    sidebar_bounds.origin.x.as_f32(),
+                )
+                && close(
+                    quad.bounds.origin.y.as_f32() / scale,
+                    sidebar_bounds.origin.y.as_f32(),
+                )
+                && close(
+                    quad.bounds.size.width.as_f32() / scale,
+                    sidebar_bounds.size.width.as_f32(),
+                )
+                && close(
+                    quad.bounds.size.height.as_f32() / scale,
+                    sidebar_bounds.size.height.as_f32(),
+                )
+        });
+        let sidebar_backdrop = backdrops.iter().any(|backdrop| {
+            close(
+                backdrop.bounds.origin.x.as_f32() / scale,
+                sidebar_bounds.origin.x.as_f32(),
+            ) && close(
+                backdrop.bounds.origin.y.as_f32() / scale,
+                sidebar_bounds.origin.y.as_f32(),
+            ) && close(
+                backdrop.bounds.size.width.as_f32() / scale,
+                sidebar_bounds.size.width.as_f32(),
+            )
+        });
+        if native_glass || reduce_transparency {
+            assert!(
+                sidebar_backdrop || sidebar_quad,
+                "the sidebar keeps its glass surface"
+            );
+        } else {
+            assert!(
+                sidebar_quad,
+                "the sidebar paints the themed bar surface tint"
+            );
+            assert!(sidebar_backdrop, "the sidebar keeps its blur");
+        }
+    }
+
+    #[gpui::test]
+    async fn resetting_the_start_page_model_returns_to_the_harness_default(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let launcher = start_page_models_agent();
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        close_start_model_picker(&view, &mut cx);
+        view.update(&mut cx, |this, cx| {
+            this.choose_start_model(Harness::KiroCli, "sonnet".into(), cx);
+        });
+        assert_eq!(
+            stored(&model_key(Harness::KiroCli), &mut cx).as_deref(),
+            Some("sonnet")
+        );
+        view.update(&mut cx, |this, cx| {
+            this.choose_start_model(Harness::KiroCli, "".into(), cx);
+        });
+        view.read_with(&cx, |this, _| {
+            assert!(!this.remembered_models.contains_key(&Harness::KiroCli));
+            assert_eq!(
+                this.start_model_label(
+                    Harness::KiroCli,
+                    this.model_catalogs.get(&Harness::KiroCli)
+                ),
+                "Auto",
+                "the harness default is shown again"
+            );
+        });
+        let mut removed = false;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            let value = cx
+                .update(|_, cx| {
+                    db::kvp::KeyValueStore::global(cx).read_kvp(&model_key(Harness::KiroCli))
+                })
+                .unwrap();
+            if value.is_none() {
+                removed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(removed, "the remembered model is cleared");
+        view.update_in(&mut cx, |this, window, cx| {
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(chosen_models(&launcher.agent()).is_empty());
     }
 
     #[gpui::test]
@@ -1387,6 +2207,58 @@ mod window {
         .err()
         .expect("a plain folder has no worktrees");
         assert_eq!(format!("{error:#}"), "/notes is not in a git repository");
+    }
+
+    #[gpui::test]
+    async fn toggling_review_in_a_session_notifies_the_window(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "change a.rs", &mut cx);
+        let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+        let subscription = view.update(&mut cx, |_, cx| {
+            let notified = notified.clone();
+            cx.observe_self(move |_, _| notified.set(true))
+        });
+        cx.run_until_parked();
+        notified.set(false);
+        let session_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        session_view.update_in(&mut cx, |view, window, cx| {
+            view.toggle_review(&ToggleReview, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            notified.get(),
+            "the window re-renders when the session view changes"
+        );
+        assert!(session_view.read_with(&cx, |view, _| view.review_open));
+        drop(subscription);
+    }
+
+    #[gpui::test]
+    async fn mouse_down_outside_the_titlebar_disarms_the_window_drag(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let titlebar = point(px(100.), px(10.));
+        cx.simulate_mouse_down(titlebar, gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(view.read_with(&cx, |this, _| this.should_move_window));
+        cx.simulate_mouse_down(
+            point(px(1800.), px(1000.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(!view.read_with(&cx, |this, _| this.should_move_window));
+        cx.simulate_mouse_move(titlebar, None, gpui::Modifiers::none());
+        cx.run_until_parked();
     }
 }
 
@@ -1840,9 +2712,9 @@ mod keyboard {
 
     /// Opens a menu the way clicking its button does, outside any update of
     /// the window's view.
-    fn show_menu(
+    fn show_menu<M: gpui::ManagedView>(
         handle: WindowHandle<AgentsWindow>,
-        menu: impl FnOnce(&AgentsWindow) -> PopoverMenuHandle<ContextMenu>,
+        menu: impl FnOnce(&AgentsWindow) -> PopoverMenuHandle<M>,
         cx: &mut TestAppContext,
     ) {
         let menu = read(handle, cx, |this, _| menu(this));
@@ -2322,5 +3194,209 @@ mod keyboard {
                 Some("Branch agent-one already exists; choose Existing Branch to check it out")
             );
         });
+    }
+
+    #[gpui::test]
+    async fn cmd_i_reopens_a_closed_agents_window(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        agents
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        click_window(code_window, cx);
+        press(code_window, "cmd-i", cx);
+        let reopened = agents_window(cx);
+        assert_ne!(reopened, agents, "the closed window is replaced");
+        assert_eq!(active_window(cx), Some(reopened.into()));
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        press(reopened.into(), "cmd-i", cx);
+        assert_eq!(active_window(cx), Some(code_window));
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn cmd_i_preserves_the_composer_draft_session_and_panel(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        let window: AnyWindowHandle = agents.into();
+        install_kiro(agents, cx);
+        type_text(window, "quick fix", cx);
+        press(window, "cmd-enter", cx);
+        let session_id = read(agents, cx, |this, _| {
+            this.active_session.expect("a session is active")
+        });
+        let view = read(agents, cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        view.update(cx, |view, cx| {
+            view.review_open = true;
+            cx.notify();
+        });
+        type_text(window, "draft message", cx);
+        assert_eq!(composer_text(agents, cx), "draft message");
+        let composer_focused = |cx: &mut TestAppContext| {
+            is_focused(agents, cx, |this, cx| {
+                this.active_session()
+                    .expect("a session is active")
+                    .view
+                    .read(cx)
+                    .composer()
+                    .focus_handle(cx)
+            })
+        };
+        assert!(composer_focused(cx));
+
+        assert_cmd_i_round_trip(agents, code_window, "a session draft", cx);
+        read(agents, cx, |this, cx| {
+            assert_eq!(this.active_session, Some(session_id));
+            assert!(
+                this.active_session()
+                    .expect("a session is active")
+                    .view
+                    .read(cx)
+                    .review_open
+            );
+        });
+        assert_eq!(composer_text(agents, cx), "draft message");
+        assert!(composer_focused(cx));
+    }
+
+    #[gpui::test]
+    async fn cmd_i_preserves_the_start_draft_worktree_form_and_model_picker(
+        cx: &mut TestAppContext,
+    ) {
+        let Setup { code_window, .. } =
+            setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        install_kiro(agents, cx);
+        type_text(agents.into(), "start draft", cx);
+        agents
+            .update(cx, |this, window, cx| {
+                this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx)
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        let form = worktree_form(agents, cx);
+        type_text(agents.into(), "feature-x", cx);
+        assert_eq!(
+            read(agents, cx, |this, cx| {
+                this.prompt_editor.read(cx).text(cx)
+            }),
+            "start draft"
+        );
+        assert!(is_focused(agents, cx, |this, cx| this
+            .worktree_form
+            .as_ref()
+            .expect("the worktree form is shown")
+            .read(cx)
+            .branch_name_editor()
+            .focus_handle(cx)));
+        let branch_focused = |cx: &mut TestAppContext| {
+            is_focused(agents, cx, |this, cx| {
+                this.worktree_form
+                    .as_ref()
+                    .expect("the worktree form is shown")
+                    .read(cx)
+                    .branch_name_editor()
+                    .focus_handle(cx)
+            })
+        };
+
+        assert_cmd_i_round_trip(agents, code_window, "the worktree form filled in", cx);
+        read(agents, cx, |this, cx| {
+            assert_eq!(this.checkout_mode, CheckoutMode::NewWorktree);
+            assert_eq!(
+                form.read(cx).branch_name_editor().read(cx).text(cx),
+                "feature-x"
+            );
+            assert_eq!(
+                this.prompt_editor.read(cx).text(cx),
+                "start draft",
+                "the start page draft survives"
+            );
+        });
+        assert!(branch_focused(cx), "the worktree field keeps focus");
+
+        agents
+            .update(cx, |this, window, cx| {
+                this.set_checkout_mode(CheckoutMode::Local, None, window, cx);
+                window.focus(&this.prompt_editor.focus_handle(cx), cx);
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        show_menu(agents, |this| this.model_menu.clone(), cx);
+        assert!(read(agents, cx, |this, _| this.model_menu.is_deployed()));
+        assert!(
+            agents
+                .update(cx, |this, window, cx| this
+                    .model_menu
+                    .is_focused(window, cx))
+                .expect("the agents window is open")
+        );
+        assert_cmd_i_round_trip(agents, code_window, "the model picker open", cx);
+        assert!(
+            read(agents, cx, |this, _| this.model_menu.is_deployed()),
+            "the model picker stays open"
+        );
+        assert!(
+            agents
+                .update(cx, |this, window, cx| this
+                    .model_menu
+                    .is_focused(window, cx))
+                .expect("the agents window is open")
+        );
+        assert_eq!(
+            read(agents, cx, |this, cx| {
+                this.prompt_editor.read(cx).text(cx)
+            }),
+            "start draft"
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn cmd_i_does_not_reload_checkouts_when_the_folder_is_unchanged(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup_with_files(json!({".git": {}, "a.rs": "a\n"}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        cx.run_until_parked();
+        let before = app_state.fs.as_fake().metadata_call_count();
+        assert_cmd_i_round_trip(agents, code_window, "the same folder", cx);
+        assert_eq!(
+            app_state.fs.as_fake().metadata_call_count(),
+            before,
+            "toggling does not reload the folder's checkouts"
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn repeated_cmd_i_round_trips_keep_the_window_count(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        install_kiro(agents, cx);
+        type_text(agents.into(), "start draft", cx);
+        for round in 0..12 {
+            assert_cmd_i_round_trip(agents, code_window, &format!("round {round}"), cx);
+            assert_eq!(active_window(cx), Some(agents.into()));
+            assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        }
+        assert_eq!(
+            read(agents, cx, |this, cx| this.prompt_editor.read(cx).text(cx)),
+            "start draft"
+        );
     }
 }

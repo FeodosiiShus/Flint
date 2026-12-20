@@ -572,7 +572,9 @@ async fn the_editor_and_the_project_panel_are_never_glass(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_bars_of_the_frame_are_glass_over_the_frame_image(cx: &mut TestAppContext) {
+async fn the_tool_window_bars_are_glass_over_the_frame_image_and_the_title_bar_is_solid(
+    cx: &mut TestAppContext,
+) {
     let mut project = open_project(cx).await;
     project.cx.update(|window, cx| {
         let images = ui::WindowBackgroundImages {
@@ -591,19 +593,11 @@ async fn the_bars_of_the_frame_are_glass_over_the_frame_image(cx: &mut TestAppCo
     project.cx.run_until_parked();
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let bars = [
-        (
-            "title bar",
-            bounds_of(
-                &mut project,
-                title_bar::platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR,
-            ),
-        ),
-        (
-            "left tool window bar",
-            bounds_of(&mut project, "tool_window_bar_left"),
-        ),
-    ];
+    let title_bar = bounds_of(
+        &mut project,
+        title_bar::platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR,
+    );
+    let tool_window_bar = bounds_of(&mut project, "tool_window_bar_left");
     let (scale, backdrops, quads, images) = project.cx.update(|window, _| {
         (
             window.scale_factor(),
@@ -612,36 +606,61 @@ async fn the_bars_of_the_frame_are_glass_over_the_frame_image(cx: &mut TestAppCo
             window.painted_polychrome_sprites(),
         )
     });
-    for (name, bar) in bars {
-        let bar = bar.scale(scale);
-        let backdrop = backdrops
+
+    let tool_window_bar = tool_window_bar.scale(scale);
+    let name = "left tool window bar";
+    let backdrop = backdrops
+        .iter()
+        .find(|backdrop| backdrop.bounds.contains(&tool_window_bar.center()))
+        .unwrap_or_else(|| panic!("the {name} is glass, so it blurs what lies behind it"));
+    assert!(
+        images
             .iter()
-            .find(|backdrop| backdrop.bounds.contains(&bar.center()))
-            .unwrap_or_else(|| panic!("the {name} is glass, so it blurs what lies behind it"));
-        assert!(
-            images
-                .iter()
-                .any(|image| image.order < backdrop.order && image.bounds.intersects(&bar)),
-            "the {name} blurs the image the window paints behind the whole frame"
-        );
-        assert!(
-            !images
-                .iter()
-                .any(|image| image.order > backdrop.order && image.bounds.intersects(&bar)),
-            "a sharp image over the {name} would cover the glass it is made of"
-        );
-        assert!(
-            !quads.iter().any(|quad| {
-                quad.order >= backdrop.order
-                    && quad.bounds == bar
-                    && quad
-                        .background
-                        .as_solid()
-                        .is_some_and(|color| color.a >= 0.9)
-            }),
-            "the {name} lays a tint over its glass, not an opaque fill"
-        );
-    }
+            .any(|image| image.order < backdrop.order && image.bounds.intersects(&tool_window_bar)),
+        "the {name} blurs the image the window paints behind the whole frame"
+    );
+    assert!(
+        !images
+            .iter()
+            .any(|image| image.order > backdrop.order && image.bounds.intersects(&tool_window_bar)),
+        "a sharp image over the {name} would cover the glass it is made of"
+    );
+    assert!(
+        !quads.iter().any(|quad| {
+            quad.order >= backdrop.order
+                && quad.bounds == tool_window_bar
+                && quad
+                    .background
+                    .as_solid()
+                    .is_some_and(|color| color.a >= 0.9)
+        }),
+        "the {name} lays a tint over its glass, not an opaque fill"
+    );
+
+    let title_bar = title_bar.scale(scale);
+    let fill_order = quads
+        .iter()
+        .filter(|quad| quad.bounds == title_bar)
+        .filter_map(|quad| {
+            quad.background
+                .as_solid()
+                .filter(|color| color.a == 1.)
+                .map(|_| quad.order)
+        })
+        .max()
+        .expect("the title bar fills itself with an opaque theme colour");
+    assert!(
+        !backdrops
+            .iter()
+            .any(|backdrop| backdrop.bounds.contains(&title_bar.center())),
+        "the title bar is solid, not glass"
+    );
+    assert!(
+        images
+            .iter()
+            .any(|image| image.order > fill_order && image.bounds.intersects(&title_bar)),
+        "the title bar repaints the frame image over its opaque fill"
+    );
 }
 
 #[gpui::test]

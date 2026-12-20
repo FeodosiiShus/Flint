@@ -493,6 +493,26 @@ impl WorktreePickerDelegate {
         }
     }
 
+    fn entry_can_create(&self, entry: &WorktreeEntry, cx: &App) -> bool {
+        match entry {
+            WorktreeEntry::CreateFromCurrentBranch
+            | WorktreeEntry::CreateFromDefaultBranch { .. } => {
+                self.creation_blocked_reason(cx).is_none()
+            }
+            WorktreeEntry::CreateNamed {
+                disabled_reason: None,
+                ..
+            } => self.creation_blocked_reason(cx).is_none(),
+            _ => false,
+        }
+    }
+
+    fn selected_entry_can_create(&self, cx: &App) -> bool {
+        self.matches
+            .get(self.selected_index)
+            .is_some_and(|entry| self.entry_can_create(entry, cx))
+    }
+
     fn can_delete_worktree(&self, worktree: &GitWorktree) -> bool {
         !worktree.is_main && !self.project_worktree_paths.contains(&worktree.path)
     }
@@ -818,11 +838,17 @@ impl PickerDelegate for WorktreePickerDelegate {
         self.selected_index = ix;
     }
 
-    fn can_select(&self, ix: usize, _window: &mut Window, _cx: &mut Context<Picker<Self>>) -> bool {
-        !matches!(
-            self.matches.get(ix),
-            Some(WorktreeEntry::Separator | WorktreeEntry::SectionHeader(_))
-        )
+    fn can_select(&self, ix: usize, _window: &mut Window, cx: &mut Context<Picker<Self>>) -> bool {
+        let Some(entry) = self.matches.get(ix) else {
+            return false;
+        };
+        match entry {
+            WorktreeEntry::Separator | WorktreeEntry::SectionHeader(_) => false,
+            WorktreeEntry::Worktree { .. } => true,
+            WorktreeEntry::CreateFromCurrentBranch
+            | WorktreeEntry::CreateFromDefaultBranch { .. }
+            | WorktreeEntry::CreateNamed { .. } => self.entry_can_create(entry, cx),
+        }
     }
 
     fn update_matches(
@@ -1080,6 +1106,9 @@ impl PickerDelegate for WorktreePickerDelegate {
                 from_branch,
                 disabled_reason: None,
             } => {
+                if self.creation_blocked_reason(cx).is_some() {
+                    return;
+                }
                 let branch_target = match from_branch {
                     Some(branch) => NewWorktreeBranchTarget::RemoteBranch {
                         remote_name: branch.remote_name.clone(),
@@ -1393,10 +1422,14 @@ impl PickerDelegate for WorktreePickerDelegate {
                     None => "create-named-from-current".to_string(),
                 };
 
+                let disabled_tooltip = disabled_reason
+                    .clone()
+                    .map(SharedString::from)
+                    .or_else(|| self.creation_blocked_reason(cx));
                 let item = create_new_list_item(
                     element_id.into(),
                     label.into(),
-                    disabled_reason.clone().map(SharedString::from),
+                    disabled_tooltip,
                     selected,
                 );
 
@@ -1421,6 +1454,8 @@ impl PickerDelegate for WorktreePickerDelegate {
                     | WorktreeEntry::CreateNamed { .. }
             )
         });
+
+        let can_create = self.selected_entry_can_create(cx);
 
         let is_existing_worktree =
             selected_entry.is_some_and(|e| matches!(e, WorktreeEntry::Worktree { .. }));
@@ -1450,6 +1485,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                 footer
                     .child(
                         Button::new("create-worktree-now", "Create Now")
+                            .disabled(!can_create)
                             .key_binding(
                                 KeyBinding::for_action_in(
                                     &menu::SecondaryConfirm,
@@ -1464,6 +1500,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     )
                     .child(
                         Button::new("create-worktree", "Create…")
+                            .disabled(!can_create)
                             .key_binding(
                                 KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
                                     .map(|kb| kb.size(rems_from_px(12_f32))),
@@ -1561,6 +1598,7 @@ fn create_new_list_item(
         .inset(true)
         .spacing(ListItemSpacing::Sparse)
         .toggle_state(selected)
+        .disabled(is_disabled)
         .child(
             h_flex()
                 .w_full()
@@ -2112,6 +2150,120 @@ mod tests {
             !repo_contains_worktree(&repository, &worktree_path, &mut cx).await,
             "worktree should be removed by explicit force delete"
         );
+    }
+
+    #[gpui::test]
+    async fn test_disabled_named_create_entry_keeps_footer_creation_disabled(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, worktree_picker, _repository, _worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+        let update_matches = worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.show_footer = true;
+                picker
+                    .delegate
+                    .update_matches("dirty-wt".to_string(), window, cx)
+            })
+        });
+        update_matches.await;
+        cx.run_until_parked();
+
+        let disabled_index = worktree_picker.update(&mut cx, |worktree_picker, cx| {
+            worktree_picker.picker.update(cx, |picker, _| {
+                picker
+                    .delegate
+                    .matches
+                    .iter()
+                    .position(|entry| {
+                        matches!(
+                            entry,
+                            WorktreeEntry::CreateNamed {
+                                disabled_reason: Some(_),
+                                ..
+                            }
+                        )
+                    })
+                    .expect("the existing worktree disables creating a worktree with its name")
+            })
+        });
+
+        let dismissed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let dismissed = dismissed.clone();
+            cx.subscribe(&worktree_picker, move |_, _: &DismissEvent, _| {
+                dismissed.set(true);
+            })
+        });
+
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.selected_index = disabled_index;
+                assert!(
+                    !picker.delegate.selected_entry_can_create(cx),
+                    "the footer create buttons are disabled for a disabled entry"
+                );
+                assert!(
+                    !picker.delegate.can_select(disabled_index, window, cx),
+                    "picker navigation skips the disabled create row"
+                );
+                picker.delegate.confirm(false, window, cx);
+                picker.delegate.confirm(true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(!dismissed.get(), "confirming a disabled entry does nothing");
+        assert!(open_dialog_form(&worktree_picker, &mut cx).is_none());
+        let workspace = worktree_picker
+            .read_with(&cx, |worktree_picker, cx| {
+                worktree_picker.picker.read(cx).delegate.workspace.upgrade()
+            })
+            .expect("the workspace is open");
+        workspace.read_with(&cx, |workspace, _| {
+            assert!(workspace.active_worktree_creation().label.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_enabled_named_create_entry_enables_footer_creation(cx: &mut TestAppContext) {
+        let (_fs, worktree_picker, _repository, _worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+        let update_matches = worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.show_footer = true;
+                picker
+                    .delegate
+                    .update_matches("spike".to_string(), window, cx)
+            })
+        });
+        update_matches.await;
+        cx.run_until_parked();
+
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                let enabled_index = picker
+                    .delegate
+                    .matches
+                    .iter()
+                    .position(|entry| {
+                        matches!(
+                            entry,
+                            WorktreeEntry::CreateNamed {
+                                disabled_reason: None,
+                                ..
+                            }
+                        )
+                    })
+                    .expect("an unused name can create a worktree");
+                picker.delegate.selected_index = enabled_index;
+                assert!(
+                    picker.delegate.selected_entry_can_create(cx),
+                    "the footer create buttons are enabled for an enabled entry"
+                );
+                assert!(picker.delegate.can_select(enabled_index, window, cx));
+            });
+        });
     }
 
     #[gpui::test]

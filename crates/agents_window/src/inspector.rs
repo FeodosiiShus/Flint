@@ -191,6 +191,11 @@ impl Inspector {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_file(&self) -> Option<&Path> {
+        self.active_file.as_deref()
+    }
+
     /// Opens a terminal in the session's folder: Ghostty when it is
     /// installed, otherwise the system's terminal.
     pub fn open_terminal(&self, cx: &App) {

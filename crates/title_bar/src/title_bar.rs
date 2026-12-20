@@ -429,7 +429,7 @@ impl Render for TitleBar {
                 .child(self.platform_titlebar.clone().into_any_element())
                 .child(
                     h_flex()
-                        .bar_surface(title_bar_color, cx)
+                        .bg(title_bar_color)
                         .child(ui::background_image_layer(
                             ui::BackgroundImageTarget::EditorAndTools,
                             ui::BackgroundImageArea::Window,
@@ -2014,7 +2014,7 @@ mod tests {
         assert_eq!(
             cx.debug_bounds("project_gradient"),
             None,
-            "the title bar stays neutral glass by default, like macOS 26 toolbars"
+            "the title bar stays solid and neutral by default, like IntelliJ's main toolbar"
         );
         show_project_gradient(cx);
 
@@ -2494,6 +2494,48 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn title_bar_controls_fit_at_every_mac_scale_and_font_size(cx: &mut TestAppContext) {
+        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+        let configurations = [
+            (13., 1., settings::UiDensity::Default),
+            (15., 2., settings::UiDensity::Default),
+            (20., 2., settings::UiDensity::Compact),
+        ];
+        for (ui_font_size, scale_factor, density) in configurations {
+            update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(ui_font_size.into());
+                settings.theme.ui_density = Some(density);
+            });
+            cx.update(|window, cx| {
+                theme_settings::setup_ui_font(window, cx);
+            });
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.run_until_parked();
+            let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
+            let viewport_width = cx.update(|window, _| window.viewport_size().width);
+            let description = format!("{ui_font_size} px, {scale_factor}x, {density:?}");
+            for selector in [
+                WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
+                SEARCH_FIELD_DEBUG_SELECTOR,
+                PROJECT_TABS_DEBUG_SELECTOR,
+            ] {
+                let bounds = cx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} is rendered at {description}"));
+                assert_visible_inside_title_bar(
+                    bounds,
+                    title_bar_height,
+                    &format!("{selector} at {description}"),
+                );
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= viewport_width,
+                    "{selector} stays inside the window at {description}: {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
     async fn title_bar_height_never_cuts_off_the_toolbar_widgets(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
 
@@ -2558,11 +2600,11 @@ mod tests {
             let hovered_pill = quads_inside(cx, branch_widgets)
                 .into_iter()
                 .find(|quad| quad.background == Background::from(hover))
-                .expect("a hovered widget paints its pill");
+                .expect("a hovered widget paints its fill");
             assert_eq!(
                 hovered_pill.corner_radii.top_left,
-                ScaledPixels(expected_height / 2. * scale_factor),
-                "the widget is a fully rounded glass capsule in {density:?} density"
+                ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor),
+                "the widget uses the standard toolbar corner radius in {density:?} density"
             );
             cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
             cx.run_until_parked();
@@ -2604,7 +2646,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn search_field_is_filled_and_brightens_on_hover(cx: &mut TestAppContext) {
+    async fn search_field_is_filled_and_brightens_on_hover_and_active(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
         let colors = cx.update(|_, cx| ToolbarWidgetColors::current(cx));
         let search_field = cx
@@ -2619,7 +2661,7 @@ mod tests {
 
         assert!(
             fills(cx).contains(&Background::from(colors.rest)),
-            "at rest the search field is a filled glass capsule"
+            "at rest the search field is filled with the theme's element background"
         );
 
         cx.simulate_mouse_move(search_field.center(), None, Modifiers::none());
@@ -2628,76 +2670,140 @@ mod tests {
             fills(cx).contains(&Background::from(colors.hover)),
             "hovering the search field brightens its fill"
         );
+
+        cx.simulate_mouse_down(search_field.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            fills(cx).contains(&Background::from(colors.open)),
+            "pressing the search field paints the theme's active element colour"
+        );
+        cx.simulate_mouse_up(
+            point(px(1.), px(300.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
         cx.run_until_parked();
     }
 
     #[gpui::test]
-    async fn version_control_and_search_field_are_glass_capsules(cx: &mut TestAppContext) {
+    async fn version_control_and_search_field_are_solid_theme_controls(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let capsules = [
+        let controls = [
             "TOOLBAR_WIDGET-Version Control",
             SEARCH_FIELD_DEBUG_SELECTOR,
         ];
-        let redraw = |cx: &mut VisualTestContext| {
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-        };
-
         let colors = cx.update(|_, cx| ToolbarWidgetColors::current(cx));
-        assert!(
-            colors.rest.a > 0. && colors.rest.a < 1.,
-            "a glass capsule is filled but lets the bar show through, got {:?}",
-            colors.rest
+        let theme_colors = cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            (
+                colors.element_background,
+                colors.element_hover,
+                colors.element_active,
+                colors.border_variant,
+            )
+        });
+        assert_eq!(
+            colors.rest, theme_colors.0,
+            "the rest fill is the theme's element background"
         );
-        let scale_factor = cx.update(|window, _| window.scale_factor());
-        for selector in capsules {
-            let bounds = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"))
-                .scale(scale_factor);
-            let shadows = cx.update(|window, _| window.painted_shadows());
-            let hairline = shadows
-                .iter()
-                .find(|shadow| {
-                    shadow.inset == 1
-                        && shadow.element_bounds == bounds
-                        && shadow.color == colors.hairline
-                })
-                .unwrap_or_else(|| panic!("{selector} draws a hairline edge"));
+        assert_eq!(
+            colors.hover, theme_colors.1,
+            "the hover fill is the theme's element hover"
+        );
+        assert_eq!(
+            colors.open, theme_colors.2,
+            "the active fill is the theme's element active"
+        );
+        assert_eq!(
+            colors.border, theme_colors.3,
+            "the search field border is the theme's border variant"
+        );
+        for color in [colors.rest, colors.hover, colors.open] {
             assert_eq!(
-                hairline.element_corner_radii.top_left,
-                bounds.size.height / 2.,
-                "{selector} is a fully rounded capsule"
-            );
-            assert!(
-                colors.rim.is_some_and(|rim| shadows.iter().any(|shadow| {
-                    shadow.inset == 1 && shadow.element_bounds == bounds && shadow.color == rim
-                })),
-                "{selector} catches the light along its top edge like Liquid Glass"
+                color.a, 1.,
+                "the toolbar controls use opaque theme colours, got {color:?}"
             );
         }
-
-        cx.set_reduce_transparency(true);
-        redraw(cx);
-        let opaque_colors = cx.update(|_, cx| ToolbarWidgetColors::current(cx));
-        let element_background = cx.update(|_, cx| cx.theme().colors().element_background);
-        assert_eq!(
-            opaque_colors.rest, element_background,
-            "with Reduce Transparency the capsules take the theme's opaque element colour"
-        );
-        assert_eq!(opaque_colors.rim, None);
-        for selector in capsules {
+        let scale_factor = cx.update(|window, _| window.scale_factor());
+        let expected_radius =
+            ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor);
+        for selector in controls {
             let bounds = cx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
+            let quads = quads_inside(cx, bounds);
+            let fill_quad = quads
+                .iter()
+                .find(|quad| quad.background == Background::from(colors.rest))
+                .unwrap_or_else(|| panic!("{selector} paints its opaque rest fill"));
+            assert_eq!(
+                fill_quad.corner_radii.top_left, expected_radius,
+                "{selector} uses the standard toolbar corner radius, not a capsule"
+            );
+            if selector == SEARCH_FIELD_DEBUG_SELECTOR {
+                assert!(
+                    quads.iter().any(|quad| quad.border_color == colors.border
+                        && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
+                    "{selector} draws its standard theme border"
+                );
+            }
+            let scaled_bounds = bounds.scale(scale_factor);
+            let (shadows, backdrops) =
+                cx.update(|window, _| (window.painted_shadows(), window.painted_backdrops()));
             assert!(
-                fills_inside(cx, bounds).contains(&Background::from(element_background)),
-                "{selector} paints the opaque element colour with Reduce Transparency"
+                !shadows
+                    .iter()
+                    .any(|shadow| shadow.inset == 1 && shadow.element_bounds == scaled_bounds),
+                "{selector} draws no inset hairline or rim shadow"
+            );
+            assert!(
+                !backdrops
+                    .iter()
+                    .any(|backdrop| backdrop.bounds.contains(&scaled_bounds.center())),
+                "{selector} sits on the solid title bar, not on glass"
             );
         }
-        cx.set_reduce_transparency(false);
-        redraw(cx);
+    }
+
+    #[gpui::test]
+    async fn title_bar_paints_the_solid_title_bar_colour_without_glass(cx: &mut TestAppContext) {
+        let (_workspace, title_bar, cx) = open_project_title_bar(cx, None).await;
+        let platform_titlebar =
+            title_bar.read_with(cx, |title_bar, _| title_bar.platform_titlebar.clone());
+        let title_bar_color = platform_titlebar.update_in(cx, |platform_titlebar, window, cx| {
+            platform_titlebar.title_bar_color(window, cx)
+        });
+        let bounds = cx
+            .debug_bounds(platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR)
+            .expect("the platform title bar is rendered");
+        let scale_factor = cx.update(|window, _| window.scale_factor());
+        let scaled_bounds = bounds.scale(scale_factor);
+        let (quads, backdrops, shadows) = cx.update(|window, _| {
+            (
+                window.painted_quads(),
+                window.painted_backdrops(),
+                window.painted_shadows(),
+            )
+        });
+        assert_eq!(title_bar_color.a, 1., "the title bar colour is opaque");
+        assert!(
+            quads.iter().any(|quad| quad.bounds == scaled_bounds
+                && quad.background == Background::from(title_bar_color)),
+            "the title bar paints its solid theme colour"
+        );
+        assert!(
+            !backdrops
+                .iter()
+                .any(|backdrop| backdrop.bounds.contains(&scaled_bounds.center())),
+            "the title bar is solid, not glass"
+        );
+        assert!(
+            !shadows
+                .iter()
+                .any(|shadow| shadow.inset == 1 && shadow.element_bounds == scaled_bounds),
+            "the title bar draws no glass hairline"
+        );
     }
 
     #[gpui::test]

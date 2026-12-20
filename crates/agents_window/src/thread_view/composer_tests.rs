@@ -758,3 +758,377 @@ async fn resume_lists_past_conversations_to_pick_from(cx: &mut TestAppContext) {
         assert_eq!(thread.title.as_ref(), "Write the docs");
     });
 }
+
+#[gpui::test]
+async fn stop_button_cancels_the_turn_even_with_open_suggestions(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_turn = Arc::new(parking_lot::Mutex::new(None::<Value>));
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => {
+                    agent.respond(id, json!({"sessionId": "session-1"}));
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+                            {"name": "compact", "description": "Summarize the conversation"},
+                        ]}),
+                    );
+                }
+                Some("session/prompt") => *pending_turn.lock() = Some(id.clone()),
+                Some("session/cancel") => {
+                    if let Some(turn) = pending_turn.lock().take() {
+                        agent.respond(&turn, json!({"stopReason": "cancelled"}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, cx| thread.send("working".into(), cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    assert!(!suggested(&view, cx).is_empty());
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let stop = cx.debug_bounds("ICON-Stop").expect("the stop button shows");
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(suggested(&view, cx).is_empty());
+    assert_eq!(
+        launcher
+            .agent()
+            .received_methods()
+            .iter()
+            .filter(|method| *method == "session/cancel")
+            .count(),
+        1,
+        "the stop button cancels the running turn"
+    );
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.thread.read(cx).status, ThreadStatus::Idle);
+    });
+}
+
+#[gpui::test]
+async fn stop_button_stops_a_starting_session(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        if method(message) == Some("initialize") {
+            agent.respond(&message["id"], json!({"protocolVersion": 1}));
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, cx| thread.send("hello".into(), cx));
+    });
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.thread.read(cx).status, ThreadStatus::Starting);
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let stop = cx.debug_bounds("ICON-Stop").expect("the stop button shows");
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert!(matches!(
+            view.thread.read(cx).status,
+            ThreadStatus::Closed(_)
+        ));
+    });
+    assert!(
+        prompts(&launcher).is_empty(),
+        "the queued prompt is not sent"
+    );
+}
+
+#[gpui::test]
+async fn send_button_sends_the_typed_text_with_open_suggestions(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([{"name": "review", "description": "Review the changes"}]),
+        json!([]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/rev");
+    cx.run_until_parked();
+    assert!(!suggested(&view, cx).is_empty());
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let send = cx
+        .debug_bounds("ICON-ArrowUp")
+        .expect("the send button shows");
+    cx.simulate_click(send.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(suggested(&view, cx).is_empty());
+    assert_eq!(composer_text(&view, cx), "");
+    let sent = prompts(&launcher);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0][0]["text"], json!("/rev"));
+}
+
+#[gpui::test]
+async fn keyboard_send_is_ignored_when_the_session_cannot_send(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let failed = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.fail(id, "no session"),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &failed, &app_state, cx);
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(prompts(&failed).is_empty());
+    assert_eq!(composer_text(&view, cx), "hello");
+    view.read_with(cx, |view, cx| {
+        assert!(matches!(
+            view.thread.read(cx).status,
+            ThreadStatus::Failed(_)
+        ));
+    });
+
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    launcher.agent().exit();
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert!(matches!(
+            view.thread.read(cx).status,
+            ThreadStatus::Closed(_)
+        ));
+    });
+    cx.simulate_input("again");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(prompts(&launcher).is_empty());
+    assert_eq!(composer_text(&view, cx), "again");
+}
+
+#[gpui::test]
+async fn browsing_files_keeps_the_open_file_tab(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    let path = PathBuf::from("/code/app/a.rs");
+    view.update_in(cx, |view, window, cx| {
+        let inspector = view.inspector(window, cx).expect("an inspector");
+        inspector.update(cx, |inspector, cx| {
+            inspector.open_file(path.clone(), window, cx)
+        });
+    });
+    cx.run_until_parked();
+    let active_file = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.inspector.clone().and_then(|inspector| {
+                inspector
+                    .read(cx)
+                    .active_file()
+                    .map(|path| path.to_path_buf())
+            })
+        })
+    };
+    assert_eq!(active_file(&view, cx), Some(path.clone()));
+    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
+    cx.run_until_parked();
+    assert_eq!(active_file(&view, cx), Some(path));
+    assert!(view.read_with(cx, |view, _| view.review_open));
+    view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
+    cx.run_until_parked();
+    assert!(active_file(&view, cx).is_none());
+}
+
+#[gpui::test]
+async fn kiro_compact_updates_the_panel_immediately(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    view.update_in(cx, |view, _, cx| view.open_kiro_tab(KiroTab::Context, cx));
+    cx.run_until_parked();
+    let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+    let subscription = view.update(cx, |_, cx| {
+        let notified = notified.clone();
+        cx.observe_self(move |_, _| notified.set(true))
+    });
+    cx.run_until_parked();
+    notified.set(false);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, cx| thread.compact_kiro(None, cx));
+    });
+    cx.run_until_parked();
+    assert!(
+        notified.get(),
+        "the view is notified as soon as compaction starts"
+    );
+    view.read_with(cx, |view, cx| {
+        assert!(
+            view.thread
+                .read(cx)
+                .kiro()
+                .is_some_and(|kiro| kiro.compacting)
+        );
+        assert!(
+            view.render_kiro_status(cx).is_some(),
+            "the compacting status shows"
+        );
+    });
+    drop(subscription);
+}
+
+#[gpui::test]
+async fn omp_terminal_handoff_disables_sending(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": "session-1", "configOptions": omp_models()}),
+            ),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let command_line = view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, cx| thread.continue_in_terminal(cx))
+    });
+    assert!(command_line.is_some());
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, cx| view.can_send(cx)));
+    view.update_in(cx, |view, window, cx| {
+        view.composer
+            .update(cx, |editor, cx| editor.set_text("hello", window, cx));
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.send_message(&SendMessage, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(prompts(&launcher).is_empty());
+    assert_eq!(composer_text(&view, cx), "hello");
+}
+
+#[gpui::test]
+async fn omp_offers_history_and_resumes_past_sessions(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}}}),
+            ),
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": "session-1", "configOptions": omp_models()}),
+            ),
+            Some("session/list") => agent.respond(
+                id,
+                json!({"sessions": [
+                    {"sessionId": "old-1", "cwd": "/code/app", "title": "Fix the build"},
+                    {"sessionId": "old-2", "cwd": "/code/app", "title": "Write the docs"},
+                ]}),
+            ),
+            Some("session/load") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    view.read_with(cx, |view, cx| {
+        assert!(
+            view.render_history_button(cx).is_some(),
+            "omp offers the history button with a session"
+        );
+        let thread = view.thread.read(cx);
+        for command in ["resume", "diff"] {
+            assert!(
+                thread.commands.iter().any(|each| each.name == command),
+                "/{command} is offered for omp"
+            );
+        }
+    });
+
+    cx.simulate_input("/resume");
+    cx.simulate_keystrokes("enter enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.history_menu.is_deployed()));
+    assert!(prompts(&launcher).is_empty());
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.simulate_input("docs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let loads = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/load"))
+        .map(|message| message["params"]["sessionId"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(loads, [json!("old-2")]);
+    view.read_with(cx, |view, cx| {
+        assert!(!view.history_menu.is_deployed());
+        let thread = view.thread.read(cx);
+        assert_eq!(thread.session_id(), Some("old-2"));
+        assert_eq!(thread.title.as_ref(), "Write the docs");
+    });
+}
+
+#[gpui::test]
+async fn long_model_names_keep_the_send_button_in_the_composer(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let long_name = "x".repeat(400);
+    let models = json!([{
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "provider/long-model",
+        "options": [
+            {"value": "provider/long-model", "name": long_name},
+            {"value": "provider/other", "name": "Other"},
+        ],
+    }]);
+    let launcher = agent(json!([]), models);
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let picker = cx
+        .debug_bounds("thread-model-picker")
+        .expect("the model picker shows");
+    let send = cx
+        .debug_bounds("ICON-ArrowUp")
+        .expect("the send button shows");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(send.right() <= viewport.width);
+    assert!(picker.right() <= send.left());
+}

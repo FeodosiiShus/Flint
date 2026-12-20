@@ -28,7 +28,7 @@ use super::rows::{
     position_of_current_branch, position_of_key, position_of_local_branch,
 };
 use super::state::{self, PopupSize, PopupState};
-use super::top_actions::{self, TopAction, TopActionKind, TopActionsInput};
+use super::top_actions::{self, TopAction, TopActionItem, TopActionKind, TopActionsInput};
 use super::tree::{
     self, FolderRow, MatchedRefs, RefRow, SectionKind, SectionRow, TreeInput, TreeRow,
 };
@@ -847,17 +847,30 @@ impl BranchesDelegate {
         }
     }
 
+    fn top_actions_plan(&self) -> Vec<TopActionItem> {
+        top_actions::top_actions_plan(&TopActionsInput {
+            has_commits: self.data.has_commits,
+            operation: self.data.operation,
+            update_project_shows_options: self.update_project_shows_options,
+        })
+    }
+
+    fn top_action_enabled(&self, kind: TopActionKind) -> bool {
+        self.top_actions_plan().iter().any(|item| {
+            matches!(
+                item,
+                TopActionItem::Action(action) if action.kind == kind && action.enabled
+            )
+        })
+    }
+
     fn popup_rows(
         &self,
         tree_rows: Vec<TreeRow>,
         repositories: &[RepositoryChoice],
         menu_handles: &mut HashMap<(SectionKind, RefTarget), PopoverMenuHandle<ContextMenu>>,
     ) -> Vec<PopupRow> {
-        let top_actions = top_actions::top_actions_plan(&TopActionsInput {
-            has_commits: self.data.has_commits,
-            operation: self.data.operation,
-            update_project_shows_options: self.update_project_shows_options,
-        });
+        let top_actions = self.top_actions_plan();
         build_popup_rows(RowsInput {
             query: &self.query,
             show_actions_in_search: self.state.toggles.show_actions_in_search,
@@ -1390,6 +1403,9 @@ impl BranchesDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
+        if !self.top_action_enabled(kind) {
+            return;
+        }
         let Some(context) = self.branch_context() else {
             return;
         };

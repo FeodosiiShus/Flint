@@ -302,7 +302,7 @@ impl Render for PlatformTitleBar {
                     .border(theme::CLIENT_SIDE_DECORATION_BORDER)
                     .border_color(titlebar_color),
             })
-            .bar_surface(titlebar_color, cx)
+            .bg(titlebar_color)
             .debug_selector(|| PLATFORM_TITLE_BAR_DEBUG_SELECTOR.into())
             .content_stretch()
             .child(
