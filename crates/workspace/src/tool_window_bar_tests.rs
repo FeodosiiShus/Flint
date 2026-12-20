@@ -1114,6 +1114,71 @@ async fn bar_renders_glass_surface_selector_for_tool_window_bar(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn left_bar_glass_is_rounded_to_the_island_radius(cx: &mut TestAppContext) {
+    let (workspace, cx) = bars_workspace(cx).await;
+    let panel = badge_panel(cx, DockPosition::Left, 100);
+    add_panel(&workspace, panel, cx);
+    let bar = cx
+        .debug_bounds("tool_window_bar_left")
+        .expect("left bar is painted");
+    let (scale, backdrops, radius) = cx.update(|window, cx| {
+        (
+            window.scale_factor(),
+            window.painted_backdrops(),
+            WorkspaceSettings::get_global(cx).islands.corner_radius,
+        )
+    });
+    let bar = bar.scale(scale);
+    let backdrop = backdrops
+        .into_iter()
+        .find(|backdrop| backdrop.bounds.contains(&bar.center()))
+        .expect("left bar blurs the frame behind it");
+    assert!(
+        (backdrop.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
+        "left bar glass must be rounded to {:?}: {:?}",
+        radius,
+        backdrop.corner_radii
+    );
+}
+
+#[gpui::test]
+async fn reduced_transparency_leaves_the_bar_a_rounded_opaque_surface(cx: &mut TestAppContext) {
+    let (workspace, cx) = bars_workspace(cx).await;
+    let panel = badge_panel(cx, DockPosition::Left, 100);
+    add_panel(&workspace, panel, cx);
+    cx.set_reduce_transparency(true);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let bar = cx
+        .debug_bounds("tool_window_bar_left")
+        .expect("left bar is painted");
+    let (scale, backdrops, quads) = cx.update(|window, _| {
+        (
+            window.scale_factor(),
+            window.painted_backdrops(),
+            window.painted_quads(),
+        )
+    });
+    let bar = bar.scale(scale);
+    assert!(
+        !backdrops
+            .iter()
+            .any(|backdrop| backdrop.bounds.contains(&bar.center())),
+        "reduce transparency must leave no glass over the left bar"
+    );
+    let fill = quads
+        .iter()
+        .find(|quad| quad.bounds == bar && quad.corner_radii.top_left.0 > 0.)
+        .expect("the fallback bar keeps its rounded shape");
+    assert!(
+        fill.background
+            .as_solid()
+            .is_some_and(|color| color.a >= 0.9),
+        "reduce transparency must paint an opaque bar"
+    );
+}
+
+#[gpui::test]
 async fn right_bar_empty_area_selector_exists_when_panel_exists(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Right, 100);

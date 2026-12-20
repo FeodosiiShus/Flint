@@ -8267,7 +8267,7 @@ impl EventEmitter<PanelEvent> for ProjectPanel {}
 
 impl Panel for ProjectPanel {
     fn glass_background(&self, _: &App) -> bool {
-        true
+        false
     }
 
     fn position(&self, _: &Window, cx: &App) -> DockPosition {

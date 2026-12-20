@@ -785,6 +785,7 @@ impl Render for ToolWindowBar {
             .h_full()
             .w(metrics.box_width + BAR_BORDER_WIDTH)
             .pt(BAR_TOP_PADDING)
+            .when(islands.enabled, |this| this.rounded(islands.corner_radius))
             .border_color(cx.theme().colors().border_variant)
             .map(|this| match side {
                 ToolWindowBarSide::Left => this.border_r_1(),

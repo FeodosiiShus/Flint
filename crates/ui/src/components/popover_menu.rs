@@ -1,10 +1,13 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{
     Anchor, AnyElement, AnyView, App, Bounds, DismissEvent, DispatchPhase, Element, ElementId,
-    Entity, Focusable as _, GlobalElementId, HitboxBehavior, HitboxId, InteractiveElement,
-    IntoElement, LayoutId, Length, ManagedView, MouseDownEvent, ParentElement, Pixels, Point,
-    Style, Window, anchored, deferred, div, point, prelude::FluentBuilder, px, size,
+    Entity, EntityId, Focusable as _, GlobalElementId, HitboxBehavior, HitboxId,
+    InteractiveElement, IntoElement, LayoutId, Length, ManagedView, MouseDownEvent, ParentElement,
+    Pixels, Point, Style, Window, anchored, deferred, div, point, prelude::FluentBuilder, px, size,
 };
 
 use crate::prelude::*;
@@ -55,6 +58,7 @@ impl<M> Default for PopoverMenuHandle<M> {
 struct PopoverMenuHandleState<M> {
     menu_builder: Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>>>,
     menu: Rc<RefCell<Option<Entity<M>>>>,
+    owner: Rc<Cell<Option<EntityId>>>,
     on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
@@ -64,6 +68,7 @@ impl<M: ManagedView> PopoverMenuHandle<M> {
             show_menu(
                 &state.menu_builder,
                 &state.menu,
+                &state.owner,
                 state.on_open.clone(),
                 window,
                 cx,
@@ -131,6 +136,7 @@ pub struct PopoverMenu<M: ManagedView> {
         Box<
             dyn FnOnce(
                     Rc<RefCell<Option<Entity<M>>>>,
+                    Rc<Cell<Option<EntityId>>>,
                     Option<Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>> + 'static>>,
                 ) -> AnyElement
                 + 'static,
@@ -181,12 +187,12 @@ impl<M: ManagedView> PopoverMenu<M> {
 
     pub fn trigger<T: PopoverTrigger>(mut self, t: T) -> Self {
         let on_open = self.on_open.clone();
-        self.child_builder = Some(Box::new(move |menu, builder| {
+        self.child_builder = Some(Box::new(move |menu, owner, builder| {
             let open = menu.borrow().is_some();
             t.toggle_state(open)
                 .when_some(builder, |el, builder| {
                     el.on_click(move |_event, window, cx| {
-                        show_menu(&builder, &menu, on_open.clone(), window, cx)
+                        show_menu(&builder, &menu, &owner, on_open.clone(), window, cx)
                     })
                 })
                 .into_any_element()
@@ -201,12 +207,12 @@ impl<M: ManagedView> PopoverMenu<M> {
         tooltip_builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
         let on_open = self.on_open.clone();
-        self.child_builder = Some(Box::new(move |menu, builder| {
+        self.child_builder = Some(Box::new(move |menu, owner, builder| {
             let open = menu.borrow().is_some();
             t.toggle_state(open)
                 .when_some(builder, |el, builder| {
                     el.on_click(move |_, window, cx| {
-                        show_menu(&builder, &menu, on_open.clone(), window, cx)
+                        show_menu(&builder, &menu, &owner, on_open.clone(), window, cx)
                     })
                     .when(!open, |t| {
                         t.tooltip(move |window, cx| tooltip_builder(window, cx))
@@ -271,9 +277,18 @@ impl<M: ManagedView> PopoverMenu<M> {
     }
 }
 
+fn invalidate_owner(owner: &Cell<Option<EntityId>>, window: &mut Window, cx: &mut App) {
+    if let Some(entity_id) = owner.get() {
+        cx.notify(entity_id);
+    } else {
+        window.refresh();
+    }
+}
+
 fn show_menu<M: ManagedView>(
     builder: &Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>>>,
     menu: &Rc<RefCell<Option<Entity<M>>>>,
+    owner: &Rc<Cell<Option<EntityId>>>,
     on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     window: &mut Window,
     cx: &mut App,
@@ -283,6 +298,7 @@ fn show_menu<M: ManagedView>(
         return;
     };
     let menu2 = menu.clone();
+    let owner2 = owner.clone();
 
     window
         .subscribe(&new_menu, cx, move |modal, _: &DismissEvent, window, cx| {
@@ -292,7 +308,7 @@ fn show_menu<M: ManagedView>(
                 window.focus(previous_focus_handle, cx);
             }
             *menu2.borrow_mut() = None;
-            window.refresh();
+            invalidate_owner(&owner2, window, cx);
         })
         .detach();
 
@@ -309,7 +325,7 @@ fn show_menu<M: ManagedView>(
         });
     });
     *menu.borrow_mut() = Some(new_menu);
-    window.refresh();
+    invalidate_owner(owner, window, cx);
 
     if let Some(on_open) = on_open {
         on_open(window, cx);
@@ -318,6 +334,7 @@ fn show_menu<M: ManagedView>(
 
 pub struct PopoverMenuElementState<M> {
     menu: Rc<RefCell<Option<Entity<M>>>>,
+    owner: Rc<Cell<Option<EntityId>>>,
     child_bounds: Option<Bounds<Pixels>>,
 }
 
@@ -325,6 +342,7 @@ impl<M> Clone for PopoverMenuElementState<M> {
     fn clone(&self) -> Self {
         Self {
             menu: Rc::clone(&self.menu),
+            owner: Rc::clone(&self.owner),
             child_bounds: self.child_bounds,
         }
     }
@@ -334,6 +352,7 @@ impl<M> Default for PopoverMenuElementState<M> {
     fn default() -> Self {
         Self {
             menu: Rc::default(),
+            owner: Rc::default(),
             child_bounds: None,
         }
     }
@@ -369,6 +388,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
             global_id.unwrap(),
             |element_state: Option<PopoverMenuElementState<M>>, window| {
                 let element_state = element_state.unwrap_or_default();
+                element_state.owner.set(Some(window.current_view()));
                 let mut menu_layout_id = None;
 
                 let menu_element = element_state.menu.borrow_mut().as_mut().map(|menu| {
@@ -390,7 +410,11 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                 });
 
                 let mut child_element = self.child_builder.take().map(|child_builder| {
-                    (child_builder)(element_state.menu.clone(), self.menu_builder.clone())
+                    (child_builder)(
+                        element_state.menu.clone(),
+                        element_state.owner.clone(),
+                        self.menu_builder.clone(),
+                    )
                 });
 
                 if let Some(trigger_handle) = self.trigger_handle.take()
@@ -399,6 +423,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                     *trigger_handle.0.borrow_mut() = Some(PopoverMenuHandleState {
                         menu_builder,
                         menu: element_state.menu.clone(),
+                        owner: element_state.owner.clone(),
                         on_open: self.on_open.clone(),
                     });
                 }

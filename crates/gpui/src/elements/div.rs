@@ -2952,6 +2952,7 @@ impl Interactivity {
                 || !aux_click_listeners.is_empty()
                 || drag_listener.is_some()
             {
+                let current_view = window.current_view();
                 let pending_mouse_down = element_state
                     .pending_mouse_down
                     .get_or_insert_with(Default::default)
@@ -2971,13 +2972,13 @@ impl Interactivity {
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
-                    move |event: &MouseDownEvent, phase, window, _cx| {
+                    move |event: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble
                             && (event.button == MouseButton::Left || has_aux_click_listeners)
                             && hitbox.is_hovered(window)
                         {
                             *pending_mouse_down.borrow_mut() = Some(event.clone());
-                            window.refresh();
+                            cx.notify(current_view);
                         }
                     }
                 });
@@ -3021,7 +3022,7 @@ impl Interactivity {
                                 external_payload_source,
                             });
                             pending_mouse_down.take();
-                            window.refresh();
+                            cx.notify(current_view);
                             cx.stop_propagation();
                         }
                     }
@@ -3097,6 +3098,7 @@ impl Interactivity {
                 window.on_mouse_event({
                     let mut captured_mouse_down = None;
                     let hitbox = hitbox.clone();
+                    let current_view = current_view;
                     move |event: &MouseUpEvent, phase, window, cx| match phase {
                         // Clear the pending mouse down during the capture phase,
                         // so that it happens even if another event handler stops
@@ -3105,7 +3107,7 @@ impl Interactivity {
                             let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                             if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
                                 captured_mouse_down = pending_mouse_down.take();
-                                window.refresh();
+                                cx.notify(current_view);
                             } else if pending_mouse_down.is_some() {
                                 // Clear the pending mouse down event (without firing click handlers)
                                 // if the hitbox is not being hovered.
@@ -3113,7 +3115,7 @@ impl Interactivity {
                                 // immediately after being clicked.
                                 // See https://github.com/zed-industries/zed/issues/24600 for more details
                                 pending_mouse_down.take();
-                                window.refresh();
+                                cx.notify(current_view);
                             }
                         }
                         // Fire click handlers during the bubble phase.
@@ -3250,13 +3252,14 @@ impl Interactivity {
                 .clicked_state
                 .get_or_insert_with(Default::default)
                 .clone();
+            let current_view = window.current_view();
 
             {
                 let active_state = active_state.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
                     if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
                         *active_state.borrow_mut() = ElementClickedState::default();
-                        window.refresh();
+                        cx.notify(current_view);
                     }
                 });
             }
@@ -3267,7 +3270,7 @@ impl Interactivity {
                     .as_ref()
                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
                 let hitbox = hitbox.clone();
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && !window.default_prevented() {
                         let group_hovered = active_group_hitbox
                             .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
@@ -3277,7 +3280,7 @@ impl Interactivity {
                                 group: group_hovered,
                                 element: element_hovered,
                             };
-                            window.refresh();
+                            cx.notify(current_view);
                         }
                     }
                 });
@@ -4568,6 +4571,130 @@ mod tests {
         assert_eq!(render_count.get(), initial_render_count + 2);
         assert_eq!(anonymous_paint_count.get(), 1);
         assert_eq!(stateful_width.get(), px(10.));
+    }
+
+    struct TestDrag;
+
+    struct DragProbe {
+        render_count: Rc<Cell<usize>>,
+        drag_active: Rc<Cell<bool>>,
+    }
+
+    impl Render for DragProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+            self.drag_active.set(cx.active_drag.is_some());
+            div().size(px(1.))
+        }
+    }
+
+    struct DropHost {
+        probe: Entity<DragProbe>,
+        dropped: Rc<Cell<usize>>,
+    }
+
+    impl Render for DropHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let dropped = self.dropped.clone();
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    self.probe
+                        .clone()
+                        .cached(StyleRefinement::default().size(px(20.))),
+                )
+                .child(
+                    div()
+                        .id("drag-source")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size(px(10.))
+                        .on_drag(TestDrag, |_, _, _, cx| cx.new(|_| crate::EmptyView)),
+                )
+                .child(
+                    div()
+                        .id("drop-target")
+                        .absolute()
+                        .left(px(40.))
+                        .top(px(40.))
+                        .size(px(20.))
+                        .on_drop::<TestDrag>(move |_, _, _| {
+                            dropped.set(dropped.get() + 1);
+                        }),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn successful_drop_invalidates_cached_views_dependent_on_drag_state(cx: &mut TestAppContext) {
+        let render_count = Rc::new(Cell::new(0));
+        let drag_active = Rc::new(Cell::new(false));
+        let dropped = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let render_count = render_count.clone();
+            let drag_active = drag_active.clone();
+            let dropped = dropped.clone();
+            move |_, cx| DropHost {
+                probe: cx.new(|_| DragProbe {
+                    render_count: render_count.clone(),
+                    drag_active: drag_active.clone(),
+                }),
+                dropped: dropped.clone(),
+            }
+        });
+        let any_window = AnyWindowHandle::from(window);
+        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        cx.update_window(any_window, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    position: point(px(5.), px(5.)),
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(45.), px(45.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(drag_active.get(), "the drag was started");
+
+        let renders_before_drop = render_count.get();
+        cx.update_window(any_window, |_, window, cx| {
+            window.dispatch_event(
+                MouseUpEvent {
+                    position: point(px(45.), px(45.)),
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(dropped.get(), 1, "the drop was delivered");
+        assert!(
+            render_count.get() > renders_before_drop,
+            "a cached view that reads drag state must be invalidated after a drop"
+        );
+        assert!(!drag_active.get(), "the drag ended with the drop");
     }
 
     struct HoverListenerLayoutTestView {

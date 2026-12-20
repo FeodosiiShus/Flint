@@ -4,11 +4,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use git::repository::{RepositoryOperation, UpstreamTracking, UpstreamTrackingStatus};
-use gpui::{AppContext as _, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{AppContext as _, InteractiveElement, TestAppContext, VisualTestContext, WindowHandle};
 use project::git_store::RepositoryEvent;
 use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
+use ui::{PopoverMenu, PopoverMenuHandle};
 use util::path;
 use workspace::MultiWorkspace;
 
@@ -3228,4 +3229,107 @@ async fn popup_confirm_on_section_expands_it(cx: &mut TestAppContext) {
     fixture.select("section:Local:closed");
     fixture.update_picker(|picker, window, cx| picker.delegate.confirm(false, window, cx));
     assert!(fixture.rows().contains(&"section:Local:open".to_string()));
+}
+
+struct BranchPopoverHost {
+    handle: PopoverMenuHandle<GitPickerPopover>,
+    workspace: WeakEntity<Workspace>,
+    repository: Option<Entity<Repository>>,
+    previous_focus: FocusHandle,
+}
+
+impl Render for BranchPopoverHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let workspace = self.workspace.clone();
+        let repository = self.repository.clone();
+        v_flex()
+            .child(
+                div()
+                    .id("branch-popover-previous-focus")
+                    .track_focus(&self.previous_focus)
+                    .debug_selector(|| "branch-popover-previous-focus".to_string()),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "branch-popover-trigger".to_string())
+                    .child(
+                        PopoverMenu::new("branch-popover-test")
+                            .with_handle(self.handle.clone())
+                            .menu(move |window, cx| {
+                                git_ui_core::build_branch_picker(
+                                    workspace.clone(),
+                                    repository.clone(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .trigger(Button::new("open-branches", "Branches")),
+                    ),
+            )
+    }
+}
+
+#[gpui::test]
+async fn clicking_the_branch_trigger_opens_focuses_and_reopens_the_popover(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture =
+        Fixture::open(cx, path!("/branches-popup-title-bar"), standard_repository).await;
+    fixture.cx.update(|_, cx| {
+        git_ui_core::set_branch_picker_builder(
+            |workspace, repository, window, cx| popover(workspace, repository, window, cx),
+            cx,
+        );
+    });
+    let workspace = fixture.workspace.downgrade();
+    let repository = Some(fixture.repository.clone());
+    let (host, visual_cx) = fixture.cx.add_window_view(|_, cx| BranchPopoverHost {
+        handle: PopoverMenuHandle::default(),
+        workspace,
+        repository,
+        previous_focus: cx.focus_handle(),
+    });
+    let previous_focus = visual_cx.read(|cx| host.read(cx).previous_focus.clone());
+    visual_cx.update(|window, cx| window.focus(&previous_focus, cx));
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let trigger_bounds = visual_cx
+        .debug_bounds("branch-popover-trigger")
+        .expect("the trigger is painted");
+    visual_cx.simulate_click(trigger_bounds.center(), gpui::Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
+
+    visual_cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    visual_cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.update(|window, cx| host.read(cx).handle.is_focused(window, cx)));
+    assert!(
+        visual_cx.debug_bounds(DEBUG_SELECTOR).is_some(),
+        "the branch popup was rendered"
+    );
+
+    let handle = visual_cx.read(|cx| host.read(cx).handle.clone());
+    visual_cx.update(|_, cx| handle.hide(cx));
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
+    assert!(
+        visual_cx.update(|window, cx| host.read(cx).previous_focus.is_focused(window)),
+        "closing the popover restored the trigger's focus"
+    );
+    assert!(visual_cx.debug_bounds(DEBUG_SELECTOR).is_none());
+
+    let trigger_bounds = visual_cx
+        .debug_bounds("branch-popover-trigger")
+        .expect("the trigger is still painted");
+    visual_cx.simulate_click(trigger_bounds.center(), gpui::Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
 }

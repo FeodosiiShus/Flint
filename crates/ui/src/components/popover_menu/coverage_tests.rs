@@ -1,8 +1,13 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{Anchor, App, Window, point, px};
+use gpui::{
+    Anchor, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, Modifiers, Render, StyleRefinement, TestAppContext, Window,
+    point, px,
+};
 
-use super::PopoverMenu;
+use super::{PopoverMenu, PopoverMenuHandle};
 use crate::ContextMenu;
 use crate::prelude::*;
 
@@ -150,4 +155,139 @@ fn popover_menu_explicit_attach_wins_over_anchor_mapping() {
 fn popover_menu_explicit_attach_survives_anchor_change() {
     let menu = menu().attach(Anchor::BottomCenter).anchor(Anchor::TopRight);
     assert_eq!(menu.resolved_attach(), Anchor::BottomCenter);
+}
+
+struct TestPopoverMenu(FocusHandle);
+
+impl Focusable for TestPopoverMenu {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl EventEmitter<DismissEvent> for TestPopoverMenu {}
+
+impl Render for TestPopoverMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().debug_selector(|| "test-popover-menu".to_string())
+    }
+}
+
+struct CachedProbe(Rc<Cell<usize>>);
+
+impl Render for CachedProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.set(self.0.get() + 1);
+        div().debug_selector(|| "cached-probe".to_string())
+    }
+}
+
+struct PopoverHost {
+    handle: PopoverMenuHandle<TestPopoverMenu>,
+    probe: Entity<CachedProbe>,
+    previous_focus: FocusHandle,
+}
+
+impl Render for PopoverHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .child(
+                div()
+                    .id("popover-previous-focus")
+                    .track_focus(&self.previous_focus)
+                    .debug_selector(|| "popover-previous-focus".to_string()),
+            )
+            .child(
+                self.probe
+                    .clone()
+                    .cached(StyleRefinement::default().size(px(20.))),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "popover-trigger".to_string())
+                    .child(
+                        PopoverMenu::new("invalidation-menu")
+                            .with_handle(self.handle.clone())
+                            .menu(|_, cx| Some(cx.new(|cx| TestPopoverMenu(cx.focus_handle()))))
+                            .trigger(Button::new("open-menu", "Open")),
+                    ),
+            )
+    }
+}
+
+fn init_test_theme(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings_store = settings::SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+}
+
+#[gpui::test]
+fn opening_a_popover_menu_does_not_redraw_unrelated_cached_views(cx: &mut TestAppContext) {
+    init_test_theme(cx);
+    let render_count = Rc::new(Cell::new(0));
+    let probe_count = render_count.clone();
+    let (host, visual_cx) = cx.add_window_view(|_, cx| PopoverHost {
+        handle: PopoverMenuHandle::default(),
+        probe: cx.new(|_| CachedProbe(probe_count)),
+        previous_focus: cx.focus_handle(),
+    });
+    let previous_focus = visual_cx.read(|cx| host.read(cx).previous_focus.clone());
+    visual_cx.update(|window, cx| window.focus(&previous_focus, cx));
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let trigger_bounds = visual_cx
+        .debug_bounds("popover-trigger")
+        .expect("the trigger is painted");
+    render_count.set(0);
+
+    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
+    assert_eq!(
+        render_count.get(),
+        0,
+        "opening the menu redrew a view that does not present it"
+    );
+
+    visual_cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        render_count.get(),
+        0,
+        "the first deferred frame redrew a view that does not present the menu"
+    );
+
+    visual_cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.update(|window, cx| host.read(cx).handle.is_focused(window, cx)));
+    assert!(visual_cx.debug_bounds("test-popover-menu").is_some());
+
+    let handle = visual_cx.read(|cx| host.read(cx).handle.clone());
+    visual_cx.update(|_, cx| handle.hide(cx));
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
+    assert!(
+        visual_cx.update(|window, cx| host.read(cx).previous_focus.is_focused(window)),
+        "closing the menu restored the previous focus"
+    );
+
+    render_count.set(0);
+    let trigger_bounds = visual_cx
+        .debug_bounds("popover-trigger")
+        .expect("the trigger is still painted");
+    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
+    assert_eq!(
+        render_count.get(),
+        0,
+        "reopening the menu redrew a view that does not present it"
+    );
 }

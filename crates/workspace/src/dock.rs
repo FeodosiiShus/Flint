@@ -27,6 +27,7 @@ pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
 const ISLAND_TOOL_WINDOW_INSET: Pixels = px(3.);
 pub(crate) const DOCK_DIVIDER_WIDTH: Pixels = px(2.);
 const DOCK_DIVIDER_HALF_WIDTH: Pixels = px(1.);
+const DOCK_DIVIDER_END_INSET: Pixels = px(12.);
 
 pub(crate) fn dock_divider_color(cx: &App) -> Hsla {
     cx.theme().colors().border
@@ -1436,6 +1437,7 @@ impl Render for Dock {
                     .debug_selector(move || format!("dock_divider_{position_key}"))
                     .debug_selector(move || format!("tool_window_separator_{position_key}"))
                     .bg(divider_color)
+                    .rounded_full()
                     .id(SharedString::from(format!("dock-divider-{position_key}")))
                     .group_hover(divider_group.clone(), move |style| {
                         style.bg(divider_hover_color)
@@ -1446,14 +1448,14 @@ impl Render for Dock {
                     .map(|div| match position {
                         DockPosition::Left | DockPosition::Right => div
                             .absolute()
-                            .top_0()
-                            .bottom_0()
+                            .top(DOCK_DIVIDER_END_INSET)
+                            .bottom(DOCK_DIVIDER_END_INSET)
                             .left(dock_divider_handle_inset(position, centered_in_gutter))
                             .w(DOCK_DIVIDER_WIDTH),
                         DockPosition::Bottom => div
                             .absolute()
-                            .left_0()
-                            .right_0()
+                            .left(DOCK_DIVIDER_END_INSET)
+                            .right(DOCK_DIVIDER_END_INSET)
                             .top(dock_divider_handle_inset(position, centered_in_gutter))
                             .h(DOCK_DIVIDER_WIDTH),
                     });
@@ -1517,23 +1519,24 @@ impl Render for Dock {
                     .debug_selector(move || format!("dock_divider_{position_key}"))
                     .debug_selector(move || format!("tool_window_separator_{position_key}"))
                     .bg(divider_color)
+                    .rounded_full()
                     .map(|div| match position {
                         DockPosition::Left => div
                             .absolute()
-                            .top_0()
-                            .bottom_0()
+                            .top(DOCK_DIVIDER_END_INSET)
+                            .bottom(DOCK_DIVIDER_END_INSET)
                             .right(dock_divider_edge_offset(centered_in_gutter))
                             .w(DOCK_DIVIDER_WIDTH),
                         DockPosition::Right => div
                             .absolute()
-                            .top_0()
-                            .bottom_0()
+                            .top(DOCK_DIVIDER_END_INSET)
+                            .bottom(DOCK_DIVIDER_END_INSET)
                             .left(dock_divider_edge_offset(centered_in_gutter))
                             .w(DOCK_DIVIDER_WIDTH),
                         DockPosition::Bottom => div
                             .absolute()
-                            .left_0()
-                            .right_0()
+                            .left(DOCK_DIVIDER_END_INSET)
+                            .right(DOCK_DIVIDER_END_INSET)
                             .top(dock_divider_edge_offset(centered_in_gutter))
                             .h(DOCK_DIVIDER_WIDTH),
                     });

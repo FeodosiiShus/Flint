@@ -340,15 +340,15 @@ async fn every_surface_of_the_app_follows_the_ui_standard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn every_tool_window_is_glass(cx: &mut TestAppContext) {
+async fn every_tool_window_but_the_project_panel_is_glass(cx: &mut TestAppContext) {
     let project = open_project(cx).await;
     project.workspace.read_with(&project.cx, |workspace, cx| {
         let project_panel = workspace
             .panel::<project_panel::ProjectPanel>(cx)
             .expect("the Project panel is part of the window");
         assert!(
-            project_panel.read(cx).glass_background(cx),
-            "the Project panel is part of the window and is glass"
+            !project_panel.read(cx).glass_background(cx),
+            "the Project panel keeps the background image visible instead of glass"
         );
 
         let glass_panels = [
@@ -877,7 +877,9 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
     let list = bounds_of(&mut project, "project_panel_list");
 
     assert_eq!(divider.size.width, px(2.));
-    assert!(divider.size.height >= left_island.size.height - px(2.));
+    assert!(divider.top() - left_island.top() >= px(8.));
+    assert!(left_island.bottom() - divider.bottom() >= px(8.));
+    assert!(divider.size.height >= left_island.size.height - px(32.));
     let gutter_center = (left_island.right() + center_island.left()) / 2.;
     assert!(within(divider.center().x, gutter_center));
     assert!(left_island.right() < divider.left());
@@ -899,6 +901,10 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
     let divider_quad = painted_quad_at(&mut project, divider.center());
     assert_eq!(divider_quad.background.as_solid(), Some(divider_color));
     assert!(divider_quad.bounds.size.width.0 >= 2. * scale - 0.5);
+    assert!(
+        divider_quad.corner_radii.top_left.0 > 0.5,
+        "the gutter divider is a rounded capsule"
+    );
 
     let hover_color = project
         .cx
@@ -936,6 +942,8 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
     assert_eq!(divider.size.width, px(2.));
     assert!(within(divider.right(), panel.right()));
     assert!(within(divider.left(), panel.right() - px(2.)));
+    assert!(divider.top() - panel.top() >= px(8.));
+    assert!(panel.bottom() - divider.bottom() >= px(8.));
     assert!(content.right() <= divider.left());
     assert_eq!(handle.size.width, px(6.));
     assert!(handle.contains(&divider.center()));
@@ -946,6 +954,10 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
     assert_eq!(
         classic_quad.background.as_solid(),
         Some(classic_divider_color)
+    );
+    assert!(
+        classic_quad.corner_radii.top_left.0 > 0.5,
+        "the classic divider is rounded too"
     );
     let editor = project
         .workspace

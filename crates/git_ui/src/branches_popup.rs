@@ -534,15 +534,13 @@ pub fn popover(
     cx: &mut App,
 ) -> Entity<GitPickerPopover> {
     let popup = cx.new(|cx| {
-        let popup = BranchesPopup::new(
+        BranchesPopup::new(
             workspace,
             repository,
             BranchesPopupStyle::Popover,
             window,
             cx,
-        );
-        popup.focus_handle(cx).focus(window, cx);
-        popup
+        )
     });
     cx.new(|cx| GitPickerPopover::new(popup, cx))
 }

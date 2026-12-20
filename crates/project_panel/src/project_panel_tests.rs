@@ -14401,18 +14401,10 @@ mod background_image_pixels {
                 0,
                 "no part of the project panel shows its bare colour without the background image ({window_size:?})"
             );
-            let image_visible = |color: [u8; 3]| {
-                color[1] > 60
-                    && color[1] > color[2].saturating_add(15)
-                    && !near(color, EDITOR)
-                    && !near(color, over(IMAGE, EDITOR))
-                    && !near(color, FRAME)
-                    && !near(color, over(IMAGE, FRAME))
-            };
-            let panel_with_image = pixels.iter().copied().filter(|&p| image_visible(p)).count();
+            let panel_with_image = count(over(IMAGE, PANEL));
             assert!(
                 panel_with_image * 10 > pixels.len(),
-                "the project panel shows the background image through the glass \
+                "the project panel shows the background image over its colour \
                  ({panel_with_image} of {} pixels, {window_size:?})",
                 pixels.len()
             );
@@ -14422,7 +14414,7 @@ mod background_image_pixels {
             let row = height / 2;
             let panel_right = (0..width)
                 .rev()
-                .find(|&column| image_visible(pixel(column, row)))
+                .find(|&column| near(pixel(column, row), over(IMAGE, PANEL)))
                 .expect("the middle row crosses the project panel");
             let editor_left = (panel_right..width)
                 .find(|&column| {
