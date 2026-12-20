@@ -411,6 +411,10 @@ mod vtsls_mass_tests_2;
 mod vtsls_mass_tests_3;
 
 #[cfg(test)]
+#[path = "vtsls_mass_tests_4.rs"]
+mod vtsls_mass_tests_4;
+
+#[cfg(test)]
 mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
