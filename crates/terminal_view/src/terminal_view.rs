@@ -1365,10 +1365,6 @@ impl Item for TerminalView {
             .filter(|title| !title.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| terminal.title(true));
-        let title = match params.max_title_len {
-            Some(max_title_len) => util::truncate_and_trailoff(&title, max_title_len),
-            None => title,
-        };
 
         let self_handle = self.self_handle.clone();
         h_flex()

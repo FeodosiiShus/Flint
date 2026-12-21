@@ -179,10 +179,6 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         let text = self.tab_content_text(params.detail.unwrap_or_default(), cx);
 
-        let text = match params.max_title_len {
-            Some(max_title_len) => util::truncate_and_trailoff(&text, max_title_len).into(),
-            None => text,
-        };
         Label::new(text)
             .single_line()
             .color(params.text_color())
