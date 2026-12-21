@@ -67,6 +67,7 @@ members = [
     "crates/lsp_locations",
     "crates/markdown",
     "crates/markdown_preview",
+    "crates/media_viewer",
     "crates/menu",
     "crates/merge_diff",
     "crates/migrator",
@@ -214,6 +215,7 @@ lsp = { path = "crates/lsp" }
 lsp_locations = { path = "crates/lsp_locations" }
 markdown = { path = "crates/markdown" }
 markdown_preview = { path = "crates/markdown_preview" }
+media_viewer = { path = "crates/media_viewer" }
 menu = { path = "crates/menu" }
 merge_diff = { path = "crates/merge_diff" }
 migrator = { path = "crates/migrator" }

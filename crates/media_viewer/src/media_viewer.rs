@@ -1,0 +1,44 @@
+mod image_view;
+#[cfg(test)]
+mod tests;
+mod video_item;
+mod video_player;
+mod video_view;
+
+pub use image_view::ImageView;
+pub use video_item::{VideoItem, is_video_file};
+pub use video_view::VideoView;
+
+use gpui::{App, SharedString};
+use path::PathStyle;
+use project::ProjectPath;
+use workspace::{item::ItemEvent, register_project_item};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaViewerEvent {
+    UpdateTab,
+}
+
+impl MediaViewerEvent {
+    pub(crate) fn to_item_events(event: &Self, f: &mut dyn FnMut(ItemEvent)) {
+        match event {
+            Self::UpdateTab => f(ItemEvent::UpdateTab),
+        }
+    }
+}
+
+pub(crate) fn tab_title(path: Option<&ProjectPath>, detail: usize, _cx: &App) -> SharedString {
+    let Some(path) = path else {
+        return SharedString::new_static("Media");
+    };
+    let visible = path
+        .path
+        .last_n_components(detail.saturating_add(1))
+        .unwrap_or(&path.path);
+    visible.display(PathStyle::local()).into_owned().into()
+}
+
+pub fn init(cx: &mut App) {
+    register_project_item::<ImageView>(cx);
+    register_project_item::<VideoView>(cx);
+}

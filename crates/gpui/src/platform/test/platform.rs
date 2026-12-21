@@ -43,6 +43,7 @@ pub(crate) struct TestPlatform {
     pub(crate) prompts: RefCell<TestPrompts>,
     screen_capture_sources: RefCell<Vec<TestScreenCaptureSource>>,
     pub opened_url: RefCell<Option<String>>,
+    pub opened_with_system: RefCell<Vec<PathBuf>>,
     pub(crate) system_notifications: RefCell<TestSystemNotifications>,
     pub text_system: Arc<dyn PlatformTextSystem>,
     pub expect_restart:
@@ -174,6 +175,7 @@ impl TestPlatform {
             reduce_transparency: Cell::new(false),
             weak: weak.clone(),
             opened_url: Default::default(),
+            opened_with_system: Default::default(),
             system_notifications: Default::default(),
             text_system,
             headless_renderer_factory,
@@ -744,8 +746,10 @@ impl Platform for TestPlatform {
         unimplemented!()
     }
 
-    fn open_with_system(&self, _path: &Path) {
-        unimplemented!()
+    fn open_with_system(&self, path: &Path) {
+        self.opened_with_system
+            .borrow_mut()
+            .push(path.to_path_buf());
     }
 }
 

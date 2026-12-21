@@ -1,0 +1,91 @@
+use std::path::PathBuf;
+
+use gpui::{App, AppContext as _, Entity, Task};
+use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
+use util::maybe;
+
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "avi", "m4v", "mkv", "mov", "mp4", "webm", "wmv", "qt", "3gp", "3g2", "mpeg", "mpg", "ogv",
+];
+
+pub struct VideoItem {
+    project: Entity<Project>,
+    path: ProjectPath,
+    entry_id: Option<ProjectEntryId>,
+}
+
+pub fn is_video_file(project: &Entity<Project>, path: &ProjectPath, cx: &App) -> bool {
+    let extension = maybe!({
+        let worktree_abs_path = project
+            .read(cx)
+            .worktree_for_id(path.worktree_id, cx)?
+            .read(cx)
+            .abs_path();
+        path.path
+            .extension()
+            .or_else(|| worktree_abs_path.extension()?.to_str())
+            .map(str::to_lowercase)
+    });
+
+    match extension {
+        Some(extension) => VIDEO_EXTENSIONS.contains(&extension.as_str()),
+        None => false,
+    }
+}
+
+impl VideoItem {
+    pub fn path(&self) -> &ProjectPath {
+        &self.path
+    }
+
+    pub fn abs_path(&self, cx: &App) -> Option<PathBuf> {
+        let worktree = self
+            .project
+            .read(cx)
+            .worktree_for_id(self.path.worktree_id, cx)?;
+        let worktree = worktree.read(cx);
+        if !worktree.is_local() {
+            return None;
+        }
+        Some(worktree.absolutize(&self.path.path))
+    }
+
+    pub fn file_name(&self) -> &str {
+        self.path.path.file_name().unwrap_or("Video")
+    }
+}
+
+impl ProjectItem for VideoItem {
+    fn try_open(
+        project: &Entity<Project>,
+        path: &ProjectPath,
+        cx: &mut App,
+    ) -> Option<Task<anyhow::Result<Entity<Self>>>> {
+        if !is_video_file(project, path, cx) {
+            return None;
+        }
+        let worktree = project.read(cx).worktree_for_id(path.worktree_id, cx)?;
+        let entry_id = worktree
+            .read(cx)
+            .entry_for_path(path.path.as_ref())
+            .map(|entry| entry.id);
+        let item = cx.new(|_| VideoItem {
+            project: project.clone(),
+            path: path.clone(),
+            entry_id,
+        });
+        Some(Task::ready(Ok(item)))
+    }
+
+    fn entry_id(&self, _cx: &App) -> Option<ProjectEntryId> {
+        self.entry_id
+    }
+
+    fn project_path(&self, _cx: &App) -> Option<ProjectPath> {
+        Some(self.path.clone())
+    }
+
+    fn is_dirty(&self) -> bool {
+        false
+    }
+}
