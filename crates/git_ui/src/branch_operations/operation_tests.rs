@@ -1583,7 +1583,7 @@ async fn a_merge_notice_action_still_works_before_auto_dismissal(cx: &mut TestAp
         .with_git_state(&fixture.dot_git, false, |state| state.branches.clone())
         .expect("the repository exists");
     assert!(
-        !branches.contains(&"feature".to_string()),
+        !branches.contains("feature"),
         "the action did not delete the merged branch: {branches:?}"
     );
     assert!(
@@ -1672,7 +1672,7 @@ async fn a_push_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext
             .collect::<Vec<_>>(),
         vec!["Create Pull Request".to_string()]
     );
-    let title = notice.title.clone().unwrap_or_default().to_string();
+    let title = notice.title.unwrap_or_default().to_string();
 
     fixture
         .cx
