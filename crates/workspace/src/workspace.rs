@@ -1,3 +1,4 @@
+mod agent_activity;
 mod autosave;
 mod background_image;
 mod background_tasks;
@@ -30,6 +31,7 @@ pub mod welcome;
 pub mod workspace_error;
 mod workspace_settings;
 
+pub use agent_activity::*;
 pub use autosave::AutosaveTrigger;
 use autosave::IdleAutosave;
 pub use background_image::{

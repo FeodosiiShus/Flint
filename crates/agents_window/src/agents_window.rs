@@ -23,22 +23,22 @@ use git_ui_core::worktree_dialog::{
 };
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, AnyView, AnyWindowHandle, App,
-    AppContext as _, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    Hsla, KeyContext, PathPromptOptions, PromptLevel, Render, SharedString, StyleRefinement,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions, ease_out_quint, point,
-    px, size,
+    AppContext as _, BorrowAppContext as _, BoxShadow, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, Hsla, KeyContext, PathPromptOptions, PromptLevel, Render, SharedString,
+    StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
+    actions, ease_out_quint, point, px, size,
 };
 use picker::Picker;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, CommonAnimationExt as _, ContextMenu, GLASS_MOTION_LONG,
-    GLASS_RADIUS_MEDIUM, Indicator, KeyBinding, PopoverMenu, PopoverMenuHandle,
+    ActivityIndicator, ActivityIndicatorKind, CloseButton, CloseButtonSize, ContextMenu,
+    GLASS_MOTION_LONG, GLASS_RADIUS_MEDIUM, KeyBinding, PopoverMenu, PopoverMenuHandle,
     ToolbarWidgetColors, Tooltip, glass_motion_duration, prelude::*,
 };
 use util::ResultExt as _;
-use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
+use workspace::{AgentActivity, AgentActivityId, AppState, MultiWorkspace, OpenOptions, Workspace};
 
 pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
 
@@ -88,9 +88,6 @@ const SESSION_ROW_HEIGHT: f32 = 32.;
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const DEFAULT_MODEL_LABEL: &str = "Default";
 const DEFAULT_MODEL_VALUE: &str = "";
-/// A running session's spinner is redrawn at this rate, enough for a small icon; every frame
-/// would redraw the window at the display's rate for as long as an agent works.
-const SPINNER_MAX_FPS: f32 = 30.;
 const LAST_HARNESS_KEY: &str = "agents_window_last_harness";
 const LAST_MODEL_KEY_PREFIX: &str = "agents_window_last_model_";
 
@@ -235,6 +232,7 @@ type SessionId = usize;
 
 struct AgentSession {
     id: SessionId,
+    activity_id: AgentActivityId,
     harness: Harness,
     /// The folder the user chose; the sidebar groups sessions by it.
     project: PathBuf,
@@ -430,6 +428,7 @@ impl AgentsWindow {
                 }
             }),
             cx.observe(&usage, |_, _, cx| cx.notify()),
+            cx.observe_global::<AgentActivity>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
@@ -1050,6 +1049,17 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = id
+            && let Some(activity_id) = self
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .map(|session| session.activity_id)
+        {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.visit_session(activity_id)
+            });
+        }
         self.active_session = id;
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
@@ -1113,11 +1123,20 @@ impl AgentsWindow {
             .count()
     }
 
+    fn clear_session_activity(&self, cx: &mut Context<Self>) {
+        cx.update_default_global::<AgentActivity, _>(|activity, _| {
+            for session in &self.sessions {
+                activity.remove_session(session.activity_id);
+            }
+        });
+    }
+
     /// Returns whether the window may close now. Otherwise asks the user and
     /// closes the window once they agree.
     fn should_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = self.running_sessions(cx);
         if running == 0 || self.close_confirmed {
+            self.clear_session_activity(cx);
             return true;
         }
         let message = if running == 1 {
@@ -1134,8 +1153,9 @@ impl AgentsWindow {
         );
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
-                this.update_in(cx, |this, window, _| {
+                this.update_in(cx, |this, window, cx| {
                     this.close_confirmed = true;
+                    this.clear_session_activity(cx);
                     window.remove_window();
                 })?;
             }
@@ -1154,7 +1174,11 @@ impl AgentsWindow {
         let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
             return;
         };
-        self.sessions.remove(index);
+        let session = self.sessions.remove(index);
+        let activity_id = session.activity_id;
+        cx.update_default_global::<AgentActivity, _>(|activity, _| {
+            activity.remove_session(activity_id)
+        });
         if self.active_session == Some(id) {
             let position = order
                 .iter()
@@ -1444,14 +1468,33 @@ impl AgentsWindow {
             )
         });
         let harness = new_session.harness;
+        let activity_id = cx.update_default_global::<AgentActivity, _>(|activity, _| {
+            activity.register_session(new_session.directory.clone())
+        });
         let subscriptions = vec![
             cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
                 if let ThreadEvent::SpawnSession { prompt, title } = event {
                     this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
                     return;
                 }
-                let stopped = matches!(event, ThreadEvent::StatusChanged)
-                    && !is_alive(&thread.read(cx).status);
+                let status = matches!(event, ThreadEvent::StatusChanged)
+                    .then(|| thread.read(cx).status.clone());
+                if let Some(status) = &status {
+                    cx.update_default_global::<AgentActivity, _>(|activity, _| match status {
+                        ThreadStatus::Starting => activity.session_starting(activity_id),
+                        ThreadStatus::Working { .. } => activity.session_working(activity_id),
+                        ThreadStatus::Idle => activity.session_idle(activity_id),
+                        ThreadStatus::NeedsApproval => activity.session_needs_approval(activity_id),
+                        ThreadStatus::Failed(_) => activity.session_failed(activity_id),
+                        ThreadStatus::Closed(_) => activity.session_closed(activity_id),
+                    });
+                }
+                if matches!(event, ThreadEvent::TurnFinished) {
+                    cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                        activity.session_turn_finished(activity_id)
+                    });
+                }
+                let stopped = matches!(&status, Some(status) if !is_alive(status));
                 // A turn or a stopped agent spends subscription usage, so the
                 // numbers are fetched again.
                 if matches!(event, ThreadEvent::TurnFinished) || stopped {
@@ -1472,6 +1515,7 @@ impl AgentsWindow {
             0,
             AgentSession {
                 id,
+                activity_id,
                 harness,
                 project: new_session.project,
                 directory: new_session.directory,
@@ -1690,7 +1734,11 @@ impl AgentsWindow {
         let fills = ToolbarWidgetColors::current(cx);
         let focus_color = cx.theme().colors().border_focused;
         let id = session.id;
-        let thread = session.thread.read(cx);
+        let activity_id = session.activity_id;
+        let (title, status) = {
+            let thread = session.thread.read(cx);
+            (thread.title.clone(), thread.status.clone())
+        };
         let selected = self.active_session == Some(id);
         let row = h_flex()
             .id(("agent-session", id))
@@ -1713,10 +1761,10 @@ impl AgentsWindow {
             })
             .active(move |style| style.bg(fills.open))
             .focus_visible(move |style| style.border_color(focus_color))
-            .child(render_status(id, &thread.status))
+            .child(render_status(id, activity_id, &status, cx))
             .child(
                 div().flex_1().min_w_0().child(
-                    Label::new(thread.title.clone())
+                    Label::new(title)
                         .size(LabelSize::Small)
                         .color(if selected {
                             Color::Default
@@ -2422,29 +2470,46 @@ fn render_project_header(project: &Path) -> AnyElement {
         .into_any_element()
 }
 
-fn render_status(id: SessionId, status: &ThreadStatus) -> impl IntoElement {
-    let indicator = match status {
-        ThreadStatus::Starting | ThreadStatus::Working { .. } => Icon::new(IconName::LoadCircle)
-            .size(IconSize::XSmall)
-            .color(Color::Muted)
-            .with_keyed_rotate_animation_at_fps(("agent-session-spinner", id), 2, SPINNER_MAX_FPS)
-            .into_any_element(),
-        ThreadStatus::NeedsApproval => Icon::new(IconName::Warning)
-            .size(IconSize::XSmall)
-            .color(Color::Warning)
-            .into_any_element(),
-        ThreadStatus::Failed(_) => Icon::new(IconName::XCircle)
-            .size(IconSize::XSmall)
-            .color(Color::Error)
-            .into_any_element(),
-        ThreadStatus::Idle => Indicator::dot().color(Color::Success).into_any_element(),
-        ThreadStatus::Closed(_) => Indicator::dot().color(Color::Disabled).into_any_element(),
+fn render_status(
+    id: SessionId,
+    activity_id: AgentActivityId,
+    status: &ThreadStatus,
+    cx: &App,
+) -> impl IntoElement {
+    let kind = match cx.try_global::<AgentActivity>() {
+        Some(activity) => activity.session_activity(activity_id),
+        None => match status {
+            ThreadStatus::Starting | ThreadStatus::Working { .. } => {
+                Some(ActivityIndicatorKind::Running)
+            }
+            ThreadStatus::NeedsApproval => Some(ActivityIndicatorKind::NeedsAttention),
+            ThreadStatus::Failed(_) => Some(ActivityIndicatorKind::Failed),
+            ThreadStatus::Closed(_) => Some(ActivityIndicatorKind::Closed),
+            ThreadStatus::Idle => None,
+        },
     };
     h_flex()
+        .debug_selector(move || format!("agent-session-status-{id}"))
         .size_4()
         .flex_none()
         .justify_center()
-        .child(indicator)
+        .when_some(kind, |slot, kind| {
+            let label = match kind {
+                ActivityIndicatorKind::Running => "snake",
+                ActivityIndicatorKind::Completed => "completed",
+                ActivityIndicatorKind::NeedsAttention => "attention",
+                ActivityIndicatorKind::Failed => "failed",
+                ActivityIndicatorKind::Closed => "closed",
+            };
+            slot.child(
+                div()
+                    .debug_selector(move || format!("agent-session-{label}-{id}"))
+                    .child(
+                        ActivityIndicator::new(("agent-session-activity", id), kind)
+                            .size(IconSize::XSmall),
+                    ),
+            )
+        })
 }
 
 fn sidebar_surface(cx: &App) -> gpui::Hsla {

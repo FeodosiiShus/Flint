@@ -1,3 +1,4 @@
+mod activity_indicator;
 mod ai;
 mod avatar;
 mod banner;
@@ -42,6 +43,7 @@ mod toggle;
 mod tooltip;
 mod tree_view_item;
 
+pub use activity_indicator::*;
 pub use ai::*;
 pub use avatar::*;
 pub use banner::*;

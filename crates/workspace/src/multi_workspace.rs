@@ -1082,6 +1082,18 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let visible_worktree_paths = workspace
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path().as_ref().to_path_buf())
+            .collect::<Vec<PathBuf>>();
+        if cx.has_global::<crate::AgentActivity>() {
+            cx.update_global::<crate::AgentActivity, _>(|activity, _| {
+                for path in &visible_worktree_paths {
+                    activity.visit_project(path);
+                }
+            });
+        }
         if self.workspace() == &workspace {
             self.focus_active_workspace(window, cx);
             return;

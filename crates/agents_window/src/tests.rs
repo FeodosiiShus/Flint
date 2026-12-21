@@ -2596,6 +2596,142 @@ mod window {
             assert!(this.active_session.is_none());
         });
     }
+
+    fn draw_agents_window(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn session_bounds(
+        cx: &mut VisualTestContext,
+        selector: String,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.debug_bounds_with_prefix(&selector)
+            .into_iter()
+            .find(|(painted, _)| painted == &selector)
+            .map(|(_, bounds)| bounds)
+    }
+
+    fn project_activity(cx: &mut VisualTestContext) -> Option<ActivityIndicatorKind> {
+        cx.update(|_, cx| {
+            cx.try_global::<AgentActivity>()
+                .and_then(|activity| activity.project_activity(Path::new("/code/app")))
+        })
+    }
+
+    async fn session_tab_activity_lifecycle(harness: Harness, cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let prompt_id = Arc::new(parking_lot::Mutex::new(None::<Value>));
+        let launcher = Arc::new(FakeLauncher::new({
+            let prompt_id = prompt_id.clone();
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => agent.respond(id, json!({"sessionId": "s"})),
+                    Some("session/prompt") => {
+                        *prompt_id.lock() = Some(id.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        let id = add_session(&view, harness, "start", &mut cx);
+        draw_agents_window(&mut cx);
+
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-snake-{id}")).is_some(),
+            "a working session shows the snake"
+        );
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-completed-{id}")).is_none(),
+            "a working session has not completed"
+        );
+
+        let prompt = prompt_id
+            .lock()
+            .clone()
+            .expect("the agent received the prompt");
+        launcher
+            .agent()
+            .respond(&prompt, json!({"stopReason": "end_turn"}));
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-completed-{id}")).is_some(),
+            "a finished turn shows the completion indicator"
+        );
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-snake-{id}")).is_none(),
+            "a finished turn stops the snake"
+        );
+        assert_eq!(
+            project_activity(&mut cx),
+            Some(ActivityIndicatorKind::Completed)
+        );
+
+        let row = session_bounds(&mut cx, format!("agent-session-row-{id}"))
+            .expect("the session row is painted");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-completed-{id}")).is_none(),
+            "visiting the session clears its completion indicator"
+        );
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-snake-{id}")).is_none(),
+            "visiting an idle session shows no snake"
+        );
+        assert_eq!(project_activity(&mut cx), None);
+
+        let thread = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .thread
+                .clone()
+        });
+        thread.update(&mut cx, |thread, cx| thread.send("again".into(), cx));
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-snake-{id}")).is_some(),
+            "resumed work shows the snake again"
+        );
+        assert!(
+            session_bounds(&mut cx, format!("agent-session-completed-{id}")).is_none(),
+            "resumed work clears the completion indicator"
+        );
+        assert_eq!(
+            project_activity(&mut cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+    }
+
+    #[gpui::test]
+    async fn kiro_cli_session_tab_activity_lifecycle(cx: &mut TestAppContext) {
+        session_tab_activity_lifecycle(Harness::KiroCli, cx).await;
+    }
+
+    #[gpui::test]
+    async fn omp_session_tab_activity_lifecycle(cx: &mut TestAppContext) {
+        session_tab_activity_lifecycle(Harness::Omp, cx).await;
+    }
 }
 
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
