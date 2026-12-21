@@ -1,4 +1,6 @@
-use gpui::{AnyElement, ScrollHandle};
+use std::ops::Range;
+
+use gpui::{AnyElement, Bounds, Hsla, ScrollHandle, canvas, point, size};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
@@ -7,6 +9,19 @@ use crate::{Tab, island_tab_metrics};
 const ISLAND_END_CHILDREN_GAP: Pixels = px(4.);
 const ISLAND_END_CHILDREN_LEADING_PADDING: Pixels = px(8.);
 const ISLAND_END_CHILDREN_TRAILING_PADDING: Pixels = px(9.);
+const CUT_TAB_FADE_WIDTH: Pixels = px(24.);
+const CUT_TAB_FADE_STEP: Pixels = px(1.);
+
+struct ScrolledTabs {
+    scroll_handle: ScrollHandle,
+    tab_count: usize,
+}
+
+#[derive(Debug, PartialEq)]
+struct CutTabFade {
+    columns: Range<Pixels>,
+    opaque_at_end: bool,
+}
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct TabBar {
@@ -15,6 +30,7 @@ pub struct TabBar {
     children: SmallVec<[AnyElement; 2]>,
     end_children: SmallVec<[AnyElement; 2]>,
     scroll_handle: Option<ScrollHandle>,
+    scrolled_tabs: SmallVec<[ScrolledTabs; 2]>,
     islands: bool,
     in_header: bool,
 }
@@ -27,6 +43,7 @@ impl TabBar {
             children: SmallVec::new(),
             end_children: SmallVec::new(),
             scroll_handle: None,
+            scrolled_tabs: SmallVec::new(),
             islands: false,
             in_header: false,
         }
@@ -34,6 +51,14 @@ impl TabBar {
 
     pub fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
         self.scroll_handle = Some(scroll_handle.clone());
+        self
+    }
+
+    pub fn fade_cut_tabs(mut self, scroll_handle: &ScrollHandle, tab_count: usize) -> Self {
+        self.scrolled_tabs.push(ScrolledTabs {
+            scroll_handle: scroll_handle.clone(),
+            tab_count,
+        });
         self
     }
 
@@ -117,12 +142,117 @@ impl ParentElement for TabBar {
     }
 }
 
+fn cut_tab_fades(
+    viewport: Bounds<Pixels>,
+    scroll_offset: Pixels,
+    tab_bounds: impl IntoIterator<Item = Bounds<Pixels>>,
+) -> SmallVec<[CutTabFade; 2]> {
+    let mut fades = SmallVec::new();
+    for bounds in tab_bounds {
+        let left = bounds.left() + scroll_offset;
+        let right = bounds.right() + scroll_offset;
+        if left < viewport.left() && right > viewport.left() {
+            let width = CUT_TAB_FADE_WIDTH
+                .min(viewport.left() - left)
+                .min(viewport.size.width);
+            fades.push(CutTabFade {
+                columns: viewport.left()..viewport.left() + width,
+                opaque_at_end: false,
+            });
+        }
+        if left < viewport.right() && right > viewport.right() {
+            let width = CUT_TAB_FADE_WIDTH
+                .min(right - viewport.right())
+                .min(viewport.size.width);
+            fades.push(CutTabFade {
+                columns: viewport.right() - width..viewport.right(),
+                opaque_at_end: true,
+            });
+        }
+    }
+    fades
+}
+
+fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla) -> impl IntoElement {
+    let width = fade.columns.end - fade.columns.start;
+    let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
+    let opaque_at_end = fade.opaque_at_end;
+    h_flex()
+        .size_full()
+        .children((0..step_count).map(move |step| {
+            let progress = (step as f32 + 0.5) / step_count as f32;
+            div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .opacity(if opaque_at_end {
+                    progress
+                } else {
+                    1. - progress
+                })
+                .bg(background)
+                .child(crate::background_image_layer(
+                    crate::BackgroundImageTarget::EditorAndTools,
+                    crate::BackgroundImageArea::Window,
+                    background,
+                    true,
+                    gpui::Corners::default(),
+                ))
+        }))
+}
+
+fn cut_tab_fade_layer(
+    scrolled_tabs: ScrolledTabs,
+    background: Hsla,
+    bottom_border_width: Pixels,
+) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| {
+            if window.on_glass_surface() || !background.is_opaque() {
+                return SmallVec::<[AnyElement; 2]>::new();
+            }
+            let ScrolledTabs {
+                scroll_handle,
+                tab_count,
+            } = scrolled_tabs;
+            let viewport = scroll_handle.bounds();
+            let height = viewport.size.height - bottom_border_width;
+            cut_tab_fades(
+                viewport,
+                scroll_handle.offset().x,
+                (0..tab_count).filter_map(|index| scroll_handle.bounds_for_item(index)),
+            )
+            .into_iter()
+            .map(|fade| {
+                let width = fade.columns.end - fade.columns.start;
+                let mut element = render_cut_tab_fade(&fade, background).into_any_element();
+                element.prepaint_as_root(
+                    point(fade.columns.start, viewport.top()),
+                    size(width, height).into(),
+                    window,
+                    cx,
+                );
+                element
+            })
+            .collect()
+        },
+        |_, fades, window, cx| {
+            for mut fade in fades {
+                fade.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+}
+
 impl RenderOnce for TabBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let islands = self.islands;
         let in_header = self.in_header;
         let classic_borders = !islands && !in_header;
-        let background = if islands {
+        let background = if in_header {
+            cx.theme().colors().panel_background
+        } else if islands {
             cx.theme().colors().editor_background
         } else {
             cx.theme().colors().tab_bar_background
@@ -191,7 +321,10 @@ impl RenderOnce for TabBar {
                                 cx.track_scroll(&scroll_handle)
                             })
                             .children(self.children),
-                    ),
+                    )
+                    .children(self.scrolled_tabs.into_iter().map(|scrolled_tabs| {
+                        cut_tab_fade_layer(scrolled_tabs, background, bottom_border_width)
+                    })),
             )
             .when(!self.end_children.is_empty(), |this| {
                 this.child(
