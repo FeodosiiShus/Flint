@@ -2116,9 +2116,11 @@ mod tests {
     use editor::{
         DisplayPoint, Editor, MultiBufferOffset, SelectionEffects, display_map::DisplayRow,
     };
+    #[cfg(target_os = "macos")]
+    use gpui::{Action, AnyWindowHandle, actions};
     use gpui::{
-        Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem,
-        TestAppContext, UpdateGlobal, VisualTestContext, WindowHandle, actions, point, px,
+        App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem, TestAppContext, UpdateGlobal,
+        VisualTestContext, WindowHandle, point, px,
     };
     use language::LanguageRegistry;
     use languages::{markdown_lang, rust_lang};
@@ -2126,7 +2128,9 @@ mod tests {
     use project::{Project, ProjectPath};
     use semver::Version;
     use serde_json::json;
-    use settings::{SettingsStore, SplicingVec, watch_config_file};
+    #[cfg(target_os = "macos")]
+    use settings::watch_config_file;
+    use settings::{SettingsStore, SplicingVec};
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
@@ -4750,6 +4754,7 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "macos")]
     actions!(test_only, [ActionA, ActionB]);
 
     /// The actions the emacs keymap resolves for `keystroke` in `context`.
@@ -4840,6 +4845,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_base_keymap(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();
@@ -4949,6 +4955,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_disabled_keymap_binding(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();
@@ -5389,6 +5396,7 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "macos")]
     #[track_caller]
     fn assert_key_bindings_for(
         window: AnyWindowHandle,

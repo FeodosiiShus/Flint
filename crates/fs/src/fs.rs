@@ -730,6 +730,8 @@ fn rename_without_replace(source: &Path, target: &Path) -> io::Result<()> {
     let result = unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
 
     #[cfg(target_os = "linux")]
+    // SAFETY: `source` and `target` are `CString`s, so both pointers are valid and
+    // NUL-terminated for the duration of the call.
     let result = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
