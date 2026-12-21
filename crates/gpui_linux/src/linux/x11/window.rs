@@ -239,6 +239,8 @@ struct RawWindow {
 // which is valid for the window's lifetime. These are used only for
 // passing to wgpu which needs Send+Sync for surface creation.
 unsafe impl Send for RawWindow {}
+// SAFETY: The raw pointers are immutable and valid for the window's lifetime,
+// so sharing `RawWindow` across threads is sound.
 unsafe impl Sync for RawWindow {}
 
 #[derive(Default)]
@@ -323,6 +325,8 @@ impl rwh::HasWindowHandle for RawWindow {
         };
         let mut handle = rwh::XcbWindowHandle::new(non_zero);
         handle.visual_id = NonZeroU32::new(self.visual_id);
+        // SAFETY: `handle` wraps the live X11 window id and visual id owned by this
+        // `RawWindow` for the returned handle's borrow.
         Ok(unsafe { rwh::WindowHandle::borrow_raw(handle.into()) })
     }
 }
@@ -333,6 +337,8 @@ impl rwh::HasDisplayHandle for RawWindow {
             return Err(rwh::HandleError::Unavailable);
         };
         let handle = rwh::XcbDisplayHandle::new(Some(non_zero), self.screen_id as i32);
+        // SAFETY: `handle` wraps the non-null X11 connection pointer and screen id
+        // borrowed from `RawWindow` for the returned handle's borrow.
         Ok(unsafe { rwh::DisplayHandle::borrow_raw(handle.into()) })
     }
 }
@@ -343,6 +349,8 @@ impl rwh::HasWindowHandle for X11Window {
             return Err(rwh::HandleError::Unavailable);
         };
         let handle = rwh::XcbWindowHandle::new(non_zero);
+        // SAFETY: `handle` wraps the live X11 window id of this window for the
+        // returned handle's borrow.
         Ok(unsafe { rwh::WindowHandle::borrow_raw(handle.into()) })
     }
 }
@@ -360,6 +368,8 @@ impl rwh::HasDisplayHandle for X11Window {
             u64::from(state.display.id()) as i32
         };
         let handle = rwh::XcbDisplayHandle::new(Some(non_zero), screen_id);
+        // SAFETY: `handle` wraps the non-null raw XCB connection and screen id owned
+        // by this window's state for the returned handle's borrow.
         Ok(unsafe { rwh::DisplayHandle::borrow_raw(handle.into()) })
     }
 }

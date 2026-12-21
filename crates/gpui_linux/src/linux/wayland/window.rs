@@ -71,12 +71,16 @@ struct RawWindow {
 // which are valid for the window's lifetime. These are used only for
 // passing to wgpu which needs Send+Sync for surface creation.
 unsafe impl Send for RawWindow {}
+// SAFETY: The raw pointers are immutable and valid for the window's lifetime,
+// so sharing `RawWindow` across threads is sound.
 unsafe impl Sync for RawWindow {}
 
 impl rwh::HasWindowHandle for RawWindow {
     fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
         let window = NonNull::new(self.window).unwrap();
         let handle = rwh::WaylandWindowHandle::new(window);
+        // SAFETY: `handle` wraps a non-null pointer to a live Wayland surface for
+        // the duration of the returned handle's borrow.
         Ok(unsafe { rwh::WindowHandle::borrow_raw(handle.into()) })
     }
 }
@@ -84,6 +88,8 @@ impl rwh::HasDisplayHandle for RawWindow {
     fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
         let display = NonNull::new(self.display).unwrap();
         let handle = rwh::WaylandDisplayHandle::new(display);
+        // SAFETY: `handle` wraps a non-null pointer to a live Wayland display for
+        // the duration of the returned handle's borrow.
         Ok(unsafe { rwh::DisplayHandle::borrow_raw(handle.into()) })
     }
 }
@@ -1648,6 +1654,8 @@ impl rwh::HasWindowHandle for WaylandWindow {
         let c_ptr = NonNull::new(surface).ok_or(rwh::HandleError::Unavailable)?;
         let handle = rwh::WaylandWindowHandle::new(c_ptr);
         let raw_handle = rwh::RawWindowHandle::Wayland(handle);
+        // SAFETY: `raw_handle` wraps the window's live surface pointer, which stays
+        // valid for the returned handle's borrow.
         Ok(unsafe { rwh::WindowHandle::borrow_raw(raw_handle) })
     }
 }
@@ -1665,6 +1673,8 @@ impl rwh::HasDisplayHandle for WaylandWindow {
         let c_ptr = NonNull::new(display).ok_or(rwh::HandleError::Unavailable)?;
         let handle = rwh::WaylandDisplayHandle::new(c_ptr);
         let raw_handle = rwh::RawDisplayHandle::Wayland(handle);
+        // SAFETY: `raw_handle` wraps the live Wayland display pointer obtained from
+        // the window's backend for the returned handle's borrow.
         Ok(unsafe { rwh::DisplayHandle::borrow_raw(raw_handle) })
     }
 }

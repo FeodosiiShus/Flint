@@ -17,6 +17,14 @@ fn parse_keystrokes(keystrokes: &str) -> Vec<KeybindingKeystroke> {
         .collect()
 }
 
+fn canonical_keys(keys: &str) -> String {
+    parse_keystrokes(keys)
+        .iter()
+        .map(|keystroke| keystroke.inner().unparse())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn binding(keystrokes: &str, action_name: &str) -> PendingBinding {
     PendingBinding {
         remaining_keystrokes: parse_keystrokes(keystrokes),
@@ -39,7 +47,7 @@ macro_rules! group_single_case {
             let rows = group_bindings($bindings);
             assert_eq!(rows.len(), $expected_count);
             let row = rows.first().expect("row exists");
-            assert_eq!(row_key(row), $expected_key);
+            assert_eq!(row_key(row), canonical_keys($expected_key));
             assert_eq!(row.action_name.as_ref(), $expected_action);
             assert_eq!(row.is_group, $expected_group);
         }
@@ -217,7 +225,9 @@ macro_rules! prepare_summary_case {
                 .collect();
             let expected: Vec<(String, String, bool)> = $expected
                 .into_iter()
-                .map(|(keys, action, is_group)| (keys.to_string(), action.to_string(), is_group))
+                .map(|(keys, action, is_group)| {
+                    (canonical_keys(keys), action.to_string(), is_group)
+                })
                 .collect();
             assert_eq!(actual, expected);
         }

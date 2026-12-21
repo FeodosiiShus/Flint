@@ -78,6 +78,8 @@ impl<T: ReceiveData> DataOffer<T> {
 
     fn read_bytes(&self, connection: &Connection, mime_type: &str) -> Option<Vec<u8>> {
         let pipe = Pipe::new().unwrap();
+        // SAFETY: `pipe.write` is a valid open file descriptor for the duration of
+        // the receive call, which borrows it only for that call.
         self.inner.receive_data(mime_type.to_string(), unsafe {
             BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
         });
@@ -236,6 +238,8 @@ impl Clipboard {
                     calloop::Mode::Level,
                 ),
                 move |_, file, _| {
+                    // SAFETY: calloop invokes this callback with exclusive access to the
+                    // registered `File` source for the duration of the call.
                     let file = unsafe { file.get_mut() };
                     loop {
                         match file.write(&bytes[written..]) {

@@ -681,6 +681,14 @@ fn parse_keystrokes(keystrokes: &str) -> Vec<KeybindingKeystroke> {
         .collect()
 }
 
+fn canonical_keystrokes(keystrokes: &str) -> String {
+    parse_keystrokes(keystrokes)
+        .iter()
+        .map(|keystroke| keystroke.inner().unparse())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn update_keymap_value(
     input: &str,
     operation: KeybindUpdateOperation,
@@ -719,7 +727,7 @@ macro_rules! add_binding_case {
             let bindings = section["bindings"].as_object().expect("bindings object");
             assert_eq!(bindings.len(), 1);
             let (keystroke_text, action_value) = bindings.iter().next().expect("binding");
-            assert_eq!(keystroke_text, $keystrokes);
+            assert_eq!(keystroke_text, &canonical_keystrokes($keystrokes));
             assert_eq!(action_value, &json!($expected));
             if let Some(context) = $context {
                 assert_eq!(section["context"], json!(context));

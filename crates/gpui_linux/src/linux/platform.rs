@@ -1693,6 +1693,8 @@ mod tests {
     #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]
     fn rejects_null_xkb_context() {
+        // SAFETY: `from_raw_ptr` takes ownership of the raw pointer, and a null
+        // XKB context is explicitly permitted by libxkbcommon.
         let context = unsafe {
             // libxkbcommon permits unref on null, matching the value returned by Context::new on failure.
             xkb::Context::from_raw_ptr(std::ptr::null_mut())

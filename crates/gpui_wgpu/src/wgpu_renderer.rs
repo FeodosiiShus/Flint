@@ -1820,6 +1820,8 @@ impl WgpuRendererCore {
     }
 
     unsafe fn instance_bytes<T>(instances: &[T]) -> &[u8] {
+        // SAFETY: `instances` is a valid slice of `T`, so its contiguous elements
+        // are readable as bytes for the lifetime of the returned slice.
         unsafe {
             std::slice::from_raw_parts(
                 instances.as_ptr() as *const u8,
@@ -1948,6 +1950,8 @@ impl WgpuRendererCore {
         instance_offset: &mut u64,
         instances: &[T],
     ) -> Result<InstanceBinding> {
+        // SAFETY: `instances` is a valid slice of `T`, and the byte view lives only
+        // for the duration of this function while the slice is borrowed.
         let data = unsafe { Self::instance_bytes(instances) };
         // wgpu rejects zero-sized bindings, so empty primitive arrays still
         // reserve the 16-byte minimum.
@@ -2601,6 +2605,8 @@ fn create_surface(
     instance: &wgpu::Instance,
     raw_window_handle: raw_window_handle::RawWindowHandle,
 ) -> anyhow::Result<wgpu::Surface<'static>> {
+    // SAFETY: The raw window handle is valid for the lifetime of the returned
+    // surface, which is tied to the wgpu instance that created it.
     unsafe {
         instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -2692,7 +2698,10 @@ mod tests {
             order: 0,
             border_style: BorderStyle::Solid,
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: ContentMask {
+                bounds,
+                corner_radii: Corners::default(),
+            },
             background: color.into(),
             border_color: color,
             corner_radii: Corners::default(),
@@ -2846,14 +2855,14 @@ mod tests {
 
     #[test]
     fn webgl_record_sizes_match_shader_word_strides() {
-        assert_eq!(std::mem::size_of::<Quad>(), 40 * 4);
-        assert_eq!(std::mem::size_of::<Shadow>(), 28 * 4);
+        assert_eq!(std::mem::size_of::<Quad>(), 44 * 4);
+        assert_eq!(std::mem::size_of::<Shadow>(), 32 * 4);
         assert_eq!(std::mem::size_of::<PathRasterizationVertex>(), 26 * 4);
         assert_eq!(std::mem::size_of::<PathSprite>(), 4 * 4);
-        assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
-        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 24 * 4);
+        assert_eq!(std::mem::size_of::<Underline>(), 20 * 4);
+        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
+        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 28 * 4);
     }
 
     #[test]
@@ -2882,6 +2891,7 @@ mod tests {
                         height: 8.0.into(),
                     },
                 },
+                corner_radii: Corners::default(),
             },
             background: linear_gradient(
                 11.0,
@@ -2925,6 +2935,8 @@ mod tests {
             },
         };
 
+        // SAFETY: `quad` is a valid `Quad` and the returned byte slice is only
+        // viewed while `quad` stays alive in this test.
         let bytes = unsafe { WgpuRendererCore::instance_bytes(std::slice::from_ref(&quad)) };
         let words: &[u32] = bytemuck::cast_slice(bytes);
         assert_eq!(
@@ -2940,6 +2952,10 @@ mod tests {
                 6.0_f32.to_bits(),
                 7.0_f32.to_bits(),
                 8.0_f32.to_bits(),
+                0,
+                0,
+                0,
+                0,
                 1,
                 1,
                 0,
