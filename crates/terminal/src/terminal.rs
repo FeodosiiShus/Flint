@@ -3799,6 +3799,61 @@ mod tests {
     }
 
     #[test]
+    fn every_known_harness_uses_the_session_or_directory() {
+        for harness in AI_HARNESSES {
+            let arguments = vec![harness.command.to_string()];
+            for truncate in [false, true] {
+                assert_eq!(
+                    terminal_process_title(
+                        "project",
+                        harness.command,
+                        &arguments,
+                        "Fix login",
+                        truncate
+                    ),
+                    "Fix login",
+                    "{}",
+                    harness.command
+                );
+                assert_eq!(
+                    terminal_process_title("project", harness.command, &arguments, "", truncate),
+                    "project",
+                    "{}",
+                    harness.command
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_process_titles_keep_truncation_behavior() {
+        let arguments = vec![
+            "cargo".to_string(),
+            "a-very-long-command-argument-to-test".to_string(),
+        ];
+        assert_eq!(
+            terminal_process_title(
+                "very-long-project-directory-name",
+                "cargo",
+                &arguments,
+                "",
+                true
+            ),
+            "very-long-project-directo… — cargo a-very-long-command…"
+        );
+        assert_eq!(
+            terminal_process_title(
+                "very-long-project-directory-name",
+                "cargo",
+                &arguments,
+                "",
+                false
+            ),
+            "very-long-project-directory-name — cargo a-very-long-command-argument-to-test"
+        );
+    }
+
+    #[test]
     fn agent_process_titles_truncate_only_the_short_form() {
         let arguments = vec!["claude".to_string()];
         let title = "✳ A session title that is much longer than twenty five characters";
