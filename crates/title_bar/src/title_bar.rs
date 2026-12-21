@@ -39,13 +39,14 @@ use toolbar_widgets::{
     ToolbarSearchField, ToolbarWidget, toolbar_widget_icon_color, upstream_tracking,
 };
 use ui::{
-    ChromeRegion, CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, PopoverMenu,
-    TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
+    ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
+    ContextMenu, ContextMenuEntry, PopoverMenu, TintColor, Tooltip, prelude::*,
+    utils::platform_title_bar_height,
 };
 use util::{ResultExt, paths::PathExt as _};
 use workspace::{
-    AccessibleMode, MultiWorkspace, MultiWorkspaceEvent, ProjectTab, ToggleWorktreeSecurity,
-    Workspace, WorkspaceSettings,
+    AccessibleMode, AgentActivity, MultiWorkspace, MultiWorkspaceEvent, ProjectTab,
+    ToggleWorktreeSecurity, Workspace, WorkspaceSettings,
 };
 
 // `GitBranchPresentation.DEFAULT_MAX_BRANCH_NAME_LENGTH`.
@@ -581,6 +582,7 @@ impl TitleBar {
                 },
             ));
         }
+        subscriptions.push(cx.observe_global::<AgentActivity>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
         if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
             subscriptions.push(cx.subscribe(&trusted_worktrees, |_, _, _, cx| {
@@ -888,6 +890,10 @@ impl TitleBar {
                 let debug_title = tab.title.clone();
                 let close_debug_title = tab.title.clone();
                 let label_debug_title = tab.title.clone();
+                let activity_debug_title = tab.title.clone();
+                let agent_activity = cx
+                    .try_global::<AgentActivity>()
+                    .and_then(|activity| activity.project_activity(tab.path.as_ref()));
                 let dragged = DraggedProjectTab {
                     workspace: tab.workspace.clone(),
                     title: tab.title.clone(),
@@ -1042,7 +1048,36 @@ impl TitleBar {
                             ),
                     )
                     // Mirrors the close slot, so the title is centered in the tab.
-                    .child(div().flex_none().size(close_slot));
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(close_slot)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when_some(agent_activity, |slot, kind| {
+                                let label = match kind {
+                                    ActivityIndicatorKind::Running => "SNAKE",
+                                    ActivityIndicatorKind::Completed => "COMPLETED",
+                                    ActivityIndicatorKind::NeedsAttention => "ATTENTION",
+                                    ActivityIndicatorKind::Failed => "FAILED",
+                                    ActivityIndicatorKind::Closed => "CLOSED",
+                                };
+                                slot.child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("PROJECT_TAB_{label}-{activity_debug_title}")
+                                        })
+                                        .child(
+                                            ActivityIndicator::new(
+                                                ("project-tab-activity", workspace_id.as_u64()),
+                                                kind,
+                                            )
+                                            .size(IconSize::Small),
+                                        ),
+                                )
+                            }),
+                    );
 
                 div()
                     .relative()
@@ -1549,10 +1584,10 @@ mod tests {
         VisualTestContext, point,
     };
     use settings::{SettingsContent, SettingsStore};
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
     use ui::ToolbarWidgetColors;
     use util::paths::PathStyle;
-    use workspace::AppState;
+    use workspace::{AgentActivity, AppState};
 
     const PROJECT_ROOT: &str = "/flint";
     const DETACHED_HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1701,6 +1736,16 @@ mod tests {
             .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"))
     }
 
+    fn draw_title_bar(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
     fn fills_inside(cx: &mut VisualTestContext, bounds: Bounds<Pixels>) -> Vec<Background> {
         quads_inside(cx, bounds)
             .into_iter()
@@ -1791,6 +1836,154 @@ mod tests {
             cx.debug_bounds("PROJECT_TAB-zed").is_some(),
             "the newly active project's title bar shows the same tabs"
         );
+    }
+
+    #[gpui::test]
+    async fn project_tabs_show_agent_activity_for_folder_and_worktree_projects(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+        add_project_to_window(&workspace, "/zed", cx).await;
+        add_project_to_window(&workspace, "/worktrees/feature/trees", cx).await;
+        let multi_workspace = multi_workspace_of(&workspace, cx);
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(workspace.clone(), None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let (zed_session, trees_session) = cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                let zed_session = activity.register_session(PathBuf::from("/zed/src/main.rs"));
+                let trees_session = activity.register_session(PathBuf::from(
+                    "/worktrees/feature/trees/packages/web/src/app.rs",
+                ));
+                activity.session_working(zed_session);
+                activity.session_working(trees_session);
+                (zed_session, trees_session)
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_SNAKE-zed").is_some(),
+            "a running session in the folder project shows the snake"
+        );
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_SNAKE-trees").is_some(),
+            "a running session nested in the worktree project shows the snake"
+        );
+        assert_eq!(
+            cx.debug_bounds("PROJECT_TAB_SNAKE-flint"),
+            None,
+            "a project without a session shows no activity"
+        );
+
+        cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.session_turn_finished(zed_session);
+                activity.session_idle(trees_session);
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-zed").is_some(),
+            "a finished turn in the folder project shows completion"
+        );
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-trees").is_some(),
+            "a working session that went idle in the worktree project shows completion"
+        );
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_SNAKE-zed"), None);
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_SNAKE-trees"), None);
+
+        let flint_session = cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                let session = activity.register_session(PathBuf::from("/flint/notes.md"));
+                activity.session_working(session);
+                activity.session_turn_finished(session);
+                session
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-flint").is_some(),
+            "the completed session in /flint shows completion"
+        );
+
+        let zed_tab = project_tab_bounds(cx, "PROJECT_TAB-zed");
+        cx.simulate_click(zed_tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        draw_title_bar(cx);
+        assert_eq!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-zed"),
+            None,
+            "clicking the zed tab clears its completion indicator"
+        );
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-trees").is_some(),
+            "clicking zed leaves the trees completion indicator"
+        );
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-flint").is_some(),
+            "clicking zed leaves the flint completion indicator"
+        );
+
+        cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.session_working(zed_session);
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_SNAKE-zed").is_some(),
+            "resuming work restarts the snake on the zed tab"
+        );
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_COMPLETED-zed"), None);
+
+        cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.session_idle(zed_session);
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-zed").is_some(),
+            "going idle again shows completion on the zed tab"
+        );
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_SNAKE-zed"), None);
+
+        let zed_tab = project_tab_bounds(cx, "PROJECT_TAB-zed");
+        cx.simulate_click(zed_tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        draw_title_bar(cx);
+        assert_eq!(
+            cx.debug_bounds("PROJECT_TAB_COMPLETED-zed"),
+            None,
+            "clicking the already active zed tab also clears its completion indicator"
+        );
+
+        cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.session_needs_approval(flint_session);
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_ATTENTION-flint").is_some(),
+            "an approval request shows attention on the flint tab"
+        );
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_COMPLETED-flint"), None);
+
+        cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.session_failed(flint_session);
+            })
+        });
+        draw_title_bar(cx);
+        assert!(
+            cx.debug_bounds("PROJECT_TAB_FAILED-flint").is_some(),
+            "a failed session shows failure on the flint tab"
+        );
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_ATTENTION-flint"), None);
     }
 
     #[gpui::test]
