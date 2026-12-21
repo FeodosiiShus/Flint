@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fs::{FakeGitOperation, FakePush, Fs as _};
 use git::repository::{
@@ -265,6 +266,15 @@ fn configure_update(fs: &FakeFs, dot_git: &Path) {
     fs.set_ref_for_repo(dot_git, "refs/remotes/origin/main", "c2");
     fs.set_ref_history_for_repo(dot_git, "main", vec![commit("c1")]);
     fs.set_ref_history_for_repo(dot_git, "origin/main", vec![commit("c2"), commit("c1")]);
+}
+
+fn configure_merge(fs: &FakeFs, dot_git: &Path) {
+    fs.insert_branches(dot_git, &["feature"]);
+    fs.set_ref_for_repo(dot_git, "HEAD", "c2");
+    fs.set_ref_for_repo(dot_git, "refs/heads/main", "c2");
+    fs.set_ref_for_repo(dot_git, "refs/heads/feature", "c3");
+    fs.set_ref_history_for_repo(dot_git, "main", vec![commit("c2")]);
+    fs.set_ref_history_for_repo(dot_git, "feature", vec![commit("c3"), commit("c2")]);
 }
 
 #[gpui::test]
@@ -1452,4 +1462,135 @@ async fn a_push_rejected_by_a_remote_hook_offers_no_update(cx: &mut TestAppConte
     assert!(!fixture.cx.has_pending_prompt());
     assert_eq!(push_again.get(), Some(false));
     assert_eq!(fixture.head().as_deref(), Some("c1"));
+}
+
+#[gpui::test]
+async fn an_update_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        configure_update(fs, dot_git);
+        fs.set_upstream_for_repo(dot_git, "main", "origin/main", tracked());
+    })
+    .await;
+
+    fixture.run(|context, window, cx| {
+        integrate::update_current_branch(context, UpdateMethod::Merge, window, cx)
+    });
+
+    let notification = fixture.find_notification("Updated main from origin/main");
+    notification.read_with(&fixture.cx, |notification, _| {
+        let labels = notification
+            .notice()
+            .actions
+            .iter()
+            .map(|action| action.label.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, vec!["View Commits".to_string()]);
+    });
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
+    fixture.cx.run_until_parked();
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Updated main from origin/main"),
+        "the update notice disappeared before five seconds: {:?}",
+        fixture.notice_texts()
+    );
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(2));
+    fixture.cx.run_until_parked();
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Updated main from origin/main"),
+        "the update notice stayed after five seconds: {:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_merge_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, configure_merge).await;
+
+    fixture.run(|context, window, cx| {
+        integrate::merge_into_current(context, RefTarget::local("feature"), window, cx)
+    });
+
+    let notification = fixture.find_notification("Merged feature to main");
+    notification.read_with(&fixture.cx, |notification, _| {
+        let labels = notification
+            .notice()
+            .actions
+            .iter()
+            .map(|action| action.label.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, vec!["Delete feature".to_string()]);
+    });
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
+    fixture.cx.run_until_parked();
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Merged feature to main"),
+        "the merge notice disappeared before five seconds: {:?}",
+        fixture.notice_texts()
+    );
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(2));
+    fixture.cx.run_until_parked();
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Merged feature to main"),
+        "the merge notice stayed after five seconds: {:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_merge_notice_action_still_works_before_auto_dismissal(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, configure_merge).await;
+
+    fixture.run(|context, window, cx| {
+        integrate::merge_into_current(context, RefTarget::local("feature"), window, cx)
+    });
+    fixture.find_notification("Merged feature to main");
+
+    fixture.cx.executor().advance_clock(Duration::from_secs(4));
+    fixture.cx.run_until_parked();
+    fixture.click_action("Merged feature to main", "Delete feature");
+
+    let branches = fixture
+        .fs
+        .with_git_state(&fixture.dot_git, false, |state| state.branches.clone())
+        .expect("the repository exists");
+    assert!(
+        !branches.contains(&"feature".to_string()),
+        "the action did not delete the merged branch: {branches:?}"
+    );
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Merged feature to main"),
+        "the expiring action left the merge notice open: {:?}",
+        fixture.notice_texts()
+    );
 }

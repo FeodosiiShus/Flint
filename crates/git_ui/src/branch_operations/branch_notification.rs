@@ -10,15 +10,12 @@ use workspace::notifications::{Notification, SuppressEvent};
 
 use super::{BranchNotice, NoticeSeverity};
 
-const AUTO_DISMISS_DELAY: Duration = Duration::from_secs(10);
+const AUTO_DISMISS_DELAY: Duration = Duration::from_secs(5);
 const MINIMUM_RESUME_DELAY: Duration = Duration::from_millis(800);
 const MORE_ACTIONS_LABEL: &str = "More";
 
-// IntelliJ keeps every branch notification in the Notifications tool window, so
-// actions like Restore stay reachable; without that history a notice with
-// actions stays until it is clicked or closed.
 fn should_auto_dismiss(notice: &BranchNotice) -> bool {
-    notice.severity == NoticeSeverity::Info && notice.actions.is_empty()
+    notice.severity == NoticeSeverity::Info
 }
 
 fn severity(severity: NoticeSeverity) -> Severity {
@@ -249,10 +246,14 @@ mod tests {
     }
 
     #[test]
-    fn only_info_notices_without_actions_dismiss_themselves() {
+    fn every_info_notice_auto_dismisses() {
+        assert_eq!(AUTO_DISMISS_DELAY, Duration::from_secs(5));
         assert!(should_auto_dismiss(&BranchNotice::info("done")));
-        assert!(!should_auto_dismiss(
+        assert!(should_auto_dismiss(
             &BranchNotice::info("done").action("Undo", |_, _| {})
+        ));
+        assert!(should_auto_dismiss(
+            &BranchNotice::info("done").action_keeping_notice("View Commits", |_, _| {})
         ));
         assert!(!should_auto_dismiss(&BranchNotice::warning("careful")));
         assert!(!should_auto_dismiss(&BranchNotice::error("broken")));
@@ -272,7 +273,7 @@ mod tests {
         let (dismissed, _subscription) = track_dismissal(&notification, cx);
 
         cx.executor()
-            .advance_clock(AUTO_DISMISS_DELAY - Duration::from_millis(1));
+            .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
         cx.run_until_parked();
         assert!(!dismissed.get(), "dismissed before the delay elapsed");
 
@@ -282,18 +283,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn info_notice_with_actions_stays_until_clicked_or_closed(cx: &mut TestAppContext) {
+    fn info_notice_with_actions_dismisses_after_the_delay(cx: &mut TestAppContext) {
         init_test(cx);
         let notification = cx.new(|cx| {
-            BranchNotification::new(with_actions(BranchNotice::info("Deleted Branch: x"), 2), cx)
+            let notice = BranchNotice::info("Updated Branch: x")
+                .action("Undo", |_, _| {})
+                .action_keeping_notice("View Commits", |_, _| {});
+            BranchNotification::new(notice, cx)
         });
         let (dismissed, _subscription) = track_dismissal(&notification, cx);
 
-        cx.executor().advance_clock(AUTO_DISMISS_DELAY * 3);
+        cx.executor()
+            .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
         cx.run_until_parked();
         assert!(
             !dismissed.get(),
-            "a balloon whose actions would be lost disappeared on its own"
+            "an info notice with actions dismissed before the delay elapsed"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(2));
+        cx.run_until_parked();
+        assert!(
+            dismissed.get(),
+            "an info notice with actions did not dismiss after the delay elapsed"
         );
     }
 
@@ -316,11 +328,20 @@ mod tests {
             })
         });
 
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
         notification.update_in(cx, |notification, window, cx| {
             notification.invoke_action(1, window, cx)
         });
         assert_eq!(invoked.get(), 1);
         assert!(!dismissed.get(), "View Commits closed the notification");
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(
+            !dismissed.get(),
+            "the notice closed before its auto-dismiss delay elapsed"
+        );
 
         notification.update_in(cx, |notification, window, cx| {
             notification.invoke_action(0, window, cx)
@@ -343,7 +364,7 @@ mod tests {
             .map(|notification| track_dismissal(notification, cx))
             .collect::<Vec<_>>();
 
-        cx.executor().advance_clock(AUTO_DISMISS_DELAY * 3);
+        cx.executor().advance_clock(Duration::from_secs(15));
         cx.run_until_parked();
         assert!(trackers.iter().all(|(dismissed, _)| !dismissed.get()));
     }
@@ -354,16 +375,17 @@ mod tests {
         let notification = cx.new(|cx| BranchNotification::new(BranchNotice::info("done"), cx));
         let (dismissed, _subscription) = track_dismissal(&notification, cx);
 
-        cx.executor().advance_clock(AUTO_DISMISS_DELAY / 2);
+        let delay = Duration::from_secs(5);
+        cx.executor().advance_clock(delay / 2);
         cx.run_until_parked();
         notification.update(cx, |notification, cx| notification.set_hovered(true, cx));
-        cx.executor().advance_clock(AUTO_DISMISS_DELAY * 3);
+        cx.executor().advance_clock(delay * 3);
         cx.run_until_parked();
         assert!(!dismissed.get(), "dismissed while hovered");
 
         notification.update(cx, |notification, cx| notification.set_hovered(false, cx));
         cx.executor()
-            .advance_clock(AUTO_DISMISS_DELAY / 2 - Duration::from_millis(1));
+            .advance_clock(delay / 2 - Duration::from_millis(1));
         cx.run_until_parked();
         assert!(
             !dismissed.get(),
