@@ -2117,10 +2117,10 @@ mod tests {
         DisplayPoint, Editor, MultiBufferOffset, SelectionEffects, display_map::DisplayRow,
     };
     #[cfg(target_os = "macos")]
-    use gpui::actions;
+    use gpui::{Action, AnyWindowHandle, actions};
     use gpui::{
-        Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem,
-        TestAppContext, UpdateGlobal, VisualTestContext, WindowHandle, point, px,
+        App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem, TestAppContext, UpdateGlobal,
+        VisualTestContext, WindowHandle, point, px,
     };
     use language::LanguageRegistry;
     use languages::{markdown_lang, rust_lang};
