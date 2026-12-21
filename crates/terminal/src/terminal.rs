@@ -1600,8 +1600,12 @@ impl Terminal {
                 }
             }
             TerminalBackendEvent::ResetTitle => {
+                let session_title_changed = agent_session_title(&self.breadcrumb_text).is_some();
                 self.breadcrumb_text = String::new();
                 cx.emit(Event::BreadcrumbsChanged);
+                if session_title_changed {
+                    cx.emit(Event::TitleChanged);
+                }
             }
             TerminalBackendEvent::ClipboardStore(data) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(data))
@@ -3000,7 +3004,6 @@ impl Terminal {
     }
 
     pub fn title(&self, truncate: bool) -> String {
-        const MAX_CHARS: usize = 25;
         self.title_override
             .as_ref()
             .map(|title_override| title_override.to_string())
@@ -3016,42 +3019,13 @@ impl Terminal {
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_default();
 
-                        let argv = fpi.argv.as_slice();
-                        // An agent CLI runs as `node …/cli.js` or `python …`; its name says
-                        // what the tab is, its interpreter's command line does not.
-                        let harness = foreground_process_command_from_argv(argv)
-                            .as_deref()
-                            .and_then(ai_harness_for_command);
-                        if harness.is_some()
-                            && let Some(session) = agent_session_title(&self.breadcrumb_text)
-                        {
-                            return if truncate {
-                                truncate_and_trailoff(&session, MAX_CHARS)
-                            } else {
-                                session
-                            };
-                        }
-                        let process_name = match harness {
-                            Some(harness) => harness.name.to_string(),
-                            None => format!(
-                                "{}{}",
-                                fpi.name,
-                                match argv.get(1..) {
-                                    Some(arguments) if !arguments.is_empty() =>
-                                        format!(" {}", arguments.join(" ")),
-                                    _ => String::new(),
-                                }
-                            ),
-                        };
-                        let (process_file, process_name) = if truncate {
-                            (
-                                truncate_and_trailoff(&process_file, MAX_CHARS),
-                                truncate_and_trailoff(&process_name, MAX_CHARS),
-                            )
-                        } else {
-                            (process_file, process_name)
-                        };
-                        format!("{process_file} — {process_name}")
+                        terminal_process_title(
+                            &process_file,
+                            &fpi.name,
+                            &fpi.argv,
+                            &self.breadcrumb_text,
+                            truncate,
+                        )
                     })
                     .unwrap_or_else(|| "Terminal".to_string()),
                 TerminalType::DisplayOnly => "Terminal".to_string(),
@@ -3386,6 +3360,45 @@ const AI_HARNESSES: &[AiHarness] = &[
         name: "omp",
     },
 ];
+
+fn terminal_process_title(
+    directory: &str,
+    process_name: &str,
+    arguments: &[String],
+    terminal_title: &str,
+    truncate: bool,
+) -> String {
+    const MAX_CHARS: usize = 25;
+    let shorten = |text: &str| {
+        if truncate {
+            truncate_and_trailoff(text, MAX_CHARS)
+        } else {
+            text.to_string()
+        }
+    };
+    let is_harness = foreground_process_command_from_argv(arguments)
+        .as_deref()
+        .and_then(ai_harness_for_command)
+        .is_some();
+    if is_harness {
+        return agent_session_title(terminal_title)
+            .map(|session| shorten(&session))
+            .unwrap_or_else(|| {
+                if directory.is_empty() {
+                    "Terminal".to_string()
+                } else {
+                    shorten(directory)
+                }
+            });
+    }
+    let process = match arguments.get(1..) {
+        Some(arguments) if !arguments.is_empty() => {
+            format!("{} {}", process_name, arguments.join(" "))
+        }
+        _ => process_name.to_string(),
+    };
+    format!("{} — {}", shorten(directory), shorten(&process))
+}
 
 /// The session name an agent CLI puts in the terminal title, without the
 /// state glyph it puts before it: omp writes `π > name` (a spinner or `!` in
@@ -3758,6 +3771,199 @@ mod tests {
             Some("3 tests failing")
         );
         assert_eq!(agent_session_title("π > Проверить tsconfig"), None);
+    }
+
+    #[test]
+    fn agent_process_titles_use_session_names_without_harness_names() {
+        let cases: &[(&[&str], &str, &str)] = &[
+            (&["claude"], "✳ Fix login", "Fix login"),
+            (
+                &["node", "/opt/bin/claude"],
+                "✳ Review the diff",
+                "Review the diff",
+            ),
+            (&["omp"], "π > Explore repository", "Explore repository"),
+            (&["omp"], "π ⠙ Explore repository", "Explore repository"),
+            (&["codex"], "Refactor tests", "Refactor tests"),
+            (&["gemini"], "", "project"),
+            (&["claude"], "✳", "project"),
+            (&["omp"], "π > Проверить tsconfig", "project"),
+        ];
+        for (arguments, terminal_title, expected) in cases {
+            let arguments = arguments
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            for truncate in [false, true] {
+                assert_eq!(
+                    terminal_process_title("project", "node", &arguments, terminal_title, truncate),
+                    *expected,
+                    "arguments: {arguments:?}, title: {terminal_title:?}, truncate: {truncate}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_known_harness_uses_the_session_or_directory() {
+        for harness in AI_HARNESSES {
+            let arguments = vec![harness.command.to_string()];
+            for truncate in [false, true] {
+                assert_eq!(
+                    terminal_process_title(
+                        "project",
+                        harness.command,
+                        &arguments,
+                        "Fix login",
+                        truncate
+                    ),
+                    "Fix login",
+                    "{}",
+                    harness.command
+                );
+                assert_eq!(
+                    terminal_process_title("project", harness.command, &arguments, "", truncate),
+                    "project",
+                    "{}",
+                    harness.command
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_process_titles_keep_truncation_behavior() {
+        let arguments = vec![
+            "cargo".to_string(),
+            "a-very-long-command-argument-to-test".to_string(),
+        ];
+        assert_eq!(
+            terminal_process_title(
+                "very-long-project-directory-name",
+                "cargo",
+                &arguments,
+                "",
+                true
+            ),
+            "very-long-project-directo… — cargo a-very-long-command…"
+        );
+        assert_eq!(
+            terminal_process_title(
+                "very-long-project-directory-name",
+                "cargo",
+                &arguments,
+                "",
+                false
+            ),
+            "very-long-project-directory-name — cargo a-very-long-command-argument-to-test"
+        );
+    }
+
+    #[test]
+    fn agent_without_session_or_directory_has_a_nonempty_title() {
+        let arguments = vec!["claude".to_string()];
+        for truncate in [false, true] {
+            assert_eq!(
+                terminal_process_title("", "claude", &arguments, "", truncate),
+                "Terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_process_titles_truncate_only_the_short_form() {
+        let arguments = vec!["claude".to_string()];
+        let title = "✳ A session title that is much longer than twenty five characters";
+        assert_eq!(
+            terminal_process_title("project", "claude", &arguments, title, true),
+            "A session title that is m…"
+        );
+        assert_eq!(
+            terminal_process_title("project", "claude", &arguments, title, false),
+            "A session title that is much longer than twenty five characters"
+        );
+    }
+
+    #[test]
+    fn ordinary_process_titles_keep_directory_and_command() {
+        for (arguments, expected) in [
+            (vec!["bash".to_string()], "project — bash"),
+            (
+                vec!["cargo".to_string(), "test".to_string()],
+                "project — cargo test",
+            ),
+            (
+                vec!["node".to_string(), "server.js".to_string()],
+                "project — node server.js",
+            ),
+        ] {
+            for truncate in [false, true] {
+                assert_eq!(
+                    terminal_process_title(
+                        "project",
+                        &arguments[0],
+                        &arguments,
+                        "unrelated title",
+                        truncate
+                    ),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn terminal_title_tracks_session_changes_and_ordinary_processes(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        let info = Arc::new(PtyProcessInfo::new(ProcessIdGetter::new(-1, 0)));
+        *info.current.write() = Some(pty_info::ProcessInfo {
+            name: "claude".into(),
+            cwd: PathBuf::from("/project"),
+            argv: vec!["claude".into()],
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.terminal_type = TerminalType::Pty {
+                resources: PtyResources::Released,
+                info: info.clone(),
+            };
+            assert_eq!(terminal.title(true), "project");
+            terminal.process_event(TerminalBackendEvent::Title("✳ Fix login".into()), cx);
+            assert_eq!(terminal.title(true), "Fix login");
+            assert_eq!(terminal.title(false), "Fix login");
+            terminal.process_event(TerminalBackendEvent::Title("✳ Review diff".into()), cx);
+            assert_eq!(terminal.title(true), "Review diff");
+            terminal.process_event(TerminalBackendEvent::ResetTitle, cx);
+            assert_eq!(terminal.title(true), "project");
+            *info.current.write() = Some(pty_info::ProcessInfo {
+                name: "cargo".into(),
+                cwd: PathBuf::from("/project"),
+                argv: vec!["cargo".into(), "test".into()],
+            });
+            assert_eq!(terminal.title(true), "project — cargo test");
+        });
+    }
+
+    #[gpui::test]
+    async fn resetting_a_session_title_notifies_tabs_once(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            cx.subscribe(&terminal, {
+                let changes = changes.clone();
+                move |_, event, _| {
+                    if matches!(event, Event::TitleChanged) {
+                        changes.set(changes.get() + 1);
+                    }
+                }
+            })
+            .detach();
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(TerminalBackendEvent::Title("π > Fix login".into()), cx);
+            terminal.process_event(TerminalBackendEvent::ResetTitle, cx);
+            terminal.process_event(TerminalBackendEvent::ResetTitle, cx);
+        });
+        assert_eq!(changes.get(), 2);
     }
 
     #[test]

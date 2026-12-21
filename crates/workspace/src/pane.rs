@@ -2969,7 +2969,7 @@ impl Pane {
                     selected: is_active,
                     preview: is_preview,
                     deemphasized: !pane_focused,
-                    max_title_len: None,
+                    max_title_len: is_pinned.then_some(12),
                     truncate_title_middle: false,
                     label_color: islands.then_some(if hovered {
                         hovered_label_color
@@ -9564,6 +9564,41 @@ mod tests {
                     assert!(source.read(cx).index_for_item_id(item_id).is_none());
                 });
             }
+        }
+    }
+
+    #[gpui::test]
+    async fn pinned_tab_labels_are_shorter_than_regular_tab_labels(cx: &mut TestAppContext) {
+        init_test(cx);
+        for separate_rows in [false, true] {
+            set_pinned_tabs_separate_row(cx, separate_rows);
+            let fs = FakeFs::new(cx.executor());
+            let project = Project::test(fs, None, cx).await;
+            let (workspace, cx) =
+                cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+            let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+            cx.simulate_resize(size(px(1200.), px(600.)));
+            for _ in 0..2 {
+                pane.update_in(cx, |pane, window, cx| {
+                    let item = cx.new(CustomDropHandlingItem::new);
+                    pane.add_item(Box::new(item), false, false, None, window, cx);
+                });
+            }
+            pane.update_in(cx, |pane, window, cx| pane.pin_tab_at(0, window, cx));
+            cx.run_until_parked();
+            let pinned = cx.debug_bounds("TAB-0").expect("pinned tab");
+            let regular = cx.debug_bounds("TAB-1").expect("regular tab");
+            assert!(
+                pinned.size.width < regular.size.width,
+                "pinned: {pinned:?}, regular: {regular:?}"
+            );
+            pane.update_in(cx, |pane, window, cx| pane.unpin_tab_at(0, window, cx));
+            cx.run_until_parked();
+            let unpinned = cx.debug_bounds("TAB-0").expect("unpinned tab");
+            assert!(
+                unpinned.size.width > pinned.size.width,
+                "unpinning should restore the full label: pinned {pinned:?}, unpinned {unpinned:?}"
+            );
         }
     }
 
