@@ -214,11 +214,55 @@ jobs:
             emit_full
           fi
 
+  check-app:
+    name: Format and check app
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain uninstall stable || true
+          rustup toolchain install
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check app crates compile
+        run: cargo check --locked --package zed --package cli
+
   test-core:
-    name: Core tests
+    name: Core tests (${{ matrix.shard }}/4)
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -265,24 +309,66 @@ jobs:
           cache-on-failure: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Select shard packages
+        id: shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: 4
+          AFFECTED: ${{ needs.changes.outputs.packages }}
+        run: |
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
 
-      - name: Check app crates compile
-        run: cargo check --locked --package zed --package cli
+          shard = int(os.environ["SHARD"]) - 1
+          shard_count = int(os.environ["SHARD_COUNT"])
+          affected = json.loads(os.environ.get("AFFECTED") or "[]")
+          metadata = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          members = set(metadata["workspace_members"])
+          packages = sorted(
+              package["name"]
+              for package in metadata["packages"]
+              if package["id"] in members
+              and package["name"] not in {"zed", "gpui"}
+              and (not affected or package["name"] in affected)
+          )
+          selected = packages[shard::shard_count]
+          features = []
+          if "fs" in selected:
+              features.append("fs/test-support")
+          if "project" in selected:
+              features.append("project/test-support")
+          if "worktree" in selected:
+              features.append("worktree/test-support")
+          with open(sys.argv[1], "a", encoding="utf-8") as output:
+              output.write("packages=" + " ".join(selected) + "\n")
+              output.write("features=" + ",".join(features) + "\n")
+          PY
 
       - name: Run core tests
+        if: steps.shard.outputs.packages != ''
         env:
           NEXTEST_FILTERSET: ${{ needs.changes.outputs.filterset }}
+          SHARD_PACKAGES: ${{ steps.shard.outputs.packages }}
+          SHARD_FEATURES: ${{ steps.shard.outputs.features }}
         run: |
           set -o pipefail
-          # Every workspace crate, so a crate whose tests nobody listed cannot regress unnoticed.
-          # zed and gpui run in the GPUI and app tests job.
           args=(
             nextest run --locked --profile ci --tests --no-fail-fast --no-tests=warn
-            --workspace --exclude zed --exclude gpui
-            --features fs/test-support,project/test-support
           )
+          for package in ${SHARD_PACKAGES}; do
+            args+=(--package "${package}")
+          done
+          if [ -n "${SHARD_FEATURES}" ]; then
+            args+=(--features "${SHARD_FEATURES}")
+          fi
           if [ -n "${NEXTEST_FILTERSET}" ]; then
             args+=(-E "${NEXTEST_FILTERSET}")
           fi
