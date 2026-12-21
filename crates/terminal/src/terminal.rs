@@ -3383,7 +3383,13 @@ fn terminal_process_title(
     if is_harness {
         return agent_session_title(terminal_title)
             .map(|session| shorten(&session))
-            .unwrap_or_else(|| shorten(directory));
+            .unwrap_or_else(|| {
+                if directory.is_empty() {
+                    "Terminal".to_string()
+                } else {
+                    shorten(directory)
+                }
+            });
     }
     let process = match arguments.get(1..) {
         Some(arguments) if !arguments.is_empty() => {
@@ -3851,6 +3857,17 @@ mod tests {
             ),
             "very-long-project-directory-name — cargo a-very-long-command-argument-to-test"
         );
+    }
+
+    #[test]
+    fn agent_without_session_or_directory_has_a_nonempty_title() {
+        let arguments = vec!["claude".to_string()];
+        for truncate in [false, true] {
+            assert_eq!(
+                terminal_process_title("", "claude", &arguments, "", truncate),
+                "Terminal"
+            );
+        }
     }
 
     #[test]
