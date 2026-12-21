@@ -5368,6 +5368,7 @@ mod tests {
             release_channel::init(Version::new(0, 0, 0), cx);
             command_palette::init(cx);
             editor::init(cx);
+            media_viewer::init(cx);
             git_ui::init(cx);
             project_panel::init(cx);
             terminal_view::init(cx);

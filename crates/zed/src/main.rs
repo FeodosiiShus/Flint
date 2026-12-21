@@ -498,6 +498,7 @@ fn main() {
         prewarm_fonts(cx);
 
         editor::init(cx);
+        media_viewer::init(cx);
         diagnostics::init(cx);
 
         workspace::init(app_state.clone(), cx);

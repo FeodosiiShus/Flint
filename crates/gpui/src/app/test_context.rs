@@ -442,6 +442,11 @@ impl TestAppContext {
         self.test_platform.opened_url.borrow().clone()
     }
 
+    #[allow(missing_docs)]
+    pub fn opened_with_system(&self) -> Vec<PathBuf> {
+        self.test_platform.opened_with_system.borrow().clone()
+    }
+
     /// Returns the application identity configured during this test.
     pub fn app_identity(&self) -> Option<(SharedString, SharedString)> {
         self.test_platform.app_identity()
