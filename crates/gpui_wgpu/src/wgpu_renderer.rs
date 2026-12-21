@@ -2692,7 +2692,10 @@ mod tests {
             order: 0,
             border_style: BorderStyle::Solid,
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: ContentMask {
+                bounds,
+                corner_radii: Corners::default(),
+            },
             background: color.into(),
             border_color: color,
             corner_radii: Corners::default(),
@@ -2882,6 +2885,7 @@ mod tests {
                         height: 8.0.into(),
                     },
                 },
+                corner_radii: Corners::default(),
             },
             background: linear_gradient(
                 11.0,

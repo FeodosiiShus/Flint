@@ -363,7 +363,10 @@ fn detect_requires_poll_watcher_linux(path: &Path) -> bool {
         Err(_) => return false,
     };
 
+    // SAFETY: `libc::statfs` is a plain C struct whose all-zero value is valid.
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is a NUL-terminated `CString`, and `stat` is valid for writes for
+    // the duration of the call.
     if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
         return false;
     }

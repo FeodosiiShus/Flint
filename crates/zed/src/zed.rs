@@ -4750,6 +4750,7 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "macos")]
     actions!(test_only, [ActionA, ActionB]);
 
     /// The actions the emacs keymap resolves for `keystroke` in `context`.
@@ -4840,6 +4841,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_base_keymap(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();
@@ -4949,6 +4951,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[gpui::test]
     async fn test_disabled_keymap_binding(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();

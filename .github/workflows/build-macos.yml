@@ -85,6 +85,8 @@ jobs:
           cargo test --locked --no-fail-fast --package settings --lib base_keymap_lookup_textmate
           cargo test --locked --no-fail-fast --package project_panel --lib pixels_background_image_shows_through_the_project_panel_and_reaches_every_window_edge
           cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_renaming_case_only
+          cargo test --locked --no-fail-fast --package zed --bin flint test_base_keymap
+          cargo test --locked --no-fail-fast --package zed --bin flint test_disabled_keymap_binding
 
       - name: Bundle app
         run: script/bundle-mac
