@@ -87,6 +87,8 @@ jobs:
           cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_renaming_case_only
           cargo test --locked --no-fail-fast --package zed --bin flint test_base_keymap
           cargo test --locked --no-fail-fast --package zed --bin flint test_disabled_keymap_binding
+          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_changes_inside_excluded_directories_are_reported_without_loading_them
+          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_the_first_install_into_a_fresh_checkout_is_reported
 
       - name: Bundle app
         run: script/bundle-mac

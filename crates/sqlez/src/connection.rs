@@ -160,12 +160,8 @@ impl Connection {
                     )
                 };
 
-                #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                 // SAFETY: `temp_connection` is open.
                 let offset = unsafe { sqlite3_error_offset(temp_connection.sqlite3) };
-
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                let offset = 0;
 
                 // SAFETY: `temp_connection` is open, and moving it into `_conn` keeps it open
                 // while the `sqlite3_errmsg` pointer is in use.
@@ -190,12 +186,8 @@ impl Connection {
                     )
                 };
 
-                #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                 // SAFETY: `self.sqlite3` stays open while `self` is borrowed.
                 let offset = unsafe { sqlite3_error_offset(self.sqlite3) };
-
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                let offset = 0;
 
                 // SAFETY: `self.sqlite3` stays open while `self` is borrowed.
                 unsafe {

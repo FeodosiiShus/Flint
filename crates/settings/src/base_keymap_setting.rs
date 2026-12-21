@@ -110,9 +110,7 @@ impl BaseKeymap {
         }
 
         #[cfg(not(target_os = "macos"))]
-        match self {
-            _ => None,
-        }
+        None
     }
 
     pub fn names() -> impl Iterator<Item = &'static str> {
