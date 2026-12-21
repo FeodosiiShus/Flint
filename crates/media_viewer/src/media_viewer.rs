@@ -2,7 +2,7 @@ mod image_view;
 #[cfg(test)]
 mod tests;
 mod video_item;
-mod video_player;
+pub mod video_player;
 mod video_view;
 
 pub use image_view::ImageView;
