@@ -255,14 +255,14 @@ jobs:
         run: cargo check --locked --package zed --package cli
 
   test-core:
-    name: Core tests (${{ matrix.shard }}/4)
+    name: Core tests (${{ matrix.shard }}/5)
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -313,7 +313,7 @@ jobs:
         id: shard
         env:
           SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: 4
+          SHARD_COUNT: 5
           AFFECTED: ${{ needs.changes.outputs.packages }}
         run: |
           python3 - "$GITHUB_OUTPUT" <<'PY'
@@ -635,8 +635,48 @@ jobs:
               traceback.print_exc()
           '
 
-  lint:
-    name: Clippy and Dylint
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: |
+          # rust-cache keys on every installed toolchain, so the runner image's own stable
+          # would turn each image update into a cache miss.
+          rustup toolchain uninstall stable || true
+          rustup toolchain install
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The workspace lints in Cargo.toml only hold if something checks them.
+      - name: Run clippy
+        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
+
+  dylint:
+    name: Dylint
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -678,10 +718,6 @@ jobs:
           cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
           toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
           rustup toolchain install "$toolchain" --component rustc-dev,rust-src,llvm-tools-preview --profile minimal
-
-      # The workspace lints in Cargo.toml only hold if something checks them.
-      - name: Run clippy
-        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
 
       # Deny the custom lints proven green on title_bar. entity_update_in_render
       # is excluded: TitleBar::render intentionally syncs the platform
