@@ -18,7 +18,7 @@ use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
-use workspace::{MultiWorkspace, OpenOptions, Workspace};
+use workspace::{MultiWorkspace, OpenOptions, Panel as _, Workspace};
 
 use super::branch_notification::BranchNotification;
 use super::delete_dialogs::DeleteRemoteBranchDialog;
@@ -30,6 +30,7 @@ use super::smart_operation::{SmartChoice, SmartOperationDialog};
 use super::update_dialog::FixTrackedBranchDialog;
 use super::*;
 use crate::branch_refs::RefTarget;
+use crate::git_panel::GitPanel;
 
 const ROOT: &str = path!("/project");
 
@@ -1591,6 +1592,216 @@ async fn a_merge_notice_action_still_works_before_auto_dismissal(cx: &mut TestAp
             .iter()
             .any(|(_, message)| message == "Merged feature to main"),
         "the expiring action left the merge notice open: {:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_checkout_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _| {}).await;
+
+    fixture.run(|context, window, cx| {
+        checkout::checkout(context, RefTarget::local("topic"), window, cx)
+    });
+    assert_eq!(fixture.current_branch().as_deref(), Some("topic"));
+    fixture.find_notification("Checked out topic");
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
+    fixture.cx.run_until_parked();
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Checked out topic"),
+        "the checkout notice disappeared before five seconds: {:?}",
+        fixture.notice_texts()
+    );
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(2));
+    fixture.cx.run_until_parked();
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Checked out topic"),
+        "the checkout notice stayed after five seconds: {:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_push_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.insert_branches(dot_git, &["feature", "origin/feature"]);
+        fs.set_upstream_for_repo(dot_git, "feature", "origin/feature", tracked());
+    })
+    .await;
+
+    fixture.run(|context, window, cx| {
+        manage::push_branch(context, RefTarget::local("feature"), window, cx)
+    });
+    let dialog = fixture
+        .modal::<PushDialog>()
+        .expect("the push dialog is open");
+    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
+        dialog.submit(window, cx);
+    });
+    fixture.cx.run_until_parked();
+
+    let notice = fixture
+        .notices()
+        .into_iter()
+        .find(|notice| {
+            notice
+                .title
+                .as_deref()
+                .is_some_and(|title| title.starts_with("Pushed "))
+        })
+        .unwrap_or_else(|| panic!("no push notice: {:?}", fixture.notice_texts()));
+    assert_eq!(
+        notice
+            .actions
+            .iter()
+            .map(|action| action.label.to_string())
+            .collect::<Vec<_>>(),
+        vec!["Create Pull Request".to_string()]
+    );
+    let title = notice.title.clone().unwrap_or_default().to_string();
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
+    fixture.cx.run_until_parked();
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(notice_title, _)| notice_title.as_deref() == Some(title.as_str())),
+        "the push notice disappeared before five seconds: {:?}",
+        fixture.notice_texts()
+    );
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(2));
+    fixture.cx.run_until_parked();
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(notice_title, _)| notice_title.as_deref() == Some(title.as_str())),
+        "the push notice stayed after five seconds: {:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_rebase_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, configure_merge).await;
+
+    fixture.run(|context, window, cx| {
+        integrate::rebase_current_onto(context, RefTarget::local("feature"), window, cx)
+    });
+    assert!(
+        fixture.notice_texts().contains(&(
+            Some("Rebase successful".to_string()),
+            "Rebased main on feature".to_string()
+        )),
+        "{:?}",
+        fixture.notice_texts()
+    );
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(5) - Duration::from_millis(1));
+    fixture.cx.run_until_parked();
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Rebased main on feature"),
+        "the rebase notice disappeared before five seconds: {:?}",
+        fixture.notice_texts()
+    );
+
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(2));
+    fixture.cx.run_until_parked();
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Rebased main on feature"),
+        "the rebase notice stayed after five seconds: {:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn an_update_notice_view_commits_action_still_works_before_auto_dismissal(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        configure_update(fs, dot_git);
+        fs.set_upstream_for_repo(dot_git, "main", "origin/main", tracked());
+    })
+    .await;
+    fixture
+        .workspace
+        .update_in(&mut fixture.cx, |workspace, window, cx| {
+            let panel = GitPanel::new_test(workspace, window, cx);
+            workspace.add_panel(panel, window, cx);
+        });
+    fixture.cx.run_until_parked();
+
+    fixture.run(|context, window, cx| {
+        integrate::update_current_branch(context, UpdateMethod::Merge, window, cx)
+    });
+    fixture.find_notification("Updated main from origin/main");
+
+    fixture.cx.executor().advance_clock(Duration::from_secs(4));
+    fixture.cx.run_until_parked();
+    fixture.click_action("Updated main from origin/main", "View Commits");
+
+    assert!(
+        fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Updated main from origin/main"),
+        "View Commits closed the update notice: {:?}",
+        fixture.notice_texts()
+    );
+    fixture.cx.update(|window, cx| {
+        let workspace = fixture.workspace.read(cx);
+        let panel = workspace
+            .panel::<GitPanel>(cx)
+            .expect("the git panel is open");
+        let focused = panel
+            .read(cx)
+            .activation_focus_handle(cx)
+            .contains_focused(window, cx);
+        assert!(focused, "View Commits did not focus the git log panel");
+    });
+
+    fixture.cx.executor().advance_clock(Duration::from_secs(2));
+    fixture.cx.run_until_parked();
+    assert!(
+        !fixture
+            .notice_texts()
+            .iter()
+            .any(|(_, message)| message == "Updated main from origin/main"),
+        "the update notice stayed after five seconds: {:?}",
         fixture.notice_texts()
     );
 }
