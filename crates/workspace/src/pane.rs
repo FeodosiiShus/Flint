@@ -24,7 +24,7 @@ use gpui::{
     DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle, FocusOutEvent,
     Focusable, Hsla, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel,
     Render, ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window,
-    actions, anchored, deferred, prelude::*,
+    actions, anchored, canvas, deferred, prelude::*,
 };
 use itertools::Itertools;
 use language::{Capability, DiagnosticSeverity};
@@ -325,6 +325,9 @@ actions!(
 
 const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 const HIDDEN_TAB_VISIBILITY_TOLERANCE: Pixels = px(1.);
+const MINIMUM_UNPINNED_TABS_WIDTH: Pixels = px(120.);
+const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(24.);
+const PINNED_TABS_SHRINK_FACTOR: f32 = 1000.;
 const ISLAND_TAB_ICON_SIZE: f32 = 16.;
 const ISLAND_TAB_ICON_LABEL_GAP: Pixels = px(4.);
 const ISLAND_TAB_DIRTY_DOT_BOX_SIZE: f32 = 13.;
@@ -1545,12 +1548,45 @@ impl Pane {
     }
 
     fn update_active_tab(&mut self, index: usize) {
+        self.suppress_scroll = false;
+        let (scroll_handle, tab_index) = self.tab_scroll_position(index);
+        scroll_handle.scroll_to_item(tab_index);
+    }
+
+    fn tab_scroll_position(&self, index: usize) -> (&ScrollHandle, usize) {
         if self.is_tab_pinned(index) {
-            self.pinned_tab_bar_scroll_handle.scroll_to_item(index);
+            (&self.pinned_tab_bar_scroll_handle, index)
         } else {
-            self.suppress_scroll = false;
-            self.tab_bar_scroll_handle
-                .scroll_to_item(index - self.pinned_tab_count);
+            (&self.tab_bar_scroll_handle, index - self.pinned_tab_count)
+        }
+    }
+
+    fn active_tab_width(&self) -> Option<Pixels> {
+        let (scroll_handle, tab_index) = self.tab_scroll_position(self.active_item_index);
+        let is_pinned = self.is_tab_pinned(self.active_item_index);
+        let drop_target_index = scroll_handle.children_count().checked_sub(1)?;
+        if !is_pinned && tab_index >= drop_target_index {
+            return None;
+        }
+        Some(scroll_handle.bounds_for_item(tab_index)?.size.width)
+    }
+
+    fn unpinned_tabs_reserved_width(&self) -> Pixels {
+        if !self.has_unpinned_tabs() {
+            TAB_BAR_DROP_TARGET_WIDTH
+        } else if self.is_tab_pinned(self.active_item_index) {
+            MINIMUM_UNPINNED_TABS_WIDTH
+        } else {
+            self.active_tab_width()
+                .unwrap_or(MINIMUM_UNPINNED_TABS_WIDTH)
+        }
+    }
+
+    fn pinned_tabs_minimum_width(&self) -> Pixels {
+        if self.is_tab_pinned(self.active_item_index) {
+            self.active_tab_width().unwrap_or_default()
+        } else {
+            Pixels::ZERO
         }
     }
 
@@ -3379,8 +3415,7 @@ impl Pane {
         }
         let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
         let pinned_tabs = tab_items;
-        let hidden_tabs_overflow =
-            self.update_hidden_tabs_button_visibility(unpinned_tabs.len(), cx);
+        let rendered_hidden_tabs = self.update_hidden_tabs_button_visibility(cx);
 
         let tab_bar_settings = TabBarSettings::get_global(cx);
         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row
@@ -3391,7 +3426,7 @@ impl Pane {
                 pinned_tabs,
                 unpinned_tabs,
                 tab_count,
-                hidden_tabs_overflow,
+                rendered_hidden_tabs,
                 navigate_backward,
                 navigate_forward,
                 window,
@@ -3402,7 +3437,7 @@ impl Pane {
                 pinned_tabs,
                 unpinned_tabs,
                 tab_count,
-                hidden_tabs_overflow,
+                rendered_hidden_tabs,
                 navigate_backward,
                 navigate_forward,
                 window,
@@ -3464,7 +3499,7 @@ impl Pane {
         pinned_tabs: Vec<AnyElement>,
         unpinned_tabs: Vec<AnyElement>,
         tab_count: usize,
-        hidden_tabs_overflow: Option<HiddenTabsOverflow>,
+        rendered_hidden_tabs: Option<bool>,
         navigate_backward: IconButton,
         navigate_forward: IconButton,
         window: &mut Window,
@@ -3487,21 +3522,12 @@ impl Pane {
                 let is_scrollable = max_scroll > px(2.0);
                 let has_active_unpinned_tab = self.active_item_index >= self.pinned_tab_count;
                 h_flex()
-                    .min_w_0()
-                    .when_some(hidden_tabs_overflow, |this, overflow| {
-                        this.on_children_prepainted(hidden_tabs_overflow_listener(
-                            self.pinned_tab_bar_scroll_handle.clone(),
-                            self.pinned_tab_count,
-                            0,
-                            self.tab_bar_scroll_handle.clone(),
-                            tab_count.saturating_sub(self.pinned_tab_count),
-                            overflow,
-                            cx.entity_id(),
-                        ))
-                    })
+                    .min_w(self.pinned_tabs_minimum_width())
+                    .flex_shrink(PINNED_TABS_SHRINK_FACTOR)
                     .id("pinned_tabs_row")
                     .overflow_x_scroll()
                     .track_scroll(&self.pinned_tab_bar_scroll_handle)
+                    .on_scroll_wheel(cx.listener(|this, _, _, _| this.keep_scrolled_position()))
                     .children(pinned_tabs)
                     .when(is_scrollable && is_scrolled, |this| {
                         this.when(has_active_unpinned_tab, |this| this.border_r_2())
@@ -3509,12 +3535,10 @@ impl Pane {
                             .border_color(cx.theme().colors().border)
                     })
             }))
-            .child(self.render_unpinned_tabs_container(
-                unpinned_tabs,
-                tab_count,
-                hidden_tabs_overflow,
-                cx,
-            ));
+            .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx))
+            .child(self.render_tab_layout_observer(rendered_hidden_tabs, cx))
+            .fade_cut_tabs(&self.pinned_tab_bar_scroll_handle, self.pinned_tab_count)
+            .fade_cut_tabs(&self.tab_bar_scroll_handle, self.unpinned_tab_count());
         tab_bar.into_any_element()
     }
 
@@ -3523,7 +3547,7 @@ impl Pane {
         pinned_tabs: Vec<AnyElement>,
         unpinned_tabs: Vec<AnyElement>,
         tab_count: usize,
-        hidden_tabs_overflow: Option<HiddenTabsOverflow>,
+        rendered_hidden_tabs: Option<bool>,
         navigate_backward: IconButton,
         navigate_forward: IconButton,
         window: &mut Window,
@@ -3539,25 +3563,16 @@ impl Pane {
             )
             .child(
                 h_flex()
-                    .when_some(hidden_tabs_overflow, |this, overflow| {
-                        this.on_children_prepainted(hidden_tabs_overflow_listener(
-                            self.pinned_tab_bar_scroll_handle.clone(),
-                            self.pinned_tab_count,
-                            0,
-                            self.tab_bar_scroll_handle.clone(),
-                            tab_count.saturating_sub(self.pinned_tab_count),
-                            overflow,
-                            cx.entity_id(),
-                        ))
-                    })
                     .id("pinned_tabs_row")
                     .overflow_x_scroll()
                     .track_scroll(&self.pinned_tab_bar_scroll_handle)
+                    .on_scroll_wheel(cx.listener(|this, _, _, _| this.keep_scrolled_position()))
                     .debug_selector(|| "pinned_tabs_row".into())
                     .w_full()
                     .children(pinned_tabs)
                     .child(self.render_pinned_tab_bar_drop_target(cx)),
-            );
+            )
+            .fade_cut_tabs(&self.pinned_tab_bar_scroll_handle, self.pinned_tab_count);
         v_flex()
             .w_full()
             .flex_none()
@@ -3565,13 +3580,10 @@ impl Pane {
             .child(
                 TabBar::new("unpinned_tab_bar")
                     .islands(WorkspaceSettings::get_global(cx).islands.enabled)
-                    .child(self.render_unpinned_tabs_container(
-                        unpinned_tabs,
-                        tab_count,
-                        hidden_tabs_overflow,
-                        cx,
-                    )),
+                    .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx))
+                    .fade_cut_tabs(&self.tab_bar_scroll_handle, self.unpinned_tab_count()),
             )
+            .child(self.render_tab_layout_observer(rendered_hidden_tabs, cx))
             .into_any_element()
     }
 
@@ -3579,74 +3591,94 @@ impl Pane {
         &mut self,
         unpinned_tabs: Vec<AnyElement>,
         tab_count: usize,
-        hidden_tabs_overflow: Option<HiddenTabsOverflow>,
         cx: &mut Context<Pane>,
     ) -> impl IntoElement {
-        let unpinned_tab_count = unpinned_tabs.len();
         h_flex()
-            .when_some(hidden_tabs_overflow, |this, overflow| {
-                this.on_children_prepainted(hidden_tabs_overflow_listener(
-                    self.tab_bar_scroll_handle.clone(),
-                    unpinned_tab_count,
-                    self.pinned_tab_count,
-                    self.pinned_tab_bar_scroll_handle.clone(),
-                    self.pinned_tab_count,
-                    overflow,
-                    cx.entity_id(),
-                ))
-            })
             .id("unpinned tabs")
             .overflow_x_scroll()
             .min_w_0()
+            .flex_basis(self.unpinned_tabs_reserved_width())
             .flex_grow_1()
             .track_scroll(&self.tab_bar_scroll_handle)
-            .on_scroll_wheel(cx.listener(|this, _, _, _| {
-                this.suppress_scroll = true;
-                this.tab_bar_scroll_handle.cancel_deferred_scroll();
-            }))
+            .on_scroll_wheel(cx.listener(|this, _, _, _| this.keep_scrolled_position()))
             .children(unpinned_tabs)
             .child(self.render_tab_bar_drop_target(tab_count, cx))
     }
 
-    fn update_hidden_tabs_button_visibility(
-        &mut self,
-        unpinned_tab_count: usize,
-        cx: &App,
-    ) -> Option<HiddenTabsOverflow> {
-        let was_visible = mem::take(&mut self.hidden_tabs_button_visible);
-        if !TabBarSettings::get_global(cx).show_hidden_tabs_button {
-            return None;
-        }
-        let has_hidden_tabs =
-            hidden_scrolled_tab_indices(&self.tab_bar_scroll_handle, unpinned_tab_count)
-                .next()
-                .is_some()
-                || hidden_scrolled_tab_indices(
-                    &self.pinned_tab_bar_scroll_handle,
-                    self.pinned_tab_count,
-                )
-                .next()
-                .is_some();
-        self.hidden_tabs_button_visible =
-            has_hidden_tabs || self.hidden_tabs_menu_handle.is_deployed();
-        let button_appeared = self.hidden_tabs_button_visible && !was_visible;
-        let active_tab_to_reveal = if button_appeared && !self.suppress_scroll {
-            Some(self.active_item_index)
-        } else {
-            None
-        };
-        Some(HiddenTabsOverflow {
-            rendered_with_hidden_tabs: has_hidden_tabs,
-            active_tab_to_reveal,
-        })
+    fn keep_scrolled_position(&mut self) {
+        self.suppress_scroll = true;
+        self.pinned_tab_bar_scroll_handle.cancel_deferred_scroll();
+        self.tab_bar_scroll_handle.cancel_deferred_scroll();
+    }
+
+    fn unpinned_tab_count(&self) -> usize {
+        self.items.len().saturating_sub(self.pinned_tab_count)
+    }
+
+    fn update_hidden_tabs_button_visibility(&mut self, cx: &App) -> Option<bool> {
+        let has_hidden_tabs = TabBarSettings::get_global(cx)
+            .show_hidden_tabs_button
+            .then(|| {
+                has_hidden_tabs(&self.pinned_tab_bar_scroll_handle, self.pinned_tab_count)
+                    || has_hidden_tabs(&self.tab_bar_scroll_handle, self.unpinned_tab_count())
+            });
+        self.hidden_tabs_button_visible = has_hidden_tabs
+            .is_some_and(|hidden| hidden || self.hidden_tabs_menu_handle.is_deployed());
+        has_hidden_tabs
+    }
+
+    fn render_tab_layout_observer(
+        &self,
+        rendered_hidden_tabs: Option<bool>,
+        cx: &Context<Pane>,
+    ) -> impl IntoElement {
+        let pane_id = cx.entity_id();
+        let pinned_scroll_handle = self.pinned_tab_bar_scroll_handle.clone();
+        let pinned_tab_count = self.pinned_tab_count;
+        let unpinned_scroll_handle = self.tab_bar_scroll_handle.clone();
+        let unpinned_tab_count = self.unpinned_tab_count();
+        let (active_scroll_handle, active_tab_index) =
+            self.tab_scroll_position(self.active_item_index);
+        let active_scroll_handle = active_scroll_handle.clone();
+        let active_tab_is_pinned = self.is_tab_pinned(self.active_item_index);
+        let rendered_active_tab_width = self.active_tab_width();
+        let reveals_active_tab = !self.suppress_scroll;
+        canvas(
+            move |_, _, cx| {
+                let hidden_tabs_changed = rendered_hidden_tabs.is_some_and(|rendered| {
+                    rendered
+                        != (has_hidden_tabs(&pinned_scroll_handle, pinned_tab_count)
+                            || has_hidden_tabs(&unpinned_scroll_handle, unpinned_tab_count))
+                });
+                let active_tab_width = active_scroll_handle
+                    .bounds_for_item(active_tab_index)
+                    .map(|bounds| bounds.size.width);
+                let active_tab_shapes_layout = pinned_tab_count > 0
+                    && (active_tab_is_pinned
+                        || pinned_scroll_handle.max_offset().x > Pixels::ZERO
+                        || active_tab_width
+                            .is_some_and(|width| width > active_scroll_handle.bounds().size.width));
+                let active_tab_resized =
+                    active_tab_shapes_layout && active_tab_width != rendered_active_tab_width;
+                let active_tab_cut =
+                    reveals_active_tab && !is_tab_revealed(&active_scroll_handle, active_tab_index);
+                if active_tab_cut {
+                    active_scroll_handle.scroll_to_item(active_tab_index);
+                }
+                if hidden_tabs_changed || active_tab_resized || active_tab_cut {
+                    cx.defer(move |cx| cx.notify(pane_id));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
     }
 
     fn hidden_tabs(&self, window: &Window, cx: &App) -> Vec<HiddenTab> {
-        let unpinned_tab_count = self.items.len().saturating_sub(self.pinned_tab_count);
         let details = tab_details(&self.items, window, cx);
         hidden_scrolled_tab_indices(&self.pinned_tab_bar_scroll_handle, self.pinned_tab_count)
             .chain(
-                hidden_scrolled_tab_indices(&self.tab_bar_scroll_handle, unpinned_tab_count)
+                hidden_scrolled_tab_indices(&self.tab_bar_scroll_handle, self.unpinned_tab_count())
                     .map(|index| self.pinned_tab_count + index),
             )
             .filter_map(|index| {
@@ -4251,12 +4283,6 @@ impl Pane {
     }
 }
 
-#[derive(Clone, Copy)]
-struct HiddenTabsOverflow {
-    rendered_with_hidden_tabs: bool,
-    active_tab_to_reveal: Option<usize>,
-}
-
 struct HiddenTab {
     item_id: EntityId,
     label: SharedString,
@@ -4292,37 +4318,23 @@ fn hidden_scrolled_tab_indices(
     )
 }
 
-fn hidden_tabs_overflow_listener(
-    scroll_handle: ScrollHandle,
-    tab_count: usize,
-    index_offset: usize,
-    other_scroll_handle: ScrollHandle,
-    other_tab_count: usize,
-    overflow: HiddenTabsOverflow,
-    pane_id: EntityId,
-) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
-    move |_, _, cx| {
-        let has_hidden_tabs = hidden_scrolled_tab_indices(&scroll_handle, tab_count)
-            .next()
-            .is_some()
-            || hidden_scrolled_tab_indices(&other_scroll_handle, other_tab_count)
-                .next()
-                .is_some();
-        let active_tab_to_reveal = overflow
-            .active_tab_to_reveal
-            .and_then(|index| index.checked_sub(index_offset))
-            .filter(|active_tab_index| {
-                hidden_scrolled_tab_indices(&scroll_handle, tab_count)
-                    .any(|index| index == *active_tab_index)
-            });
-        if let Some(active_tab_index) = active_tab_to_reveal {
-            scroll_handle.scroll_to_item(active_tab_index);
-        }
-        let needs_render =
-            has_hidden_tabs != overflow.rendered_with_hidden_tabs || active_tab_to_reveal.is_some();
-        if needs_render {
-            cx.defer(move |cx| cx.notify(pane_id));
-        }
+fn has_hidden_tabs(scroll_handle: &ScrollHandle, tab_count: usize) -> bool {
+    hidden_scrolled_tab_indices(scroll_handle, tab_count)
+        .next()
+        .is_some()
+}
+
+fn is_tab_revealed(scroll_handle: &ScrollHandle, index: usize) -> bool {
+    let Some(tab) = scroll_handle.bounds_for_item(index) else {
+        return true;
+    };
+    let viewport = scroll_handle.bounds();
+    let left = tab.left() + scroll_handle.offset().x;
+    if tab.size.width > viewport.size.width {
+        (left - viewport.left()).abs() <= HIDDEN_TAB_VISIBILITY_TOLERANCE
+    } else {
+        left >= viewport.left() - HIDDEN_TAB_VISIBILITY_TOLERANCE
+            && left + tab.size.width <= viewport.right() + HIDDEN_TAB_VISIBILITY_TOLERANCE
     }
 }
 
@@ -5332,6 +5344,37 @@ mod tests {
                 self.drop_call_count.set(self.drop_call_count.get() + 1);
             }
             is_dragged_tab
+        }
+    }
+
+    struct TitledItem {
+        title: SharedString,
+        focus_handle: gpui::FocusHandle,
+    }
+
+    impl EventEmitter<()> for TitledItem {}
+
+    impl Focusable for TitledItem {
+        fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for TitledItem {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::Empty
+        }
+    }
+
+    impl Item for TitledItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
+            self.title.clone()
         }
     }
 
@@ -9603,6 +9646,135 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn pinned_tabs_stay_whole_while_unpinned_tabs_overflow(cx: &mut TestAppContext) {
+        init_test(cx);
+        for separate_rows in [false, true] {
+            for pinned_count in [1, 3] {
+                set_pinned_tabs_separate_row(cx, separate_rows);
+                let (pane, cx) = pane_with_tabs(pinned_count, px(900.), cx).await;
+                for active_index in [0, pinned_count, TAB_TITLES.len() - 1] {
+                    activate_tab(&pane, active_index, cx);
+                    for pinned_index in 0..pinned_count {
+                        assert_tab_is_whole(&pane, pinned_index, cx);
+                    }
+                    assert_tab_is_whole(&pane, active_index, cx);
+                    assert_tab_rows_do_not_overlap(&pane, separate_rows, cx);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn active_tab_stays_whole_when_pinned_tabs_alone_overflow(cx: &mut TestAppContext) {
+        init_test(cx);
+        for show_hidden_tabs_button in [true, false] {
+            set_show_hidden_tabs_button(cx, show_hidden_tabs_button);
+            let (pane, cx) = pane_with_tabs(8, px(600.), cx).await;
+            for active_index in (0..TAB_TITLES.len()).chain((0..TAB_TITLES.len()).rev()) {
+                activate_tab(&pane, active_index, cx);
+                assert_tab_is_whole(&pane, active_index, cx);
+                assert_tab_rows_do_not_overlap(&pane, false, cx);
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn opened_tab_is_whole_when_pinned_tabs_alone_overflow(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (pane, cx) = pane_with_tabs(8, px(600.), cx).await;
+        add_titled_items(&pane, &["aTabTitleLongerThanEveryOtherOne.spec.ts"], cx);
+        cx.run_until_parked();
+        let opened_index = TAB_TITLES.len();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.active_item_index()),
+            opened_index
+        );
+        assert_tab_is_whole(&pane, opened_index, cx);
+    }
+
+    #[gpui::test]
+    async fn active_tab_stays_whole_when_its_title_grows(cx: &mut TestAppContext) {
+        init_test(cx);
+        for pinned_count in [2, 8] {
+            let (pane, cx) = pane_with_tabs(pinned_count, px(600.), cx).await;
+            let active_index = TAB_TITLES.len() - 1;
+            activate_tab(&pane, active_index, cx);
+            let previous_width = painted_tab_bounds(&pane, active_index, cx).size.width;
+            retitle_tab(
+                &pane,
+                active_index,
+                "aTitleThatGrewWhileTheTabWasActive.ts",
+                cx,
+            );
+            assert!(painted_tab_bounds(&pane, active_index, cx).size.width > previous_width);
+            assert_tab_is_whole(&pane, active_index, cx);
+        }
+    }
+
+    #[gpui::test]
+    async fn pinned_tabs_leave_no_gap_when_the_title_of_the_active_one_shrinks(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (pane, cx) = pane_with_tabs(1, px(900.), cx).await;
+        activate_tab(&pane, 0, cx);
+        let previous_width = painted_tab_bounds(&pane, 0, cx).size.width;
+        retitle_tab(&pane, 0, "a.ts", cx);
+        let pinned_tab = painted_tab_bounds(&pane, 0, cx);
+        assert!(pinned_tab.size.width < previous_width);
+        let pinned_viewport = tab_viewport(&pane, 0, cx);
+        assert!(
+            (pinned_viewport.right() - pinned_tab.right()).abs() <= HIDDEN_TAB_VISIBILITY_TOLERANCE,
+            "pinned tab {pinned_tab:?}, viewport {pinned_viewport:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn narrowing_the_pane_keeps_the_active_tab_whole(cx: &mut TestAppContext) {
+        init_test(cx);
+        for active_index in [1, 5] {
+            let (pane, cx) = pane_with_tabs(2, px(1400.), cx).await;
+            activate_tab(&pane, active_index, cx);
+            for width in [1000., 700., 500.] {
+                cx.simulate_resize(size(px(width), px(600.)));
+                cx.run_until_parked();
+                assert_tab_is_whole(&pane, active_index, cx);
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn resizing_the_pane_keeps_the_position_the_user_scrolled_to(cx: &mut TestAppContext) {
+        init_test(cx);
+        for (pinned_count, scrolls_pinned_tabs) in [(2, false), (8, true)] {
+            let (pane, cx) = pane_with_tabs(pinned_count, px(600.), cx).await;
+            let active_index = if scrolls_pinned_tabs {
+                pinned_count - 1
+            } else {
+                TAB_TITLES.len() - 1
+            };
+            activate_tab(&pane, active_index, cx);
+            let viewport = tab_viewport(&pane, active_index, cx);
+            cx.simulate_event(ScrollWheelEvent {
+                position: viewport.center(),
+                delta: ScrollDelta::Pixels(point(px(10000.), px(0.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.simulate_resize(size(px(580.), px(600.)));
+            cx.run_until_parked();
+            let first_index = if scrolls_pinned_tabs { 0 } else { pinned_count };
+            let first_tab = painted_tab_bounds(&pane, first_index, cx);
+            let viewport = tab_viewport(&pane, first_index, cx);
+            assert_eq!(
+                first_tab.left(),
+                viewport.left(),
+                "the strip should stay scrolled to its first tab"
+            );
+        }
+    }
+
+    #[gpui::test]
     async fn hidden_tabs_pinned_nonoverflow_has_no_button_or_entries(cx: &mut TestAppContext) {
         init_test(cx);
         for separate_rows in [false, true] {
@@ -10554,6 +10726,161 @@ mod tests {
                 (bounds.left() - viewport.left()).abs() <= HIDDEN_TAB_VISIBILITY_TOLERANCE
                     && bounds.right() >= viewport.right() - HIDDEN_TAB_VISIBILITY_TOLERANCE,
                 "an oversized selected tab should be left-aligned and cover the viewport: tab {bounds:?}, viewport {viewport:?}"
+            );
+        }
+    }
+
+    const TAB_TITLES: [&str; 16] = [
+        "badgesListYearGrouping.spec.ts",
+        "package.json",
+        "memberWithIllumaBadge.spec.ts",
+        "cbxActions.ts",
+        "projects.ts",
+        "setup.spec.ts",
+        "clubEmailUsers.ts",
+        "README.md",
+        "playwright.config.ts",
+        "rewardsCatalogFilters.spec.ts",
+        "index.ts",
+        "eventsWaitlist.spec.ts",
+        "tsconfig.json",
+        "pillsComponentAnalytics.spec.ts",
+        "env.ts",
+        "loginPage.ts",
+    ];
+
+    fn add_titled_items(pane: &Entity<Pane>, titles: &[&'static str], cx: &mut VisualTestContext) {
+        for title in titles {
+            pane.update_in(cx, |pane, window, cx| {
+                let item = cx.new(|cx| TitledItem {
+                    title: (*title).into(),
+                    focus_handle: cx.focus_handle(),
+                });
+                pane.add_item(Box::new(item), false, false, None, window, cx);
+            });
+        }
+    }
+
+    async fn pane_with_tabs(
+        pinned_count: usize,
+        width: Pixels,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Pane>, &mut VisualTestContext) {
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        cx.simulate_resize(size(width, px(600.)));
+        add_titled_items(&pane, &TAB_TITLES, cx);
+        pane.update_in(cx, |pane, window, cx| {
+            for index in 0..pinned_count {
+                pane.pin_tab_at(index, window, cx);
+            }
+        });
+        cx.run_until_parked();
+        (pane, cx)
+    }
+
+    fn retitle_tab(
+        pane: &Entity<Pane>,
+        index: usize,
+        title: &'static str,
+        cx: &mut VisualTestContext,
+    ) {
+        pane.update(cx, |pane, cx| {
+            let item = pane.items[index]
+                .to_any_view()
+                .downcast::<TitledItem>()
+                .expect("titled item");
+            item.update(cx, |item, _| item.title = title.into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn activate_tab(pane: &Entity<Pane>, index: usize, cx: &mut VisualTestContext) {
+        pane.update_in(cx, |pane, window, cx| {
+            pane.activate_item(index, true, true, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn tab_viewport(
+        pane: &Entity<Pane>,
+        index: usize,
+        cx: &mut VisualTestContext,
+    ) -> Bounds<Pixels> {
+        pane.read_with(cx, |pane, _| {
+            if pane.is_tab_pinned(index) {
+                pane.pinned_tab_bar_scroll_handle.bounds()
+            } else {
+                pane.tab_bar_scroll_handle.bounds()
+            }
+        })
+    }
+
+    fn painted_tab_bounds(
+        pane: &Entity<Pane>,
+        index: usize,
+        cx: &mut VisualTestContext,
+    ) -> Bounds<Pixels> {
+        pane.read_with(cx, |pane, _| {
+            let (scroll_handle, tab_index) = if pane.is_tab_pinned(index) {
+                (&pane.pinned_tab_bar_scroll_handle, index)
+            } else {
+                (&pane.tab_bar_scroll_handle, index - pane.pinned_tab_count)
+            };
+            let bounds = scroll_handle
+                .bounds_for_item(tab_index)
+                .expect("the tab should be laid out");
+            Bounds::new(bounds.origin + scroll_handle.offset(), bounds.size)
+        })
+    }
+
+    #[track_caller]
+    fn assert_tab_is_whole(pane: &Entity<Pane>, index: usize, cx: &mut VisualTestContext) {
+        let tab = painted_tab_bounds(pane, index, cx);
+        let viewport = tab_viewport(pane, index, cx);
+        assert!(
+            tab.left() >= viewport.left() - HIDDEN_TAB_VISIBILITY_TOLERANCE
+                && tab.right() <= viewport.right() + HIDDEN_TAB_VISIBILITY_TOLERANCE,
+            "tab {index} is cut: tab {tab:?}, viewport {viewport:?}"
+        );
+    }
+
+    #[track_caller]
+    fn assert_tab_rows_do_not_overlap(
+        pane: &Entity<Pane>,
+        separate_rows: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        let (pinned, unpinned) = pane.read_with(cx, |pane, _| {
+            (
+                pane.pinned_tab_bar_scroll_handle.bounds(),
+                pane.tab_bar_scroll_handle.bounds(),
+            )
+        });
+        if separate_rows {
+            assert!(unpinned.top() >= pinned.bottom());
+        } else {
+            assert!(
+                (pinned.right() - unpinned.left()).abs() <= HIDDEN_TAB_VISIBILITY_TOLERANCE,
+                "pinned {pinned:?}, unpinned {unpinned:?}"
+            );
+        }
+        let end_buttons = cx
+            .debug_bounds("hidden_tabs_button")
+            .or_else(|| cx.debug_bounds("tab_bar_more_button"))
+            .expect("the strip should end with a button");
+        assert!(
+            pinned.right() <= end_buttons.left(),
+            "pinned {pinned:?} runs under the buttons {end_buttons:?}"
+        );
+        if !separate_rows {
+            assert!(
+                unpinned.right() <= end_buttons.left(),
+                "unpinned {unpinned:?} runs under the buttons {end_buttons:?}"
             );
         }
     }

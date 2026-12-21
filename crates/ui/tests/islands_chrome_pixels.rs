@@ -1,8 +1,9 @@
 #![cfg(target_os = "macos")]
 
 use gpui::{
-    AppContext as _, Context, HeadlessAppContext, Hsla, IntoElement, NoopTextSystem, ParentElement,
-    Pixels, Render, Rgba, Size, Styled, Window, div, px, rgb, size,
+    AppContext as _, Context, HeadlessAppContext, Hsla, InteractiveElement as _, IntoElement,
+    NoopTextSystem, ParentElement, Pixels, Render, Rgba, ScrollHandle, Size,
+    StatefulInteractiveElement as _, Styled, Window, div, point, px, rgb, size,
 };
 use image::RgbaImage;
 use settings::SettingsStore;
@@ -20,6 +21,8 @@ const TINT_MARGIN: i32 = 10;
 const TAB_STRIP_WIDTH: f32 = 200.;
 const TAB_LABEL_WIDTH: f32 = 48.;
 const CHANNEL_TOLERANCE: u8 = 2;
+const FADE_END_TOLERANCE: u8 = 12;
+const SCROLLED_TAB_STRIP_HEIGHT: f32 = 42.;
 const CLEAR_CHANNELS: [f32; 3] = [0.; 3];
 
 struct GradientSurface;
@@ -48,6 +51,41 @@ impl Render for IslandTabStrip {
                     .islands(true)
                     .child(div().w(px(TAB_LABEL_WIDTH))),
             ),
+        )
+    }
+}
+
+const SCROLLED_TAB_WIDTH: f32 = 150.;
+
+struct ScrolledTabStrip {
+    scroll_handle: ScrollHandle,
+}
+
+impl Render for ScrolledTabStrip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tab = |color: Hsla| {
+            div()
+                .flex_none()
+                .w(px(SCROLLED_TAB_WIDTH))
+                .h_full()
+                .bg(color)
+        };
+        div().size_full().child(
+            TabBar::new("tab_bar")
+                .islands(true)
+                .child(
+                    div()
+                        .id("scrolled_tabs")
+                        .flex()
+                        .w_full()
+                        .h(px(SCROLLED_TAB_STRIP_HEIGHT))
+                        .overflow_x_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .child(tab(gpui::red()))
+                        .child(tab(gpui::red()))
+                        .child(tab(gpui::red())),
+                )
+                .fade_cut_tabs(&self.scroll_handle, 3),
         )
     }
 }
@@ -347,6 +385,62 @@ fn pixels_selected_island_tab_in_an_unfocused_pane_is_a_frame_filled_pill_with_t
         CHANNEL_TOLERANCE,
         "the corner of the unfocused pill's bounding box lies outside its rounded radius",
     );
+}
+
+#[test]
+fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
+    for (scroll_offset, cut_at_start, cut_at_end) in [
+        (0., false, true),
+        (-50., true, true),
+        (-100., true, false),
+        (-250., true, false),
+    ] {
+        let mut cx = headless_app();
+        let scroll_handle = ScrollHandle::new();
+        scroll_handle.set_offset(point(px(scroll_offset), px(0.)));
+        let image = render_view(
+            &mut cx,
+            size(px(TAB_STRIP_WIDTH), px(SCROLLED_TAB_STRIP_HEIGHT)),
+            ScrolledTabStrip { scroll_handle },
+        );
+        let strip = cx.update(|cx| {
+            to_pixel(composite_over(
+                cx.theme().colors().editor_background,
+                CLEAR_CHANNELS,
+            ))
+        });
+        let tab = to_pixel(rgb_channels(gpui::red()));
+        let row = image.height() / 2;
+        let scale = image.width() as f32 / TAB_STRIP_WIDTH;
+        let column_at = |position: f32| (position * scale) as u32;
+        for (column, cut) in [(0, cut_at_start), (image.width() - 1, cut_at_end)] {
+            assert_pixel_near(
+                pixel_at(&image, column, row),
+                if cut { strip } else { tab },
+                FADE_END_TOLERANCE,
+                &format!("the edge at column {column} with the strip scrolled by {scroll_offset}"),
+            );
+        }
+        for position in [30., TAB_STRIP_WIDTH / 2., TAB_STRIP_WIDTH - 30.] {
+            assert_pixel_near(
+                pixel_at(&image, column_at(position), row),
+                tab,
+                CHANNEL_TOLERANCE,
+                "a tab keeps its colors away from the edges",
+            );
+        }
+        if cut_at_end {
+            let reds = (0..24)
+                .map(|step| {
+                    pixel_at(&image, column_at(TAB_STRIP_WIDTH - 24. + step as f32), row)[0]
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                reds.windows(2).all(|pair| pair[0] >= pair[1]),
+                "the tab dissolves gradually towards the edge: {reds:?}"
+            );
+        }
+    }
 }
 
 #[test]
