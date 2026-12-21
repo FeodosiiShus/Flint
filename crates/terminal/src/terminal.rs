@@ -3913,6 +3913,37 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn terminal_title_tracks_session_changes_and_ordinary_processes(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        let info = Arc::new(PtyProcessInfo::new(ProcessIdGetter::new(-1, 0)));
+        *info.current.write() = Some(pty_info::ProcessInfo {
+            name: "claude".into(),
+            cwd: PathBuf::from("/project"),
+            argv: vec!["claude".into()],
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.terminal_type = TerminalType::Pty {
+                resources: PtyResources::Released,
+                info: info.clone(),
+            };
+            assert_eq!(terminal.title(true), "project");
+            terminal.process_event(TerminalBackendEvent::Title("✳ Fix login".into()), cx);
+            assert_eq!(terminal.title(true), "Fix login");
+            assert_eq!(terminal.title(false), "Fix login");
+            terminal.process_event(TerminalBackendEvent::Title("✳ Review diff".into()), cx);
+            assert_eq!(terminal.title(true), "Review diff");
+            terminal.process_event(TerminalBackendEvent::ResetTitle, cx);
+            assert_eq!(terminal.title(true), "project");
+            *info.current.write() = Some(pty_info::ProcessInfo {
+                name: "cargo".into(),
+                cwd: PathBuf::from("/project"),
+                argv: vec!["cargo".into(), "test".into()],
+            });
+            assert_eq!(terminal.title(true), "project — cargo test");
+        });
+    }
+
+    #[gpui::test]
     async fn resetting_a_session_title_notifies_tabs_once(cx: &mut TestAppContext) {
         let terminal = display_only_terminal(cx);
         let changes = std::rc::Rc::new(std::cell::Cell::new(0));
