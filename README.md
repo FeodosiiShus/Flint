@@ -557,7 +557,7 @@ Every branch and tag row opens a submenu (`>`), 2 px inside the popup's right ed
 - Committing saves the edited files first, like IntelliJ's commit, so the commit holds what the editors show. When nothing is staged, the files saved this way are committed with the other tracked changes. A commit that fails, for example because a pre-commit hook exits with an error, keeps the message and reports "Commit failed with error" with git's output (what the hook printed) and "Show details in console". Uncommit is ignored while a commit is still running.
 - After every git command Flint runs (commit, checkout, merge, rebase, pull, push, stash, reset and the like), the repository state is read again as soon as the command exits, even when it fails, like IntelliJ's repository update. The Project panel, the editor tabs and the commit window don't wait for file events, which can arrive late. Several projects share the app's file watcher: when a project's tab is closed, the other projects keep their own watches, including a linked worktree's git directory inside the closed project's folder.
 - File colours in the Project panel and the editor tabs always show the local changes against HEAD, like IntelliJ's Project view, so committed files go back to the plain colour. "Diff Against Default Branch" (`git.diff_base`) changes only the gutter and the diff views.
-- Notifications of branch operations are IntelliJ balloons at the bottom right: 360 px wide, an information, warning or error icon, a bold title, the message, the actions as links and a close button on hover. Information balloons without actions close by themselves after 10 seconds (hovering pauses the countdown); balloons with actions such as Restore, View Commits or Rollback, warnings and errors stay until clicked or closed, since Flint has no Notifications tool window to find them again.
+- Notifications of branch operations are IntelliJ balloons at the bottom right: 360 px wide, an information, warning or error icon, a bold title, the message, the actions as links and a close button on hover. Information balloons close by themselves after 5 seconds (hovering pauses the countdown), including those with actions such as Restore, View Commits or Rollback; warnings and errors stay until clicked or closed, since Flint has no Notifications tool window to find them again.
 - Compare with 'current' opens a tab with the commits that exist in one branch but not in the other, in both directions. Like IntelliJ's two compare log panels, each list has a Changed Files pane on its right that shows the files of the selected commit; double-click a commit to open it. Show Diff with Working Tree opens the diff of the selected ref against your working tree.
 - The Branch Name field of New Branch… and the field of Checkout Tag or Revision… suggest matching branches, directories and tags below the field (click, Tab or Enter accept a suggestion).
 
@@ -578,7 +578,7 @@ The Agents Window's checkout chip has the same form: New worktree shows it under
 - Keeping the issue id of a long branch name visible when it is shortened, since Flint has no issue navigation patterns.
 - Running one branch operation on all repositories at once; Flint works on one repository at a time.
 - "Commit and stage".
-- IntelliJ's Notifications tool window; balloons with actions stay open instead.
+- IntelliJ's Notifications tool window, so closed information balloons cannot be found again.
 
 ## Git tool window
 
