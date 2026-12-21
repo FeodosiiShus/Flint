@@ -1643,6 +1643,8 @@ fn frame_callback_signal_at(callback_data: u32) -> Instant {
     };
     // wl_surface.frame specifies an unspecified epoch. Mutter and Sway use
     // CLOCK_MONOTONIC, but reject implausible ages for other compositor clocks.
+    // SAFETY: `CLOCK_MONOTONIC` is a valid clock id, and `monotonic` is a valid
+    // writable `timespec` for the duration of the call.
     let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut monotonic) };
     let received_at = Instant::now();
     if result != 0 || monotonic.tv_sec < 0 || !(0..1_000_000_000).contains(&monotonic.tv_nsec) {
@@ -1986,6 +1988,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         return;
                     }
                 };
+                // SAFETY: `fd` is a valid file descriptor supplied by the compositor for
+                // this keymap event and remains open during the call.
                 let keymap = unsafe {
                     xkb::Keymap::new_from_fd(
                         &xkb_context,
@@ -2818,6 +2822,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     data_offer.set_actions(ACTIONS, ACTIONS);
 
                     let pipe = Pipe::new().unwrap();
+                    // SAFETY: `pipe.write` is a valid open file descriptor for as long as
+                    // `pipe` is alive, and the borrowed fd is used only during this call.
                     data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
                         BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
                     });

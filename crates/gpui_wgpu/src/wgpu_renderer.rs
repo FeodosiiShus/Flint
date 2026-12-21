@@ -1820,6 +1820,8 @@ impl WgpuRendererCore {
     }
 
     unsafe fn instance_bytes<T>(instances: &[T]) -> &[u8] {
+        // SAFETY: `instances` is a valid slice of `T`, so its contiguous elements
+        // are readable as bytes for the lifetime of the returned slice.
         unsafe {
             std::slice::from_raw_parts(
                 instances.as_ptr() as *const u8,
@@ -1948,6 +1950,8 @@ impl WgpuRendererCore {
         instance_offset: &mut u64,
         instances: &[T],
     ) -> Result<InstanceBinding> {
+        // SAFETY: `instances` is a valid slice of `T`, and the byte view lives only
+        // for the duration of this function while the slice is borrowed.
         let data = unsafe { Self::instance_bytes(instances) };
         // wgpu rejects zero-sized bindings, so empty primitive arrays still
         // reserve the 16-byte minimum.
@@ -2601,6 +2605,8 @@ fn create_surface(
     instance: &wgpu::Instance,
     raw_window_handle: raw_window_handle::RawWindowHandle,
 ) -> anyhow::Result<wgpu::Surface<'static>> {
+    // SAFETY: The raw window handle is valid for the lifetime of the returned
+    // surface, which is tied to the wgpu instance that created it.
     unsafe {
         instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -2929,6 +2935,8 @@ mod tests {
             },
         };
 
+        // SAFETY: `quad` is a valid `Quad` and the returned byte slice is only
+        // viewed while `quad` stays alive in this test.
         let bytes = unsafe { WgpuRendererCore::instance_bytes(std::slice::from_ref(&quad)) };
         let words: &[u32] = bytemuck::cast_slice(bytes);
         assert_eq!(
