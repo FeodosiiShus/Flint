@@ -217,7 +217,7 @@ jobs:
   test-core:
     name: Core tests
     needs: changes
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
       - name: Check out repository
@@ -225,20 +225,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check Xcode and Metal toolchain
+      - name: Install Linux build dependencies
         run: |
-          xcode-select -p
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          probe_metal() {
-            printf 'kernel void probe(device float *out [[buffer(0)]]) { out[0] = 1.0; }\n' > "${RUNNER_TEMP}/probe.metal"
-            xcrun -sdk macosx metal -c "${RUNNER_TEMP}/probe.metal" -o "${RUNNER_TEMP}/probe.air" &&
-              xcrun -sdk macosx metallib "${RUNNER_TEMP}/probe.air" -o "${RUNNER_TEMP}/probe.metallib"
-          }
-          if ! probe_metal; then
-            xcodebuild -downloadComponent metalToolchain
-            probe_metal
-          fi
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
 
       - name: Install Rust toolchain from rust-toolchain.toml
         run: |
@@ -384,7 +379,7 @@ jobs:
   test-ui-heavy:
     name: GPUI and app tests
     needs: changes
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
       - name: Check out repository
@@ -392,20 +387,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check Xcode and Metal toolchain
+      - name: Install Linux build dependencies
         run: |
-          xcode-select -p
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          probe_metal() {
-            printf 'kernel void probe(device float *out [[buffer(0)]]) { out[0] = 1.0; }\n' > "${RUNNER_TEMP}/probe.metal"
-            xcrun -sdk macosx metal -c "${RUNNER_TEMP}/probe.metal" -o "${RUNNER_TEMP}/probe.air" &&
-              xcrun -sdk macosx metallib "${RUNNER_TEMP}/probe.air" -o "${RUNNER_TEMP}/probe.metallib"
-          }
-          if ! probe_metal; then
-            xcodebuild -downloadComponent metalToolchain
-            probe_metal
-          fi
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
 
       - name: Install Rust toolchain from rust-toolchain.toml
         run: |
@@ -552,7 +542,7 @@ jobs:
 
   lint:
     name: Clippy and Dylint
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -560,20 +550,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check Xcode and Metal toolchain
+      - name: Install Linux build dependencies
         run: |
-          xcode-select -p
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          probe_metal() {
-            printf 'kernel void probe(device float *out [[buffer(0)]]) { out[0] = 1.0; }\n' > "${RUNNER_TEMP}/probe.metal"
-            xcrun -sdk macosx metal -c "${RUNNER_TEMP}/probe.metal" -o "${RUNNER_TEMP}/probe.air" &&
-              xcrun -sdk macosx metallib "${RUNNER_TEMP}/probe.air" -o "${RUNNER_TEMP}/probe.metallib"
-          }
-          if ! probe_metal; then
-            xcodebuild -downloadComponent metalToolchain
-            probe_metal
-          fi
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
 
       - name: Install Rust toolchain from rust-toolchain.toml
         run: |
