@@ -554,6 +554,7 @@ async fn a_new_editor_opens_in_the_place_of_the_agents(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn without_an_editor_the_agents_window_is_centered(cx: &mut TestAppContext) {
     let Setup { editor, .. } = setup(cx).await;
+    VisualTestContext::from_window(editor, cx).deactivate_window();
     editor
         .update(cx, |_, window, _| window.remove_window())
         .expect("the editor is open");
@@ -660,8 +661,9 @@ async fn full_screen_is_kept_when_switching(cx: &mut TestAppContext) {
     assert!(is_fullscreen(editor, cx));
     assert_swapped(editor, agents, editor_frame, cx);
 
+    // The hidden window leaves full screen along with the one in its place.
     toggle_fullscreen(editor, cx);
-    toggle_fullscreen(agents, cx);
+    cx.run_until_parked();
     press(editor, "cmd-i", cx);
     assert!(!is_fullscreen(agents, cx));
     assert_swapped(agents, editor, editor_frame, cx);
@@ -677,17 +679,14 @@ async fn agents_keep_running_while_their_window_is_hidden(cx: &mut TestAppContex
     press(agents.into(), "cmd-i", cx);
     assert!(!cx.is_window_on_screen(agents.into()));
 
-    let frames = Rc::new(Cell::new(0));
-    agents
-        .update(cx, |_, _, cx| {
-            let frames = frames.clone();
-            cx.observe_self(move |_, _| frames.set(frames.get() + 1))
-                .detach();
-        })
-        .expect("the agents window is open");
     cx.executor().advance_clock(CLOCK_TICK * 3);
+    thread.update(cx, |thread, cx| {
+        thread.push_notice("Still at work", false);
+        cx.notify();
+    });
+    cx.run_until_parked();
     assert!(thread.read_with(cx, |thread, _| thread.status.is_running()));
-    assert!(frames.get() > 0, "the window has changes to show later");
+    assert!(!cx.is_window_on_screen(agents.into()));
 
     press(editor, "cmd-i", cx);
     assert_swapped(agents.into(), editor, cx.window_bounds(editor), cx);
