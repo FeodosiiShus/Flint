@@ -68,11 +68,11 @@ use crate::alacritty::{
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches, apply_config,
     clear_saved_screen, content_text, display_offset, display_only_term_config,
     find_from_terminal_point, full_content_range, last_non_empty_lines, make_content, new_term,
-    open_pty, pty_options, pty_term_config, resize, screen_lines, scroll_display, scroll_to_point,
-    search_matches, selection_text, set_default_cursor_style, set_selection as set_term_selection,
-    shrink_to_used, spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode, total_lines,
-    update_selection as update_term_selection, update_selection_to_vi_cursor,
-    update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
+    open_pty, pty_options, pty_term_config, resize, restore_selection, screen_lines,
+    scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
+    set_selection as set_term_selection, shrink_to_used, snapshot_selection, spawn_event_loop,
+    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
+    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -554,6 +554,13 @@ enum SelectionPhase {
     Ended,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PressRoute {
+    Application,
+    Selection,
+    CapturedLink,
+}
+
 #[cfg(test)]
 mod domain_tests {
     use super::*;
@@ -1029,6 +1036,8 @@ impl TerminalBuilder {
             scroll_px: px(0.),
             next_link_id: 0,
             selection_phase: SelectionPhase::Ended,
+            pressed_buttons: HashMap::default(),
+            drag_selection: None,
             hyperlink_regex_searches: RegexSearches::default(),
             vi_mode_enabled: false,
             is_remote_terminal: false,
@@ -1301,6 +1310,8 @@ impl TerminalBuilder {
                 scroll_px: px(0.),
                 next_link_id: 0,
                 selection_phase: SelectionPhase::Ended,
+                pressed_buttons: HashMap::default(),
+                drag_selection: None,
                 hyperlink_regex_searches: RegexSearches::new(
                     &path_hyperlink_regexes,
                     path_hyperlink_timeout,
@@ -1509,6 +1520,8 @@ pub struct Terminal {
     scroll_px: Pixels,
     next_link_id: usize,
     selection_phase: SelectionPhase,
+    pressed_buttons: HashMap<MouseButton, PressRoute>,
+    drag_selection: Option<alacritty::SelectionSnapshot>,
     hyperlink_regex_searches: RegexSearches,
     vi_mode_enabled: bool,
     is_remote_terminal: bool,
@@ -1664,8 +1677,12 @@ impl Terminal {
         }
     }
 
-    pub fn selection_started(&self) -> bool {
-        self.selection_phase == SelectionPhase::Selecting
+    pub fn is_selecting_with_mouse(&self) -> bool {
+        self.pressed_buttons.get(&MouseButton::Left) == Some(&PressRoute::Selection)
+    }
+
+    pub fn is_mouse_button_pressed(&self, button: MouseButton) -> bool {
+        self.pressed_buttons.contains_key(&button)
     }
 
     fn process_terminal_event(
@@ -1762,7 +1779,7 @@ impl Terminal {
 
             InternalEvent::Copy(keep_selection) => {
                 trace!("Copying selection: keep_selection={keep_selection:?}");
-                if let Some(txt) = selection_text(term) {
+                if let Some(txt) = selection_text(term).filter(|text| !text.is_empty()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(txt));
                     if !keep_selection.unwrap_or_else(|| {
                         let settings = TerminalSettings::get_global(cx);
@@ -1977,6 +1994,8 @@ impl Terminal {
         self.scroll_px = px(0.);
         self.next_link_id = 0;
         self.selection_phase = SelectionPhase::Ended;
+        self.pressed_buttons.clear();
+        self.drag_selection = None;
         self.hyperlink_regex_searches = RegexSearches::new(
             &self.template.path_hyperlink_regexes,
             self.template.path_hyperlink_timeout,
@@ -2432,10 +2451,18 @@ impl Terminal {
     pub fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let term = self.term.clone();
         let mut terminal = term.lock_unfair();
+        if let Some(drag_selection) = &self.drag_selection {
+            restore_selection(&mut terminal, drag_selection);
+        }
         //Note that the ordering of events matters for event processing
         while let Some(e) = self.events.pop_front() {
             self.process_terminal_event(&e, &mut terminal, window, cx)
         }
+        self.drag_selection = if self.is_selecting_with_mouse() {
+            snapshot_selection(&terminal)
+        } else {
+            None
+        };
 
         self.last_content = make_content(&terminal, &self.last_content);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
@@ -2503,7 +2530,7 @@ impl Terminal {
 
     pub fn mouse_move(&mut self, e: &MouseMoveEvent, mode: MouseInputMode, cx: &mut Context<Self>) {
         let position = e.position - self.last_content.terminal_bounds.bounds.origin;
-        if self.mouse_mode(e.modifiers.shift, mode) {
+        if self.mouse_mode(e.modifiers.shift, mode) && !self.is_selecting_with_mouse() {
             // A ctrl/cmd press on a link suppressed its button-press report in
             // `mouse_down`. Since the app never saw the press, we must swallow
             // the whole gesture rather than forward later motion/release
@@ -2601,11 +2628,10 @@ impl Terminal {
         &mut self,
         e: &MouseMoveEvent,
         region: Bounds<Pixels>,
-        mode: MouseInputMode,
         cx: &mut Context<Self>,
     ) {
         let position = e.position - self.last_content.terminal_bounds.bounds.origin;
-        if !self.mouse_mode(e.modifiers.shift, mode) {
+        if self.is_selecting_with_mouse() {
             if let Some(hyperlink) = &self.mouse_down_hyperlink {
                 let point = grid_point(
                     position,
@@ -2613,10 +2639,22 @@ impl Terminal {
                     self.last_content.display_offset,
                 );
 
-                if !hyperlink.range.contains(point) {
-                    self.mouse_down_hyperlink = None;
-                } else {
+                if hyperlink.range.contains(point) {
                     return;
+                }
+                self.mouse_down_hyperlink = None;
+                if let Some(press_position) = self.mouse_down_position {
+                    let (press_point, press_side) = grid_point_and_side(
+                        press_position - self.last_content.terminal_bounds.bounds.origin,
+                        self.last_content.terminal_bounds,
+                        self.last_content.display_offset,
+                    );
+                    self.events
+                        .push_back(InternalEvent::SetSelection(Some(Selection::new(
+                            SelectionType::Simple,
+                            press_point,
+                            press_side,
+                        ))));
                 }
             }
 
@@ -2684,11 +2722,20 @@ impl Terminal {
             self.mouse_down_hyperlink = self.find_hyperlink_at_point(point);
 
             if self.mouse_down_hyperlink.is_some() {
+                let route = if self.mouse_mode(e.modifiers.shift, mode) {
+                    PressRoute::CapturedLink
+                } else {
+                    self.mouse_down_position = Some(e.position);
+                    PressRoute::Selection
+                };
+                self.pressed_buttons.insert(e.button, route);
                 return;
             }
         }
 
         if self.mouse_mode(e.modifiers.shift, mode) {
+            self.pressed_buttons
+                .insert(e.button, PressRoute::Application);
             let bytes =
                 mouse_button_report(point, e.button, e.modifiers, true, self.last_content.mode);
 
@@ -2698,6 +2745,7 @@ impl Terminal {
         } else {
             match e.button {
                 MouseButton::Left => {
+                    self.pressed_buttons.insert(e.button, PressRoute::Selection);
                     self.mouse_down_position = Some(e.position);
                     let (point, side) = grid_point_and_side(
                         position,
@@ -2751,11 +2799,22 @@ impl Terminal {
         }
     }
 
-    pub fn mouse_up(&mut self, e: &MouseUpEvent, mode: MouseInputMode, cx: &Context<Self>) {
+    pub fn mouse_up(&mut self, e: &MouseUpEvent, cx: &Context<Self>) {
+        let Some(route) = self.pressed_buttons.remove(&e.button) else {
+            return;
+        };
         let setting = TerminalSettings::get_global(cx);
 
         let position = e.position - self.last_content.terminal_bounds.bounds.origin;
-        if let Some(mouse_down_hyperlink) = self.mouse_down_hyperlink.take() {
+        let released_inside = self
+            .last_content
+            .terminal_bounds
+            .bounds
+            .contains(&e.position);
+        if e.button == MouseButton::Left
+            && let Some(mouse_down_hyperlink) = self.mouse_down_hyperlink.take()
+            && released_inside
+        {
             let point = grid_point(
                 position,
                 self.last_content.terminal_bounds,
@@ -2773,54 +2832,84 @@ impl Terminal {
                 self.mouse_down_position = None;
                 return;
             }
-
-            if self.mouse_mode(e.modifiers.shift, mode) {
-                self.selection_phase = SelectionPhase::Ended;
-                self.last_mouse = None;
-                self.mouse_down_position = None;
-                return;
-            }
         }
 
-        if self.mouse_mode(e.modifiers.shift, mode) {
-            let point = grid_point(
-                position,
-                self.last_content.terminal_bounds,
-                self.last_content.display_offset,
-            );
+        match route {
+            PressRoute::Application => self.report_mouse_release(position, e.button, e.modifiers),
+            PressRoute::CapturedLink => {}
+            PressRoute::Selection => {
+                if setting.copy_on_select {
+                    self.copy(Some(true));
+                }
 
-            let bytes =
-                mouse_button_report(point, e.button, e.modifiers, false, self.last_content.mode);
-
-            if let Some(bytes) = bytes {
-                self.write_to_pty(bytes);
-            }
-        } else {
-            if e.button == MouseButton::Left && setting.copy_on_select {
-                self.copy(Some(true));
-            }
-
-            //Hyperlinks
-            if self.selection_phase == SelectionPhase::Ended {
-                let mouse_cell_index =
-                    content_index_for_mouse(position, &self.last_content.terminal_bounds);
-                if let Some(link) = self
-                    .last_content
-                    .cells
-                    .get(mouse_cell_index)
-                    .and_then(|cell| cell.hyperlink())
-                {
-                    cx.open_url(link.uri());
-                } else if e.modifiers.secondary() {
-                    self.events
-                        .push_back(InternalEvent::FindHyperlink(position, true));
+                //Hyperlinks
+                if self.selection_phase == SelectionPhase::Ended && released_inside {
+                    let mouse_cell_index =
+                        content_index_for_mouse(position, &self.last_content.terminal_bounds);
+                    if let Some(link) = self
+                        .last_content
+                        .cells
+                        .get(mouse_cell_index)
+                        .and_then(|cell| cell.hyperlink())
+                    {
+                        cx.open_url(link.uri());
+                    } else if e.modifiers.secondary() {
+                        self.events
+                            .push_back(InternalEvent::FindHyperlink(position, true));
+                    }
                 }
             }
         }
 
-        self.selection_phase = SelectionPhase::Ended;
+        if e.button == MouseButton::Left {
+            self.selection_phase = SelectionPhase::Ended;
+            self.mouse_down_position = None;
+        }
         self.last_mouse = None;
-        self.mouse_down_position = None;
+    }
+
+    pub fn abandon_mouse_press(
+        &mut self,
+        button: MouseButton,
+        position: GpuiPoint<Pixels>,
+        modifiers: Modifiers,
+    ) {
+        let Some(route) = self.pressed_buttons.remove(&button) else {
+            return;
+        };
+        if route == PressRoute::Application {
+            self.report_mouse_release(
+                position - self.last_content.terminal_bounds.bounds.origin,
+                button,
+                modifiers,
+            );
+        }
+        if button == MouseButton::Left {
+            self.selection_phase = SelectionPhase::Ended;
+            self.mouse_down_position = None;
+            self.mouse_down_hyperlink = None;
+            self.drag_selection = None;
+        }
+        self.last_mouse = None;
+    }
+
+    fn report_mouse_release(
+        &self,
+        position: GpuiPoint<Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+    ) {
+        let point = grid_point(
+            position,
+            self.last_content.terminal_bounds,
+            self.last_content.display_offset,
+        );
+
+        if let Some(bytes) =
+            mouse_button_report(point, button, modifiers, false, self.last_content.mode)
+        {
+            self.write_to_pty(bytes);
+        }
     }
 
     ///Scroll the terminal
@@ -4274,7 +4363,7 @@ mod tests {
             modifiers: Modifiers::none(),
             click_count: 1,
         };
-        terminal.mouse_up(&mouse_up, MouseInputMode::ReportToTerminal, cx);
+        terminal.mouse_up(&mouse_up, cx);
     }
 
     fn left_mouse_drag_to(
@@ -4288,7 +4377,7 @@ mod tests {
             pressed_button: Some(MouseButton::Left),
             modifiers: Modifiers::none(),
         };
-        terminal.mouse_drag(&drag_event, region, MouseInputMode::ReportToTerminal, cx);
+        terminal.mouse_drag(&drag_event, region, cx);
     }
 
     /// A left click that jitters by a pixel or two (e.g. the window-focusing
@@ -4474,7 +4563,6 @@ mod tests {
                     modifiers: shift,
                 },
                 region,
-                MouseInputMode::ReportToTerminal,
                 cx,
             );
 
@@ -5509,12 +5597,7 @@ mod tests {
                 pressed_button: Some(MouseButton::Left),
                 modifiers: Modifiers::secondary_key(),
             };
-            terminal.mouse_drag(
-                &drag_event,
-                terminal_bounds,
-                MouseInputMode::ReportToTerminal,
-                cx,
-            );
+            terminal.mouse_drag(&drag_event, terminal_bounds, cx);
         }
 
         fn ctrl_mouse_up_at(
@@ -5528,7 +5611,7 @@ mod tests {
                 modifiers: Modifiers::secondary_key(),
                 click_count: 1,
             };
-            terminal.mouse_up(&mouse_up, MouseInputMode::ReportToTerminal, cx);
+            terminal.mouse_up(&mouse_up, cx);
         }
 
         macro_rules! any_event_matches {
@@ -5597,7 +5680,7 @@ mod tests {
                 };
 
                 terminal.mouse_down(&mouse_down, MouseInputMode::LocalSelection, cx);
-                terminal.mouse_up(&mouse_up, MouseInputMode::LocalSelection, cx);
+                terminal.mouse_up(&mouse_up, cx);
 
                 assert!(any_event_matches!(
                     terminal,

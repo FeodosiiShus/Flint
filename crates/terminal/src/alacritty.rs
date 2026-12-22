@@ -269,6 +269,72 @@ pub(super) fn selection_text(term: &AlacrittyTerm) -> Option<String> {
     term.selection_to_string()
 }
 
+pub(super) struct SelectionSnapshot {
+    selection: AlacSelection,
+    newest_history_row: Option<HistoryRow>,
+    alternate_screen: bool,
+}
+
+struct HistoryRow {
+    address: usize,
+    cells: Row<AlacCell>,
+}
+
+impl HistoryRow {
+    fn newest(term: &AlacrittyTerm) -> Option<Self> {
+        (term.history_size() > 0).then(|| {
+            let row = &term.grid()[Line(-1)];
+            Self {
+                address: Self::address_of(row),
+                cells: row.clone(),
+            }
+        })
+    }
+
+    fn address_of(row: &Row<AlacCell>) -> usize {
+        std::ptr::from_ref(&row[Column(0)]).addr()
+    }
+
+    fn lines_scrolled_since(&self, term: &AlacrittyTerm) -> Option<i32> {
+        (1..=term.history_size() as i32)
+            .find(|depth| {
+                let row = &term.grid()[Line(-depth)];
+                Self::address_of(row) == self.address && *row == self.cells
+            })
+            .map(|depth| depth - 1)
+    }
+}
+
+pub(super) fn snapshot_selection(term: &AlacrittyTerm) -> Option<SelectionSnapshot> {
+    term.selection.clone().map(|selection| SelectionSnapshot {
+        selection,
+        newest_history_row: HistoryRow::newest(term),
+        alternate_screen: term.mode().contains(TermMode::ALT_SCREEN),
+    })
+}
+
+pub(super) fn restore_selection(term: &mut AlacrittyTerm, snapshot: &SelectionSnapshot) {
+    if term.selection.is_some()
+        || snapshot.alternate_screen != term.mode().contains(TermMode::ALT_SCREEN)
+    {
+        return;
+    }
+    let scrolled_lines = match &snapshot.newest_history_row {
+        Some(newest_history_row) => {
+            let Some(scrolled_lines) = newest_history_row.lines_scrolled_since(term) else {
+                return;
+            };
+            scrolled_lines
+        }
+        None => term.history_size() as i32,
+    };
+    let retained_lines = Line(-(term.history_size() as i32))..Line(term.screen_lines() as i32);
+    term.selection = snapshot
+        .selection
+        .clone()
+        .rotate(term, &retained_lines, scrolled_lines);
+}
+
 pub(super) fn scroll_to_point(term: &mut AlacrittyTerm, point: Point) {
     term.scroll_to_point(point.to_alacritty());
 }

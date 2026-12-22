@@ -2834,6 +2834,308 @@ mod tests {
         });
     }
 
+    const UNTOUCHED_CLIPBOARD: &str = "untouched";
+
+    async fn open_center_terminal_with_output(
+        cx: &mut TestAppContext,
+        output: &[u8],
+    ) -> (Entity<Terminal>, VisualTestContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window_handle
+            .update(cx, |multi_workspace, _, _| {
+                multi_workspace.workspace().clone()
+            })
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.update(|_, cx| {
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(
+                    settings::DEFAULT_KEYMAP_PATH,
+                    cx,
+                )
+                .expect("the shipped keymap loads"),
+            );
+        });
+        open_center_display_terminal(&workspace, &mut cx).await;
+        let terminal = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.downcast::<TerminalView>())
+                .expect("the center terminal is the active item")
+                .read(cx)
+                .terminal()
+                .clone()
+        });
+        write_terminal_output(&terminal, output, &mut cx);
+        reset_clipboard(&mut cx);
+        (terminal, cx)
+    }
+
+    fn write_terminal_output(
+        terminal: &Entity<Terminal>,
+        output: &[u8],
+        cx: &mut VisualTestContext,
+    ) {
+        terminal.update(cx, |terminal, cx| terminal.write_output(output, cx));
+        cx.run_until_parked();
+    }
+
+    fn cell_position(
+        terminal: &Entity<Terminal>,
+        column: f32,
+        row: f32,
+        cx: &VisualTestContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        let bounds = terminal.read_with(cx, |terminal, _| terminal.last_content.terminal_bounds);
+        bounds.bounds.origin + gpui::point(bounds.cell_width * column, bounds.line_height * row)
+    }
+
+    fn position_right_of_terminal(
+        terminal: &Entity<Terminal>,
+        row: f32,
+        cx: &VisualTestContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        let bounds = terminal.read_with(cx, |terminal, _| terminal.last_content.terminal_bounds);
+        gpui::point(
+            bounds.bounds.right() + gpui::px(100.),
+            cell_position(terminal, 0., row, cx).y,
+        )
+    }
+
+    fn drag(
+        from: gpui::Point<gpui::Pixels>,
+        to: gpui::Point<gpui::Pixels>,
+        modifiers: gpui::Modifiers,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, modifiers);
+    }
+
+    fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
+    fn reset_clipboard(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                UNTOUCHED_CLIPBOARD.to_string(),
+            ))
+        });
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_copies_selection_by_mouse_keystroke_and_menu_action(
+        cx: &mut TestAppContext,
+    ) {
+        let (terminal, mut cx) = open_center_terminal_with_output(cx, b"hello world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let end = cell_position(&terminal, 4.9, 0.5, &cx);
+
+        cx.simulate_click(start, gpui::Modifiers::default());
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD),
+            "a plain click leaves the clipboard alone"
+        );
+
+        drag(start, end, gpui::Modifiers::default(), &mut cx);
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello"));
+
+        reset_clipboard(&mut cx);
+        cx.simulate_keystrokes("cmd-c");
+        cx.run_until_parked();
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello"));
+
+        reset_clipboard(&mut cx);
+        cx.dispatch_action(editor::actions::Copy);
+        cx.run_until_parked();
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello"));
+
+        reset_clipboard(&mut cx);
+        write_terminal_output(&terminal, b"more output\r\n", &mut cx);
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD),
+            "output alone never writes the clipboard"
+        );
+        cx.simulate_keystrokes("cmd-c");
+        cx.run_until_parked();
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello"));
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_copies_a_drag_released_outside_it(cx: &mut TestAppContext) {
+        let (terminal, mut cx) = open_center_terminal_with_output(cx, b"hello world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let outside = position_right_of_terminal(&terminal, 0.5, &cx);
+
+        drag(start, outside, gpui::Modifiers::default(), &mut cx);
+
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello world"));
+        assert!(!terminal.read_with(&cx, |terminal, _| terminal.is_selecting_with_mouse()));
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_ignores_a_release_of_a_press_it_never_received(
+        cx: &mut TestAppContext,
+    ) {
+        let (terminal, mut cx) = open_center_terminal_with_output(cx, b"hello world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let end = cell_position(&terminal, 4.9, 0.5, &cx);
+        drag(start, end, gpui::Modifiers::default(), &mut cx);
+        reset_clipboard(&mut cx);
+
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD)
+        );
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_drops_a_press_whose_release_was_lost(cx: &mut TestAppContext) {
+        let (terminal, mut cx) = open_center_terminal_with_output(cx, b"hello world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let end = cell_position(&terminal, 4.9, 0.5, &cx);
+        let outside = position_right_of_terminal(&terminal, 0.5, &cx);
+        let modifiers = gpui::Modifiers::default();
+
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_move(end, None, modifiers);
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD),
+            "a move without a button ends the press"
+        );
+
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_down(outside, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD),
+            "a new press elsewhere ends the press"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_never_copies_an_empty_selection(cx: &mut TestAppContext) {
+        let (terminal, mut cx) = open_center_terminal_with_output(cx, b"hello world\r\n").await;
+        let blank = cell_position(&terminal, 2.5, 3.5, &cx);
+
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: blank,
+            button: gpui::MouseButton::Left,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(blank, gpui::MouseButton::Left, gpui::Modifiers::default());
+
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD)
+        );
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_keeps_a_drag_alive_while_output_redraws_it(
+        cx: &mut TestAppContext,
+    ) {
+        const REDRAW_FIRST_LINE: &[u8] = b"\x1b[H\x1b[2Khello world\r\n";
+        let (terminal, mut cx) = open_center_terminal_with_output(cx, b"hello world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let middle = cell_position(&terminal, 4.9, 0.5, &cx);
+        let end = cell_position(&terminal, 10.9, 0.5, &cx);
+        let modifiers = gpui::Modifiers::default();
+
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(middle, Some(gpui::MouseButton::Left), modifiers);
+        write_terminal_output(&terminal, REDRAW_FIRST_LINE, &mut cx);
+        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), modifiers);
+        write_terminal_output(&terminal, REDRAW_FIRST_LINE, &mut cx);
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello world"));
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_mouse_release_follows_how_the_press_was_handled(
+        cx: &mut TestAppContext,
+    ) {
+        let (terminal, mut cx) =
+            open_center_terminal_with_output(cx, b"\x1b[?1002h\x1b[?1006hhello world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let middle = cell_position(&terminal, 2.9, 0.5, &cx);
+        let end = cell_position(&terminal, 4.9, 0.5, &cx);
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let no_modifiers = gpui::Modifiers::default();
+        terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
+
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, shift);
+        cx.simulate_mouse_move(middle, Some(gpui::MouseButton::Left), shift);
+        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), no_modifiers);
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, no_modifiers);
+
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello"));
+        let reports = terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
+        assert!(
+            reports.is_empty(),
+            "a shift selection was reported: {reports:?}"
+        );
+
+        reset_clipboard(&mut cx);
+        let outside = position_right_of_terminal(&terminal, 0.5, &cx);
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, no_modifiers);
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, no_modifiers);
+
+        let reports = terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
+        assert_eq!(reports.len(), 2, "press and release reports: {reports:?}");
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some(UNTOUCHED_CLIPBOARD)
+        );
+    }
+
+    #[gpui::test]
+    async fn test_center_terminal_drag_off_a_link_selects_from_the_press(cx: &mut TestAppContext) {
+        let (terminal, mut cx) =
+            open_center_terminal_with_output(cx, b"hello https://zed.dev/ world\r\n").await;
+        let start = cell_position(&terminal, 0.1, 0.5, &cx);
+        let end = cell_position(&terminal, 4.9, 0.5, &cx);
+        drag(start, end, gpui::Modifiers::default(), &mut cx);
+        assert_eq!(clipboard_text(&mut cx).as_deref(), Some("hello"));
+
+        let link_start = cell_position(&terminal, 6.1, 0.5, &cx);
+        let line_end = cell_position(&terminal, 27.9, 0.5, &cx);
+        drag(
+            link_start,
+            line_end,
+            gpui::Modifiers::secondary_key(),
+            &mut cx,
+        );
+
+        assert_eq!(
+            clipboard_text(&mut cx).as_deref(),
+            Some("https://zed.dev/ world")
+        );
+    }
+
     pub fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);

@@ -1,4 +1,6 @@
 mod persistence;
+#[cfg(test)]
+mod terminal_copy_tests;
 pub mod terminal_element;
 #[cfg(test)]
 mod terminal_harness_mass_tests;
@@ -1276,8 +1278,14 @@ impl Render for TerminalView {
                         .read(cx)
                         .mouse_mode(event.modifiers.shift, this.mouse_input_mode())
                     {
-                        let had_selection = this.terminal.read(cx).last_content.selection.is_some();
-                        if !had_selection {
+                        let has_selected_text = this
+                            .terminal
+                            .read(cx)
+                            .last_content
+                            .selection_text
+                            .as_ref()
+                            .is_some_and(|text| !text.trim().is_empty());
+                        if !has_selected_text {
                             this.terminal.update(cx, |terminal, _| {
                                 terminal.select_word_at_event_position(event);
                             });
@@ -2301,6 +2309,34 @@ mod tests {
             terminal
                 .update(&mut cx, |terminal, _| terminal.take_pty_write_log())
                 .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    async fn mouse_release_uses_the_same_scroll_offset_as_the_press(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        terminal.update(&mut cx, |terminal, cx| {
+            terminal.write_output(b"\x1b[?1000h\x1b[?1006hhello world\n", cx);
+        });
+        cx.run_until_parked();
+        let bounds = terminal.read_with(&cx, |terminal, _| terminal.last_content.terminal_bounds);
+        terminal_view.update(&mut cx, |view, cx| {
+            view.scroll_top = bounds.line_height * 2.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
+
+        let position =
+            bounds.bounds.origin + gpui::point(bounds.cell_width * 0.5, bounds.line_height * 1.5);
+        cx.simulate_click(position, gpui::Modifiers::default());
+
+        assert_eq!(
+            terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log()),
+            vec![b"\x1b[<0;1;4M".to_vec(), b"\x1b[<0;1;4m".to_vec()]
         );
     }
 
