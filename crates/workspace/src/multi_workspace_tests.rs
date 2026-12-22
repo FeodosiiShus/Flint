@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::{AppState, item::test::TestItem};
 use fs::{FakeFs, Fs};
-use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{
+    AnyWindowHandle, TestActivation, TestAppContext, UpdateGlobal as _, VisualTestContext,
+    WindowHandle,
+};
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
@@ -2437,5 +2440,330 @@ async fn test_the_window_root_paints_the_frame_picture_once(cx: &mut TestAppCont
     assert_eq!(
         painted_in_the_gap[0].content_mask.bounds,
         gpui::Bounds::new(gpui::Point::default(), viewport).scale(scale)
+    );
+}
+
+fn raise(window: impl Into<AnyWindowHandle>, cx: &mut TestAppContext) {
+    window
+        .into()
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.take_activations();
+}
+
+/// Two workspace windows and, in front of them, a window of another kind. The first workspace
+/// window was used last.
+async fn windows_behind_another_kind_of_window(
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> (
+    WindowHandle<MultiWorkspace>,
+    WindowHandle<MultiWorkspace>,
+    AnyWindowHandle,
+) {
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/"),
+            json!({
+                "project_a": { "a.txt": "" },
+                "project_b": { "b.txt": "" },
+                "project_c": { "c.txt": "" },
+                "notes.txt": "",
+            }),
+        )
+        .await;
+    let project_a = Project::test(app_state.fs.clone(), [path!("/project_a").as_ref()], cx).await;
+    let window_a = cx.add_window(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    let project_b = Project::test(app_state.fs.clone(), [path!("/project_b").as_ref()], cx).await;
+    let window_b = cx.add_window(|window, cx| MultiWorkspace::test_new(project_b, window, cx));
+    let other_window: AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    raise(window_a, cx);
+    raise(window_b, cx);
+    raise(other_window, cx);
+    (window_a, window_b, other_window)
+}
+
+#[gpui::test]
+async fn test_last_used_workspace_window(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    assert_eq!(cx.update(|cx| last_used_workspace_window(cx)), None);
+    let (window_a, window_b, other_window) =
+        windows_behind_another_kind_of_window(&app_state, cx).await;
+    assert_eq!(cx.window_stack()[0], other_window);
+
+    assert_eq!(
+        cx.update(|cx| last_used_workspace_window(cx)),
+        Some(window_b)
+    );
+    raise(window_a, cx);
+    assert_eq!(
+        cx.update(|cx| last_used_workspace_window(cx)),
+        Some(window_a)
+    );
+    raise(other_window, cx);
+    assert_eq!(
+        cx.update(|cx| last_used_workspace_window(cx)),
+        Some(window_a)
+    );
+
+    window_a
+        .update(cx, |_, window, _| window.minimize_window())
+        .unwrap();
+    assert_eq!(
+        cx.update(|cx| last_used_workspace_window(cx)),
+        Some(window_b),
+        "a window on screen comes before a minimized one"
+    );
+    window_b
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(
+        cx.update(|cx| last_used_workspace_window(cx)),
+        Some(window_a),
+        "a minimized window is better than none"
+    );
+}
+
+#[gpui::test]
+async fn test_a_loose_file_opens_in_the_workspace_window_used_last(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (_, window_b, _) = windows_behind_another_kind_of_window(&app_state, cx).await;
+    let notes = [PathBuf::from(path!("/notes.txt"))];
+
+    let opened = cx
+        .update(|cx| open_paths(&notes, app_state.clone(), OpenOptions::default(), cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened.window, window_b);
+    assert_eq!(cx.window_stack()[0], window_b.into());
+    assert_eq!(
+        cx.take_activations(),
+        [TestActivation::Window(window_b.into())]
+    );
+}
+
+#[gpui::test]
+async fn test_a_loose_file_opens_in_the_preferred_window(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (window_a, window_b, _) = windows_behind_another_kind_of_window(&app_state, cx).await;
+
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/notes.txt"))],
+                app_state.clone(),
+                OpenOptions {
+                    preferred_window: Some(window_a),
+                    ..OpenOptions::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened.window, window_a);
+    assert_eq!(cx.window_stack()[0], window_a.into());
+
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/project_b/b.txt"))],
+                app_state.clone(),
+                OpenOptions {
+                    preferred_window: Some(window_a),
+                    ..OpenOptions::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        opened.window, window_b,
+        "a file opens where its project is open"
+    );
+    assert_eq!(cx.window_stack()[0], window_b.into());
+}
+
+#[gpui::test]
+async fn test_a_folder_opened_in_the_preferred_window_keeps_its_project(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_default_open_behavior(cx, settings::DefaultOpenBehavior::NewWindow);
+    let app_state = cx.update(AppState::test);
+    let (window_a, _, _) = windows_behind_another_kind_of_window(&app_state, cx).await;
+    let workspace_a = window_a
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/project_c"))],
+                app_state.clone(),
+                OpenOptions {
+                    preferred_window: Some(window_a),
+                    ..OpenOptions::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened.window, window_a);
+    window_a
+        .read_with(cx, |multi_workspace, _| {
+            assert_eq!(multi_workspace.workspace(), &opened.workspace);
+            assert!(
+                multi_workspace
+                    .workspaces()
+                    .any(|workspace| workspace == &workspace_a),
+                "the project that was open stays in the window"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+async fn test_a_window_is_raised_before_its_project_loads_and_not_again(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (_, window_b, other_window) = windows_behind_another_kind_of_window(&app_state, cx).await;
+
+    for (folder, options) in [
+        (path!("/project_c"), OpenOptions::default()),
+        (
+            path!("/project_a_copy"),
+            OpenOptions {
+                requesting_window: Some(window_b),
+                ..OpenOptions::default()
+            },
+        ),
+    ] {
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(folder, json!({ "file.txt": "" }))
+            .await;
+        cx.run_until_parked();
+        let open =
+            cx.update(|cx| open_paths(&[PathBuf::from(folder)], app_state.clone(), options, cx));
+        while cx.window_stack()[0] != window_b.into() {
+            assert!(cx.executor().tick(), "{folder} should raise the window");
+        }
+        assert!(!open.is_ready(), "{folder} is still loading");
+        assert_eq!(
+            cx.take_activations(),
+            [TestActivation::Window(window_b.into())]
+        );
+
+        other_window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.take_activations();
+        let opened = open.await.unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.window, window_b);
+        assert_eq!(cx.window_stack()[0], other_window);
+        assert_eq!(cx.take_activations(), [], "{folder} raises the window once");
+    }
+}
+
+#[gpui::test]
+async fn test_a_new_window_is_raised_once(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    windows_behind_another_kind_of_window(&app_state, cx).await;
+
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/project_c"))],
+                app_state.clone(),
+                OpenOptions {
+                    open_mode: OpenMode::NewWindow,
+                    ..OpenOptions::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.take_activations(),
+        [TestActivation::Window(opened.window.into())]
+    );
+    assert_eq!(cx.window_stack()[0], opened.window.into());
+
+    cx.update(|cx| crate::open_new(OpenOptions::default(), app_state, cx, |_, _, _| {}))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let new_window = cx.window_stack()[0];
+    assert_ne!(new_window, opened.window.into());
+    assert_eq!(cx.take_activations(), [TestActivation::Window(new_window)]);
+}
+
+#[gpui::test]
+async fn test_opening_without_raising_leaves_the_front_window_alone(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (window_a, window_b, other_window) =
+        windows_behind_another_kind_of_window(&app_state, cx).await;
+    let without_raising = || OpenOptions {
+        raise_window: false,
+        ..OpenOptions::default()
+    };
+
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/notes.txt"))],
+                app_state.clone(),
+                without_raising(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened.window, window_b);
+    assert_eq!(cx.take_activations(), []);
+    assert_eq!(cx.window_stack()[0], other_window);
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(other_window));
+
+    for window in [window_a, window_b] {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    cx.run_until_parked();
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/notes.txt"))],
+                app_state,
+                without_raising(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.take_activations(), []);
+    assert_eq!(
+        cx.window_stack(),
+        [other_window, opened.window.into()],
+        "a new window opens behind the one in front"
     );
 }

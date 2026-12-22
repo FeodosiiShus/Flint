@@ -899,7 +899,6 @@ fn prompt_and_open_paths(
         cx.spawn(async move |cx| {
             let OpenResult { window, .. } = task.await?;
             window.update(cx, |multi_workspace, window, cx| {
-                window.activate_window();
                 let workspace = multi_workspace.workspace().clone();
                 workspace.update(cx, |workspace, cx| {
                     prompt_for_open_path_and_open(
@@ -1401,7 +1400,12 @@ impl AppState {
             user_store,
             workspace_store,
             node_runtime: NodeRuntime::unavailable(),
-            build_window_options: |_, _| Default::default(),
+            // Like the app's own options, which leave showing the window to its activation.
+            build_window_options: |_, _| WindowOptions {
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
             session,
         })
     }
@@ -2092,6 +2096,32 @@ impl Workspace {
         open_mode: OpenMode,
         cx: &mut App,
     ) -> Task<anyhow::Result<OpenResult>> {
+        let open_options = OpenOptions {
+            requesting_window,
+            env,
+            open_mode,
+            raise_window: open_mode != OpenMode::Add,
+            ..OpenOptions::default()
+        };
+        Self::new_local_with_options(abs_paths, app_state, open_options, init, cx)
+    }
+
+    /// Like [`Self::new_local`], for callers that decide with [`OpenOptions::raise_window`]
+    /// whether the window comes to the front.
+    fn new_local_with_options(
+        abs_paths: Vec<PathBuf>,
+        app_state: Arc<AppState>,
+        open_options: OpenOptions,
+        init: Option<Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>>,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<OpenResult>> {
+        let OpenOptions {
+            requesting_window,
+            env,
+            open_mode,
+            raise_window,
+            ..
+        } = open_options;
         let project_handle = Project::local(
             app_state.client.clone(),
             app_state.node_runtime.clone(),
@@ -2106,6 +2136,16 @@ impl Workspace {
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
         cx.spawn(async move |cx| {
+            let window_to_replace = match open_mode {
+                OpenMode::NewWindow => None,
+                OpenMode::Add | OpenMode::Activate => requesting_window,
+            };
+            // Before loading, which can take seconds: raising the window afterwards would
+            // take the user back to it when they have moved on to another one.
+            if raise_window && let Some(window) = window_to_replace {
+                window.update(cx, |_, window, _| window.activate_window())?;
+            }
+
             let mut paths_to_open = Vec::with_capacity(abs_paths.len());
             for path in abs_paths.into_iter() {
                 if let Some(canonical) = app_state.fs.canonicalize(&path).await.ok() {
@@ -2182,11 +2222,6 @@ impl Workspace {
                 });
             }
 
-            let window_to_replace = match open_mode {
-                OpenMode::NewWindow => None,
-                _ => requesting_window,
-            };
-
             let (window, workspace): (WindowHandle<MultiWorkspace>, Entity<Workspace>) =
                 if let Some(window) = window_to_replace {
                     let centered_layout = serialized_workspace
@@ -2251,6 +2286,12 @@ impl Workspace {
                     // Use the serialized workspace to construct the new window
                     let mut options = cx.update(|cx| (app_state.build_window_options)(display, cx));
                     options.window_bounds = window_bounds;
+                    if !raise_window {
+                        // New windows are hidden until they are activated, which is not going
+                        // to happen here.
+                        options.show = true;
+                        options.focus = false;
+                    }
                     let centered_layout = serialized_workspace
                         .as_ref()
                         .map(|w| w.centered_layout)
@@ -2342,7 +2383,7 @@ impl Workspace {
                 })
                 .log_err();
 
-            if open_mode == OpenMode::NewWindow || open_mode == OpenMode::Activate {
+            if raise_window && window_to_replace.is_none() {
                 window
                     .update(cx, |_, window, _cx| {
                         window.activate_window();
@@ -9461,32 +9502,47 @@ pub async fn get_any_active_multi_workspace(
 
 pub fn activate_any_workspace_window(cx: &mut AsyncApp) -> Option<WindowHandle<MultiWorkspace>> {
     cx.update(|cx| {
-        if let Some(workspace_window) = cx
-            .active_window()
-            .and_then(|window| window.downcast::<MultiWorkspace>())
-        {
-            return Some(workspace_window);
+        let workspace_window = last_used_workspace_window(cx)?;
+        if cx.active_window() != Some(workspace_window.into()) {
+            workspace_window
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
         }
-
-        for window in cx.windows() {
-            if let Some(workspace_window) = window.downcast::<MultiWorkspace>() {
-                workspace_window
-                    .update(cx, |_, window, _| window.activate_window())
-                    .ok();
-                return Some(workspace_window);
-            }
-        }
-        None
+        Some(workspace_window)
     })
 }
 
+/// The open workspace windows, the one the user worked in last first. Minimized windows come
+/// last, as platforms do not report when they were used.
+fn workspace_windows_by_last_use(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut windows = Vec::new();
+    for window in cx
+        .active_window()
+        .into_iter()
+        .chain(cx.window_stack().into_iter().flatten())
+        .chain(cx.windows())
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+    {
+        if !windows.contains(&window) {
+            windows.push(window);
+        }
+    }
+    windows
+}
+
+/// The workspace window the user worked in last, also when another kind of window is in front
+/// of it now.
+pub fn last_used_workspace_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+    workspace_windows_by_last_use(cx).into_iter().next()
+}
+
+/// The windows that show a workspace of this location, the one the user worked in last first.
 pub fn workspace_windows_for_location(
     serialized_location: &SerializedWorkspaceLocation,
     cx: &App,
 ) -> Vec<WindowHandle<MultiWorkspace>> {
-    cx.windows()
+    workspace_windows_by_last_use(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
         .filter(|multi_workspace| {
             multi_workspace.read(cx).is_ok_and(|multi_workspace| {
                 multi_workspace.workspaces().any(|workspace| {
@@ -9506,6 +9562,20 @@ pub fn workspace_windows_for_location(
         .collect()
 }
 
+/// Like [`workspace_windows_for_location`], starting with the window the caller asked for.
+fn windows_to_reuse(
+    open_options: &OpenOptions,
+    location: &SerializedWorkspaceLocation,
+    cx: &App,
+) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut windows = workspace_windows_for_location(location, cx);
+    let wanted_window = open_options
+        .requesting_window
+        .or(open_options.preferred_window);
+    windows.sort_by_key(|window| Some(*window) != wanted_window);
+    windows
+}
+
 pub async fn find_existing_workspace(
     abs_paths: &[PathBuf],
     open_options: &OpenOptions,
@@ -9521,7 +9591,7 @@ pub async fn find_existing_workspace(
 
     if open_options.workspace_matching != WorkspaceMatching::None {
         cx.update(|cx| {
-            for window in workspace_windows_for_location(location, cx) {
+            for window in windows_to_reuse(open_options, location, cx) {
                 if let Ok(multi_workspace) = window.read(cx) {
                     for workspace in multi_workspace.workspaces() {
                         let project = workspace.read(cx).project.read(cx);
@@ -9540,7 +9610,7 @@ pub async fn find_existing_workspace(
                         if m > best_match {
                             existing = Some((window, workspace.clone()));
                             best_match = m;
-                        } else if best_match.is_none()
+                        } else if existing.is_none()
                             && open_options.workspace_matching
                                 == WorkspaceMatching::MatchSubdirectory
                         {
@@ -9575,12 +9645,9 @@ pub async fn find_existing_workspace(
 
         if open_options.wait && existing.is_some() && all_paths_are_files {
             cx.update(|cx| {
-                let windows = workspace_windows_for_location(location, cx);
-                let window = cx
-                    .active_window()
-                    .and_then(|window| window.downcast::<MultiWorkspace>())
-                    .filter(|window| windows.contains(window))
-                    .or_else(|| windows.into_iter().next());
+                let window = windows_to_reuse(open_options, location, cx)
+                    .into_iter()
+                    .next();
                 if let Some(window) = window {
                     if let Ok(multi_workspace) = window.read(cx) {
                         let active_workspace = multi_workspace.workspace().clone();
@@ -9624,7 +9691,15 @@ pub struct OpenOptions {
     /// `cli_default_open_behavior` setting.
     pub add_dirs_to_sidebar: bool,
     pub wait: bool,
+    /// The window to open in. Its current project gives way to the new one unless the window
+    /// keeps its projects anyway.
     pub requesting_window: Option<WindowHandle<MultiWorkspace>>,
+    /// The window to reuse when no window has the paths open yet, instead of the one used
+    /// last. Its current project stays open.
+    pub preferred_window: Option<WindowHandle<MultiWorkspace>>,
+    /// Whether to bring the window to the front. Off for opening something the user did not ask
+    /// for, so that their typing does not end up in another window.
+    pub raise_window: bool,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
 }
@@ -9638,6 +9713,8 @@ impl Default for OpenOptions {
             add_dirs_to_sidebar: true,
             wait: false,
             requesting_window: None,
+            preferred_window: None,
+            raise_window: true,
             open_mode: OpenMode::default(),
             env: None,
         }
@@ -9794,7 +9871,7 @@ pub fn open_paths(
         .await;
 
         // Fallback: if no workspace contains the paths and all paths are files,
-        // prefer an existing local workspace window (active window first).
+        // prefer an existing local workspace window (the one used last first).
         if open_options.should_reuse_existing_window() && existing.is_none() {
             let all_paths = abs_paths.iter().map(|path| app_state.fs.metadata(path));
             let all_metadatas = futures::future::join_all(all_paths)
@@ -9804,13 +9881,10 @@ pub fn open_paths(
 
             if all_metadatas.into_iter().all(|file| !file.is_dir) {
                 cx.update(|cx| {
-                    let windows =
-                        workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx);
-                    let window = cx
-                        .active_window()
-                        .and_then(|window| window.downcast::<MultiWorkspace>())
-                        .filter(|window| windows.contains(window))
-                        .or_else(|| windows.into_iter().next());
+                    let window =
+                        windows_to_reuse(&open_options, &SerializedWorkspaceLocation::Local, cx)
+                            .into_iter()
+                            .next();
                     if let Some(window) = window {
                         if let Ok(multi_workspace) = window.read(cx) {
                             let active_workspace = multi_workspace.workspace().clone();
@@ -9842,12 +9916,9 @@ pub fn open_paths(
 
             if use_existing_window {
                 let target_window = cx.update(|cx| {
-                    let windows =
-                        workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx);
-                    cx.active_window()
-                        .and_then(|window| window.downcast::<MultiWorkspace>())
-                        .filter(|window| windows.contains(window))
-                        .or_else(|| windows.into_iter().next())
+                    windows_to_reuse(&open_options, &SerializedWorkspaceLocation::Local, cx)
+                        .into_iter()
+                        .next()
                 });
 
                 if let Some(window) = target_window {
@@ -9855,8 +9926,14 @@ pub fn open_paths(
                     added_to_existing_window = true;
                     // An empty workspace gets no project tab, so like `open_project` it is
                     // replaced instead of being kept where nothing can reach it.
+                    let raise_window = std::mem::take(&mut open_options.raise_window);
                     let empty_workspace = window
-                        .update(cx, |multi_workspace, _, cx| {
+                        .update(cx, |multi_workspace, window, cx| {
+                            // Now, so that the user sees the save prompt of the workspace that
+                            // is replaced.
+                            if raise_window {
+                                window.activate_window();
+                            }
                             let active_workspace = multi_workspace.workspace().clone();
                             let has_project = active_workspace
                                 .read(cx)
@@ -9900,9 +9977,11 @@ pub fn open_paths(
         }
 
         let result = if let Some((existing, target_workspace)) = existing {
-            let open_task = existing
+            let opened_items = existing
                 .update(cx, |multi_workspace, window, cx| {
-                    window.activate_window();
+                    if open_options.raise_window {
+                        window.activate_window();
+                    }
                     multi_workspace.activate(target_workspace.clone(), None, window, cx);
                     target_workspace.update(cx, |workspace, cx| {
                         workspace.open_paths(
@@ -9919,52 +9998,35 @@ pub fn open_paths(
                 })?
                 .await;
 
-            _ = existing.update(cx, |multi_workspace, _, cx| {
-                let workspace = multi_workspace.workspace().clone();
-                workspace.update(cx, |workspace, cx| {
-                    for item in open_task.iter().flatten() {
-                        if let Err(e) = item {
-                            workspace.show_error(format!("Error: {e}"), cx);
-                        }
-                    }
-                });
-            });
-
             Ok(OpenResult {
                 window: existing,
                 workspace: target_workspace,
-                opened_items: open_task,
+                opened_items,
             })
         } else {
             let result = cx
                 .update(move |cx| {
-                    Workspace::new_local(
+                    Workspace::new_local_with_options(
                         abs_paths,
                         app_state.clone(),
-                        open_options.requesting_window,
-                        open_options.env,
+                        open_options,
                         None,
-                        open_options.open_mode,
                         cx,
                     )
                 })
                 .await;
 
-            if let Ok(ref result) = result {
+            if added_to_existing_window && let Ok(ref result) = result {
                 result
                     .window
-                    .update(cx, |multi_workspace, window, cx| {
-                        window.activate_window();
-                        if added_to_existing_window {
-                            // With `default_open_behavior: new_window` activating does not
-                            // pin the project, and a later switch would drop it again.
-                            if multi_workspace.workspace() == &result.workspace {
-                                multi_workspace.retain_active_workspace(cx);
-                            }
-                            if let Some(empty_workspace) = &replaced_empty_workspace {
-                                multi_workspace
-                                    .detach_replaced_empty_workspace(empty_workspace, cx);
-                            }
+                    .update(cx, |multi_workspace, _, cx| {
+                        // With `default_open_behavior: new_window` activating does not
+                        // pin the project, and a later switch would drop it again.
+                        if multi_workspace.workspace() == &result.workspace {
+                            multi_workspace.retain_active_workspace(cx);
+                        }
+                        if let Some(empty_workspace) = &replaced_empty_workspace {
+                            multi_workspace.detach_replaced_empty_workspace(empty_workspace, cx);
                         }
                     })
                     .log_err();
@@ -9972,6 +10034,16 @@ pub fn open_paths(
 
             result
         };
+
+        if let Ok(result) = &result {
+            result.workspace.update(cx, |workspace, cx| {
+                for item in result.opened_items.iter().flatten() {
+                    if let Err(error) = item {
+                        workspace.show_error(format!("Error: {error}"), cx);
+                    }
+                }
+            });
+        }
 
         result
     })
@@ -9983,23 +10055,15 @@ pub fn open_new(
     cx: &mut App,
     init: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static + Send,
 ) -> Task<anyhow::Result<()>> {
-    let addition = open_options.open_mode;
-    let task = Workspace::new_local(
+    let task = Workspace::new_local_with_options(
         Vec::new(),
         app_state,
-        open_options.requesting_window,
-        open_options.env,
+        open_options,
         Some(Box::new(init)),
-        addition,
         cx,
     );
-    cx.spawn(async move |cx| {
-        let OpenResult { window, .. } = task.await?;
-        window
-            .update(cx, |_, window, _cx| {
-                window.activate_window();
-            })
-            .ok();
+    cx.spawn(async move |_| {
+        task.await?;
         Ok(())
     })
 }
