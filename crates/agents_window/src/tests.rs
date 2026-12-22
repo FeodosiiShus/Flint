@@ -5137,7 +5137,18 @@ mod shell {
                 .view
                 .read_with(&window.cx, |this, _| this.selected_folder.clone())
         };
+        window.hover("agent-folder");
+        window.cx.executor().advance_clock(Duration::from_secs(1));
+        window.draw();
+        assert!(window.bounds("SURFACE-Tooltip").is_some());
         window.click("agent-folder");
+        window.cx.executor().advance_clock(Duration::from_secs(1));
+        window.draw();
+        assert_eq!(
+            window.bounds("SURFACE-Tooltip"),
+            None,
+            "the open menu is not covered by the tooltip of its button"
+        );
         window.click("MENU_ITEM-/code/web");
         assert_eq!(folder(&window), Some(PathBuf::from("/code/web")));
 

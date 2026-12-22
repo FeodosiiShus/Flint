@@ -1725,11 +1725,11 @@
     }
   },
   {
-    // The start page's menus and pickers keep the keys of a list.
-    "context": "AgentsWindow > (menu || Picker)",
+    // Not every editor of the window: the search and the menus keep the key for their lists.
+    "context": "AgentsWindow > (AgentPrompt || NewWorktreeForm) > Editor",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-enter": "menu::SecondaryConfirm"
+      "cmd-enter": "agents_window::StartSession"
     }
   },
   {

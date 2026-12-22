@@ -234,6 +234,47 @@ fn ghost_button_hovers_with_the_glass_fill_only_on_glass(cx: &mut TestAppContext
     assert_eq!(hover_fill(cx, "ghost-on-theme"), Some(theme_hover));
 }
 
+struct FilledButtons;
+
+impl Render for FilledButtons {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .glass_fills([cx.theme().colors().element_background])
+            .debug_selector(|| "filled-on-glass".to_string())
+            .child(
+                Button::new("filled", "Filled")
+                    .style(ButtonStyle::Filled)
+                    .on_click(|_, _, _| {}),
+            )
+    }
+}
+
+#[gpui::test]
+fn filled_button_keeps_its_fill_on_glass_of_the_same_colour(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings_store = settings::SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| FilledButtons);
+    let fill = cx.update(|_, cx| cx.theme().colors().element_background);
+    let bounds = cx
+        .debug_bounds("filled-on-glass")
+        .expect("the button is painted");
+    let away = bounds.bottom_left() + gpui::point(px(0.), px(40.));
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let painted = cx.update(|window, _| {
+        let position = (bounds.origin + gpui::point(px(4.), px(4.))).scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.bounds.contains(&position))
+            .any(|quad| quad.background.as_solid() == Some(fill))
+    });
+    assert!(painted, "the button is still told from the glass");
+}
+
 #[test]
 fn button_builder_preserves_label() {
     let button = Button::new("id", "Label")

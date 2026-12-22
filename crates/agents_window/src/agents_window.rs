@@ -2324,7 +2324,7 @@ impl AgentsWindow {
                         });
                     }))
                     .menu(move |window, cx| builder(window, cx))
-                    .trigger(
+                    .trigger_with_tooltip(
                         Button::new("start-page-model-picker-trigger", label)
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
@@ -2335,8 +2335,8 @@ impl AgentsWindow {
                                 Icon::new(IconName::ChevronDown)
                                     .size(IconSize::XSmall)
                                     .color(Color::Muted),
-                            )
-                            .tooltip(Tooltip::text("Model")),
+                            ),
+                        Tooltip::text("Model"),
                     ),
             )
     }
@@ -2358,7 +2358,7 @@ impl AgentsWindow {
         PopoverMenu::new("agent-folder-menu")
             .with_handle(self.folder_menu.clone())
             .anchor(Anchor::TopLeft)
-            .trigger(
+            .trigger_with_tooltip(
                 Button::new("agent-folder", label)
                     .style(ButtonStyle::Subtle)
                     .tab_index(0isize)
@@ -2367,8 +2367,8 @@ impl AgentsWindow {
                         Icon::new(IconName::Folder)
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
-                    )
-                    .tooltip(Tooltip::text(full_path)),
+                    ),
+                Tooltip::text(full_path),
             )
             .menu(move |window, cx| {
                 let this = this.clone();
@@ -2422,7 +2422,7 @@ impl AgentsWindow {
         PopoverMenu::new("agent-checkout-menu")
             .with_handle(self.checkout_menu.clone())
             .anchor(Anchor::TopLeft)
-            .trigger(
+            .trigger_with_tooltip(
                 Button::new("agent-checkout", label)
                     .style(ButtonStyle::Subtle)
                     .tab_index(0isize)
@@ -2431,8 +2431,8 @@ impl AgentsWindow {
                         Icon::new(IconName::GitBranch)
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
-                    )
-                    .tooltip(Tooltip::text("Where the agent works")),
+                    ),
+                Tooltip::text("Where the agent works"),
             )
             .menu(move |window, cx| {
                 let this = this.clone();
@@ -2526,6 +2526,7 @@ impl AgentsWindow {
                     .px_2()
                     .pb_2()
                     .gap_2()
+                    .items_end()
                     .justify_between()
                     .child(h_flex().flex_wrap().gap_1().children(harness_buttons))
                     .child(

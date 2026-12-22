@@ -353,6 +353,32 @@ async fn the_open_switcher_follows_its_sessions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn stepping_past_the_edge_scrolls_the_list(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let sessions = (0..16)
+        .map(|index| window.add("/code/app", &format!("task {index}")))
+        .collect::<Vec<_>>();
+    let oldest = format!("session-switcher-entry-{}", sessions[0]);
+    hold_control(&mut window);
+    window.press("ctrl-tab");
+    let popup = window.expect_bounds("session-switcher");
+    assert!(
+        popup.bottom() < px(800.),
+        "a long list does not leave the window"
+    );
+    assert!(
+        window
+            .bounds(&oldest)
+            .is_none_or(|row| row.top() >= popup.bottom()),
+        "the oldest session starts out of view"
+    );
+    window.press("ctrl-shift-tab ctrl-shift-tab");
+    assert_eq!(window.active(), Some(sessions[0]));
+    let row = window.expect_bounds(&oldest);
+    assert!(row.top() >= popup.top() && row.bottom() <= popup.bottom());
+}
+
+#[gpui::test]
 async fn a_new_session_takes_the_place_of_the_open_switcher(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.add("/code/app", "one");

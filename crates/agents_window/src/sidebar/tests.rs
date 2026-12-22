@@ -273,6 +273,37 @@ async fn a_click_on_a_row_opens_its_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_shown_session_is_marked_with_and_without_transparency(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    // A new row fades in, which would tint its fill.
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let first = window.add("/code/app", "one");
+    let second = window.add("/code/app", "two");
+    let mut marks = Vec::new();
+    for reduce_transparency in [false, true] {
+        window.cx.set_reduce_transparency(reduce_transparency);
+        window.draw();
+        let mark = window.cx.update(|_, cx| row_fills(cx).open);
+        for (id, is_marked) in [(first, false), (second, true)] {
+            let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+            let fills = window.cx.update(|window, _| {
+                let center = row.center().scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.bounds.contains(&center))
+                    .filter_map(|quad| quad.background.as_solid())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(fills.contains(&mark), is_marked, "{fills:?}");
+        }
+        marks.push(mark);
+    }
+    assert!(marks[0].a < 1., "the picture shows through the row");
+    assert_eq!(marks[1].a, 1.);
+}
+
+#[gpui::test]
 async fn hovering_a_working_row_offers_stop_and_an_idle_one_archive(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     let id = window.add("/code/app", "work");
