@@ -481,6 +481,7 @@ impl AgentThread {
         self.queued_prompt = None;
         self.pending_images.clear();
         self.omp.extension.deferred.clear();
+        self.omp.extension.tree_loading = false;
         self.status = status;
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();

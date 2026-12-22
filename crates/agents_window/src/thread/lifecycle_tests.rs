@@ -1236,3 +1236,36 @@ async fn a_message_typed_after_stop_waits_for_the_turn_to_end(cx: &mut TestAppCo
         ["one", "two"]
     );
 }
+
+#[gpui::test]
+async fn kiros_new_session_keeps_autopilot_off(cx: &mut TestAppContext) {
+    let options =
+        |autopilot: &str| json!([option("autopilot", "other", autopilot, &["on", "off"])]);
+    let launcher = agent(move |message, agent| match method(message) {
+        Some("session/new") => {
+            agent.respond(
+                &message["id"],
+                json!({"sessionId": "kiro", "configOptions": options("off")}),
+            );
+            true
+        }
+        Some("session/set_config_option") => {
+            let value = message["params"]["value"].as_str().unwrap();
+            agent.respond(&message["id"], json!({"configOptions": options(value)}));
+            true
+        }
+        _ => false,
+    });
+    let thread = start_with(Harness::KiroCli, None, None, &launcher, cx);
+    cx.run_until_parked();
+    let autopilot = |thread: &AgentThread| thread.options[0].current.to_string();
+    thread.read_with(cx, |thread, _| assert_eq!(autopilot(thread), "on"));
+    choose(&thread, "autopilot", "off", cx);
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(autopilot(thread), "off"));
+    choose(&thread, "autopilot", "on", cx);
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(autopilot(thread), "on"));
+}

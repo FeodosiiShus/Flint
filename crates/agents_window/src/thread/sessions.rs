@@ -656,10 +656,13 @@ impl AgentThread {
         is_first: bool,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let keeps_mode = kept
-            .iter()
-            .any(|choice| choice.category == OptionCategory::Mode);
-        let sets_approval = is_first || !kept.is_empty() && !keeps_mode;
+        // A session that takes over how the last one asked for approval, on or
+        // off, must not have that decided for it again.
+        let keeps_approval = kept.iter().any(|choice| {
+            choice.category == OptionCategory::Mode
+                || choice.option_id == super::kiro::AUTOPILOT_OPTION
+        });
+        let sets_approval = is_first || !kept.is_empty() && !keeps_approval;
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         cx.spawn(async move |this, cx| {
             let timer = cx.background_executor().timer(SET_UP_TIME);

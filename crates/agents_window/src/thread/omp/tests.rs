@@ -9062,6 +9062,36 @@ async fn stopping_drops_the_commands_that_waited(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.status, ThreadStatus::Idle)
     });
+
+    thread.update(cx, |thread, cx| {
+        thread.send("/btw how long?".into(), cx);
+        thread.cancel(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "session/prompt").len(),
+        1,
+        "a command stopped before it was sent is not sent"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn an_omp_that_ends_while_it_reads_its_tree_is_not_reading_any_more(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    launcher.agent().exit();
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Closed(_)));
+        assert!(!thread.omp.extension.tree_loading);
+    });
 }
 
 #[gpui::test]

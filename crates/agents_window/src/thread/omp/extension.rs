@@ -183,6 +183,10 @@ impl AgentThread {
                 })
                 .await
                 .with_context(|| format!("creating {}", directory.display()))?;
+                // A cancel sent before the prompt stops nothing.
+                if this.read_with(cx, |this, _| this.is_stopping())? {
+                    return Err(anyhow!("stopped"));
+                }
                 let request = connection
                     .upgrade()
                     .context("The agent stopped.")?
