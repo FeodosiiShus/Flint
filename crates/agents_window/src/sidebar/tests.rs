@@ -275,6 +275,8 @@ async fn a_click_on_a_row_opens_its_session(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_shown_session_is_marked_with_and_without_transparency(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
+    // A new row fades in, which would tint its fill.
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
     let first = window.add("/code/app", "one");
     let second = window.add("/code/app", "two");
     let mut marks = Vec::new();
