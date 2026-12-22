@@ -325,10 +325,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         icon: APP_ICON.as_ref().cloned(),
         window_decorations: Some(window_decorations),
-        window_min_size: Some(gpui::Size {
-            width: px(360.0),
-            height: px(240.0),
-        }),
+        window_min_size: Some(workspace::MIN_WINDOW_SIZE),
         tabbing_identifier: if use_system_window_tabs {
             Some(String::from("zed"))
         } else {
@@ -5905,6 +5902,73 @@ mod tests {
             workspace_roots.contains(&vec![PathBuf::from(path!("/project"))]),
             "the original project workspace should be unchanged, got {workspace_roots:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_quit_shows_a_hidden_window_to_ask_about_unsaved_changes(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(init);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/dir1"), json!({"a.txt": "content a"}))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/dir1").as_ref()], cx).await;
+        let window = cx.add_window({
+            let project = project.clone();
+            |window, cx| MultiWorkspace::test_new(project, window, cx)
+        });
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let worktree_id = project.update(cx, |project, cx| {
+            project.worktrees(cx).next().unwrap().read(cx).id()
+        });
+        let editor = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_path((worktree_id, rel_path("a.txt")), None, true, window, cx)
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        let other_window: AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
+        let hide_window = |cx: &mut TestAppContext| {
+            other_window
+                .update(cx, |_, other_window, _| {
+                    other_window.take_place_of(window.into())
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(!cx.is_window_on_screen(window.into()));
+        };
+
+        hide_window(cx);
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(
+            !cx.is_window_on_screen(window.into()),
+            "a window without a question stays hidden"
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("unsaved", window, cx))
+            })
+            .unwrap();
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        assert!(cx.is_window_on_screen(window.into()));
+        assert!(!cx.is_window_on_screen(other_window));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
     }
 
     #[gpui::test]

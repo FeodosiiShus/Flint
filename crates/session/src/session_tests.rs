@@ -352,3 +352,21 @@ async fn window_stack_returns_none_when_no_windows_open(cx: &mut TestAppContext)
     let stack = cx.read(|cx| window_stack(cx));
     assert!(stack.map_or(true, |stack| stack.is_empty()));
 }
+
+#[gpui::test]
+async fn window_stack_contains_windows_hidden_behind_another(cx: &mut TestAppContext) {
+    let editor = cx.add_window(|_, _| gpui::EmptyView);
+    let agents = cx.add_window(|_, _| gpui::EmptyView);
+    agents
+        .update(cx, |_, window, _| window.take_place_of(editor.into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.is_window_on_screen(editor.into()));
+    assert_eq!(
+        cx.read(|cx| window_stack(cx)),
+        Some(vec![
+            agents.window_id().as_u64(),
+            editor.window_id().as_u64()
+        ])
+    );
+}

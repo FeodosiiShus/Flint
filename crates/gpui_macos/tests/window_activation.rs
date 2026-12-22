@@ -15,7 +15,7 @@ mod macos {
     use cocoa::{
         appkit::NSApplication,
         base::{BOOL, YES, id, nil},
-        foundation::NSUInteger,
+        foundation::{NSPoint, NSRect, NSSize, NSUInteger},
     };
     use gpui::{
         AnyWindowHandle, AppContext as _, Application, AsyncApp, Bounds, Context, IntoElement,
@@ -118,6 +118,89 @@ mod macos {
             // SAFETY: the windows stay open until the process exits.
             let is_miniaturized: BOOL = unsafe { msg_send![self.native, isMiniaturized] };
             is_miniaturized == YES
+        }
+
+        fn is_visible(&self) -> bool {
+            // SAFETY: the windows stay open until the process exits, or until the last check.
+            let is_visible: BOOL = unsafe { msg_send![self.native, isVisible] };
+            is_visible == YES
+        }
+
+        /// The frame in AppKit's coordinates, as left, bottom, width and height.
+        fn frame(&self) -> [f64; 4] {
+            // SAFETY: see `is_visible`.
+            let frame: NSRect = unsafe { msg_send![self.native, frame] };
+            [
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+            ]
+        }
+
+        /// Moves the window like the user does.
+        fn set_frame(&self, [left, bottom, width, height]: [f64; 4], cx: &mut AsyncApp) {
+            let frame = NSRect::new(NSPoint::new(left, bottom), NSSize::new(width, height));
+            // AppKit reports the new frame synchronously, so App must not be borrowed.
+            let native = self.native;
+            cx.foreground_executor()
+                .spawn(async move {
+                    // SAFETY: see `is_visible`.
+                    let _: () = unsafe { msg_send![native, setFrame: frame display: YES] };
+                })
+                .detach();
+        }
+
+        fn take_place_of(&self, other: &Self, cx: &mut AsyncApp) -> Result<()> {
+            self.handle.update(cx, |_, window, cx| {
+                window.take_place_of(other.handle);
+                cx.activate(true);
+            })
+        }
+
+        /// Checks that the window is shown with `frame` instead of `hidden`.
+        async fn assert_replaces(
+            &self,
+            hidden: &Self,
+            frame: [f64; 4],
+            has_key_status: bool,
+            cx: &mut AsyncApp,
+        ) -> Result<()> {
+            let is_replaced = || {
+                self.is_visible()
+                    && !hidden.is_visible()
+                    && self.frame() == frame
+                    && self.is_in_front()
+                    && (!has_key_status || self.is_key())
+            };
+            let replaced = wait_until(is_replaced, cx).await;
+            cx.background_executor().timer(SETTLE_TIME).await;
+            ensure!(
+                replaced && is_replaced(),
+                "{} should be shown at {frame:?} instead of {}: visible {}, the other visible {}, \
+                 frame {:?}, in front {}, key {}",
+                self.name,
+                hidden.name,
+                self.is_visible(),
+                hidden.is_visible(),
+                self.frame(),
+                self.is_in_front(),
+                self.is_key(),
+            );
+            let window_stack = cx
+                .update(|cx| cx.window_stack())
+                .context("macOS reports the window stack")?;
+            ensure!(
+                window_stack.first() == Some(&self.handle) && window_stack.contains(&hidden.handle),
+                "the window stack should start with {} and contain {}",
+                self.name,
+                hidden.name
+            );
+            println!(
+                "window_activation: {} is shown instead of {}",
+                self.name, hidden.name
+            );
+            Ok(())
         }
 
         fn is_in_front(&self) -> bool {
@@ -237,6 +320,81 @@ mod macos {
             );
             background.assert_raises(has_key_status, cx).await?;
         }
+        check_swaps(has_key_status, cx).await
+    }
+
+    /// Switches between two windows that share one place on screen.
+    async fn check_swaps(has_key_status: bool, cx: &mut AsyncApp) -> Result<()> {
+        let editor = TestWindow::open("the editor", true, cx)?;
+        let agents = TestWindow::open("the agents window", false, cx)?;
+        editor.set_frame([140., 160., 620., 420.], cx);
+        cx.background_executor().timer(SETTLE_TIME).await;
+        let frame = editor.frame();
+        ensure!(agents.frame() != frame, "the windows start apart");
+
+        agents.take_place_of(&editor, cx)?;
+        agents
+            .assert_replaces(&editor, frame, has_key_status, cx)
+            .await?;
+        editor.take_place_of(&agents, cx)?;
+        editor
+            .assert_replaces(&agents, frame, has_key_status, cx)
+            .await?;
+
+        // Moved and resized by the user, then switched back by plain activation, like the click
+        // on a notification does.
+        agents.take_place_of(&editor, cx)?;
+        agents
+            .assert_replaces(&editor, frame, has_key_status, cx)
+            .await?;
+        agents.set_frame([180., 130., 540., 460.], cx);
+        cx.background_executor().timer(SETTLE_TIME).await;
+        let frame = agents.frame();
+        editor
+            .handle
+            .update(cx, |_, window, _| window.activate_window())?;
+        editor
+            .assert_replaces(&agents, frame, has_key_status, cx)
+            .await?;
+
+        for round in 0..20 {
+            let (shown, hidden) = if round % 2 == 0 {
+                (&agents, &editor)
+            } else {
+                (&editor, &agents)
+            };
+            shown.take_place_of(hidden, cx)?;
+            ensure!(
+                editor.is_visible() || agents.is_visible(),
+                "one of the windows is always visible"
+            );
+            // From no pause at all to longer than it takes to hide a window.
+            let pause = Duration::from_millis(round * 10);
+            cx.background_executor().timer(pause).await;
+        }
+        editor
+            .assert_replaces(&agents, frame, has_key_status, cx)
+            .await?;
+
+        agents.take_place_of(&editor, cx)?;
+        agents
+            .assert_replaces(&editor, frame, has_key_status, cx)
+            .await?;
+        agents
+            .handle
+            .update(cx, |_, window, _| window.remove_window())?;
+        let has_returned = || {
+            editor.is_visible() && editor.frame() == frame && (!has_key_status || editor.is_key())
+        };
+        ensure!(
+            wait_until(has_returned, cx).await,
+            "closing the agents window should bring the editor back at {frame:?}: visible {}, \
+             frame {:?}, key {}",
+            editor.is_visible(),
+            editor.frame(),
+            editor.is_key(),
+        );
+        println!("window_activation: the editor is back after the agents window closed");
         Ok(())
     }
 }

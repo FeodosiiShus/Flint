@@ -2767,3 +2767,109 @@ async fn test_opening_without_raising_leaves_the_front_window_alone(cx: &mut Tes
         "a new window opens behind the one in front"
     );
 }
+
+#[gpui::test]
+async fn test_an_opened_window_replaces_the_one_it_was_opened_from(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (window_a, window_b, other_window) =
+        windows_behind_another_kind_of_window(&app_state, cx).await;
+    let bounds = gpui::Bounds::new(
+        gpui::point(gpui::px(70.), gpui::px(90.)),
+        gpui::size(gpui::px(1000.), gpui::px(640.)),
+    );
+    cx.simulate_window_move(other_window, bounds);
+    let replacing = |raise_window: bool| OpenOptions {
+        raise_window,
+        replace_window: Some(other_window),
+        ..OpenOptions::default()
+    };
+
+    let window_b_bounds = cx.window_bounds(window_b.into());
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/notes.txt"))],
+                app_state.clone(),
+                replacing(true),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened.window, window_b);
+    assert!(!cx.is_window_on_screen(other_window));
+    assert!(cx.is_window_on_screen(window_a.into()));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(window_b.into()));
+    assert_eq!(
+        cx.window_bounds(window_b.into()),
+        window_b_bounds,
+        "a window on screen stays where it is"
+    );
+
+    cx.simulate_window_move(window_b.into(), bounds);
+    raise(other_window, cx);
+    assert!(!cx.is_window_on_screen(window_b.into()));
+    for window in [window_a, window_b] {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    cx.run_until_parked();
+
+    let opened = cx
+        .update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/notes.txt"))],
+                app_state.clone(),
+                replacing(false),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let waiting_window: AnyWindowHandle = opened.window.into();
+    assert_eq!(cx.take_activations(), []);
+    assert!(cx.is_window_on_screen(other_window));
+    assert!(!cx.is_window_on_screen(waiting_window));
+    assert_eq!(cx.window_stack(), [other_window, waiting_window]);
+
+    let moved_bounds = gpui::Bounds::new(gpui::point(gpui::px(5.), gpui::px(6.)), bounds.size);
+    cx.simulate_window_move(other_window, moved_bounds);
+    raise(waiting_window, cx);
+    assert!(cx.is_window_on_screen(waiting_window));
+    assert!(!cx.is_window_on_screen(other_window));
+    assert_eq!(cx.window_bounds(waiting_window), moved_bounds);
+
+    raise(other_window, cx);
+    cx.update(|cx| crate::open_new(replacing(true), app_state, cx, |_, _, _| {}))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let new_window = cx.update(|cx| cx.active_window()).unwrap();
+    assert!(![waiting_window, other_window].contains(&new_window));
+    assert!(cx.is_window_on_screen(new_window));
+    assert!(!cx.is_window_on_screen(other_window));
+    assert_eq!(cx.window_bounds(new_window), moved_bounds);
+}
+
+#[gpui::test]
+async fn test_a_hidden_window_is_the_last_used_one(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (window_a, window_b, other_window) =
+        windows_behind_another_kind_of_window(&app_state, cx).await;
+    for window in [window_a, window_b] {
+        raise(window, cx);
+        other_window
+            .update(cx, |_, other_window, _| {
+                other_window.take_place_of(window.into())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!cx.is_window_on_screen(window.into()));
+        assert_eq!(cx.update(|cx| last_used_workspace_window(cx)), Some(window));
+    }
+}

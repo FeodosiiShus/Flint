@@ -1,10 +1,13 @@
 //! The one way from the agents window to the editor windows, so that every control picks the
-//! same window, raises it the same way and reports what went wrong.
+//! same window, switches to it the same way and reports what went wrong.
+//!
+//! The agents window and the editor the user came from share one place on screen: showing one
+//! hides the other.
 
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{App, Task, Window, WindowHandle};
+use gpui::{AnyWindowHandle, App, Task, Window, WindowHandle};
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenResult, invalid_item_view::InvalidItemView,
     notifications::DetachAndPromptErr as _,
@@ -12,23 +15,22 @@ use workspace::{
 
 use crate::agents_window_handle;
 
-/// Brings `window` in front of the app's other windows and the app in front of other apps. In
-/// this order, as the platform brings the window that is in front when the app activates along.
-pub(crate) fn raise_window(window: &Window, cx: &App) {
-    window.activate_window();
+/// Shows `editor_window` instead of the agents window.
+pub(crate) fn show_editor_window(editor_window: &Window, agents_window: AnyWindowHandle, cx: &App) {
+    editor_window.take_over_from(agents_window);
     cx.activate(true);
 }
 
 /// Opens `path` in the editor window that has its project open, or else in the one the user came
-/// from, and brings that window to the front. `window` is the agents window, which reports a
-/// failure.
+/// from, and shows that window instead of the agents window. `window` is the agents window, which
+/// reports a failure.
 pub(crate) fn show_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
     let message = format!("Could not open {} in the editor", path.display());
     open_paths(vec![path], true, cx).detach_and_prompt_err(&message, window, cx, |_, _, _| None);
 }
 
-/// Opens `paths` like [`show_in_editor`], but leaves the windows in the order they are: for files
-/// an agent opens while the user may be typing. Fails if one of the files does not open, as the
+/// Opens `paths` like [`show_in_editor`], but changes nothing on screen: for files an agent opens
+/// while the user may be typing. Fails if one of the files does not open, as the
 /// user does not see the editor that reports it.
 pub(crate) fn open_behind(paths: Vec<PathBuf>, cx: &mut App) -> Task<Result<()>> {
     let open = open_paths(paths, false, cx);
@@ -54,6 +56,7 @@ fn open_paths(paths: Vec<PathBuf>, raise_window: bool, cx: &mut App) -> Task<Res
             let options = OpenOptions {
                 preferred_window: window_the_user_came_from(cx),
                 raise_window,
+                replace_window: agents_window_handle(cx).map(Into::into),
                 ..OpenOptions::default()
             };
             anyhow::Ok(workspace::open_paths(&paths, app_state, options, cx))

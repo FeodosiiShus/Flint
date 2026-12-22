@@ -66,13 +66,13 @@ use futures::{
     future::Shared,
 };
 use gpui::{
-    Action, AnyEntity, AnyView, AnyWeakView, App, AppContext, AsyncApp, AsyncWindowContext, Axis,
-    Bounds, ClipboardItem, Context, CursorStyle, Decorations, DragMoveEvent, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext, Keystroke,
-    ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel, Render, ResizeEdge, Size,
-    Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity,
-    WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
-    transparent_black,
+    Action, AnyEntity, AnyView, AnyWeakView, AnyWindowHandle, App, AppContext, AsyncApp,
+    AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations,
+    DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
+    Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
+    Render, ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt,
+    Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas,
+    point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -179,6 +179,12 @@ use crate::{
 };
 
 pub const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
+/// The smallest size of the windows that switch places with each other, which have to agree on it
+/// to always have the same frame.
+pub const MIN_WINDOW_SIZE: Size<Pixels> = Size {
+    width: px(360.),
+    height: px(240.),
+};
 pub const MAX_RECENT_SELECTIONS: usize = 20;
 
 /// Which optional window-title variables are actually referenced by the active
@@ -1336,7 +1342,7 @@ pub struct PreviousWorkspaceState {
 
 #[derive(Default)]
 pub struct WorkspaceStore {
-    workspaces: HashSet<(gpui::AnyWindowHandle, WeakEntity<Workspace>)>,
+    workspaces: HashSet<(AnyWindowHandle, WeakEntity<Workspace>)>,
 }
 
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq, PartialOrd, Ord)]
@@ -2120,6 +2126,7 @@ impl Workspace {
             env,
             open_mode,
             raise_window,
+            replace_window,
             ..
         } = open_options;
         let project_handle = Project::local(
@@ -2143,7 +2150,7 @@ impl Workspace {
             // Before loading, which can take seconds: raising the window afterwards would
             // take the user back to it when they have moved on to another one.
             if raise_window && let Some(window) = window_to_replace {
-                window.update(cx, |_, window, _| window.activate_window())?;
+                window.update(cx, |_, window, _| show_window(window, replace_window))?;
             }
 
             let mut paths_to_open = Vec::with_capacity(abs_paths.len());
@@ -2265,8 +2272,21 @@ impl Workspace {
                 } else {
                     let window_bounds_override = window_bounds_env_override();
 
+                    let place_to_take = replace_window.and_then(|replace_window| {
+                        replace_window
+                            .update(cx, |_, window, cx| {
+                                let display =
+                                    window.display(cx).and_then(|display| display.uuid().ok());
+                                (window.window_bounds(), display, window.can_take_places())
+                            })
+                            .log_err()
+                    });
+
                     let (window_bounds, display) = if let Some(bounds) = window_bounds_override {
                         (Some(WindowBounds::Windowed(bounds)), None)
+                    } else if let Some((bounds, display, _)) = place_to_take {
+                        // The mode is taken along with the place when the window is shown.
+                        (Some(WindowBounds::Windowed(bounds.get_bounds())), display)
                     } else if let Some(workspace) = serialized_workspace.as_ref()
                         && let Some(display) = workspace.display
                         && let Some(bounds) = workspace.window_bounds.as_ref()
@@ -2286,7 +2306,12 @@ impl Workspace {
                     // Use the serialized workspace to construct the new window
                     let mut options = cx.update(|cx| (app_state.build_window_options)(display, cx));
                     options.window_bounds = window_bounds;
-                    if !raise_window {
+                    // Without being raised, a new window waits in the place of the one it was
+                    // opened from.
+                    let window_to_wait_behind = replace_window
+                        .filter(|_| !raise_window)
+                        .filter(|_| matches!(place_to_take, Some((_, _, true))));
+                    if !raise_window && window_to_wait_behind.is_none() {
                         // New windows are hidden until they are activated, which is not going
                         // to happen here.
                         options.show = true;
@@ -2320,6 +2345,9 @@ impl Workspace {
                             cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
                         }
                     })?;
+                    if let Some(front_window) = window_to_wait_behind {
+                        window.update(cx, |_, window, _| window.wait_behind(front_window))?;
+                    }
                     let workspace =
                         window.update(cx, |multi_workspace: &mut MultiWorkspace, _, _cx| {
                             multi_workspace.workspace().clone()
@@ -2385,9 +2413,7 @@ impl Workspace {
 
             if raise_window && window_to_replace.is_none() {
                 window
-                    .update(cx, |_, window, _cx| {
-                        window.activate_window();
-                    })
+                    .update(cx, |_, window, _| show_window(window, replace_window))
                     .log_err();
             }
 
@@ -9131,7 +9157,7 @@ impl WorkspaceStore {
 
     pub fn workspaces_with_windows(
         &self,
-    ) -> impl Iterator<Item = (gpui::AnyWindowHandle, &WeakEntity<Workspace>)> {
+    ) -> impl Iterator<Item = (AnyWindowHandle, &WeakEntity<Workspace>)> {
         self.workspaces.iter().map(|(window, weak)| (*window, weak))
     }
 }
@@ -9536,6 +9562,22 @@ pub fn last_used_workspace_window(cx: &App) -> Option<WindowHandle<MultiWorkspac
     workspace_windows_by_last_use(cx).into_iter().next()
 }
 
+/// Shows a workspace window again that is hidden because another window took its place. For when
+/// the app is asked for a window and has none on screen, as that other window is minimized.
+pub fn show_hidden_workspace_window(cx: &mut App) -> bool {
+    workspace_windows_by_last_use(cx).into_iter().any(|window| {
+        window
+            .update(cx, |_, window, _| {
+                let is_hidden = window.displaced_by().is_some();
+                if is_hidden {
+                    window.activate_window();
+                }
+                is_hidden
+            })
+            .unwrap_or(false)
+    })
+}
+
 /// The windows that show a workspace of this location, the one the user worked in last first.
 pub fn workspace_windows_for_location(
     serialized_location: &SerializedWorkspaceLocation,
@@ -9560,6 +9602,14 @@ pub fn workspace_windows_for_location(
             })
         })
         .collect()
+}
+
+/// Brings `window` to the front, hiding `replace_window` if it was opened from there.
+fn show_window(window: &Window, replace_window: Option<AnyWindowHandle>) {
+    match replace_window {
+        Some(replace_window) => window.take_over_from(replace_window),
+        None => window.activate_window(),
+    }
 }
 
 /// Like [`workspace_windows_for_location`], starting with the window the caller asked for.
@@ -9700,6 +9750,9 @@ pub struct OpenOptions {
     /// Whether to bring the window to the front. Off for opening something the user did not ask
     /// for, so that their typing does not end up in another window.
     pub raise_window: bool,
+    /// The window that is hidden when the opened one is raised, which then takes its place on
+    /// screen: for opening something from a window that switches with the workspace windows.
+    pub replace_window: Option<AnyWindowHandle>,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
 }
@@ -9715,6 +9768,7 @@ impl Default for OpenOptions {
             requesting_window: None,
             preferred_window: None,
             raise_window: true,
+            replace_window: None,
             open_mode: OpenMode::default(),
             env: None,
         }
@@ -9927,12 +9981,13 @@ pub fn open_paths(
                     // An empty workspace gets no project tab, so like `open_project` it is
                     // replaced instead of being kept where nothing can reach it.
                     let raise_window = std::mem::take(&mut open_options.raise_window);
+                    let replace_window = open_options.replace_window;
                     let empty_workspace = window
                         .update(cx, |multi_workspace, window, cx| {
                             // Now, so that the user sees the save prompt of the workspace that
                             // is replaced.
                             if raise_window {
-                                window.activate_window();
+                                show_window(window, replace_window);
                             }
                             let active_workspace = multi_workspace.workspace().clone();
                             let has_project = active_workspace
@@ -9980,7 +10035,7 @@ pub fn open_paths(
             let opened_items = existing
                 .update(cx, |multi_workspace, window, cx| {
                     if open_options.raise_window {
-                        window.activate_window();
+                        show_window(window, open_options.replace_window);
                     }
                     multi_workspace.activate(target_workspace.clone(), None, window, cx);
                     target_workspace.update(cx, |workspace, cx| {
@@ -10207,7 +10262,8 @@ pub(crate) async fn prepare_window_to_close(
 ) -> Result<bool> {
     let active_and_workspaces = window
         .update(cx, |multi_workspace, window, _cx| {
-            if close_intent == CloseIntent::Quit {
+            // A hidden window comes back by itself if it has something to ask.
+            if close_intent == CloseIntent::Quit && window.displaced_by().is_none() {
                 window.activate_window();
             }
             (
