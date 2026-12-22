@@ -642,6 +642,44 @@ pub fn worktree_prefill(target: &RefTarget) -> NewWorktreePrefill {
     }
 }
 
+fn new_branch_prefill(git_ref: String) -> NewWorktreePrefill {
+    NewWorktreePrefill {
+        repository: None,
+        mode: Some(BranchMode::New),
+        branch_name: None,
+        git_ref: Some(git_ref),
+    }
+}
+
+pub(super) fn worktree_prefill_for(
+    target: &RefTarget,
+    branches: &[Branch],
+    other_worktrees: &[Worktree],
+) -> NewWorktreePrefill {
+    match target.kind {
+        RefKind::Tag => worktree_prefill(target),
+        RefKind::Local => {
+            let checked_out = branches
+                .iter()
+                .find(|branch| !branch.is_remote() && branch.name() == &*target.name)
+                .is_some_and(|branch| branch.is_head)
+                || worktree_with_branch(&target.name, other_worktrees).is_some();
+            if checked_out {
+                new_branch_prefill(target.name.to_string())
+            } else {
+                worktree_prefill(target)
+            }
+        }
+        RefKind::Remote => {
+            if local_twin_stands_for_remote(target, branches, other_worktrees) {
+                worktree_prefill(target)
+            } else {
+                new_branch_prefill(target.name.to_string())
+            }
+        }
+    }
+}
+
 fn create_worktree_from(
     context: &BranchContext,
     target: &RefTarget,
@@ -649,20 +687,11 @@ fn create_worktree_from(
     cx: &mut App,
 ) {
     let repository = context.repository.read(cx);
-    let prefill = if local_twin_stands_for_remote(
+    let prefill = worktree_prefill_for(
         target,
         &repository.branch_list,
         &repository.linked_worktrees,
-    ) {
-        worktree_prefill(target)
-    } else {
-        NewWorktreePrefill {
-            repository: None,
-            mode: Some(BranchMode::New),
-            branch_name: None,
-            git_ref: Some(target.name.to_string()),
-        }
-    };
+    );
     open_new_worktree_dialog(context, prefill, window, cx);
 }
 

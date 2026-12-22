@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -33,17 +32,6 @@ const FIRST_COMMIT_TIMESTAMP: i64 = 1_700_000_000;
 const SECONDS_BETWEEN_COMMITS: i64 = 60;
 
 static NEXT_COMMIT_TIMESTAMP: AtomicI64 = AtomicI64::new(FIRST_COMMIT_TIMESTAMP);
-
-fn isolate_git_configuration() {
-    static ISOLATION: Once = Once::new();
-    ISOLATION.call_once(|| {
-        // SAFETY: the tests of this module set these variables once, always to the same value.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_GLOBAL", "");
-            std::env::set_var("GIT_CONFIG_SYSTEM", "");
-        }
-    });
-}
 
 #[allow(clippy::disallowed_methods)]
 fn git_output(directory: &Path, arguments: &[&str], timestamp: i64) -> std::process::Output {
@@ -118,6 +106,7 @@ fn configure(directory: &Path, name: &str, email: &str) {
         ("tag.gpgsign", "false"),
         ("core.hooksPath", "/dev/null"),
         ("core.autocrlf", "false"),
+        ("branch.autoSetupMerge", "true"),
     ] {
         git(directory, &["config", key, value]);
     }
@@ -138,7 +127,6 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(cx: &mut TestAppContext) -> Self {
-        isolate_git_configuration();
         cx.executor().allow_parking();
         let directory = TempTree::new(json!({}));
         let root = directory

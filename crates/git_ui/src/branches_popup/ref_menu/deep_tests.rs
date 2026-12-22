@@ -1016,6 +1016,139 @@ fn worktree_prefill_for_tag_creates_new_branch_from_tag_ref() {
     );
 }
 
+fn named_branch(name: &str, is_head: bool) -> Branch {
+    Branch {
+        slashed_remote: None,
+        is_head,
+        ref_name: SharedString::from(format!("refs/heads/{name}")),
+        upstream: None,
+        most_recent_commit: None,
+    }
+}
+
+fn named_remote_branch(name: &str) -> Branch {
+    Branch {
+        slashed_remote: None,
+        is_head: false,
+        ref_name: SharedString::from(format!("refs/remotes/{name}")),
+        upstream: None,
+        most_recent_commit: None,
+    }
+}
+
+#[test]
+fn worktree_prefill_for_a_free_local_branch_checks_it_out() {
+    let branches = [named_branch("main", true), named_branch("topic", false)];
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::local("topic"), &branches, &[]),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::Existing),
+            branch_name: None,
+            git_ref: Some("topic".to_string()),
+        }
+    );
+}
+
+#[test]
+fn worktree_prefill_for_the_current_branch_starts_a_new_branch_from_it() {
+    let branches = [named_branch("main", true), named_branch("topic", false)];
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::local("main"), &branches, &[]),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::New),
+            branch_name: None,
+            git_ref: Some("main".to_string()),
+        }
+    );
+}
+
+#[test]
+fn worktree_prefill_for_a_local_branch_checked_out_elsewhere_starts_a_new_branch_from_it() {
+    let branches = [named_branch("main", true), named_branch("topic", false)];
+    let worktrees = [worktree("/work/topic", Some("refs/heads/topic"))];
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::local("topic"), &branches, &worktrees),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::New),
+            branch_name: None,
+            git_ref: Some("topic".to_string()),
+        }
+    );
+}
+
+#[test]
+fn worktree_prefill_for_a_remote_only_branch_tracks_it() {
+    let branches = [
+        named_branch("main", true),
+        named_remote_branch("origin/main"),
+        named_remote_branch("origin/review"),
+    ];
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::remote("origin/review"), &branches, &[]),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::Existing),
+            branch_name: None,
+            git_ref: Some("origin/review".to_string()),
+        }
+    );
+}
+
+#[test]
+fn worktree_prefill_for_a_remote_branch_with_a_free_local_twin_checks_the_twin_out() {
+    let branches = [
+        named_branch("main", true),
+        named_branch("topic", false),
+        named_remote_branch("origin/main"),
+        named_remote_branch("origin/topic"),
+    ];
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::remote("origin/topic"), &branches, &[]),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::Existing),
+            branch_name: None,
+            git_ref: Some("origin/topic".to_string()),
+        }
+    );
+}
+
+#[test]
+fn worktree_prefill_for_a_remote_branch_whose_local_twin_is_checked_out_starts_a_new_branch() {
+    let branches = [
+        named_branch("main", true),
+        named_branch("topic", false),
+        named_remote_branch("origin/main"),
+        named_remote_branch("origin/topic"),
+    ];
+    let worktrees = [worktree("/work/topic", Some("refs/heads/topic"))];
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::remote("origin/topic"), &branches, &worktrees),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::New),
+            branch_name: None,
+            git_ref: Some("origin/topic".to_string()),
+        }
+    );
+}
+
+#[test]
+fn worktree_prefill_for_a_tag_starts_a_new_branch_from_the_tag() {
+    assert_eq!(
+        worktree_prefill_for(&RefTarget::tag("v1.0"), &[], &[]),
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::New),
+            branch_name: None,
+            git_ref: Some("refs/tags/v1.0".to_string()),
+        }
+    );
+}
+
 #[test]
 fn new_worktree_from_label_quotes_verbatim() {
     assert_eq!(new_worktree_from_label("main"), "New Worktree from 'main'…");

@@ -1497,6 +1497,28 @@ fn branch_problem_existing_checked_out() {
 }
 
 #[test]
+fn branch_problem_existing_head_branch_is_checked_out_here() {
+    let refs = refs_for_conflicts();
+    let head = BranchEntry {
+        is_head: true,
+        checked_out_at: Some(PathBuf::from("/work/app")),
+        ..local_entry("main")
+    };
+    assert_eq!(
+        branch_problem_for(&existing_choice(Some(&head)), &refs).as_deref(),
+        Some("main is checked out in this worktree")
+    );
+    let head_without_worktree = BranchEntry {
+        is_head: true,
+        ..local_entry("main")
+    };
+    assert_eq!(
+        branch_problem_for(&existing_choice(Some(&head_without_worktree)), &refs).as_deref(),
+        Some("main is checked out in this worktree")
+    );
+}
+
+#[test]
 fn worktree_branch_new_local_base() {
     let refs = refs_for_conflicts();
     let main = local_entry("main");
@@ -2137,6 +2159,54 @@ async fn form_invalid_submit_emits_nothing(cx: &mut TestAppContext) {
     form.update(cx, |form, cx| form.submit(false, cx));
     cx.run_until_parked();
     assert!(events.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn form_does_not_open_the_current_worktree_for_the_head_branch(cx: &mut TestAppContext) {
+    let (backend, form, cx) = manual_form(&["/work/app"], cx);
+    cx.run_until_parked();
+    assert!(backend.answer(
+        "/work/app",
+        refs_for_repository(
+            "/work/app",
+            vec![
+                branch("refs/heads/main", true, 2),
+                branch("refs/heads/topic", false, 1),
+            ]
+        )
+    ));
+    cx.run_until_parked();
+    form.update_in(cx, |form, window, cx| {
+        form.set_mode(BranchMode::Existing, window, cx)
+    });
+    cx.run_until_parked();
+    let list = form.read_with(cx, |form, _| form.branch_list().clone());
+    list.update_in(cx, |picker, window, cx| {
+        let index = picker
+            .delegate
+            .visible_entries()
+            .iter()
+            .position(|entry| entry.name.as_ref() == "main")
+            .expect("main listed");
+        picker.set_selected_index(index, None, true, window, cx);
+    });
+    cx.run_until_parked();
+    let events: Rc<RefCell<Vec<NewWorktreeFormEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, event: &NewWorktreeFormEvent, _| {
+            recorded.borrow_mut().push(event.clone());
+        })
+    });
+    form.update(cx, |form, cx| form.open_checked_out_worktree(cx));
+    cx.run_until_parked();
+    assert!(events.borrow().is_empty());
+    form.read_with(cx, |form, cx| {
+        assert_eq!(
+            form.branch_problem(cx).as_deref(),
+            Some("main is checked out in this worktree")
+        );
+    });
 }
 
 #[gpui::test]
