@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use crate::merge_tool::merge_viewer::viewer_settings::stored_ignore_policy;
 use anyhow::Result;
-use git::repository::{RepoPath, UnmergedStagePresence, is_binary_content};
+use git::repository::{RepoPath, UnmergedEntry, UnmergedStagePresence, is_binary_content};
 use gpui::{App, Entity, Task};
-use language::Language;
+use language::{Buffer, Language};
 use project::{Project, git_store::Repository};
 use util::ResultExt as _;
 
@@ -47,6 +47,14 @@ pub(crate) fn file_conflict_type(
         (false, true, true) => FileConflictType::AddedAdded,
         _ => FileConflictType::Default,
     }
+}
+
+pub(crate) fn has_mode_conflict(entry: &UnmergedEntry) -> bool {
+    !entry.stages.base
+        && matches!(
+            (entry.ours_mode, entry.theirs_mode),
+            (Some(ours_mode), Some(theirs_mode)) if ours_mode != theirs_mode
+        )
 }
 
 pub(crate) fn arrange_sides(ours: &str, base: &str, theirs: &str, reversed: bool) -> MergeTexts {
@@ -145,20 +153,33 @@ async fn better_base_content(
     }
 }
 
+pub(crate) async fn open_working_tree_buffer(
+    project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    repo_path: &RepoPath,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Entity<Buffer>> {
+    let (project_path, absolute_path) = repository.read_with(cx, |repository, cx| {
+        (
+            repository.repo_path_to_project_path(repo_path, cx),
+            repository.repo_path_to_abs_path(repo_path),
+        )
+    });
+    project
+        .update(cx, |project, cx| match project_path {
+            Some(project_path) => project.open_buffer(project_path, cx),
+            None => project.open_local_buffer(absolute_path, cx),
+        })
+        .await
+}
+
 async fn working_tree_content(
     project: &Entity<Project>,
     repository: &Entity<Repository>,
     repo_path: &RepoPath,
     cx: &mut gpui::AsyncApp,
 ) -> Vec<u8> {
-    let project_path = repository.read_with(cx, |repository, cx| {
-        repository.repo_path_to_project_path(repo_path, cx)
-    });
-    let Some(project_path) = project_path else {
-        return Vec::new();
-    };
-    let buffer = project
-        .update(cx, |project, cx| project.open_buffer(project_path, cx))
+    let buffer = open_working_tree_buffer(project, repository, repo_path, cx)
         .await
         .log_err();
     match buffer {
@@ -193,8 +214,20 @@ pub(crate) fn prepare_model(
         return Task::ready(Ok(PreparedModel::Unsupported(Unsupported::Unavailable)));
     }
     let languages = context.project.read(cx).languages().clone();
+    let fs = context.project.read(cx).fs().clone();
+    let absolute_path = context
+        .repository
+        .read(cx)
+        .repo_path_to_abs_path(&repo_path);
     let ignore_policy = stored_ignore_policy(cx);
     cx.spawn(async move |cx| {
+        let is_symlink = fs
+            .metadata(&absolute_path)
+            .await?
+            .is_some_and(|metadata| metadata.is_symlink);
+        if is_symlink {
+            return Ok(PreparedModel::Unsupported(Unsupported::Unavailable));
+        }
         let blobs = context
             .repository
             .update(cx, |repository, cx| {
@@ -207,7 +240,14 @@ pub(crate) fn prepare_model(
         let base_bytes = match blobs.base {
             Some(base) => better_base_content(&context.repository, &repo_path, base, cx).await,
             None => {
-                working_tree_content(&context.project, &context.repository, &repo_path, cx).await
+                let content =
+                    working_tree_content(&context.project, &context.repository, &repo_path, cx)
+                        .await;
+                if has_merge_conflict_markers(&content) {
+                    content
+                } else {
+                    Vec::new()
+                }
             }
         };
         let decoded = decode_text(blobs.ours).and_then(|ours| {

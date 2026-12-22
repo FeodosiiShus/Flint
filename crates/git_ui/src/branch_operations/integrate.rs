@@ -995,6 +995,21 @@ fn delete_merged_branch_label(name: &str) -> String {
     format!("Delete {name}")
 }
 
+fn merge_reference(context: &BranchContext, target: &RefTarget, cx: &App) -> String {
+    let tag_shares_branch_name = target.kind == RefKind::Tag
+        && context
+            .repository
+            .read(cx)
+            .branch_list
+            .iter()
+            .any(|branch| branch.name() == &*target.name);
+    if tag_shares_branch_name {
+        target.full_ref_name()
+    } else {
+        target.name.to_string()
+    }
+}
+
 async fn merge_flow(
     context: &BranchContext,
     target: &RefTarget,
@@ -1004,7 +1019,7 @@ async fn merge_flow(
         .update(|_, app| context.current_branch_name(app))?
         .map(|name| name.to_string())
         .unwrap_or_else(|| DETACHED_HEAD_LABEL.to_string());
-    let reference = target.name.to_string();
+    let reference = cx.update(|_, app| merge_reference(context, target, app))?;
 
     if let Some(operation) = unfinished_operation(context, cx).await {
         let name = repository_name(context, cx)?;
@@ -1526,6 +1541,36 @@ async fn fast_forward_branches(
     Ok(())
 }
 
+async fn untracked_files_added_by(
+    context: &BranchContext,
+    revision: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<Vec<String>> {
+    let untracked = context.repository.read_with(cx, |repository, _| {
+        repository
+            .cached_status()
+            .filter(|entry| entry.status.is_untracked())
+            .map(|entry| entry.repo_path)
+            .collect::<Vec<_>>()
+    });
+    if untracked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let diff_type = DiffTreeType::Since {
+        base: SharedString::new_static("HEAD"),
+        head: SharedString::from(revision.to_string()),
+    };
+    let receiver = context
+        .repository
+        .update(cx, |repository, cx| repository.diff_tree(diff_type, cx));
+    let incoming = receiver.await??;
+    Ok(untracked
+        .into_iter()
+        .filter(|path| incoming.entries.contains_key(path))
+        .map(|path| path.as_unix_str().to_string())
+        .collect())
+}
+
 async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<()> {
     let Some(branch) = cx.update(|_, app| context.current_branch(app))? else {
         let notice = BranchNotice::error(
@@ -1565,11 +1610,19 @@ async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Res
 
     let _progress = cx.update(|_, app| context.start_progress(UPDATE_PROGRESS_TITLE, app))?;
     fetch_remote(context, &tracked.remote, cx).await?;
+    let upstream_ref = format!("refs/remotes/{}", tracked.reference);
+    let overwritten = untracked_files_added_by(context, &upstream_ref, cx).await?;
+    if !overwritten.is_empty() {
+        let notice =
+            BranchNotice::error(untracked_files_message(RESET_OPERATION_TITLE, &overwritten))
+                .title("Untracked Files Prevent Reset");
+        notify(context, notice, cx);
+        return Ok(());
+    }
     let message = stash_message_now(UPDATE_OPERATION_TITLE);
     let stashed = cx
         .update(|_, app| stash_local_changes(context, message, app))?
         .await?;
-    let upstream_ref = format!("refs/remotes/{}", tracked.reference);
     let result = reset_hard(context, &upstream_ref, cx).await;
     restore_stash(
         context,

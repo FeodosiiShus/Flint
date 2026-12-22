@@ -1,5 +1,5 @@
 use collections::HashSet;
-use git::repository::{GitUser, LogFilter, LogTextFilter, RepoPath};
+use git::repository::{Branch, GitUser, LogFilter, LogTextFilter, RepoPath};
 use gpui::SharedString;
 use regex::Regex;
 use util::ResultExt as _;
@@ -7,8 +7,8 @@ use util::ResultExt as _;
 use crate::git_log::filter_toolbar::users::{resolve_current_user, resolve_user_name};
 use crate::git_log::log_dates::format_date;
 use crate::git_log::properties::{
-    GraphOptions, HEAD_REVISION, LogFilterState, LogTabProperties, USER_FILTER_ME,
-    USER_FILTER_ME_LABEL,
+    GraphOptions, HEAD_REVISION, LogFilterState, LogTabProperties, REPOSITORY_ROOT_PATH,
+    USER_FILTER_ME, USER_FILTER_ME_LABEL,
 };
 
 pub(super) const MATCHES_NOTHING_REVISION: &str = "";
@@ -35,18 +35,55 @@ pub(super) fn log_filter(
     authors: Vec<SharedString>,
 ) -> LogFilter {
     let filters = &properties.filters;
-    LogFilter {
-        revisions: branch_revisions(&filters.branches, branch_names),
-        authors,
-        after: filters.date_after,
-        before: filters.date_before,
-        paths: filters
+    let matches_no_author = !filters.users.is_empty() && authors.is_empty();
+    let selects_repository = filters
+        .paths
+        .iter()
+        .any(|path| path == REPOSITORY_ROOT_PATH);
+    let paths: Vec<RepoPath> = if selects_repository {
+        Vec::new()
+    } else {
+        filters
             .paths
             .iter()
             .filter_map(|path| structure_path(path))
-            .collect(),
+            .collect()
+    };
+    let matches_no_path = !selects_repository
+        && paths.is_empty()
+        && filters.paths.iter().any(|path| !path.is_empty());
+    LogFilter {
+        revisions: if matches_no_author || matches_no_path {
+            vec![SharedString::new_static(MATCHES_NOTHING_REVISION)]
+        } else {
+            branch_revisions(&filters.branches, branch_names)
+        },
+        authors,
+        after: filters.date_after,
+        before: filters.date_before,
+        paths,
         text: text_filter(properties),
     }
+}
+
+pub(super) fn qualified_revisions(
+    revisions: Vec<SharedString>,
+    branches: &[Branch],
+) -> Vec<SharedString> {
+    revisions
+        .into_iter()
+        .flat_map(|revision| {
+            let mut full_names: Vec<SharedString> = branches
+                .iter()
+                .filter(|branch| branch.name() == revision.as_ref())
+                .map(|branch| branch.ref_name.clone())
+                .collect();
+            if full_names.is_empty() {
+                full_names.push(revision);
+            }
+            full_names
+        })
+        .collect()
 }
 
 pub(super) fn author_identities(
@@ -604,6 +641,23 @@ mod tests {
     }
 
     #[test]
+    fn paths_outside_the_repository_match_nothing_and_its_root_matches_everything() {
+        let filter = |paths: &[&str]| {
+            let properties = with_filters(LogFilterState {
+                paths: paths.iter().map(|path| path.to_string()).collect(),
+                ..LogFilterState::default()
+            });
+            log_filter(&properties, &branch_names(), Vec::new())
+        };
+        assert!(filter(&["/elsewhere/file.rs"]).matches_nothing());
+        assert!(filter(&["../sibling/"]).matches_nothing());
+        assert!(!filter(&["src/", "/elsewhere/file.rs"]).matches_nothing());
+        let root = filter(&["src/", REPOSITORY_ROOT_PATH]);
+        assert!(!root.matches_nothing());
+        assert!(root.paths.is_empty());
+    }
+
+    #[test]
     fn blank_text_is_no_text_filter() {
         let properties = with_filters(LogFilterState {
             text: "   ".to_string(),
@@ -612,6 +666,28 @@ mod tests {
         assert_eq!(
             log_filter(&properties, &branch_names(), Vec::new()).text,
             None
+        );
+    }
+
+    #[test]
+    fn a_user_filter_that_resolves_to_nobody_matches_nothing() {
+        let properties = with_filters(LogFilterState {
+            users: vec!["Nobody".to_string()],
+            ..LogFilterState::default()
+        });
+        let authors = author_identities(
+            &properties.filters.users,
+            None,
+            &[user("Ann", "ann@example.com")],
+        );
+        assert!(log_filter(&properties, &branch_names(), authors).matches_nothing());
+        assert!(
+            !log_filter(
+                &properties,
+                &branch_names(),
+                vec!["Ann <ann@example.com>".into()]
+            )
+            .matches_nothing()
         );
     }
 

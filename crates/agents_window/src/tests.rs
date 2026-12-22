@@ -2172,6 +2172,9 @@ mod window {
         fs.insert_tree("/notes", json!({"todo.md": ""})).await;
         fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
         fs.insert_branches(Path::new("/code/lib/.git"), &["trunk"]);
+        fs.create_dir(Path::new("/code/my trees/ünï/packages/web"))
+            .await
+            .expect("the fake checkout has no files, so the subfolder is made");
         let new_branch = |repository: &str, path: &str, name: &str, base: &str| {
             CheckoutChoice::NewWorktree(NewWorktreeRequest {
                 repository: PathBuf::from(repository),
@@ -2195,6 +2198,8 @@ mod window {
                 "refs/heads/main",
             ),
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .expect("the worktree is made");
@@ -2216,6 +2221,8 @@ mod window {
                 "refs/heads/trunk",
             ),
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .expect("the worktree is made");
@@ -2232,6 +2239,8 @@ mod window {
                 path: PathBuf::from("/code/app"),
             },
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .expect("the main worktree is listed");
@@ -2245,6 +2254,8 @@ mod window {
                 path: PathBuf::from("/code/trees/gone"),
             },
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .err()
@@ -2259,6 +2270,8 @@ mod window {
             Path::new("/notes"),
             CheckoutChoice::Local,
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .expect("any folder works locally");
@@ -2280,6 +2293,8 @@ mod window {
             web,
             new_branch("/code/lib", "/code/trees/late", "late", "refs/heads/trunk"),
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .err()
@@ -2292,11 +2307,369 @@ mod window {
                 path: PathBuf::from("/notes"),
             },
             None,
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
         )
         .await
         .err()
         .expect("a plain folder has no worktrees");
         assert_eq!(format!("{error:#}"), "/notes is not in a git repository");
+    }
+
+    struct CloneBehindRemote {
+        _directory: tempfile::TempDir,
+        root: PathBuf,
+        app: PathBuf,
+        stale_head: String,
+        remote_head: String,
+        diverged_head: String,
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn git(directory: &Path, arguments: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(directory)
+            .env("GIT_CONFIG_GLOBAL", "")
+            .env("GIT_CONFIG_SYSTEM", "")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@zed.dev")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@zed.dev")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn clone_behind_its_remote() -> CloneBehindRemote {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("the directory exists");
+        let seed = root.join("seed");
+        let app = root.join("app");
+        git(&root, &["init", "--bare", "-b", "main", "origin.git"]);
+        git(&root, &["init", "-b", "main", "seed"]);
+        git(&seed, &["remote", "add", "origin", "../origin.git"]);
+        git(&seed, &["commit", "--allow-empty", "-m", "first"]);
+        git(&seed, &["push", "origin", "main"]);
+        git(&root, &["clone", "origin.git", "app"]);
+        let stale_head = git(&app, &["rev-parse", "HEAD"]);
+        git(
+            &app,
+            &["checkout", "-b", "diverged", "--track", "origin/main"],
+        );
+        git(&app, &["commit", "--allow-empty", "-m", "local"]);
+        let diverged_head = git(&app, &["rev-parse", "HEAD"]);
+        git(&app, &["checkout", "main"]);
+        git(&seed, &["commit", "--allow-empty", "-m", "second"]);
+        git(&seed, &["push", "origin", "main"]);
+        let remote_head = git(&seed, &["rev-parse", "HEAD"]);
+        CloneBehindRemote {
+            _directory: directory,
+            root,
+            app,
+            stale_head,
+            remote_head,
+            diverged_head,
+        }
+    }
+
+    fn new_worktree_of(
+        clone: &CloneBehindRemote,
+        base_ref: &str,
+        base_remote: Option<&str>,
+    ) -> CheckoutChoice {
+        use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+        use git_ui_core::worktree_service::RemoteBranchName;
+        CheckoutChoice::NewWorktree(NewWorktreeRequest {
+            repository: clone.app.clone(),
+            path: clone.root.join("trees/agent"),
+            branch: WorktreeBranch::New {
+                name: "agent".to_string(),
+                base_ref: base_ref.to_string(),
+                base_remote: base_remote.and_then(RemoteBranchName::parse),
+            },
+        })
+    }
+
+    async fn resolve_with_git(
+        folder: &Path,
+        checkout: CheckoutChoice,
+        cx: &mut TestAppContext,
+    ) -> anyhow::Result<ResolvedCheckout> {
+        cx.executor().allow_parking();
+        let fs = fs::RealFs::new(None, cx.executor());
+        let git_binary = which::which("git").expect("git is installed");
+        resolve_checkout(
+            fs.as_ref(),
+            folder,
+            checkout,
+            Some(&git_binary),
+            BaseFetch::FromRemote,
+            &mut cx.to_async(),
+        )
+        .await
+    }
+
+    fn install_post_checkout_hook(clone: &CloneBehindRemote, script: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let hooks = clone.app.join(".git/hooks");
+        let hook = hooks.join("post-checkout");
+        std::fs::write(&hook, script).expect("the hook is written");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+            .expect("the hook is executable");
+        git(
+            &clone.app,
+            &["config", "core.hooksPath", &hooks.to_string_lossy()],
+        );
+    }
+
+    #[gpui::test]
+    async fn a_failing_checkout_hook_leaves_no_worktree_or_branch(cx: &mut TestAppContext) {
+        let clone = clone_behind_its_remote();
+        install_post_checkout_hook(&clone, "#!/bin/sh\nexit 1\n");
+
+        let error = resolve_with_git(
+            &clone.app,
+            new_worktree_of(&clone, "refs/heads/main", None),
+            cx,
+        )
+        .await
+        .err()
+        .expect("the hook fails the creation");
+
+        assert!(
+            format!("{error:#}").contains("creating the worktree of branch agent"),
+            "{error:#}"
+        );
+        assert!(!clone.root.join("trees/agent").exists());
+        assert_eq!(git(&clone.app, &["branch", "--list", "agent"]), "");
+
+        install_post_checkout_hook(&clone, "#!/bin/sh\nexit 0\n");
+        let checkout = resolve_with_git(
+            &clone.app,
+            new_worktree_of(&clone, "refs/heads/main", None),
+            cx,
+        )
+        .await
+        .expect("the retry works once the hook passes");
+        assert_eq!(checkout.directory, clone.root.join("trees/agent"));
+    }
+
+    #[gpui::test]
+    async fn new_worktrees_start_from_the_fetched_remote_and_run_its_hooks(
+        cx: &mut TestAppContext,
+    ) {
+        for base_ref in [
+            "refs/remotes/origin/main",
+            "refs/heads/main",
+            "refs/heads/diverged",
+        ] {
+            let clone = clone_behind_its_remote();
+            install_post_checkout_hook(&clone, "#!/bin/sh\ntouch hook-ran\n");
+
+            let checkout = resolve_with_git(
+                &clone.app,
+                new_worktree_of(&clone, base_ref, Some("origin/main")),
+                cx,
+            )
+            .await
+            .expect("the worktree is made");
+
+            let expected = if base_ref == "refs/heads/diverged" {
+                &clone.diverged_head
+            } else {
+                &clone.remote_head
+            };
+            assert_eq!(
+                &git(&checkout.directory, &["rev-parse", "HEAD"]),
+                expected,
+                "the worktree based on {base_ref}"
+            );
+            assert!(
+                checkout.directory.join("hook-ran").exists(),
+                "the repository's hooks run for the worktree the user asked for"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_session_starts_at_the_root_when_the_base_lacks_the_folder(cx: &mut TestAppContext) {
+        let clone = clone_behind_its_remote();
+        let folder = clone.app.join("packages/unpublished");
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+
+        let checkout = resolve_with_git(
+            &folder,
+            new_worktree_of(&clone, "refs/heads/main", None),
+            cx,
+        )
+        .await
+        .expect("the worktree is made");
+
+        assert_eq!(checkout.directory, clone.root.join("trees/agent"));
+    }
+
+    #[gpui::test]
+    async fn a_deleted_worktree_is_not_used_for_a_session(cx: &mut TestAppContext) {
+        let clone = clone_behind_its_remote();
+        let gone = clone.root.join("gone");
+        git(
+            &clone.app,
+            &["worktree", "add", "-b", "gone", &gone.to_string_lossy()],
+        );
+        std::fs::remove_dir_all(&gone).expect("the worktree folder is deleted");
+
+        let error = resolve_with_git(
+            &clone.app,
+            CheckoutChoice::ExistingWorktree { path: gone.clone() },
+            cx,
+        )
+        .await
+        .err()
+        .expect("the worktree has no folder");
+
+        assert_eq!(
+            format!("{error:#}"),
+            format!("{} is no longer a worktree", gone.display())
+        );
+    }
+
+    #[gpui::test]
+    async fn a_session_in_a_symlinked_folder_shows_its_branch(cx: &mut TestAppContext) {
+        let clone = clone_behind_its_remote();
+        let link = clone.root.join("link");
+        std::os::unix::fs::symlink(&clone.app, &link).expect("the link is made");
+
+        let checkout = resolve_with_git(&link, CheckoutChoice::Local, cx)
+            .await
+            .expect("the folder is used as it is");
+
+        assert_eq!(checkout.branch.as_deref(), Some("main"));
+    }
+
+    async fn wait_for_window(
+        view: &Entity<AgentsWindow>,
+        cx: &mut VisualTestContext,
+        expectation: &str,
+        done: impl Fn(&AgentsWindow, &App) -> bool,
+    ) {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if view.read_with(cx, |this, cx| done(this, cx)) {
+                return;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting until {expectation}");
+    }
+
+    fn form_is_ready(this: &AgentsWindow, cx: &App) -> bool {
+        this.worktree_form
+            .as_ref()
+            .is_some_and(|form| form.read(cx).request(cx).is_ok())
+    }
+
+    #[gpui::test]
+    async fn a_failed_fetch_creates_nothing_until_the_local_branch_is_chosen(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let clone = clone_behind_its_remote();
+        git(
+            &clone.app,
+            &["remote", "set-url", "origin", "../missing.git"],
+        );
+        let app_state = init(cx);
+        let app_state = Arc::new(AppState {
+            fs: fs::RealFs::new(None, cx.executor()),
+            languages: app_state.languages.clone(),
+            client: app_state.client.clone(),
+            user_store: app_state.user_store.clone(),
+            workspace_store: app_state.workspace_store.clone(),
+            build_window_options: app_state.build_window_options,
+            node_runtime: app_state.node_runtime.clone(),
+            session: app_state.session.clone(),
+        });
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, _, cx| {
+            this.services.git_binary = Some(which::which("git").expect("git is installed"));
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.selected_harness = Harness::KiroCli;
+            this.add_folders(vec![clone.app.clone()], cx);
+        });
+        wait_for_window(&view, &mut cx, "the folder is read", |this, _| {
+            this.checkouts.is_repository
+        })
+        .await;
+        view.update_in(&mut cx, |this, window, cx| {
+            this.prompt_editor.update(cx, |editor, cx| {
+                editor.set_text("fix the build", window, cx)
+            });
+            this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx);
+        });
+        wait_for_window(&view, &mut cx, "the branches are loaded", |this, cx| {
+            this.worktree_form
+                .as_ref()
+                .is_some_and(|form| !form.read(cx).is_loading())
+        })
+        .await;
+
+        cx.simulate_input("agent-one");
+        wait_for_window(&view, &mut cx, "the form is filled in", form_is_ready).await;
+        cx.dispatch_action(StartSession);
+        wait_for_window(&view, &mut cx, "the fetch fails", |this, _| {
+            !this.starting && this.error.is_some()
+        })
+        .await;
+        view.read_with(&cx, |this, cx| {
+            let error = this.error.as_deref().unwrap_or_default();
+            assert!(
+                error.contains("git fetch failed for origin/main"),
+                "{error}"
+            );
+            assert!(this.sessions.is_empty());
+            assert_eq!(this.prompt_editor.read(cx).text(cx), "fix the build");
+            assert_eq!(this.selected_folder.as_ref(), Some(&clone.app));
+        });
+        assert_eq!(git(&clone.app, &["branch", "--list", "agent-one"]), "");
+        assert!(cx.debug_bounds("use-local-base").is_some());
+
+        cx.simulate_input("-two");
+        wait_for_window(&view, &mut cx, "the failure is dropped", |this, cx| {
+            this.error.is_none() && form_is_ready(this, cx)
+        })
+        .await;
+        assert!(cx.debug_bounds("use-local-base").is_none());
+
+        cx.dispatch_action(StartSession);
+        wait_for_window(&view, &mut cx, "the fetch fails again", |this, _| {
+            !this.starting && this.error.is_some()
+        })
+        .await;
+        let button = cx
+            .debug_bounds("use-local-base")
+            .expect("the local branch is offered");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        wait_for_window(&view, &mut cx, "the session starts", |this, _| {
+            !this.starting && !this.sessions.is_empty()
+        })
+        .await;
+        let (branch, directory) = view.read_with(&cx, |this, _| {
+            assert_eq!(this.error, None);
+            let session = this.active_session().expect("a session is active");
+            (session.branch.clone(), session.directory.clone())
+        });
+        assert_eq!(branch.as_deref(), Some("agent-one-two"));
+        assert_eq!(git(&directory, &["rev-parse", "HEAD"]), clone.stale_head);
     }
 
     #[gpui::test]

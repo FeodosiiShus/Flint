@@ -1,9 +1,14 @@
-use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 use git::repository::repo_path;
 use gpui::{AnyWindowHandle, App, Entity, Task, TestAppContext, VisualTestContext, point, px};
 use merge_diff::Side;
-use project::{FakeFs, Project, git_store::Repository};
+use project::{FakeFs, Fs as _, Project, git_store::Repository};
 use serde_json::json;
 use settings::SettingsStore;
 use theme::LoadThemes;
@@ -107,6 +112,14 @@ fn test_texts() -> DialogTexts {
 }
 
 async fn open_harness(conflicts: &[Conflict], cx: &mut TestAppContext) -> Harness {
+    open_harness_at(path!("/project"), conflicts, cx).await
+}
+
+async fn open_harness_at(
+    project_root: &str,
+    conflicts: &[Conflict],
+    cx: &mut TestAppContext,
+) -> Harness {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
     fs.insert_tree(
@@ -126,7 +139,7 @@ async fn open_harness(conflicts: &[Conflict], cx: &mut TestAppContext) -> Harnes
         );
     }
 
-    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+    let project = Project::test(fs.clone(), [Path::new(project_root)], cx).await;
     let window_handle =
         cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace = window_handle
@@ -205,6 +218,14 @@ async fn open_dialog(conflicts: &[Conflict], cx: &mut TestAppContext) -> OpenDia
 
 async fn reopen_dialog(open: OpenDialog) -> OpenDialog {
     show_dialog(open.harness).await
+}
+
+async fn replace_working_file(harness: &mut Harness, path: &str, content: &str) {
+    harness
+        .fs
+        .insert_file(path, content.as_bytes().to_vec())
+        .await;
+    harness.cx.run_until_parked();
 }
 
 fn read_file(fs: &FakeFs, path: &str) -> String {
@@ -671,6 +692,7 @@ async fn merge_tool_revert_returns_resolved_files_to_the_unresolved_group_and_re
         cx,
     )
     .await;
+    let original_content = read_file(&open.harness.fs, path!("/project/a.txt"));
     open.dialog.resolve_all_simple_conflicts();
     assert_eq!(open.dialog.resolved_files(), vec!["a.txt".to_string()]);
     assert!(!resolve_all_enabled(&open));
@@ -704,7 +726,7 @@ async fn merge_tool_revert_returns_resolved_files_to_the_unresolved_group_and_re
     assert!(resolve_all_enabled(&open));
     assert_eq!(
         read_file(&open.harness.fs, path!("/project/a.txt")),
-        AUTO_MERGED
+        original_content
     );
     assert!(is_conflicted(&open, "a.txt"));
 }
@@ -892,6 +914,279 @@ async fn merge_tool_group_by_directory_is_persisted_and_applied_when_the_dialog_
 
     assert!(!groups_by_directory(&open));
     assert_eq!(visible_row_ids(&open), flat_rows());
+}
+
+#[gpui::test]
+async fn merge_tool_accepting_a_side_keeps_a_single_byte_order_mark(cx: &mut TestAppContext) {
+    let mut harness = open_harness(
+        &[conflict(
+            "a.txt",
+            "\u{feff}a\nb\n",
+            "\u{feff}a\nB\n",
+            "\u{feff}a\nC\n",
+        )],
+        cx,
+    )
+    .await;
+    replace_working_file(
+        &mut harness,
+        path!("/project/a.txt"),
+        "\u{feff}a\n<<<<<<< HEAD\nB\n=======\nC\n>>>>>>> MERGE_HEAD\n",
+    )
+    .await;
+    let mut open = show_dialog(harness).await;
+
+    open.dialog.accept(Side::Left);
+
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/a.txt")),
+        "\u{feff}a\nB\n"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_accepting_a_side_keeps_that_sides_line_endings(cx: &mut TestAppContext) {
+    let mut open = open_dialog(&[conflict("a.txt", "a\nb\n", "a\nB\n", "a\r\nC\r\n")], cx).await;
+
+    open.dialog.accept(Side::Right);
+    open.dialog.close();
+
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/a.txt")),
+        "a\r\nC\r\n"
+    );
+    assert_eq!(
+        index_text(&open.harness.fs, "a.txt").as_deref(),
+        Some("a\r\nC\r\n")
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_content_typed_after_accepting_a_deletion_is_staged_instead_of_removed(
+    cx: &mut TestAppContext,
+) {
+    let mut open = open_dialog(
+        &[Conflict {
+            path: "d.txt",
+            base: Some("x\n"),
+            ours: None,
+            theirs: Some("z\n"),
+        }],
+        cx,
+    )
+    .await;
+    open.dialog.accept(Side::Left);
+    select_file(&mut open, "d.txt");
+    open.dialog.review();
+    let merge_window =
+        find_merge_window(&open).expect("the merge window should open for the selected file");
+    let holder = open.dialog.read(|dialog| dialog.holder.clone());
+    let result = holder
+        .read_with(&open.harness.cx, |holder, cx| {
+            holder
+                .merge_conflict_model(&repo_path("d.txt"))
+                .map(|model| model.read(cx).buffers().result.clone())
+        })
+        .expect("the merge model should exist");
+    result.update(&mut open.harness.cx, |buffer, cx| {
+        buffer.set_text("kept\n", cx);
+    });
+    open.harness.cx.run_until_parked();
+    let mut merge_cx = VisualTestContext::from_window(merge_window, &open.harness.cx);
+    merge_cx.dispatch_action(menu::Cancel);
+    merge_cx.run_until_parked();
+
+    open.dialog.close();
+
+    assert_eq!(
+        index_text(&open.harness.fs, "d.txt").as_deref(),
+        Some("kept\n")
+    );
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/d.txt")),
+        "kept\n"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_resolve_all_leaves_partially_merged_files_with_their_conflict_markers(
+    cx: &mut TestAppContext,
+) {
+    let mut open = open_dialog(
+        &[conflict(
+            "p.txt",
+            PARTIAL_BASE,
+            PARTIAL_OURS,
+            PARTIAL_THEIRS,
+        )],
+        cx,
+    )
+    .await;
+    let original_content = read_file(&open.harness.fs, path!("/project/p.txt"));
+
+    open.dialog.resolve_all_simple_conflicts();
+    assert!(has_partially_resolved_files(&open));
+    open.dialog.dispatch(menu::Cancel);
+
+    assert!(!is_dialog_open(&open));
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/p.txt")),
+        original_content
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_discarding_partially_resolved_files_restores_their_content(
+    cx: &mut TestAppContext,
+) {
+    let mut open = open_dialog(
+        &[conflict(
+            "p.txt",
+            PARTIAL_BASE,
+            PARTIAL_OURS,
+            PARTIAL_THEIRS,
+        )],
+        cx,
+    )
+    .await;
+    let original_content = read_file(&open.harness.fs, path!("/project/p.txt"));
+    open.dialog.resolve_all_simple_conflicts();
+    open.dialog.review();
+    let merge_window =
+        find_merge_window(&open).expect("the merge window should open for the selected file");
+    let mut merge_cx = VisualTestContext::from_window(merge_window, &open.harness.cx);
+    merge_cx.dispatch_action(menu::Cancel);
+    merge_cx.run_until_parked();
+    assert_ne!(
+        read_file(&open.harness.fs, path!("/project/p.txt")),
+        original_content
+    );
+
+    open.dialog.close();
+    open.dialog.dispatch(menu::Confirm);
+
+    assert!(!is_dialog_open(&open));
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/p.txt")),
+        original_content
+    );
+    assert!(is_conflicted(&open, "p.txt"));
+}
+
+#[gpui::test]
+async fn merge_tool_cancelling_the_overwrite_confirmation_accepts_nothing(cx: &mut TestAppContext) {
+    let mut open = open_dialog(
+        &[
+            Conflict {
+                path: "image.bin",
+                base: Some("base\0"),
+                ours: Some("ours\0"),
+                theirs: Some("theirs\0"),
+            },
+            conflict("p.txt", PARTIAL_BASE, PARTIAL_OURS, PARTIAL_THEIRS),
+        ],
+        cx,
+    )
+    .await;
+    open.dialog.resolve_all_simple_conflicts();
+
+    open.dialog.accept(Side::Right);
+    open.dialog.dispatch(menu::Cancel);
+
+    assert_eq!(shown_confirmation(&open), None);
+    assert_eq!(index_text(&open.harness.fs, "image.bin"), None);
+    assert!(is_conflicted(&open, "image.bin"));
+}
+
+#[gpui::test]
+async fn merge_tool_resolve_all_keeps_hand_edited_content_of_files_without_a_base(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = open_harness(
+        &[
+            Conflict {
+                path: "added.txt",
+                base: None,
+                ours: Some("mine\n"),
+                theirs: None,
+            },
+            Conflict {
+                path: "both.txt",
+                base: None,
+                ours: Some("ours\n"),
+                theirs: Some("theirs\n"),
+            },
+        ],
+        cx,
+    )
+    .await;
+    replace_working_file(&mut harness, path!("/project/added.txt"), "mine\n").await;
+    replace_working_file(&mut harness, path!("/project/both.txt"), "ours\n").await;
+    let mut open = show_dialog(harness).await;
+
+    open.dialog.resolve_all_simple_conflicts();
+
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/added.txt")),
+        "mine\n"
+    );
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/both.txt")),
+        "ours\n"
+    );
+    assert_eq!(open.dialog.unresolved_files(), vec!["both.txt".to_string()]);
+}
+
+#[gpui::test]
+async fn merge_tool_symlink_conflicts_are_not_merged_through_the_link(cx: &mut TestAppContext) {
+    let mut harness = open_harness(&[conflict("link", "a.txt", "c.txt", "b.txt")], cx).await;
+    replace_working_file(&mut harness, path!("/project/target.txt"), "kept\n").await;
+    harness
+        .fs
+        .create_symlink(
+            Path::new(path!("/project/link")),
+            PathBuf::from(path!("/project/target.txt")),
+        )
+        .await
+        .expect("the symlink should be created");
+    harness.cx.run_until_parked();
+    let mut open = show_dialog(harness).await;
+
+    open.dialog.review();
+
+    assert!(find_merge_window(&open).is_none());
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/target.txt")),
+        "kept\n"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_conflicts_outside_the_opened_folder_can_be_accepted(cx: &mut TestAppContext) {
+    let harness = open_harness_at(
+        path!("/project/src"),
+        &[conflict(
+            "a.txt",
+            CONFLICT_BASE,
+            CONFLICT_OURS,
+            CONFLICT_THEIRS,
+        )],
+        cx,
+    )
+    .await;
+    let mut open = show_dialog(harness).await;
+
+    open.dialog.accept(Side::Left);
+    open.dialog.close();
+
+    assert_eq!(
+        read_file(&open.harness.fs, path!("/project/a.txt")),
+        CONFLICT_OURS
+    );
+    assert_eq!(
+        index_text(&open.harness.fs, "a.txt").as_deref(),
+        Some(CONFLICT_OURS)
+    );
 }
 
 #[test]

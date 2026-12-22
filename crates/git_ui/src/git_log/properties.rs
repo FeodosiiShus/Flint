@@ -4,6 +4,7 @@ pub(crate) const MAIN_LOG_TAB_ID: &str = "MAIN";
 pub(crate) const USER_FILTER_ME: &str = "*";
 pub(crate) const USER_FILTER_ME_LABEL: &str = "me";
 pub(crate) const HEAD_REVISION: &str = "HEAD";
+pub(crate) const REPOSITORY_ROOT_PATH: &str = "/";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum GraphSortType {

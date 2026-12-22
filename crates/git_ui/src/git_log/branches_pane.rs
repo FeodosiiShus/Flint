@@ -1785,6 +1785,13 @@ impl BranchesPane {
         let right_id = row.id.clone();
         div()
             .id(("git-log-branches-row", index))
+            .debug_selector(|| match &row.kind {
+                NodeKind::Ref(info) => format!("BRANCH_ROW-{}", info.target.full_ref_name()),
+                NodeKind::Head
+                | NodeKind::TopLevel(_)
+                | NodeKind::RemoteGroup
+                | NodeKind::Group { .. } => format!("BRANCH_ROW-{}", row.display_name),
+            })
             .relative()
             .h(ROW_HEIGHT)
             .w_full()

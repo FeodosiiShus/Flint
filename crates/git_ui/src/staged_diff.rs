@@ -1,7 +1,4 @@
-use crate::{
-    diff_multibuffer::DiffMultibuffer,
-    git_panel::{GitPanel, GitPanelAddon},
-};
+use crate::{diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon};
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;
 use editor::{
@@ -203,20 +200,11 @@ impl StagedDiff {
             .diff_hunks_in_ranges(&ranges, &snapshot)
             .next()
             .is_some();
-        let mut unstage_all = false;
-        self.workspace
-            .read_with(cx, |workspace, cx| {
-                if let Some(git_panel) = workspace.panel::<GitPanel>(cx) {
-                    unstage_all = git_panel.read(cx).can_unstage_all();
-                }
-            })
-            .ok();
-
         ButtonStates {
             unstage,
             prev_next,
             selection,
-            unstage_all,
+            unstage_all: diff.can_unstage_all(cx),
         }
     }
 
@@ -324,7 +312,14 @@ impl Item for StagedDiff {
             return Task::ready(None);
         };
         let project = self.project.clone();
-        Task::ready(Some(cx.new(|cx| Self::new(project, workspace, window, cx))))
+        let repository = self.diff.read(cx).repo(cx);
+        let clone = cx.new(|cx| Self::new(project, workspace, window, cx));
+        clone.update(cx, |clone, cx| {
+            clone
+                .diff
+                .update(cx, |diff, cx| diff.set_repo(repository, cx));
+        });
+        Task::ready(Some(clone))
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
@@ -461,15 +456,11 @@ impl Render for StagedDiff {
 
 pub struct StagedDiffToolbar {
     staged_diff: Option<WeakEntity<StagedDiff>>,
-    workspace: WeakEntity<Workspace>,
 }
 
 impl StagedDiffToolbar {
-    pub fn new(workspace: &Workspace, _: &mut Context<Self>) -> Self {
-        Self {
-            staged_diff: None,
-            workspace: workspace.weak_handle(),
-        }
+    pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
+        Self { staged_diff: None }
     }
 
     fn staged_diff(&self, _: &App) -> Option<Entity<StagedDiff>> {
@@ -500,17 +491,11 @@ impl StagedDiffToolbar {
         });
     }
 
-    fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace
-            .update(cx, |workspace, cx| {
-                let Some(panel) = workspace.panel::<GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.unstage_all(&Default::default(), window, cx);
-                });
-            })
-            .ok();
+    fn unstage_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(staged_diff) = self.staged_diff(cx) {
+            let diff = staged_diff.read(cx).diff.clone();
+            diff.update(cx, |diff, cx| diff.change_all_files_stage(false, cx));
+        }
     }
 }
 
@@ -637,7 +622,7 @@ impl Render for StagedDiffToolbar {
                         &UnstageAll,
                         &focus_handle,
                     ))
-                    .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
             )
             .child(Divider::vertical())
             .child(

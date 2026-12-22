@@ -2656,7 +2656,9 @@ async fn merge_commit_is_skipped_when_no_merge_is_in_progress(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn failed_merge_commit_is_reported_and_stops_the_resolver(cx: &mut TestAppContext) {
+async fn paths_deleted_on_both_sides_are_removed_once_every_shown_conflict_is_resolved(
+    cx: &mut TestAppContext,
+) {
     let harness = setup(&[both_modified("a.txt"), both_deleted("gone.txt")], cx).await;
     let probe = Probe::default();
 
@@ -2666,15 +2668,39 @@ async fn failed_merge_commit_is_reported_and_stops_the_resolver(cx: &mut TestApp
         DialogBehavior::ResolveThenClose {
             should_finish_merge: true,
         },
-        ConflictParams::for_unmerged_files(),
+        ConflictParams::for_user_merge("feature"),
         ResolverBehavior::CommitMergeWhenFinishRequested,
         ResolveMode::Initial,
         cx,
     )
     .await;
 
+    assert!(outcome.proceed);
+    assert_eq!(unmerged_path_count(&harness), 0);
+    assert_eq!(commit_count(&harness), 1);
+    assert!(probe.notices.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn failed_merge_commit_is_reported_and_stops_the_resolver(cx: &mut TestAppContext) {
+    let harness = setup(&[both_deleted("gone.txt")], cx).await;
+    let probe = Probe::default();
+
+    let outcome = run(
+        &harness,
+        &probe,
+        DialogBehavior::CloseUnresolved {
+            should_finish_merge: false,
+        },
+        ConflictParams::for_unmerged_files(),
+        ResolverBehavior::CommitMergeAlways,
+        ResolveMode::Initial,
+        cx,
+    )
+    .await;
+
     assert!(!outcome.proceed);
-    assert!(outcome.all_resolved);
+    assert!(outcome.nothing_to_merge);
     assert!(merge_in_progress(&harness));
     assert_eq!(commit_count(&harness), 0);
     let notices = probe.notices.borrow();

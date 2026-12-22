@@ -554,7 +554,9 @@ impl FromStr for TreeDiff {
                 .ok_or_else(|| anyhow!("expected to find status"))?;
 
             let result = match StatusCode::from_byte(*status)? {
-                StatusCode::Modified => TreeDiffStatus::Modified { old: old_sha },
+                StatusCode::Modified | StatusCode::TypeChanged => {
+                    TreeDiffStatus::Modified { old: old_sha }
+                }
                 StatusCode::Added => TreeDiffStatus::Added,
                 StatusCode::Deleted => TreeDiffStatus::Deleted { old: old_sha },
                 _status => continue,
@@ -585,7 +587,7 @@ pub struct GitDiffStat {
 /// ```
 pub fn parse_numstat(output: &str) -> GitDiffStat {
     let mut entries = Vec::new();
-    for line in output.lines() {
+    for line in output.split(['\0', '\n']) {
         let line = line.trim();
         if line.is_empty() {
             continue;

@@ -265,10 +265,17 @@ pub(super) fn single_filtered_branch(
     revisions: &[SharedString],
     branch_names: &[SharedString],
 ) -> Option<SharedString> {
-    match revisions {
-        [revision] if branch_names.iter().any(|name| name == revision) => Some(revision.clone()),
-        _ => None,
-    }
+    let [revision] = revisions else {
+        return None;
+    };
+    let name = revision
+        .strip_prefix("refs/heads/")
+        .or_else(|| revision.strip_prefix("refs/remotes/"))
+        .unwrap_or(revision.as_ref());
+    branch_names
+        .iter()
+        .find(|branch_name| branch_name.as_ref() == name)
+        .cloned()
 }
 
 pub(super) fn branch_names(snapshot: &RepositorySnapshot) -> Vec<SharedString> {

@@ -592,6 +592,42 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    #[gpui::test]
+    fn a_period_ending_on_a_day_includes_that_whole_day(cx: &mut gpui::TestAppContext) {
+        use super::super::dialogs::DatePeriodDialog;
+        use gpui::Focusable as _;
+
+        const NOON_OF_A_PAST_DAY: i64 = 1_710_072_000;
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let confirmed = std::rc::Rc::new(std::cell::Cell::new(None));
+        let result = confirmed.clone();
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            DatePeriodDialog::new(
+                Some(NOON_OF_A_PAST_DAY),
+                Some(NOON_OF_A_PAST_DAY),
+                move |after, before, _, _| result.set(Some((after, before))),
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            let focus_handle = dialog.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(menu::Confirm);
+
+        let (after, before) = confirmed.get().expect("the period should be confirmed");
+        assert!(after.is_some());
+        assert_eq!(before, after.map(|after| after + SECONDS_PER_DAY - 1));
+    }
+
     #[test]
     fn chip_text_joins_multiple_values_with_a_bar_and_shortens_to_twenty_characters() {
         assert_eq!(

@@ -164,9 +164,7 @@ pub fn run_top_action(
             integrate::update_project_options(context, window, cx)
         }
         TopActionKind::UpdateProject => integrate::update_project(context, window, cx),
-        TopActionKind::Commit => {
-            window.dispatch_action(git::Commit.boxed_clone(), cx);
-        }
+        TopActionKind::Commit => context.commit_changes(window, cx),
         TopActionKind::Push => manage::push_current(context, window, cx),
         TopActionKind::Ongoing(ongoing_action) => {
             ongoing::run_ongoing_action(context, ongoing_action, window, cx)

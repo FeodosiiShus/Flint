@@ -1,9 +1,6 @@
 use crate::{
-    branch_diff::BranchDiff,
-    diff_multibuffer::DiffMultibuffer,
-    git_panel::{GitPanel, GitPanelAddon},
-    staged_diff::StagedDiff,
-    unstaged_diff::UnstagedDiff,
+    branch_diff::BranchDiff, diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon,
+    staged_diff::StagedDiff, unstaged_diff::UnstagedDiff,
 };
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkSecondaryStatus;
@@ -170,6 +167,13 @@ impl ProjectDiff {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        let repository = workspace
+            .project()
+            .read(cx)
+            .git_store()
+            .read(cx)
+            .repository_and_path_for_project_path(&project_path, cx)
+            .map(|(repository, _)| repository);
         let existing = workspace.items_of_type::<Self>(cx).next();
         let project_diff = if let Some(existing) = existing {
             workspace.activate_item(&existing, true, true, window, cx);
@@ -188,6 +192,9 @@ impl ProjectDiff {
             project_diff
         };
         project_diff.update(cx, |project_diff, cx| {
+            if let Some(repository) = repository {
+                project_diff.set_repo(Some(repository), cx);
+            }
             project_diff.move_to_project_path(&project_path, window, cx);
         });
     }
@@ -325,25 +332,13 @@ impl ProjectDiff {
                 }
             }
         }
-        let mut stage_all = false;
-        let mut unstage_all = false;
-        self.workspace
-            .read_with(cx, |workspace, cx| {
-                if let Some(git_panel) = workspace.panel::<GitPanel>(cx) {
-                    let git_panel = git_panel.read(cx);
-                    stage_all = git_panel.can_stage_all();
-                    unstage_all = git_panel.can_unstage_all();
-                }
-            })
-            .ok();
-
         ButtonStates {
             stage: has_unstaged_hunks,
             unstage: has_staged_hunks,
             prev_next,
             selection,
-            stage_all,
-            unstage_all,
+            stage_all: diff.can_stage_all(cx),
+            unstage_all: diff.can_unstage_all(cx),
         }
     }
 
@@ -451,9 +446,10 @@ impl Item for ProjectDiff {
         let Some(workspace) = self.workspace.upgrade() else {
             return Task::ready(None);
         };
-        Task::ready(Some(cx.new(|cx| {
-            ProjectDiff::new(self.project.clone(), workspace, window, cx)
-        })))
+        let repository = self.repo(cx);
+        let clone = cx.new(|cx| ProjectDiff::new(self.project.clone(), workspace, window, cx));
+        clone.update(cx, |clone, cx| clone.set_repo(repository, cx));
+        Task::ready(Some(clone))
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
@@ -685,15 +681,11 @@ pub(crate) mod persistence {
 
 pub struct ProjectDiffToolbar {
     project_diff: Option<WeakEntity<ProjectDiff>>,
-    workspace: WeakEntity<Workspace>,
 }
 
 impl ProjectDiffToolbar {
-    pub fn new(workspace: &Workspace, _: &mut Context<Self>) -> Self {
-        Self {
-            project_diff: None,
-            workspace: workspace.weak_handle(),
-        }
+    pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
+        Self { project_diff: None }
     }
 
     fn project_diff(&self, _: &App) -> Option<Entity<ProjectDiff>> {
@@ -710,29 +702,11 @@ impl ProjectDiffToolbar {
         })
     }
 
-    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace
-            .update(cx, |workspace, cx| {
-                if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-                    panel.update(cx, |panel, cx| {
-                        panel.stage_all(&Default::default(), window, cx);
-                    });
-                }
-            })
-            .ok();
-    }
-
-    fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace
-            .update(cx, |workspace, cx| {
-                let Some(panel) = workspace.panel::<GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.unstage_all(&Default::default(), window, cx);
-                });
-            })
-            .ok();
+    fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
+        if let Some(project_diff) = self.project_diff(cx) {
+            let diff = project_diff.read(cx).diff.clone();
+            diff.update(cx, |diff, cx| diff.change_all_files_stage(stage, cx));
+        }
     }
 }
 
@@ -879,7 +853,9 @@ impl Render for ProjectDiffToolbar {
                                 &focus_handle,
                             ))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.unstage_all(window, cx)),
+                                cx.listener(|this, _, _, cx| {
+                                    this.change_all_files_stage(false, cx)
+                                }),
                             ),
                     )
                 },
@@ -897,7 +873,7 @@ impl Render for ProjectDiffToolbar {
                                 &focus_handle,
                             ))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.stage_all(window, cx)),
+                                cx.listener(|this, _, _, cx| this.change_all_files_stage(true, cx)),
                             ),
                     )
                 },
@@ -2313,5 +2289,189 @@ mod tests {
         cx.dispatch_action(editor::actions::MoveToBeginning);
 
         cx.assert_excerpts_with_selections(&format!("[EXCERPT]\nˇ{git_contents}"));
+    }
+
+    struct TwoRepositoryDiff {
+        fs: Arc<FakeFs>,
+        workspace: Entity<Workspace>,
+        repository_b: Entity<Repository>,
+        cx: VisualTestContext,
+    }
+
+    impl TwoRepositoryDiff {
+        fn index_contents(&self, dot_git: &str, file_name: &str) -> String {
+            let contents = self
+                .fs
+                .with_git_state(Path::new(dot_git), false, |state| {
+                    state
+                        .index_contents
+                        .get(&git::repository::repo_path(file_name))
+                        .cloned()
+                })
+                .expect("the fake repository exists")
+                .expect("the file is in the index");
+            String::from_utf8_lossy(&contents).into_owned()
+        }
+    }
+
+    async fn show_diff_of_first_repository_while_second_is_active(
+        cx: &mut TestAppContext,
+    ) -> TwoRepositoryDiff {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "project-a": { ".git": {}, "file.txt": "new a\n" },
+                "project-b": { ".git": {}, "other.txt": "new b\n" },
+            }),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            Path::new(path!("/root/project-a/.git")),
+            &[("file.txt", "old a\n".to_owned())],
+        );
+        fs.set_head_and_index_for_repo(
+            Path::new(path!("/root/project-b/.git")),
+            &[("other.txt", "old b\n".to_owned())],
+        );
+        let project = Project::test(
+            fs.clone(),
+            [
+                Path::new(path!("/root/project-a")),
+                Path::new(path!("/root/project-b")),
+            ],
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let (repository_a, repository_b) = project.read_with(cx, |project, cx| {
+            let repository_at = |path: &str| {
+                project
+                    .git_store()
+                    .read(cx)
+                    .repositories()
+                    .values()
+                    .find(|repository| {
+                        repository.read(cx).work_directory_abs_path.as_ref() == Path::new(path)
+                    })
+                    .cloned()
+                    .expect("the repository exists")
+            };
+            (
+                repository_at(path!("/root/project-a")),
+                repository_at(path!("/root/project-b")),
+            )
+        });
+        repository_a.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window is open");
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            let panel = crate::git_panel::GitPanel::new_test(workspace, window, cx);
+            workspace.add_panel(panel, window, cx);
+            ProjectDiff::deploy_at(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        repository_b.update(&mut cx, |repository, cx| {
+            repository.set_as_active_repository(cx)
+        });
+        cx.run_until_parked();
+
+        TwoRepositoryDiff {
+            fs,
+            workspace,
+            repository_b,
+            cx,
+        }
+    }
+
+    #[gpui::test]
+    async fn test_stage_all_in_a_diff_stages_the_shown_repository(cx: &mut TestAppContext) {
+        let mut fixture = show_diff_of_first_repository_while_second_is_active(cx).await;
+
+        fixture.cx.dispatch_action(StageAll);
+        fixture.cx.run_until_parked();
+
+        assert_eq!(
+            fixture.index_contents(path!("/root/project-a/.git"), "file.txt"),
+            "new a\n"
+        );
+        assert_eq!(
+            fixture.index_contents(path!("/root/project-b/.git"), "other.txt"),
+            "old b\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_file_checkbox_works_for_a_repository_that_is_not_active(cx: &mut TestAppContext) {
+        let mut fixture = show_diff_of_first_repository_while_second_is_active(cx).await;
+
+        let checkbox = fixture
+            .cx
+            .debug_bounds("stage-file")
+            .expect("the file header has a stage checkbox");
+        fixture
+            .cx
+            .simulate_click(checkbox.center(), gpui::Modifiers::none());
+        fixture.cx.run_until_parked();
+
+        assert_eq!(
+            fixture.index_contents(path!("/root/project-a/.git"), "file.txt"),
+            "new a\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_splitting_a_diff_keeps_its_repository(cx: &mut TestAppContext) {
+        let mut fixture = show_diff_of_first_repository_while_second_is_active(cx).await;
+        let diff = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+            workspace
+                .items_of_type::<ProjectDiff>(cx)
+                .next()
+                .expect("the diff is open")
+        });
+        let shown_repository = diff.read_with(&fixture.cx, |diff, cx| diff.repo(cx));
+
+        let split = diff
+            .update_in(&mut fixture.cx, |diff, window, cx| {
+                diff.clone_on_split(None, window, cx)
+            })
+            .await
+            .expect("the diff can be split");
+
+        assert_eq!(
+            split.read_with(&fixture.cx, |split, cx| split.repo(cx)),
+            shown_repository
+        );
+    }
+
+    #[gpui::test]
+    async fn test_opening_a_file_of_another_repository_switches_the_diff(cx: &mut TestAppContext) {
+        let mut fixture = show_diff_of_first_repository_while_second_is_active(cx).await;
+        let repository_b = fixture.repository_b.clone();
+
+        fixture
+            .workspace
+            .update_in(&mut fixture.cx, |workspace, window, cx| {
+                let project_path = repository_b
+                    .read(cx)
+                    .repo_path_to_project_path(&git::repository::repo_path("other.txt"), cx)
+                    .expect("the file belongs to the project");
+                ProjectDiff::deploy_at_project_path(workspace, project_path, window, cx);
+            });
+        fixture.cx.run_until_parked();
+
+        let shown_repository = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+            workspace
+                .items_of_type::<ProjectDiff>(cx)
+                .next()
+                .and_then(|diff| diff.read(cx).repo(cx))
+        });
+        assert_eq!(shown_repository, Some(repository_b));
     }
 }

@@ -8,10 +8,10 @@ use editor::{
 };
 use futures::{FutureExt as _, StreamExt as _, stream};
 use futures_lite::future::yield_now;
-use git::{repository::RepoPath, status::FileStatus};
+use git::{Amend, Commit, StageAll, UnstageAll, repository::RepoPath, status::FileStatus};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable, Render,
-    SharedString, Subscription, Task, WeakEntity,
+    Action, App, AppContext as _, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
+    Render, SharedString, Subscription, Task, WeakEntity,
 };
 use language::{Anchor, Buffer, BufferId, Capability, OffsetRangeExt};
 use multi_buffer::{MultiBuffer, PathKey};
@@ -174,6 +174,53 @@ impl DiffMultibuffer {
         self.branch_diff.update(cx, |branch_diff, cx| {
             branch_diff.set_repo(repo, cx);
         });
+    }
+
+    pub(crate) fn can_stage_all(&self, cx: &App) -> bool {
+        self.repo(cx)
+            .is_some_and(|repository| GitPanel::repository_can_stage_all(repository.read(cx)))
+    }
+
+    pub(crate) fn can_unstage_all(&self, cx: &App) -> bool {
+        self.repo(cx)
+            .is_some_and(|repository| GitPanel::repository_can_unstage_all(repository.read(cx)))
+    }
+
+    pub(crate) fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
+        let Some(repository) = self.repo(cx) else {
+            return;
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+                    panel.update(cx, |panel, cx| {
+                        panel.change_repository_stage(repository, stage, cx)
+                    });
+                }
+            })
+            .log_err();
+    }
+
+    fn act_in_shown_repository(
+        &mut self,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx));
+        if let Some((panel, repository)) = panel.zip(self.repo(cx))
+            && panel.read(cx).active_repository.as_ref() != Some(&repository)
+        {
+            let action = action.boxed_clone();
+            panel.update(cx, |panel, cx| {
+                panel.switch_repository_and_dispatch(repository, action, window, cx);
+            });
+        } else {
+            cx.propagate();
+        }
     }
 
     pub(crate) fn is_dirty(&self, cx: &App) -> bool {
@@ -852,6 +899,18 @@ impl Render for DiffMultibuffer {
         div()
             .track_focus(&self.focus_handle)
             .key_context(if is_empty { "EmptyPane" } else { "GitDiff" })
+            .on_action(cx.listener(|this, _: &StageAll, _, cx| {
+                this.change_all_files_stage(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UnstageAll, _, cx| {
+                this.change_all_files_stage(false, cx);
+            }))
+            .on_action(cx.listener(|this, action: &Commit, window, cx| {
+                this.act_in_shown_repository(action, window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &Amend, window, cx| {
+                this.act_in_shown_repository(action, window, cx);
+            }))
             .bg(cx.theme().colors().editor_background)
             .child(ui::background_image_layer(
                 ui::BackgroundImageTarget::EditorAndTools,

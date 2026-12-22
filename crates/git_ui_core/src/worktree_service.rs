@@ -1,9 +1,9 @@
 use std::error::Error;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::anyhow;
+use anyhow::{Context as _, anyhow};
 use askpass::AskPassDelegate;
 use collections::HashSet;
 use fs::Fs;
@@ -22,13 +22,13 @@ use workspace::{
 };
 use zed_actions::NewWorktreeBranchTarget;
 
-use git::repository::{FetchOptions, Remote};
+use git::repository::{Branch, FetchOptions, Remote};
 
 use util::ResultExt as _;
 
 use crate::askpass_modal::AskPassModal;
 use crate::notifications::{open_output, show_error_toast};
-use crate::worktree_dialog::NewWorktreeRequest;
+use crate::worktree_dialog::{NewWorktreeRequest, tracked_remote_upstream, upstream_ahead_of};
 use crate::worktree_names;
 
 /// A remote-tracking branch reference parsed into its remote and branch parts,
@@ -63,24 +63,66 @@ impl RemoteBranchName {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultBranch {
+    Local(String),
+    Remote(RemoteBranchName),
+}
+
+impl DefaultBranch {
+    pub fn resolve(name: &str, branches: &[Branch]) -> Option<Self> {
+        let is_listed = |is_remote: bool| {
+            branches
+                .iter()
+                .any(|branch| branch.is_remote() == is_remote && branch.name() == name)
+        };
+        if is_listed(true) {
+            RemoteBranchName::parse(name).map(Self::Remote)
+        } else {
+            is_listed(false).then(|| Self::Local(name.to_string()))
+        }
+    }
+
+    pub fn branch_name(&self) -> &str {
+        match self {
+            DefaultBranch::Local(name) => name,
+            DefaultBranch::Remote(remote) => &remote.branch_name,
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        match self {
+            DefaultBranch::Local(name) => name.clone(),
+            DefaultBranch::Remote(remote) => remote.display_name(),
+        }
+    }
+
+    pub fn branch_target(&self) -> NewWorktreeBranchTarget {
+        match self {
+            DefaultBranch::Local(name) => {
+                NewWorktreeBranchTarget::ExistingBranch { name: name.clone() }
+            }
+            DefaultBranch::Remote(remote) => NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: remote.remote_name.clone(),
+                branch_name: remote.branch_name.clone(),
+            },
+        }
+    }
+}
+
 /// A "create new worktree" option offered to the user. The set of targets is
 /// derived from repository state by [`worktree_create_targets`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorktreeCreateTarget {
     CurrentBranch,
-    DefaultBranch(RemoteBranchName),
+    DefaultBranch(DefaultBranch),
 }
 
 impl WorktreeCreateTarget {
     pub fn branch_target(&self) -> NewWorktreeBranchTarget {
         match self {
             WorktreeCreateTarget::CurrentBranch => NewWorktreeBranchTarget::CurrentBranch,
-            WorktreeCreateTarget::DefaultBranch(default_branch) => {
-                NewWorktreeBranchTarget::RemoteBranch {
-                    remote_name: default_branch.remote_name.clone(),
-                    branch_name: default_branch.branch_name.clone(),
-                }
-            }
+            WorktreeCreateTarget::DefaultBranch(default_branch) => default_branch.branch_target(),
         }
     }
 
@@ -103,11 +145,11 @@ impl WorktreeCreateTarget {
 }
 
 /// Determines which "create new worktree" options to surface for the given
-/// repository state: prefer the remote default branch when it differs from the
+/// repository state: prefer the default branch when it differs from the
 /// current branch, and otherwise offer the current branch.
 pub fn worktree_create_targets(
     has_multiple_repositories: bool,
-    default_branch: Option<RemoteBranchName>,
+    default_branch: Option<DefaultBranch>,
     current_branch_name: Option<&str>,
 ) -> Vec<WorktreeCreateTarget> {
     if has_multiple_repositories {
@@ -117,7 +159,7 @@ pub fn worktree_create_targets(
         return vec![WorktreeCreateTarget::CurrentBranch];
     };
     let is_different =
-        current_branch_name.is_none_or(|current| current != default_branch.branch_name);
+        current_branch_name.is_none_or(|current| current != default_branch.branch_name());
     let mut targets = vec![WorktreeCreateTarget::DefaultBranch(default_branch)];
     if is_different {
         targets.push(WorktreeCreateTarget::CurrentBranch);
@@ -433,13 +475,14 @@ fn create_worktree_askpass_delegate(
 
 async fn fetch_remote_for_worktree_base(
     git_repos: &[Entity<Repository>],
-    remote_name: String,
+    remote: &RemoteBranchName,
     askpass_delegates: Vec<AskPassDelegate>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
     if askpass_delegates.len() != git_repos.len() {
         return Err(anyhow!(
-            "Unable to fetch {remote_name}: missing credential prompt delegate"
+            "Unable to fetch {}: missing credential prompt delegate",
+            remote.remote_name
         ));
     }
 
@@ -451,9 +494,12 @@ async fn fetch_remote_for_worktree_base(
             .map(|(repo, askpass)| {
                 repo.update(cx, |repo, cx| {
                     repo.fetch(
-                        FetchOptions::Remote(Remote {
-                            name: remote_name.clone().into(),
-                        }),
+                        FetchOptions::RemoteBranch {
+                            remote: Remote {
+                                name: remote.remote_name.clone().into(),
+                            },
+                            branch: remote.branch_name.clone().into(),
+                        },
                         askpass,
                         cx,
                     )
@@ -467,6 +513,156 @@ async fn fetch_remote_for_worktree_base(
     }
 
     Ok(())
+}
+
+async fn fetch_worktree_base(
+    git_repos: &[Entity<Repository>],
+    remote: &RemoteBranchName,
+    askpass_delegates: Vec<AskPassDelegate>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    fetch_remote_for_worktree_base(git_repos, remote, askpass_delegates, cx)
+        .await
+        .map_err(|source| {
+            WorktreeFetchError {
+                remote_name: remote.remote_name.clone(),
+                branch_name: remote.branch_name.clone(),
+                source,
+            }
+            .into()
+        })
+}
+
+async fn read_branches_for_base(
+    repository: &Entity<Repository>,
+    local_ref: &str,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Vec<Branch>> {
+    let scan = cx
+        .update(|_, cx| repository.update(cx, |repository, _| repository.branches()))?
+        .await
+        .context("reading the branches was canceled")??;
+    if let Some(error) = scan.error
+        && !scan
+            .branches
+            .iter()
+            .any(|branch| branch.ref_name.as_ref() == local_ref)
+    {
+        anyhow::bail!("Cannot read the branches: {error}");
+    }
+    Ok(scan.branches)
+}
+
+async fn fresh_local_base(
+    repository: &Entity<Repository>,
+    branch_name: &str,
+    remote_branch_fetch_mode: RemoteBranchFetchMode,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Option<String>> {
+    let local_ref = format!("refs/heads/{branch_name}");
+    let mut branches = read_branches_for_base(repository, &local_ref, cx).await?;
+    let remote = branches
+        .iter()
+        .find(|branch| branch.ref_name.as_ref() == local_ref)
+        .and_then(tracked_remote_upstream);
+    if remote_branch_fetch_mode.should_fetch()
+        && let Some(remote) = remote
+    {
+        let askpass = workspace.update_in(cx, |_, window, cx| {
+            create_worktree_askpass_delegate(
+                cx.weak_entity(),
+                format!("git fetch {}", remote.remote_name),
+                window,
+                cx,
+            )
+        })?;
+        fetch_worktree_base(std::slice::from_ref(repository), &remote, vec![askpass], cx).await?;
+        branches = read_branches_for_base(repository, &local_ref, cx).await?;
+    }
+    Ok(upstream_ahead_of(&branches, &local_ref))
+}
+
+async fn local_branch_exists(
+    repository: &Entity<Repository>,
+    branch_name: &str,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<bool> {
+    let local_ref = format!("refs/heads/{branch_name}");
+    let branches = read_branches_for_base(repository, &local_ref, cx).await?;
+    Ok(branches
+        .iter()
+        .any(|branch| branch.ref_name.as_ref() == local_ref))
+}
+
+async fn branch_about_to_be_created(
+    repository: &Entity<Repository>,
+    target: &git::repository::CreateWorktreeTarget,
+    cx: &mut AsyncWindowContext,
+) -> Option<String> {
+    match target {
+        git::repository::CreateWorktreeTarget::NewBranch { branch_name, .. } => {
+            let exists = local_branch_exists(repository, branch_name, cx)
+                .await
+                .log_err()?;
+            (!exists).then(|| branch_name.clone())
+        }
+        git::repository::CreateWorktreeTarget::ExistingBranch { .. }
+        | git::repository::CreateWorktreeTarget::Detached { .. } => None,
+    }
+}
+
+async fn delete_branch_left_behind(
+    repository: &Entity<Repository>,
+    branch_name: String,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    if local_branch_exists(repository, &branch_name, cx).await? {
+        cx.update(|_, cx| {
+            repository.update(cx, |repository, _| {
+                repository.delete_branch(false, branch_name, true)
+            })
+        })?
+        .await
+        .context("deleting the branch was canceled")??;
+    }
+    Ok(())
+}
+
+async fn set_new_branch_upstream(
+    repository: &Entity<Repository>,
+    branch: String,
+    upstream: String,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let receiver = cx.update(|_, cx| {
+        repository.update(cx, |repository, _| {
+            repository.set_upstream(branch, Some(upstream))
+        })
+    })?;
+    // The worktree exists either way; without an upstream it only lacks the tracking.
+    match receiver.await {
+        Ok(result) => {
+            result.log_err();
+        }
+        Err(error) => log::error!("setting the new worktree's upstream was canceled: {error}"),
+    }
+    Ok(())
+}
+
+async fn resolve_symlinks(fs: &dyn Fs, path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(resolved) = fs.canonicalize(ancestor).await
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            return if rest.as_os_str().is_empty() {
+                resolved
+            } else {
+                resolved.join(rest)
+            };
+        }
+    }
+    path.to_path_buf()
 }
 
 /// Kicks off an async git-worktree creation for each repository. Returns:
@@ -838,10 +1034,10 @@ fn create_worktree_workspace_inner(
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
 
     let (all_git_repos, non_git_paths) = classify_worktrees(project.read(cx), cx);
-    let mut git_repos = all_git_repos.clone();
-    if let Some(only_repository) = &scope.only_repository {
-        git_repos.retain(|repository| repository == only_repository);
-    }
+    let git_repos = match &scope.only_repository {
+        Some(only_repository) => vec![only_repository.clone()],
+        None => all_git_repos.clone(),
+    };
     let preserved_git_paths: Vec<PathBuf> = all_git_repos
         .iter()
         .filter(|repo| !git_repos.iter().any(|selected| selected == *repo))
@@ -1080,28 +1276,45 @@ async fn do_create_worktree(
     if remote_branch_fetch_mode.should_fetch()
         && let Some((remote_name, branch_name)) = remote_branch_to_fetch(&branch_target)
     {
-        let remote_name = remote_name.to_string();
-        let branch_name = branch_name.to_string();
-        if let Err(error) = fetch_remote_for_worktree_base(
-            &git_repos,
-            remote_name.clone(),
-            fetch_askpass_delegates,
-            cx,
-        )
-        .await
-        {
-            return Err(WorktreeFetchError {
-                remote_name,
-                branch_name,
-                source: error,
-            }
-            .into());
-        }
+        let remote = RemoteBranchName {
+            remote_name: remote_name.to_string(),
+            branch_name: branch_name.to_string(),
+        };
+        fetch_worktree_base(&git_repos, &remote, fetch_askpass_delegates, cx).await?;
     }
+
+    let mut target = worktree_creation_target(&branch_target, check_out_branch);
+    if !check_out_branch
+        && let NewWorktreeBranchTarget::ExistingBranch { name } = &branch_target
+        && let [repository] = git_repos.as_slice()
+        && let Some(upstream) =
+            fresh_local_base(repository, name, remote_branch_fetch_mode, &workspace, cx).await?
+    {
+        target = git::repository::CreateWorktreeTarget::Detached {
+            base_sha: Some(upstream),
+        };
+    }
+
+    let tracked_branch = match &branch_target {
+        NewWorktreeBranchTarget::RemoteBranch {
+            remote_name,
+            branch_name,
+        } if check_out_branch => {
+            Some((branch_name.clone(), format!("{remote_name}/{branch_name}")))
+        }
+        NewWorktreeBranchTarget::CurrentBranch
+        | NewWorktreeBranchTarget::ExistingBranch { .. }
+        | NewWorktreeBranchTarget::RemoteBranch { .. } => None,
+    };
 
     let mut rng = rand::rng();
 
-    let target = worktree_creation_target(&branch_target, check_out_branch);
+    let mut new_branches = Vec::new();
+    for repository in &git_repos {
+        if let Some(branch) = branch_about_to_be_created(repository, &target, cx).await {
+            new_branches.push((repository.clone(), branch));
+        }
+    }
 
     let (creation_infos, path_remapping) = cx.update(|_, cx| {
         start_worktree_creations(
@@ -1118,17 +1331,34 @@ async fn do_create_worktree(
 
     let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
 
-    let created_paths = await_and_rollback_on_failure(creation_infos, fs, cx).await?;
+    let created_paths = match await_and_rollback_on_failure(creation_infos, fs, cx).await {
+        Ok(created_paths) => created_paths,
+        Err(error) => {
+            for (repository, branch) in new_branches {
+                delete_branch_left_behind(&repository, branch, cx)
+                    .await
+                    .log_err();
+            }
+            return Err(error);
+        }
+    };
 
+    if let Some((branch, upstream)) = tracked_branch {
+        for repository in &git_repos {
+            set_new_branch_upstream(repository, branch.clone(), upstream.clone(), cx).await?;
+        }
+    }
+
+    let has_non_git = !non_git_paths.is_empty();
+    let mut unchanged_paths = non_git_paths;
+    unchanged_paths.extend(preserved_git_paths);
     let mut all_paths = created_paths;
-    let has_non_git = !non_git_paths.is_empty() || !preserved_git_paths.is_empty();
-    all_paths.extend(non_git_paths.iter().cloned());
-    all_paths.extend(preserved_git_paths);
+    all_paths.extend(unchanged_paths.iter().cloned());
 
     open_worktree_workspace(
         all_paths,
         path_remapping,
-        non_git_paths,
+        unchanged_paths,
         has_non_git,
         previous_state,
         workspace,
@@ -1160,77 +1390,82 @@ async fn do_create_requested_worktree(
     if remote_branch_fetch_mode.should_fetch()
         && let Some(remote) = request.remote_to_fetch()
     {
-        if let Err(error) = fetch_remote_for_worktree_base(
+        fetch_worktree_base(
             std::slice::from_ref(&repository),
-            remote.remote_name.clone(),
+            remote,
             fetch_askpass_delegates,
             cx,
         )
-        .await
-        {
-            return Err(WorktreeFetchError {
-                remote_name: remote.remote_name.clone(),
-                branch_name: remote.branch_name.clone(),
-                source: error,
-            }
-            .into());
-        }
+        .await?;
     }
+    let request = if let Some(local_ref) = request.local_base_ref().map(str::to_string) {
+        let branches = read_branches_for_base(&repository, &local_ref, cx).await?;
+        request.with_fresh_base(&branches)
+    } else {
+        request
+    };
 
     let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
+    let is_local_project =
+        workspace.read_with(cx, |workspace, cx| workspace.project().read(cx).is_local())?;
+    let path = if is_local_project {
+        resolve_symlinks(fs.as_ref(), &request.path).await
+    } else {
+        request.path.clone()
+    };
     // The dialog checked the folder when it was edited, which can be long ago. A failed `git
     // worktree add` is rolled back by deleting the folder, so a folder that has files by now
     // must never reach git.
-    match crate::worktree_dialog::check_worktree_path(fs.as_ref(), &request.path).await {
+    match crate::worktree_dialog::check_worktree_path(fs.as_ref(), &path).await {
         crate::worktree_dialog::PathStatus::Available => {}
         crate::worktree_dialog::PathStatus::Checking
         | crate::worktree_dialog::PathStatus::NotEmpty => {
-            anyhow::bail!("{} already exists and is not empty", request.path.display())
+            anyhow::bail!("{} already exists and is not empty", path.display())
         }
         crate::worktree_dialog::PathStatus::NotADirectory => {
-            anyhow::bail!("{} is a file", request.path.display())
+            anyhow::bail!("{} is a file", path.display())
         }
         crate::worktree_dialog::PathStatus::UnderAFile(file) => {
             anyhow::bail!("{} is a file", file.display())
         }
         crate::worktree_dialog::PathStatus::Unreadable(error) => {
-            anyhow::bail!("Cannot read {}: {error}", request.path.display())
+            anyhow::bail!("Cannot read {}: {error}", path.display())
         }
     }
+    let target = request.target();
+    let new_branch = branch_about_to_be_created(&repository, &target, cx).await;
     let (work_directory, receiver) = cx.update(|_, cx| {
         repository.update(cx, |repository, _| {
             (
                 repository.work_directory_abs_path.to_path_buf(),
-                repository.create_worktree(request.target(), request.path.clone()),
+                repository.create_worktree(target, path.clone()),
             )
         })
     })?;
-    let created_paths = await_and_rollback_on_failure(
-        vec![(repository.clone(), request.path.clone(), receiver)],
-        fs,
-        cx,
-    )
-    .await?;
+    let creation =
+        await_and_rollback_on_failure(vec![(repository.clone(), path.clone(), receiver)], fs, cx)
+            .await;
+    let created_paths = match creation {
+        Ok(created_paths) => created_paths,
+        Err(error) => {
+            if let Some(branch) = new_branch {
+                delete_branch_left_behind(&repository, branch, cx)
+                    .await
+                    .log_err();
+            }
+            return Err(error);
+        }
+    };
 
     if let Some((branch, upstream)) = request.upstream() {
-        let receiver = cx.update(|_, cx| {
-            repository.update(cx, |repository, _| {
-                repository.set_upstream(branch, Some(upstream))
-            })
-        })?;
-        // The worktree exists either way; without an upstream it only lacks the tracking.
-        match receiver.await {
-            Ok(result) => {
-                result.log_err();
-            }
-            Err(error) => log::error!("setting the new worktree's upstream was canceled: {error}"),
-        }
+        set_new_branch_upstream(&repository, branch, upstream, cx).await?;
     }
 
+    let has_non_git = !non_git_paths.is_empty();
+    let mut unchanged_paths = non_git_paths;
+    unchanged_paths.extend(preserved_git_paths);
     let mut all_paths = created_paths;
-    let has_non_git = !non_git_paths.is_empty() || !preserved_git_paths.is_empty();
-    all_paths.extend(non_git_paths.iter().cloned());
-    all_paths.extend(preserved_git_paths);
+    all_paths.extend(unchanged_paths.iter().cloned());
 
     if open_in_new_window {
         workspace
@@ -1246,8 +1481,8 @@ async fn do_create_requested_worktree(
 
     open_worktree_workspace(
         all_paths,
-        vec![(work_directory, request.path.clone())],
-        non_git_paths,
+        vec![(work_directory, path)],
+        unchanged_paths,
         has_non_git,
         previous_state,
         workspace,
@@ -1285,7 +1520,12 @@ pub fn resolve_worktree_switch_remapping(
             })
             .collect();
 
-        let resolved_path = if basename_matches.len() == 1 {
+        let resolved_path = if worktrees
+            .iter()
+            .any(|worktree| worktree.path == selected_worktree_path)
+        {
+            Some(selected_worktree_path.to_path_buf())
+        } else if basename_matches.len() == 1 {
             Some(basename_matches[0].path.clone())
         } else if basename_matches.is_empty() {
             match selected_ref_name.as_ref() {
@@ -1422,7 +1662,7 @@ async fn do_switch_worktree(
 async fn open_worktree_workspace(
     all_paths: Vec<PathBuf>,
     path_remapping: Vec<(PathBuf, PathBuf)>,
-    non_git_paths: Vec<PathBuf>,
+    unchanged_paths: Vec<PathBuf>,
     has_non_git: bool,
     previous_state: PreviousWorkspaceState,
     workspace: WeakEntity<Workspace>,
@@ -1556,8 +1796,8 @@ async fn open_worktree_workspace(
                         return Some(remapped_path);
                     }
 
-                    for non_git in &non_git_paths {
-                        if original_path.starts_with(non_git) {
+                    for unchanged_path in &unchanged_paths {
+                        if original_path.starts_with(unchanged_path) {
                             return Some(original_path);
                         }
                     }
@@ -2107,6 +2347,132 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn test_a_remote_branch_checked_out_in_a_new_worktree_tracks_it_and_keeps_tabs(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "frontend": { ".git": {}, "main.rs": "" },
+                "backend": { ".git": {}, "lib.rs": "" },
+            }),
+        )
+        .await;
+        let frontend_dot_git = Path::new(path!("/root/frontend/.git"));
+        fs.insert_branches(frontend_dot_git, &["main", "origin/review"]);
+        let project = Project::test(
+            fs.clone(),
+            [
+                path!("/root/frontend").as_ref(),
+                path!("/root/backend").as_ref(),
+            ],
+            cx,
+        )
+        .await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let frontend = project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| {
+                    repository.read(cx).work_directory_abs_path.as_ref()
+                        == Path::new(path!("/root/frontend"))
+                })
+                .cloned()
+                .expect("the frontend repository is found")
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let main_workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let open_file = PathBuf::from(path!("/root/backend/lib.rs"));
+        main_workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(open_file.clone(), Default::default(), window, cx)
+            })
+            .await
+            .expect("the file opens");
+
+        main_workspace.update_in(cx, |workspace, window, cx| {
+            handle_create_worktree_in_repository(
+                workspace,
+                frontend,
+                &zed_actions::CreateWorktree {
+                    worktree_name: Some("review-tree".to_string()),
+                    branch_target: NewWorktreeBranchTarget::RemoteBranch {
+                        remote_name: "origin".to_string(),
+                        branch_name: "review".to_string(),
+                    },
+                },
+                window,
+                None,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let upstream = fs
+            .with_git_state(frontend_dot_git, false, |state| {
+                state
+                    .upstreams
+                    .get("review")
+                    .map(|upstream| upstream.ref_name.to_string())
+            })
+            .expect("the repository exists");
+        assert_eq!(upstream.as_deref(), Some("refs/remotes/origin/review"));
+        let open_files = multi_workspace.read_with(cx, |multi_workspace, cx| {
+            let workspace = multi_workspace.workspace();
+            assert_ne!(workspace, &main_workspace);
+            let workspace = workspace.read(cx);
+            workspace
+                .items(cx)
+                .filter_map(|item| item.project_path(cx))
+                .filter_map(|path| workspace.project().read(cx).absolute_path(&path, cx))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(open_files, [open_file]);
+    }
+
+    #[test]
+    fn test_switching_reaches_a_worktree_folder_named_like_the_project() {
+        let worktree = |path: &str, is_main: bool| git::repository::Worktree {
+            path: PathBuf::from(path),
+            ref_name: None,
+            sha: "abc".into(),
+            is_main,
+            is_bare: false,
+        };
+        let selected = PathBuf::from("/worktrees/calm-river/frontend");
+        let repositories = vec![
+            (
+                PathBuf::from("/code/frontend"),
+                vec![
+                    worktree("/code/frontend", true),
+                    worktree("/worktrees/calm-river/frontend", false),
+                ],
+            ),
+            (
+                PathBuf::from("/code/backend"),
+                vec![worktree("/code/backend", true)],
+            ),
+        ];
+        assert_eq!(
+            resolve_worktree_switch_remapping(&selected, &repositories).unwrap(),
+            vec![
+                (PathBuf::from("/code/frontend"), selected.clone()),
+                (
+                    PathBuf::from("/code/backend"),
+                    PathBuf::from("/code/backend")
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn test_new_worktree_from_a_ref_checks_out_branches_like_intellij() {
         use git::repository::CreateWorktreeTarget;
@@ -2179,10 +2545,7 @@ mod tests {
 
     #[test]
     fn test_worktree_create_targets() {
-        let origin_main = RemoteBranchName {
-            remote_name: "origin".to_string(),
-            branch_name: "main".to_string(),
-        };
+        let origin_main = default_remote("origin", "main");
 
         // Multiple repositories: only the current branch, regardless of default.
         assert_eq!(
@@ -2214,10 +2577,7 @@ mod tests {
 
     #[test]
     fn test_worktree_create_target_branch_label() {
-        let origin_main = RemoteBranchName {
-            remote_name: "origin".to_string(),
-            branch_name: "main".to_string(),
-        };
+        let origin_main = default_remote("origin", "main");
         assert_eq!(
             WorktreeCreateTarget::DefaultBranch(origin_main).branch_label(false, Some("feature")),
             "origin/main"
@@ -2243,6 +2603,10 @@ mod tests {
             remote_name: remote_name.to_string(),
             branch_name: branch_name.to_string(),
         }
+    }
+
+    fn default_remote(remote_name: &str, branch_name: &str) -> DefaultBranch {
+        DefaultBranch::Remote(remote(remote_name, branch_name))
     }
 
     #[test]
@@ -2291,7 +2655,8 @@ mod tests {
             NewWorktreeBranchTarget::CurrentBranch
         );
         assert_eq!(
-            WorktreeCreateTarget::DefaultBranch(remote("upstream", "release/2024")).branch_target(),
+            WorktreeCreateTarget::DefaultBranch(default_remote("upstream", "release/2024"))
+                .branch_target(),
             NewWorktreeBranchTarget::RemoteBranch {
                 remote_name: "upstream".to_string(),
                 branch_name: "release/2024".to_string(),
@@ -2302,9 +2667,9 @@ mod tests {
     #[test]
     fn a_detached_head_is_offered_beside_the_default_branch() {
         assert_eq!(
-            worktree_create_targets(false, Some(remote("origin", "main")), None),
+            worktree_create_targets(false, Some(default_remote("origin", "main")), None),
             vec![
-                WorktreeCreateTarget::DefaultBranch(remote("origin", "main")),
+                WorktreeCreateTarget::DefaultBranch(default_remote("origin", "main")),
                 WorktreeCreateTarget::CurrentBranch,
             ]
         );
@@ -2321,8 +2686,12 @@ mod tests {
     #[test]
     fn the_current_branch_matches_the_default_by_branch_name_only() {
         assert_eq!(
-            worktree_create_targets(false, Some(remote("upstream", "main")), Some("main")),
-            vec![WorktreeCreateTarget::DefaultBranch(remote(
+            worktree_create_targets(
+                false,
+                Some(default_remote("upstream", "main")),
+                Some("main")
+            ),
+            vec![WorktreeCreateTarget::DefaultBranch(default_remote(
                 "upstream", "main"
             ))],
             "a current main is the default branch whatever the remote is called"
@@ -2330,16 +2699,17 @@ mod tests {
         assert_eq!(
             worktree_create_targets(
                 false,
-                Some(remote("origin", "feature/x")),
+                Some(default_remote("origin", "feature/x")),
                 Some("feature/x")
             ),
-            vec![WorktreeCreateTarget::DefaultBranch(remote(
+            vec![WorktreeCreateTarget::DefaultBranch(default_remote(
                 "origin",
                 "feature/x"
             ))]
         );
         assert_eq!(
-            worktree_create_targets(false, Some(remote("origin", "main")), Some("Main")).len(),
+            worktree_create_targets(false, Some(default_remote("origin", "main")), Some("Main"))
+                .len(),
             2,
             "names compare exactly"
         );
@@ -2347,7 +2717,7 @@ mod tests {
 
     #[test]
     fn branch_labels_name_the_default_branch_whatever_the_repositories() {
-        let default = WorktreeCreateTarget::DefaultBranch(remote("origin", "ветка/🚀"));
+        let default = WorktreeCreateTarget::DefaultBranch(default_remote("origin", "ветка/🚀"));
         assert_eq!(default.branch_label(true, None), "origin/ветка/🚀");
         assert_eq!(default.branch_label(false, Some("x")), "origin/ветка/🚀");
         assert_eq!(

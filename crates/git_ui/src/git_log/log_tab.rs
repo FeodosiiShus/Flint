@@ -361,7 +361,7 @@ impl GitLogTab {
         self.update_log_filter(cx);
     }
 
-    fn resolved_log_filter(&self) -> Option<LogFilter> {
+    fn resolved_log_filter(&self, cx: &App) -> Option<LogFilter> {
         let users = &self.tab_properties.filters.users;
         let authors = if users.is_empty() {
             Vec::new()
@@ -372,11 +372,12 @@ impl GitLogTab {
             }
             filters::author_identities(users, self.current_user.as_ref(), all_users)
         };
-        Some(filters::log_filter(
-            &self.tab_properties,
-            &self.branch_names,
-            authors,
-        ))
+        let mut filter = filters::log_filter(&self.tab_properties, &self.branch_names, authors);
+        if let Some(repository) = &self.repository {
+            filter.revisions =
+                filters::qualified_revisions(filter.revisions, &repository.read(cx).branch_list);
+        }
+        Some(filter)
     }
 
     fn update_log_filter(&mut self, cx: &mut Context<Self>) {
@@ -386,7 +387,7 @@ impl GitLogTab {
         let Some(repository) = self.repository.clone() else {
             return;
         };
-        let Some(filter) = self.resolved_log_filter() else {
+        let Some(filter) = self.resolved_log_filter(cx) else {
             return;
         };
         if self.applied_filter.as_ref() != Some(&filter) {
@@ -973,6 +974,47 @@ impl Render for GitLogTab {
 mod tests {
     use super::*;
     use crate::git_log::properties::{BranchesSingleClickAction, LogColumn};
+
+    #[gpui::test]
+    async fn a_branch_filter_passes_the_full_branch_ref(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            std::path::Path::new("/project"),
+            serde_json::json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+        fs.insert_branches(std::path::Path::new("/project/.git"), &["main", "v1"]);
+        let project = Project::test(fs.clone(), [std::path::Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().downgrade());
+        let tab = cx.new_window_entity(|window, cx| {
+            GitLogTab::new("test".into(), workspace, project.clone(), window, cx)
+        });
+        cx.run_until_parked();
+
+        tab.update_in(cx, |tab, window, cx| {
+            tab.set_branch_filter(vec!["v1".into()], window, cx)
+        });
+        cx.run_until_parked();
+
+        let revisions = tab.read_with(&*cx, |tab, _| {
+            tab.applied_filter
+                .as_ref()
+                .map(|filter| filter.revisions.clone())
+        });
+        assert_eq!(revisions, Some(vec!["refs/heads/v1".into()]));
+    }
 
     #[test]
     fn child_properties_keep_the_fields_the_frame_owns() {

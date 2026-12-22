@@ -5,6 +5,13 @@ use ui::{Color, Icon, IconName, IconSize, SharedString};
 use util::ResultExt;
 use workspace::{self, Workspace};
 
+pub(crate) fn repository_directory_name(repo_url: &str) -> &str {
+    let url = repo_url.trim_end_matches('/');
+    let url = url.strip_suffix("/.git").unwrap_or(url);
+    let name = url.rsplit(['/', ':']).next().unwrap_or(url);
+    name.strip_suffix(".git").unwrap_or(name)
+}
+
 pub fn clone_and_open(
     repo_url: SharedString,
     workspace: WeakEntity<Workspace>,
@@ -26,12 +33,7 @@ pub fn clone_and_open(
             let mut paths = destination_prompt.await.ok()?.ok()??;
             let mut destination_dir = paths.pop()?;
 
-            let repo_name = repo_url
-                .split('/')
-                .next_back()
-                .map(|name| name.strip_suffix(".git").unwrap_or(name))
-                .unwrap_or("repository")
-                .to_owned();
+            let repo_name = repository_directory_name(&repo_url).to_owned();
 
             let clone_task = workspace
                 .update(cx, |workspace, cx| {

@@ -1252,14 +1252,17 @@ impl CommitTable {
             .filter_map(|row| {
                 let index = displayed.graph.commit_index_at_row(row)?;
                 let commit = displayed.commits.get(index)?;
+                let data = self.metadata.get(&commit.sha).cloned();
                 Some(MenuCommit {
                     sha: commit.sha,
-                    parents: commit.parents.to_vec(),
+                    parents: data
+                        .as_ref()
+                        .map_or_else(|| commit.parents.to_vec(), |data| data.parents.to_vec()),
                     labels: ref_labels::parse_ref_labels(
                         &commit.ref_names,
                         &self.ref_context.remote_names,
                     ),
-                    data: self.metadata.get(&commit.sha).cloned(),
+                    data,
                 })
             })
             .collect()
@@ -1317,7 +1320,9 @@ impl CommitTable {
             .into_iter()
             .filter(|(label, _)| label.name.starts_with(reference))
             .min_by(|(left, _), (right, _)| {
-                ref_labels::compare_ref_labels(left, right, current_branch)
+                (left.name.as_ref() != reference)
+                    .cmp(&(right.name.as_ref() != reference))
+                    .then_with(|| ref_labels::compare_ref_labels(left, right, current_branch))
             })
             .map(|(_, sha)| sha)
     }
@@ -1473,7 +1478,10 @@ impl CommitTable {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        if self.selected_rows().len() < 2 {
+        if self
+            .sha_at_row(row)
+            .is_some_and(|sha| !self.selection.contains(&sha))
+        {
             self.select_only_row(row);
             self.selection_changed(cx);
         }
@@ -2000,6 +2008,7 @@ impl CommitTable {
         }
         div()
             .id(("git-log-commit-row", row))
+            .debug_selector(|| format!("COMMIT_ROW-{}", commit.sha))
             .relative()
             .h(row_height)
             .w_full()

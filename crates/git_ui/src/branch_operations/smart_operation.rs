@@ -179,8 +179,9 @@ pub fn stash_local_changes(
         // later Abort or Continue must never pop.
         if wait_for_our_stashes(&repository, existing + 1, cx).await {
             cx.update(|cx| remember_operation_stash(&repository, cx));
+            return anyhow::Ok(true);
         }
-        anyhow::Ok(true)
+        anyhow::Ok(existing == 0)
     })
 }
 
@@ -301,7 +302,7 @@ async fn resolve_restore_conflicts(
                 &labels.operation_title,
                 &labels.destination_name,
                 true,
-                vec![view_saved_changes_action()],
+                vec![context.acting_on_repository(view_saved_changes_action())],
             ),
             ResolverBehavior::Plain,
             ResolveMode::Initial,

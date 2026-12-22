@@ -815,6 +815,29 @@ async fn accept_revision_for_a_side_marks_the_file_reviewed_and_records_the_choi
 }
 
 #[gpui::test]
+async fn accept_revision_yields_the_exact_side_even_when_the_diff_ignores_whitespace(
+    cx: &mut TestAppContext,
+) {
+    let texts = MergeTexts::new("a\n    b\nc\nX\n", "a\nb\nc\nd\n", "a\nb\nc\nY\n");
+    let model = cx.new(|cx| {
+        let buffers = MergeBuffers::detached(&texts, None, cx);
+        MergeConflictModel::new(buffers, &texts, FileConflictType::Default, cx)
+    });
+    model
+        .update(cx, |model, cx| {
+            model.rediff(ComparisonPolicy::IgnoreWhitespaces, cx)
+        })
+        .await
+        .expect("the diff should be computed");
+
+    model.update(cx, |model, cx| {
+        model.accept_revision_for_side(Side::Left, cx)
+    });
+
+    assert_eq!(result_text(cx, &model), texts.left);
+}
+
+#[gpui::test]
 async fn applying_changes_marks_everything_resolved_without_touching_the_text(
     cx: &mut TestAppContext,
 ) {

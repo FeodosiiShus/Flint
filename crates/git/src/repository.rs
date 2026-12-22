@@ -321,6 +321,7 @@ impl Branch {
 pub struct Tag {
     pub name: SharedString,
     pub commit_sha: SharedString,
+    pub object_sha: SharedString,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -533,6 +534,8 @@ const REBASE_APPLYING_MARKER: &str = "applying";
 const REMOTE_REF_MISSING_MESSAGE: &str = "remote ref does not exist";
 const NO_UPSTREAM_MESSAGE: &str = "has no upstream information";
 const RECENT_BRANCHES_REFLOG_DEPTH: &str = "200";
+const DEFAULT_BRANCH_REMOTES: [&str; 2] = ["upstream", "origin"];
+const GITLINK_FILE_MODE: u32 = 0o160000;
 
 pub fn classify_git_failure(stderr: &str) -> GitFailureKind {
     if let Some(files) = files_listed_after_marker(stderr, &LOCAL_CHANGES_OVERWRITTEN_MARKERS) {
@@ -691,6 +694,7 @@ fn parse_tags(output: &str) -> Vec<Tag> {
             Some(Tag {
                 name: name.to_string().into(),
                 commit_sha: commit_sha.to_string().into(),
+                object_sha: object_sha.to_string().into(),
             })
         })
         .collect()
@@ -943,6 +947,213 @@ async fn run_pathspec_command(
     Ok(())
 }
 
+async fn staged_deletions_missing_from_worktree(
+    git: &GitBinary,
+    paths: &[RepoPath],
+    env: &HashMap<String, String>,
+) -> Result<Vec<RepoPath>> {
+    let mut deletions = Vec::new();
+    for chunk in chunk_pathspecs(paths) {
+        let output = ensure_git_success(
+            git.build_stable_command_with_env(
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "--diff-filter=D",
+                    "--no-renames",
+                    "-z",
+                ],
+                env,
+            )
+            .env(LITERAL_PATHSPECS_ENV, "1")
+            .arg("--")
+            .args(chunk.iter().map(|path| path.as_unix_str()))
+            .output()
+            .await?,
+        )?;
+        let listing = String::from_utf8_lossy(&output.stdout);
+        for path in listing.split('\0').filter(|path| !path.is_empty()) {
+            let full_path = git.working_directory.join(path);
+            if smol::fs::symlink_metadata(full_path).await.is_err() {
+                deletions.push(RepoPath::new(path)?);
+            }
+        }
+    }
+    Ok(deletions)
+}
+
+fn without_paths(mut paths: Vec<RepoPath>, excluded: &[RepoPath]) -> Vec<RepoPath> {
+    if !excluded.is_empty() {
+        paths.retain(|path| !excluded.contains(path));
+    }
+    paths
+}
+
+async fn list_index_entries(
+    git: &GitBinary,
+    listing_flag: &str,
+    paths: &[RepoPath],
+    env: &HashMap<String, String>,
+) -> Result<Vec<u8>> {
+    let mut listing = Vec::new();
+    for chunk in chunk_pathspecs(paths) {
+        let output = ensure_git_success(
+            git.build_stable_command_with_env(&["ls-files", listing_flag, "-z"], env)
+                .env(LITERAL_PATHSPECS_ENV, "1")
+                .arg("--")
+                .args(chunk.iter().map(|path| path.as_unix_str()))
+                .output()
+                .await?,
+        )?;
+        listing.extend_from_slice(&output.stdout);
+    }
+    Ok(listing)
+}
+
+async fn stage_conflicted_gitlinks(
+    git: &GitBinary,
+    paths: &[RepoPath],
+    side: ConflictSide,
+    env: &HashMap<String, String>,
+) -> Result<Vec<RepoPath>> {
+    let listing = list_index_entries(git, "--unmerged", paths, env).await?;
+    let mut staged = Vec::new();
+    for entry in parse_unmerged_entries(&listing)? {
+        let (oid, mode) = match side {
+            ConflictSide::Ours => (entry.ours_oid, entry.ours_mode),
+            ConflictSide::Theirs => (entry.theirs_oid, entry.theirs_mode),
+        };
+        let Some(oid) = oid.filter(|_| mode == Some(GITLINK_FILE_MODE)) else {
+            continue;
+        };
+        let cache_info = format!("{GITLINK_FILE_MODE:o},{oid},{}", entry.path.as_unix_str());
+        ensure_git_success(
+            git.build_stable_command_with_env(&["update-index", "--cacheinfo", &cache_info], env)
+                .output()
+                .await?,
+        )?;
+        staged.push(entry.path);
+    }
+    Ok(staged)
+}
+
+async fn staged_gitlink_paths(
+    git: &GitBinary,
+    paths: &[RepoPath],
+    env: &HashMap<String, String>,
+) -> Result<Vec<RepoPath>> {
+    let listing = list_index_entries(git, "--stage", paths, env).await?;
+    let gitlink_prefix = format!("{GITLINK_FILE_MODE:o} ");
+    String::from_utf8_lossy(&listing)
+        .split('\0')
+        .filter_map(|record| record.split_once('\t'))
+        .filter(|(metadata, _)| metadata.starts_with(&gitlink_prefix) && metadata.ends_with(" 0"))
+        .map(|(_, path)| RepoPath::new(path))
+        .collect()
+}
+
+fn refspecs_fetch_branch(refspecs: &str, branch: &str) -> bool {
+    let branch_ref = format!("refs/heads/{branch}");
+    let matches = |pattern: &str| match pattern.split_once('*') {
+        Some((prefix, suffix)) => branch_ref
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.ends_with(suffix)),
+        None => pattern == branch_ref || pattern == branch,
+    };
+    let mut fetched = false;
+    for refspec in refspecs.lines() {
+        match refspec.strip_prefix('^') {
+            Some(excluded) if matches(excluded) => return false,
+            Some(_) => {}
+            None => {
+                let source = refspec.trim_start_matches('+').split(':').next();
+                fetched |= source.is_some_and(matches);
+            }
+        }
+    }
+    fetched
+}
+
+async fn verify_fetched_branch(git: &GitBinary, remote: &str, branch: &str) -> Result<()> {
+    let fetch_head = smol::fs::read(git.git_directory.join("FETCH_HEAD"))
+        .await
+        .context("reading FETCH_HEAD")?;
+    let fetch_head = String::from_utf8_lossy(&fetch_head);
+    let description_prefix = format!("branch '{branch}' of ");
+    let fetched_commit = fetch_head.lines().find_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let commit = fields.next()?;
+        let description = fields.nth(1)?;
+        description
+            .starts_with(&description_prefix)
+            .then_some(commit)
+    });
+    let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+    let not_updated = format!("git fetch {remote} did not update {remote}/{branch}");
+
+    let Some(fetched_commit) = fetched_commit else {
+        let refspecs = git
+            .build_stable_command(&["config", "--get-all", &format!("remote.{remote}.fetch")])
+            .output()
+            .await?;
+        if !refspecs_fetch_branch(&String::from_utf8_lossy(&refspecs.stdout), branch) {
+            bail!("{not_updated}");
+        }
+        let head_ref = format!("refs/remotes/{remote}/HEAD");
+        let head = git
+            .build_stable_command(&["symbolic-ref", "--quiet", &head_ref])
+            .output()
+            .await?;
+        if head.status.success() && String::from_utf8_lossy(&head.stdout).trim() == tracking_ref {
+            ensure_git_success(
+                git.build_stable_command(&["remote", "set-head", remote, "--delete"])
+                    .output()
+                    .await?,
+            )?;
+        }
+        bail!("{remote} no longer has a branch named {branch}");
+    };
+
+    let tracked = git
+        .build_stable_command(&["rev-parse", "--verify", "--quiet", &tracking_ref])
+        .output()
+        .await?;
+    anyhow::ensure!(
+        tracked.status.success()
+            && String::from_utf8_lossy(&tracked.stdout).trim() == fetched_commit,
+        "{not_updated}"
+    );
+    Ok(())
+}
+
+async fn has_pull_preference(git: &GitBinary, env: &HashMap<String, String>) -> Result<bool> {
+    let mut keys = vec!["pull.rebase".to_string(), "pull.ff".to_string()];
+    if let Some(branch) = current_branch_name(git).await? {
+        keys.push(format!("branch.{branch}.rebase"));
+    }
+    for key in keys {
+        let output = git
+            .build_stable_command_with_env(&["config", "--get", &key], env)
+            .output()
+            .await?;
+        if output.status.success() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn empty_tree_oid(git: &GitBinary) -> Result<String> {
+    let output = ensure_git_success(
+        git.build_command(&["hash-object", "-t", "tree", "--stdin"])
+            .stdin(Stdio::null())
+            .output()
+            .await?,
+    )?;
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
 async fn qualify_ambiguous_reference(
     git: &GitBinary,
     reference: String,
@@ -1020,7 +1231,8 @@ async fn rebase_in_worktree(
     let starts_rebase = matches!(action, RebaseAction::Start { .. });
     let args = match &action {
         RebaseAction::Start { upstream, branch } => {
-            let mut args = vec!["rebase".to_string(), upstream.clone()];
+            let upstream = qualify_ambiguous_reference(&git, upstream.clone(), &env).await?;
+            let mut args = vec!["rebase".to_string(), upstream];
             args.extend(branch.iter().cloned());
             args
         }
@@ -1201,6 +1413,24 @@ impl Worktree {
 
         dir_name.to_string()
     }
+}
+
+fn canonical_or_original(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+async fn configured_work_tree(git: &GitBinary, common_dir: &Path) -> Option<PathBuf> {
+    let config_path = common_dir.join("config");
+    let work_tree = git
+        .run(&[
+            OsStr::new("config"),
+            OsStr::new("--file"),
+            config_path.as_os_str(),
+            OsStr::new("core.worktree"),
+        ])
+        .await
+        .ok()?;
+    Some(common_dir.join(work_tree))
 }
 
 pub fn parse_worktrees_from_str<T: AsRef<str>>(
@@ -1538,23 +1768,44 @@ pub enum FetchOptions {
     All,
     Unshallow,
     Remote(Remote),
+    RemoteBranch {
+        remote: Remote,
+        branch: SharedString,
+    },
 }
 
 impl FetchOptions {
     pub fn to_proto(&self) -> Option<String> {
         match self {
             FetchOptions::All | FetchOptions::Unshallow => None,
-            FetchOptions::Remote(remote) => Some(remote.clone().name.into()),
+            FetchOptions::Remote(remote) | FetchOptions::RemoteBranch { remote, .. } => {
+                Some(remote.clone().name.into())
+            }
         }
     }
 
-    pub fn from_proto(remote_name: Option<String>, unshallow: bool) -> Self {
+    pub fn branch_to_proto(&self) -> Option<String> {
+        match self {
+            FetchOptions::All | FetchOptions::Unshallow | FetchOptions::Remote(_) => None,
+            FetchOptions::RemoteBranch { branch, .. } => Some(branch.to_string()),
+        }
+    }
+
+    pub fn from_proto(
+        remote_name: Option<String>,
+        unshallow: bool,
+        branch_name: Option<String>,
+    ) -> Self {
         if unshallow {
             return FetchOptions::Unshallow;
         }
-        match remote_name {
-            Some(name) => FetchOptions::Remote(Remote { name: name.into() }),
-            None => FetchOptions::All,
+        match (remote_name, branch_name) {
+            (Some(name), Some(branch)) => FetchOptions::RemoteBranch {
+                remote: Remote { name: name.into() },
+                branch: branch.into(),
+            },
+            (Some(name), None) => FetchOptions::Remote(Remote { name: name.into() }),
+            (None, _) => FetchOptions::All,
         }
     }
 
@@ -1562,7 +1813,7 @@ impl FetchOptions {
         match self {
             Self::All => SharedString::new_static("Fetch all remotes"),
             Self::Unshallow => SharedString::new_static("Fetch missing history"),
-            Self::Remote(remote) => remote.name.clone(),
+            Self::Remote(remote) | Self::RemoteBranch { remote, .. } => remote.name.clone(),
         }
     }
 }
@@ -1572,7 +1823,9 @@ impl std::fmt::Display for FetchOptions {
         match self {
             FetchOptions::All => write!(f, "--all"),
             FetchOptions::Unshallow => write!(f, "--unshallow"),
-            FetchOptions::Remote(remote) => write!(f, "{}", remote.name),
+            FetchOptions::Remote(remote) | FetchOptions::RemoteBranch { remote, .. } => {
+                write!(f, "{}", remote.name)
+            }
         }
     }
 }
@@ -2979,6 +3232,7 @@ impl GitRepository for RealGitRepository {
             let output = git
                 .build_command(&["checkout", &commit, "--"])
                 .envs(env.iter())
+                .env(LITERAL_PATHSPECS_ENV, "1")
                 .args(paths.iter().map(|path| path.as_unix_str()))
                 .output()
                 .await?;
@@ -3583,23 +3837,42 @@ impl GitRepository for RealGitRepository {
 
     fn worktrees(&self) -> BoxFuture<'_, Result<Vec<Worktree>>> {
         let git = self.git_binary();
-        let main_worktree_path = original_repo_path_from_common_dir(&self.common_dir);
+        let git_dir = self.path();
+        let common_dir = self.common_dir.clone();
+        let working_directory = self.working_directory.clone();
         self.executor
             .spawn(async move {
                 let output = git
                     .build_command(&["worktree", "list", "--porcelain"])
                     .output()
                     .await?;
-                if output.status.success() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    Ok(parse_worktrees_from_str(
-                        &stdout,
-                        main_worktree_path.as_deref(),
-                    ))
-                } else {
+                if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree list failed: {stderr}");
                 }
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if let Some(main_worktree_path) = original_repo_path_from_common_dir(&common_dir) {
+                    let main_worktree_path = canonical_or_original(main_worktree_path);
+                    return Ok(parse_worktrees_from_str(&stdout, Some(&main_worktree_path)));
+                }
+
+                let mut worktrees = parse_worktrees_from_str(&stdout, None);
+                let main_directory = if git_dir == common_dir {
+                    working_directory
+                } else {
+                    configured_work_tree(&git, &common_dir).await
+                };
+                if let Some(main_directory) = main_directory {
+                    let common_dir = canonical_or_original(common_dir);
+                    if let Some(main_worktree) = worktrees
+                        .iter_mut()
+                        .find(|worktree| worktree.path == common_dir)
+                    {
+                        main_worktree.path = canonical_or_original(main_directory);
+                        main_worktree.is_main = true;
+                    }
+                }
+                Ok(worktrees)
             })
             .boxed()
     }
@@ -3650,6 +3923,7 @@ impl GitRepository for RealGitRepository {
                 branch_name,
                 base_sha: start_point,
             } => {
+                args.push(OsString::from("--no-track"));
                 args.push(OsString::from("-b"));
                 args.push(OsString::from(branch_name));
                 args.push(OsString::from("--"));
@@ -4129,7 +4403,7 @@ impl GitRepository for RealGitRepository {
         let args = vec![
             "fetch".to_string(),
             remote,
-            format!("{remote_branch}:{local_branch}"),
+            format!("refs/heads/{remote_branch}:refs/heads/{local_branch}"),
         ];
         async move {
             run_network_git_checked(git, args, ask_pass, env, executor)
@@ -4349,7 +4623,13 @@ impl GitRepository for RealGitRepository {
                     DiffType::HeadToIndex => {
                         git.build_command(&["diff", "--staged"]).output().await?
                     }
-                    DiffType::HeadToWorktree => git.build_command(&["diff"]).output().await?,
+                    DiffType::HeadToWorktree => {
+                        let base = match resolve_commit(&git, "HEAD").await? {
+                            Some(head) => head,
+                            None => empty_tree_oid(&git).await?,
+                        };
+                        git.build_command(&["diff", &base, "--"]).output().await?
+                    }
                     DiffType::MergeBase { base_ref } => {
                         ensure_revision_is_not_an_option(&base_ref)?;
                         git.build_command(&["diff", "--merge-base", base_ref.as_ref(), "--"])
@@ -4379,8 +4659,12 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git_binary = git_binary?;
-                let mut args: Vec<String> =
-                    vec!["diff".into(), "--numstat".into(), "--no-renames".into()];
+                let mut args: Vec<String> = vec![
+                    "diff".into(),
+                    "--numstat".into(),
+                    "--no-renames".into(),
+                    "-z".into(),
+                ];
                 match diff {
                     DiffStatType::HeadToIndex => args.extend(["--cached".into(), "HEAD".into()]),
                     DiffStatType::HeadToWorktree => args.push("HEAD".into()),
@@ -4441,6 +4725,7 @@ impl GitRepository for RealGitRepository {
                     let output = git
                         .build_command(&["reset", "--quiet", "--"])
                         .envs(env.iter())
+                        .env(LITERAL_PATHSPECS_ENV, "1")
                         .args(paths.iter().map(|p| p.as_std_path()))
                         .output()
                         .await?;
@@ -4480,6 +4765,7 @@ impl GitRepository for RealGitRepository {
                     let output = git
                         .build_command(&["ls-files", "--unmerged", "-z", "--"])
                         .envs(env.iter())
+                        .env(LITERAL_PATHSPECS_ENV, "1")
                         .args(paths.iter().map(|path| path.as_unix_str()))
                         .output()
                         .await?;
@@ -4496,6 +4782,7 @@ impl GitRepository for RealGitRepository {
                         let output = git
                             .build_command(&["checkout", checkout_mode, "--"])
                             .envs(env.iter())
+                            .env(LITERAL_PATHSPECS_ENV, "1")
                             .args(group.iter())
                             .output()
                             .await?;
@@ -4625,7 +4912,9 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary_in_worktree();
         classify_task(self.executor.spawn(async move {
             let git = git?;
-            run_pathspec_command(&git, &["checkout", side.checkout_flag()], &paths, &env).await
+            let gitlinks = stage_conflicted_gitlinks(&git, &paths, side, &env).await?;
+            let file_paths = without_paths(paths, &gitlinks);
+            run_pathspec_command(&git, &["checkout", side.checkout_flag()], &file_paths, &env).await
         }))
     }
 
@@ -4650,6 +4939,8 @@ impl GitRepository for RealGitRepository {
                 .into_iter()
                 .chain(sparse_flags.iter().copied())
                 .collect::<Vec<_>>();
+            let staged_gitlinks = staged_gitlink_paths(&git, &to_add, &env).await?;
+            let to_add = without_paths(to_add, &staged_gitlinks);
             run_pathspec_command(&git, &add_arguments, &to_add, &env).await?;
             let remove_arguments = ["rm"]
                 .into_iter()
@@ -4667,6 +4958,7 @@ impl GitRepository for RealGitRepository {
             let git = git?;
             let mut arguments: Vec<OsString> = vec!["commit".into()];
             if message_file.exists() {
+                arguments.push("--cleanup=strip".into());
                 arguments.push("-F".into());
                 arguments.push(message_file.into_os_string());
             } else {
@@ -4698,23 +4990,36 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
+                let deletions = staged_deletions_missing_from_worktree(&git, &paths, &env).await?;
+                run_pathspec_command(&git, &["reset", "--quiet"], &deletions, &env).await?;
                 let mut args = vec!["stash", "push", "--quiet", "--include-untracked"];
                 if let Some(message) = message.as_deref() {
                     args.extend_from_slice(&["--message", message]);
                 }
                 args.push("--");
-                let output = git
-                    .build_command(&args)
-                    .envs(env.iter())
+                let mut command = git.build_command(&args);
+                command.envs(env.iter());
+                if !paths.is_empty() {
+                    command.env(LITERAL_PATHSPECS_ENV, "1");
+                }
+                let output = command
                     .args(paths.iter().map(|p| p.as_unix_str()))
                     .output()
                     .await?;
 
-                anyhow::ensure!(
-                    output.status.success(),
-                    "Failed to stash:\n{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                if !output.status.success() {
+                    run_pathspec_command(
+                        &git,
+                        &["update-index", "--force-remove"],
+                        &deletions,
+                        &env,
+                    )
+                    .await?;
+                    anyhow::bail!(
+                        "Failed to stash:\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
                 Ok(())
             })
             .boxed()
@@ -4942,6 +5247,20 @@ impl GitRepository for RealGitRepository {
                 is_trusted,
             )
             .with_console(console);
+            let local_ref = format!("refs/heads/{branch_name}");
+            let is_local_branch = git
+                .build_command(&["show-ref", "--verify", "--quiet", &local_ref])
+                .output()
+                .await?
+                .status
+                .success();
+            let refspec = if !is_local_branch {
+                format!("{branch_name}:{remote_branch_name}")
+            } else if remote_branch_name.starts_with("refs/") {
+                format!("{local_ref}:{remote_branch_name}")
+            } else {
+                format!("{local_ref}:refs/heads/{remote_branch_name}")
+            };
             let mut command = git.build_command(&["push", "--progress"]);
             command
                 .envs(env.iter())
@@ -4950,7 +5269,7 @@ impl GitRepository for RealGitRepository {
                     PushOptions::Force => "--force-with-lease",
                 }))
                 .arg(remote_name)
-                .arg(format!("{}:{}", branch_name, remote_branch_name))
+                .arg(refspec)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -4992,6 +5311,8 @@ impl GitRepository for RealGitRepository {
 
             if rebase {
                 command.arg("--rebase");
+            } else if !has_pull_preference(&git, &env).await? {
+                command.arg("--no-rebase");
             }
 
             command
@@ -5031,13 +5352,21 @@ impl GitRepository for RealGitRepository {
                 is_trusted,
             )
             .with_console(console);
-            let mut command = git.build_command(&["fetch", &remote_name]);
+            let mut command = git.build_command(&["fetch"]);
+            if matches!(fetch_options, FetchOptions::RemoteBranch { .. }) {
+                command.arg("--write-fetch-head");
+            }
             command
+                .arg(&remote_name)
                 .envs(env.iter())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
-            run_git_command(env, ask_pass, command, executor).await
+            let output = run_git_command(env, ask_pass, command, executor).await?;
+            if let FetchOptions::RemoteBranch { remote, branch } = fetch_options {
+                verify_fetched_branch(&git, &remote.name, &branch).await?;
+            }
+            Ok(output)
         }
         .boxed()
     }
@@ -5047,6 +5376,17 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 ensure_revision_is_not_an_option(&branch)?;
+                for key in [
+                    format!("branch.{branch}.pushRemote"),
+                    "remote.pushDefault".to_string(),
+                ] {
+                    let configured_push_remote = read_config_value(&git, &key)
+                        .await?
+                        .filter(|name| !name.is_empty());
+                    if let Some(name) = configured_push_remote {
+                        return Ok(Some(Remote { name: name.into() }));
+                    }
+                }
                 let output = git
                     .build_command(&["rev-parse", "--abbrev-ref"])
                     .arg(format!("{branch}@{{push}}"))
@@ -5055,14 +5395,21 @@ impl GitRepository for RealGitRepository {
                 if !output.status.success() {
                     return Ok(None);
                 }
-                let remote_name = String::from_utf8_lossy(&output.stdout)
-                    .split('/')
-                    .next()
-                    .map(|name| Remote {
-                        name: name.trim().to_string().into(),
-                    });
+                let configured = git
+                    .build_command(&["for-each-ref", "--format=%(push:remotename)"])
+                    .arg(format!("refs/heads/{branch}"))
+                    .output()
+                    .await?;
+                let configured = String::from_utf8_lossy(&configured.stdout);
+                let tracking_ref = String::from_utf8_lossy(&output.stdout);
+                let remote_name = match configured.trim() {
+                    "" => tracking_ref.split('/').next(),
+                    configured => Some(configured),
+                };
 
-                Ok(remote_name)
+                Ok(remote_name.map(|name| Remote {
+                    name: name.trim().to_string().into(),
+                }))
             })
             .boxed()
     }
@@ -5099,20 +5446,19 @@ impl GitRepository for RealGitRepository {
                     "Failed to get all remotes:\n{}",
                     String::from_utf8_lossy(&output.stderr)
                 );
-                let remote_names: HashSet<Remote> = String::from_utf8_lossy(&output.stdout)
+                let listing = String::from_utf8_lossy(&output.stdout);
+                let mut remote_names = listing
                     .lines()
-                    .filter(|line| !line.is_empty())
-                    .filter_map(|line| {
-                        let mut split_line = line.split_whitespace();
-                        let remote_name = split_line.next()?;
+                    .filter_map(|line| line.split_whitespace().next())
+                    .collect::<Vec<_>>();
+                remote_names.dedup();
 
-                        Some(Remote {
-                            name: remote_name.trim().to_string().into(),
-                        })
+                Ok(remote_names
+                    .into_iter()
+                    .map(|name| Remote {
+                        name: name.to_string().into(),
                     })
-                    .collect();
-
-                Ok(remote_names.into_iter().collect())
+                    .collect())
             })
             .boxed()
     }
@@ -5370,61 +5716,71 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary();
         self.executor
             .spawn(async move {
-                let output = git
-                    .run(&[
-                        "for-each-ref",
-                        "--format=%(refname)\t%(symref)",
-                        "refs/remotes/upstream/HEAD",
-                        "refs/remotes/origin/HEAD",
-                        "refs/heads/",
-                    ])
+                let configured_branch = git
+                    .run(&["config", "init.defaultBranch"])
                     .await
-                    .unwrap_or_default();
+                    .ok()
+                    .filter(|branch| !branch.is_empty());
+                let branch_names = configured_branch
+                    .as_deref()
+                    .into_iter()
+                    .chain(["main", "master"])
+                    .collect::<Vec<_>>();
+                let head_refs = DEFAULT_BRANCH_REMOTES
+                    .map(|remote| (remote, format!("refs/remotes/{remote}/HEAD")));
+                let remote_refs = DEFAULT_BRANCH_REMOTES
+                    .iter()
+                    .flat_map(|remote| {
+                        branch_names
+                            .iter()
+                            .map(move |branch| (*remote, format!("refs/remotes/{remote}/{branch}")))
+                    })
+                    .collect::<Vec<_>>();
+                let local_refs = branch_names
+                    .iter()
+                    .map(|branch| format!("refs/heads/{branch}"))
+                    .collect::<Vec<_>>();
+                let mut args = vec!["for-each-ref", "--format=%(refname)\t%(symref)"];
+                args.extend(
+                    head_refs
+                        .iter()
+                        .chain(&remote_refs)
+                        .map(|(_, ref_name)| ref_name.as_str()),
+                );
+                args.extend(local_refs.iter().map(String::as_str));
+                let output = git.run(&args).await.unwrap_or_default();
                 let refs: HashMap<&str, &str> = output
                     .lines()
                     .filter_map(|line| line.split_once('\t'))
                     .collect();
-
-                if let Some(target) = refs.get("refs/remotes/upstream/HEAD") {
-                    let strip_prefix = if include_remote_name {
-                        "refs/remotes/"
+                let short_name = |remote: &str, ref_name: &str| -> Option<SharedString> {
+                    let name = ref_name.strip_prefix("refs/remotes/")?;
+                    let name = if include_remote_name {
+                        name
                     } else {
-                        "refs/remotes/upstream/"
+                        name.strip_prefix(remote)?.strip_prefix('/')?
                     };
-                    if let Some(branch) = target.strip_prefix(strip_prefix) {
-                        return Ok(Some(branch.into()));
-                    }
-                }
+                    Some(name.to_string().into())
+                };
 
-                if let Some(target) = refs.get("refs/remotes/origin/HEAD") {
-                    let strip_prefix = if include_remote_name {
-                        "refs/remotes/"
-                    } else {
-                        "refs/remotes/origin/"
-                    };
-                    if let Some(branch) = target.strip_prefix(strip_prefix) {
-                        return Ok(Some(branch.into()));
-                    }
-                }
+                let head_target = head_refs.iter().find_map(|(remote, head_ref)| {
+                    short_name(remote, refs.get(head_ref.as_str())?)
+                });
+                let remote_branch = || {
+                    remote_refs
+                        .iter()
+                        .filter(|(_, ref_name)| refs.contains_key(ref_name.as_str()))
+                        .find_map(|(remote, ref_name)| short_name(remote, ref_name))
+                };
+                let local_branch = || {
+                    local_refs
+                        .iter()
+                        .zip(&branch_names)
+                        .find(|(ref_name, _)| refs.contains_key(ref_name.as_str()))
+                        .map(|(_, branch)| SharedString::from(branch.to_string()))
+                };
 
-                let local_branch_exists =
-                    |branch: &str| refs.contains_key(format!("refs/heads/{branch}").as_str());
-
-                if let Ok(default_branch) = git.run(&["config", "init.defaultBranch"]).await {
-                    if local_branch_exists(&default_branch) {
-                        return Ok(Some(default_branch.into()));
-                    }
-                }
-
-                if local_branch_exists("main") {
-                    return Ok(Some(SharedString::new_static("main")));
-                }
-
-                if local_branch_exists("master") {
-                    return Ok(Some(SharedString::new_static("master")));
-                }
-
-                Ok(None)
+                Ok(head_target.or_else(remote_branch).or_else(local_branch))
             })
             .boxed()
     }
@@ -5506,6 +5862,7 @@ impl GitRepository for RealGitRepository {
             let mut git_log_command = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
             git_log_command.extend(log_source_args.iter().map(|arg| arg.as_ref()));
             let mut command = git.build_command(&git_log_command);
+            command.env(LITERAL_PATHSPECS_ENV, "1");
             command.stdout(Stdio::piped());
             command.stderr(Stdio::piped());
 
@@ -5604,6 +5961,7 @@ impl GitRepository for RealGitRepository {
 
             args.extend(log_source_args.iter().map(|arg| arg.as_ref()));
             let mut command = git.build_command(&args);
+            command.env(LITERAL_PATHSPECS_ENV, "1");
             command.stdout(Stdio::piped());
             command.stderr(Stdio::null());
 
@@ -5680,7 +6038,11 @@ impl GitRepository for RealGitRepository {
             .to_vec();
             args.extend(paths.iter().map(|path| OsString::from(path.as_unix_str())));
 
-            let output = git.build_command(&args).output().await?;
+            let output = git
+                .build_command(&args)
+                .env(LITERAL_PATHSPECS_ENV, "1")
+                .output()
+                .await?;
             anyhow::ensure!(
                 output.status.success(),
                 "git log failed:\n{}",
@@ -7126,7 +7488,11 @@ async fn read_graph_commits(
 ) -> Result<Vec<Arc<InitialGraphCommitData>>> {
     let mut command_args = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
     command_args.extend(args.iter().map(|argument| argument.as_ref()));
-    let output = git.build_command(&command_args).output().await?;
+    let output = git
+        .build_command(&command_args)
+        .env(LITERAL_PATHSPECS_ENV, "1")
+        .output()
+        .await?;
     anyhow::ensure!(
         output.status.success(),
         "git log command failed with {}: {}",
@@ -7140,7 +7506,11 @@ async fn read_graph_commits(
 async fn read_commit_shas(git: &GitBinary, args: &[Cow<'_, str>]) -> Result<HashSet<Oid>> {
     let mut command_args = vec!["log", SEARCH_COMMIT_FORMAT];
     command_args.extend(args.iter().map(|argument| argument.as_ref()));
-    let output = git.build_command(&command_args).output().await?;
+    let output = git
+        .build_command(&command_args)
+        .env(LITERAL_PATHSPECS_ENV, "1")
+        .output()
+        .await?;
     anyhow::ensure!(
         output.status.success(),
         "git log command failed with {}: {}",
@@ -7334,6 +7704,9 @@ fn checkpoint_author_envs() -> HashMap<String, String> {
 
 #[cfg(test)]
 mod extra_tests;
+
+#[cfg(test)]
+mod scenario_tests;
 
 #[cfg(test)]
 mod tests {
@@ -11025,46 +11398,607 @@ exit 2
         let repo_dir = tempfile::tempdir().unwrap();
         git_init_repo(repo_dir.path());
 
-        let repo = RealGitRepository::new(
-            &repo_dir.path().join(".git"),
-            None,
-            Some("git".into()),
-            cx.executor(),
-        )
-        .unwrap();
+        let path = repo_dir.path();
+        let repo = open_real_repository(path, cx);
 
-        assert_eq!(repo.default_branch(false).await.unwrap(), None);
+        async fn assert_default_branch(
+            repository: &RealGitRepository,
+            with_remote: Option<&str>,
+            without_remote: Option<&str>,
+        ) {
+            assert_eq!(
+                repository.default_branch(true).await.unwrap().as_deref(),
+                with_remote
+            );
+            assert_eq!(
+                repository.default_branch(false).await.unwrap().as_deref(),
+                without_remote
+            );
+        }
+
+        assert_default_branch(&repo, None, None).await;
+
+        git_command(path, ["commit", "--allow-empty", "-m", "Initial commit"]);
+        git_command(path, ["branch", "master"]);
+        assert_default_branch(&repo, Some("main"), Some("main")).await;
+
+        git_command(path, ["branch", "trunk"]);
+        git_command(path, ["config", "init.defaultBranch", "trunk"]);
+        assert_default_branch(&repo, Some("trunk"), Some("trunk")).await;
+        git_command(path, ["config", "--unset", "init.defaultBranch"]);
+
+        git_command(path, ["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        assert_default_branch(&repo, Some("origin/master"), Some("master")).await;
 
         git_command(
-            repo_dir.path(),
-            ["commit", "--allow-empty", "-m", "Initial commit"],
+            path,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/gone",
+            ],
         );
+        assert_default_branch(&repo, Some("origin/master"), Some("master")).await;
 
-        assert_eq!(
-            repo.default_branch(false).await.unwrap(),
-            Some("main".into())
-        );
+        git_command(path, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_default_branch(&repo, Some("origin/main"), Some("main")).await;
 
         git_command(
-            repo_dir.path(),
-            ["update-ref", "refs/remotes/origin/main", "HEAD"],
+            path,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/master",
+            ],
+        );
+        assert_default_branch(&repo, Some("origin/master"), Some("master")).await;
+
+        git_command(path, ["update-ref", "refs/remotes/upstream/master", "HEAD"]);
+        git_command(path, ["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+        assert_default_branch(&repo, Some("upstream/master"), Some("master")).await;
+
+        git_command(
+            path,
+            ["update-ref", "refs/remotes/upstream/develop", "HEAD"],
         );
         git_command(
-            repo_dir.path(),
+            path,
+            [
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/develop",
+            ],
+        );
+        git_command(
+            path,
             [
                 "symbolic-ref",
                 "refs/remotes/origin/HEAD",
                 "refs/remotes/origin/main",
             ],
         );
+        assert_default_branch(&repo, Some("upstream/develop"), Some("develop")).await;
+
+        git_command(path, ["symbolic-ref", "-d", "refs/remotes/upstream/HEAD"]);
+        git_command(path, ["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+        git_command(path, ["update-ref", "-d", "refs/remotes/upstream/master"]);
+        git_command(path, ["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+        git_command(path, ["config", "init.defaultBranch", "trunk"]);
+        assert_default_branch(&repo, Some("origin/trunk"), Some("trunk")).await;
+
+        for remote_ref in [
+            "refs/remotes/upstream/develop",
+            "refs/remotes/origin/trunk",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/master",
+        ] {
+            git_command(path, ["update-ref", "-d", remote_ref]);
+        }
+        git_command(path, ["config", "--unset", "init.defaultBranch"]);
+        git_command(path, ["checkout", "-b", "other"]);
+        git_command(path, ["branch", "-D", "main"]);
+        assert_default_branch(&repo, Some("master"), Some("master")).await;
+
+        git_command(path, ["branch", "-D", "master"]);
+        assert_default_branch(&repo, None, None).await;
+    }
+
+    #[gpui::test]
+    async fn test_create_worktree_new_branch_starts_at_base_without_upstream(
+        cx: &mut TestAppContext,
+    ) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let (_, clone) = clone_remote_repository_with_main_and_feature(temp_dir.path());
+        git_command(&clone, ["branch", "--no-track", "local", "origin/feature"]);
+        git_command(&clone, ["tag", "v1", "origin/feature"]);
+        let linked = temp_dir.path().join("linked");
+        git_command(
+            &clone,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("-b"),
+                OsStr::new("linked"),
+                linked.as_os_str(),
+            ],
+        );
+        commit_file(&linked, "linked.txt", "linked\n", "linked");
+
+        let bases = [
+            "refs/remotes/origin/feature",
+            "refs/heads/local",
+            "refs/tags/v1",
+            "HEAD",
+        ];
+        for (directory_index, directory) in [&clone, &linked].into_iter().enumerate() {
+            let repository = open_real_repository(directory, cx);
+            for (base_index, base) in bases.into_iter().enumerate() {
+                let branch_name = format!("new-{directory_index}-{base_index}");
+                let worktree_path = temp_dir.path().join(&branch_name);
+                repository
+                    .create_worktree(
+                        CreateWorktreeTarget::NewBranch {
+                            branch_name: branch_name.clone(),
+                            base_sha: Some(base.to_string()),
+                        },
+                        worktree_path.clone(),
+                    )
+                    .await
+                    .unwrap();
+
+                assert_eq!(
+                    git_command_output(&worktree_path, ["rev-parse", "HEAD"]),
+                    git_command_output(directory, ["rev-parse", &format!("{base}^{{commit}}")])
+                );
+                let merge_key = format!("branch.{branch_name}.merge");
+                git_command_expecting_failure(&clone, ["config", "--get", &merge_key]);
+            }
+        }
+    }
+
+    fn init_superproject_with_submodule(temp_dir: &Path) -> PathBuf {
+        let library = temp_dir.join("library");
+        git_init_repo(&library);
+        git_command(&library, ["commit", "--allow-empty", "-m", "library"]);
+        let superproject = temp_dir.join("superproject");
+        git_init_repo(&superproject);
+        git_command(
+            &superproject,
+            [
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "../library",
+                "sm",
+            ],
+        );
+        git_command(&superproject, ["commit", "-m", "add submodule"]);
+        superproject
+    }
+
+    #[gpui::test]
+    async fn test_worktrees_report_the_submodule_checkout_as_main(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let submodule = init_superproject_with_submodule(temp_dir.path()).join("sm");
+        let linked = temp_dir.path().join("linked");
+        git_command(
+            &submodule,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("--detach"),
+                linked.as_os_str(),
+            ],
+        );
+
+        for directory in [&submodule, &linked] {
+            let worktrees = open_real_repository(directory, cx)
+                .worktrees()
+                .await
+                .unwrap();
+            let main_paths = worktrees
+                .iter()
+                .filter(|worktree| worktree.is_main)
+                .map(|worktree| worktree.path.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(main_paths, vec![fs::canonicalize(&submodule).unwrap()]);
+            assert_eq!(worktrees.len(), 2);
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_worktrees_find_the_main_checkout_opened_through_a_symlink(
+        cx: &mut TestAppContext,
+    ) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let repo_dir = temp_dir.path().join("repo");
+        init_repo_with_base_commit(&repo_dir);
+        let link = temp_dir.path().join("link");
+        std::os::unix::fs::symlink(&repo_dir, &link).unwrap();
+
+        let worktrees = open_real_repository(&link, cx).worktrees().await.unwrap();
+
+        assert_eq!(worktrees.len(), 1);
+        assert!(worktrees[0].is_main);
+    }
+
+    fn commit_route_files(path: &Path) {
+        git_init_repo(path);
+        fs::create_dir(path.join("app")).unwrap();
+        fs::write(path.join("app/[id].tsx"), "base\n").unwrap();
+        fs::write(path.join("app/i.tsx"), "base\n").unwrap();
+        git_command(path, ["add", "app"]);
+        git_command(path, ["commit", "-m", "base"]);
+    }
+
+    #[gpui::test]
+    async fn test_discard_unstage_and_stash_treat_paths_literally(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        commit_route_files(path);
+        let repository = open_real_repository(path, cx);
+        let env = Arc::new(test_commit_envs());
+        let route = repo_path("app/[id].tsx");
+        let change_both = || {
+            fs::write(path.join("app/[id].tsx"), "changed\n").unwrap();
+            fs::write(path.join("app/i.tsx"), "changed\n").unwrap();
+        };
+        let read = |file: &str| fs::read_to_string(path.join(file)).unwrap();
+
+        change_both();
+        repository
+            .checkout_files("HEAD".into(), vec![route.clone()], env.clone())
+            .await
+            .unwrap();
+        assert_eq!(read("app/[id].tsx"), "base\n");
+        assert_eq!(read("app/i.tsx"), "changed\n");
+
+        change_both();
+        git_command(path, ["add", "app"]);
+        repository
+            .unstage_paths(vec![route.clone()], env.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            git_command_output(path, ["diff", "--cached", "--name-only"]),
+            "app/i.tsx"
+        );
+
+        git_command(path, ["reset", "--hard"]);
+        change_both();
+        repository
+            .stash_paths(vec![route], None, env)
+            .await
+            .unwrap();
+        assert_eq!(read("app/[id].tsx"), "base\n");
+        assert_eq!(read("app/i.tsx"), "changed\n");
+    }
+
+    #[gpui::test]
+    async fn test_unresolve_paths_leaves_other_conflicted_files_alone(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        commit_route_files(path);
+        for (branch, content) in [("feature", "feature\n"), ("main", "main\n")] {
+            if branch == "feature" {
+                git_command(path, ["checkout", "-b", branch]);
+            } else {
+                git_command(path, ["checkout", branch]);
+            }
+            fs::write(path.join("app/[id].tsx"), content).unwrap();
+            fs::write(path.join("app/i.tsx"), content).unwrap();
+            git_command(path, ["commit", "-am", branch]);
+        }
+        git_command_expecting_failure(path, ["merge", "feature"]);
+        fs::write(path.join("app/[id].tsx"), "resolved\n").unwrap();
+        git_command(path, ["add", ":(literal)app/[id].tsx"]);
+        fs::write(path.join("app/i.tsx"), "half resolved\n").unwrap();
+
+        open_real_repository(path, cx)
+            .unresolve_paths(
+                vec![repo_path("app/[id].tsx")],
+                Arc::new(test_commit_envs()),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(
-            repo.default_branch(false).await.unwrap(),
-            Some("main".into())
+            fs::read_to_string(path.join("app/i.tsx")).unwrap(),
+            "half resolved\n"
         );
+        assert!(
+            fs::read_to_string(path.join("app/[id].tsx"))
+                .unwrap()
+                .contains("<<<<<<<")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_path_history_does_not_match_other_files_by_pattern(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        commit_route_files(path);
+        commit_file(path, "app/i.tsx", "changed\n", "only the other file");
+        let repository = open_real_repository(path, cx);
+        let route = repo_path("app/[id].tsx");
+
+        for source in [
+            LogSource::Path(route.clone()),
+            LogSource::Filtered(LogFilter {
+                paths: vec![route],
+                ..Default::default()
+            }),
+        ] {
+            let (request_tx, request_rx) = async_channel::unbounded();
+            repository
+                .initial_graph_data(source, LogOrder::DateOrder, request_tx)
+                .await
+                .unwrap();
+            let mut commit_count = 0;
+            while let Ok(commits) = request_rx.try_recv() {
+                commit_count += commits.len();
+            }
+            assert_eq!(commit_count, 1);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_stash_paths_accepts_staged_deletions_and_renames(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        git_init_repo(path);
+        for file in ["renamed", "deleted", "modified"] {
+            fs::write(path.join(file), format!("{file}\n")).unwrap();
+            git_command(path, ["add", file]);
+        }
+        git_command(path, ["commit", "-m", "base"]);
+        git_command(path, ["mv", "renamed", "target"]);
+        git_command(path, ["rm", "deleted"]);
+        fs::write(path.join("modified"), "changed\n").unwrap();
+        let repository = open_real_repository(path, cx);
+        let env = Arc::new(test_commit_envs());
+
+        repository
+            .stash_paths(
+                ["deleted", "modified", "renamed", "target"]
+                    .map(repo_path)
+                    .to_vec(),
+                None,
+                env.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(git_command_output(path, ["status", "--porcelain"]), "");
+
+        repository.stash_pop(None, env).await.unwrap();
+        assert!(!path.join("renamed").exists());
+        assert!(!path.join("deleted").exists());
+        assert!(path.join("target").exists());
         assert_eq!(
-            repo.default_branch(true).await.unwrap(),
-            Some("origin/main".into())
+            fs::read_to_string(path.join("modified")).unwrap(),
+            "changed\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_get_push_remote_keeps_slashes_in_remote_names(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        git_command(temp_dir.path(), ["init", "--bare", "remote.git"]);
+        let path = temp_dir.path().join("repo");
+        init_repo_with_base_commit(&path);
+        git_command(&path, ["remote", "add", "my/fork", "../remote.git"]);
+        git_command(&path, ["checkout", "-b", "topic"]);
+        git_command(&path, ["push", "-u", "my/fork", "topic"]);
+
+        let remote = open_real_repository(&path, cx)
+            .get_push_remote("topic".into())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            remote,
+            Some(Remote {
+                name: "my/fork".into()
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn test_worktree_diff_includes_staged_changes(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        git_init_repo(path);
+        fs::write(path.join("staged.txt"), "added before the first commit\n").unwrap();
+        git_command(path, ["add", "staged.txt"]);
+        let repository = open_real_repository(path, cx);
+
+        let diff = repository.diff(DiffType::HeadToWorktree).await.unwrap();
+        assert!(diff.contains("+added before the first commit"), "{diff}");
+
+        git_command(path, ["commit", "-m", "base"]);
+        fs::write(path.join("staged.txt"), "staged change\n").unwrap();
+        git_command(path, ["add", "staged.txt"]);
+
+        let diff = repository.diff(DiffType::HeadToWorktree).await.unwrap();
+        assert!(diff.contains("+staged change"), "{diff}");
+    }
+
+    #[gpui::test]
+    async fn test_diff_stat_reports_non_ascii_paths(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        git_init_repo(path);
+        commit_file(path, "ж два.txt", "one\n", "base");
+        fs::write(path.join("ж два.txt"), "one\ntwo\n").unwrap();
+
+        let stat = open_real_repository(path, cx)
+            .diff_stat(DiffStatType::HeadToWorktree, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            stat.entries.to_vec(),
+            vec![(
+                repo_path("ж два.txt"),
+                crate::status::DiffStat {
+                    added: 1,
+                    deleted: 0
+                }
+            )]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_diff_tree_reports_file_type_changes(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        init_repo_with_base_commit(path);
+        let blob = git_command_output(path, ["rev-parse", "HEAD:file.txt"]);
+        let cache_info = format!("120000,{blob},file.txt");
+        git_command(path, ["update-index", "--cacheinfo", &cache_info]);
+        git_command(path, ["commit", "-m", "turn into a link"]);
+
+        let diff = open_real_repository(path, cx)
+            .diff_tree(DiffTreeType::MergeBase {
+                base: "HEAD~1".into(),
+                head: "HEAD".into(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            diff.entries.get(&repo_path("file.txt")),
+            Some(&TreeDiffStatus::Modified {
+                old: blob.parse().unwrap()
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn test_push_and_fast_forward_a_branch_that_shares_its_name_with_a_tag(
+        cx: &mut TestAppContext,
+    ) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let (remote_directory, clone_directory) =
+            clone_remote_repository_with_main_and_feature(temp_dir.path());
+        git_command(&clone_directory, ["checkout", "-b", "release"]);
+        git_command(&clone_directory, ["push", "origin", "release"]);
+        git_command(&clone_directory, ["tag", "release"]);
+        git_command(&clone_directory, ["push", "origin", "refs/tags/release"]);
+        commit_file(&clone_directory, "release.txt", "release\n", "release");
+        let repository = open_real_repository(&clone_directory, cx);
+
+        repository
+            .push(
+                "release".into(),
+                "release".into(),
+                "origin".into(),
+                None,
+                noop_askpass(cx),
+                None,
+                Arc::new(test_commit_envs()),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+        let pushed = git_command_output(&clone_directory, ["rev-parse", "refs/heads/release"]);
+        assert_eq!(
+            git_command_output(&remote_directory, ["rev-parse", "refs/heads/release"]),
+            pushed
+        );
+
+        git_command(&clone_directory, ["checkout", "main"]);
+        git_command(
+            &clone_directory,
+            ["branch", "-f", "release", "refs/tags/release"],
+        );
+        repository
+            .fast_forward_branch(
+                "origin".into(),
+                "release".into(),
+                "release".into(),
+                noop_askpass(cx),
+                Arc::new(test_commit_envs()),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            git_command_output(&clone_directory, ["rev-parse", "refs/heads/release"]),
+            pushed
+        );
+    }
+
+    #[gpui::test]
+    async fn test_accepting_a_submodule_side_stages_that_commit(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = init_superproject_with_submodule(temp_dir.path());
+        let submodule = path.join("sm");
+        git_command(&path, ["checkout", "-b", "theirs"]);
+        git_command(&submodule, ["commit", "--allow-empty", "-m", "theirs"]);
+        let theirs = git_command_output(&submodule, ["rev-parse", "HEAD"]);
+        git_command(&path, ["commit", "-am", "theirs"]);
+        git_command(&path, ["checkout", "main"]);
+        git_command(&submodule, ["checkout", "HEAD~1"]);
+        git_command(&submodule, ["commit", "--allow-empty", "-m", "ours"]);
+        git_command(&path, ["commit", "-am", "ours"]);
+        git_command_expecting_failure(&path, ["merge", "theirs"]);
+        let repository = open_real_repository(&path, cx);
+        let env = Arc::new(test_commit_envs());
+
+        repository
+            .checkout_conflict_side(vec![repo_path("sm")], ConflictSide::Theirs, env.clone())
+            .await
+            .unwrap();
+        repository
+            .mark_conflicts_resolved(vec![repo_path("sm")], Vec::new(), env)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            git_command_output(&path, ["ls-files", "--stage", "sm"]),
+            format!("160000 {theirs} 0\tsm")
         );
     }
 
@@ -11397,11 +12331,13 @@ exit 2
             vec![
                 Tag {
                     name: "v2".into(),
-                    commit_sha: "commitb".into()
+                    commit_sha: "commitb".into(),
+                    object_sha: "tagobject".into()
                 },
                 Tag {
                     name: "v1".into(),
-                    commit_sha: "commita".into()
+                    commit_sha: "commita".into(),
+                    object_sha: "commita".into()
                 },
             ]
         );
@@ -11511,6 +12447,8 @@ exit 2
         );
         git_command(repo_dir.path(), ["branch", "collides"]);
         git_command(repo_dir.path(), ["tag", "collides", &base_sha]);
+        let annotated_object =
+            git_command_output(repo_dir.path(), ["rev-parse", "refs/tags/annotated"]);
 
         let repository = open_real_repository(repo_dir.path(), cx);
         let mut tags = repository.tags().await.unwrap();
@@ -11521,15 +12459,18 @@ exit 2
             vec![
                 Tag {
                     name: "annotated".into(),
-                    commit_sha: second_sha.into()
+                    commit_sha: second_sha.into(),
+                    object_sha: annotated_object.into()
                 },
                 Tag {
                     name: "collides".into(),
-                    commit_sha: base_sha.clone().into()
+                    commit_sha: base_sha.clone().into(),
+                    object_sha: base_sha.clone().into()
                 },
                 Tag {
                     name: "lightweight".into(),
-                    commit_sha: base_sha.into()
+                    commit_sha: base_sha.clone().into(),
+                    object_sha: base_sha.into()
                 },
             ]
         );
@@ -13487,7 +14428,7 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
         let parents = git_command_output(path, ["rev-list", "--parents", "-n", "1", "HEAD"]);
         assert_eq!(parents.split_whitespace().count(), 3);
         assert_eq!(
-            git_command_output(path, ["log", "-1", "--format=%s"]),
+            git_command_output(path, ["log", "-1", "--format=%B"]),
             "Merge branch 'feature'"
         );
         assert_eq!(fs::read_to_string(path.join("file.txt")).unwrap(), "main\n");

@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collections::HashSet;
+use collections::{HashMap, HashSet};
+use fs::Fs;
 use fuzzy::StringMatchCandidate;
 use git::repository::Worktree as GitWorktree;
 use gpui::{
@@ -20,7 +21,7 @@ use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace, dock::DockP
 
 use crate::notifications::show_error_toast;
 use crate::worktree_dialog::{BranchMode, NewWorktreePrefill};
-use crate::worktree_service::{RemoteBranchName, WorktreeCreateTarget, worktree_create_targets};
+use crate::worktree_service::{DefaultBranch, WorktreeCreateTarget, worktree_create_targets};
 use zed_actions::{
     CreateWorktree, NewWorktreeBranchTarget, OpenWorktreeInNewWindow, SwitchWorktree,
 };
@@ -104,6 +105,10 @@ impl WorktreePicker {
             repository.update(cx, |repository, _| repository.default_branch(true))
         });
 
+        let branches_request = repository
+            .clone()
+            .map(|repository| repository.update(cx, |repository, _| repository.branches()));
+
         let initial_matches = vec![WorktreeEntry::CreateFromCurrentBranch];
 
         let delegate = WorktreePickerDelegate {
@@ -124,7 +129,9 @@ impl WorktreePicker {
             active_worktree_paths,
             hovered_delete_index: None,
             deleting_worktree_paths: HashSet::default(),
+            resolved_paths: HashMap::default(),
         };
+        let fs = delegate.project.read(cx).fs().clone();
 
         let picker = cx.new(|cx| {
             Picker::list(delegate, window, cx)
@@ -165,10 +172,29 @@ impl WorktreePicker {
                     None => None,
                 };
 
+                let branches = match branches_request {
+                    Some(req) => req
+                        .await
+                        .ok()
+                        .and_then(|result| result.log_err())
+                        .map(|scan| scan.branches)
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+
+                let project_paths = picker_handle.update_in(cx, |picker, window, cx| {
+                    picker.delegate.refresh_project_worktree_paths(window, cx);
+                    picker.delegate.project_worktree_paths.clone()
+                })?;
+                let resolved_paths = cx
+                    .background_spawn(resolve_symlinked_paths(fs, project_paths))
+                    .await;
+
                 picker_handle.update_in(cx, |picker, window, cx| {
                     picker.delegate.all_worktrees = all_worktrees;
                     picker.delegate.default_branch =
-                        default_branch.and_then(|branch| RemoteBranchName::parse(&branch));
+                        default_branch.and_then(|name| DefaultBranch::resolve(&name, &branches));
+                    picker.delegate.resolved_paths = resolved_paths;
                     picker.delegate.refresh_project_worktree_paths(window, cx);
                     picker.refresh(window, cx);
                 })?;
@@ -268,7 +294,7 @@ impl Render for WorktreePicker {
 enum WorktreeEntry {
     CreateFromCurrentBranch,
     CreateFromDefaultBranch {
-        default_branch: RemoteBranchName,
+        default_branch: DefaultBranch,
     },
     Separator,
     SectionHeader(SharedString),
@@ -278,7 +304,7 @@ enum WorktreeEntry {
     },
     CreateNamed {
         name: String,
-        from_branch: Option<RemoteBranchName>,
+        from_branch: Option<DefaultBranch>,
         disabled_reason: Option<String>,
     },
 }
@@ -294,13 +320,29 @@ struct WorktreePickerDelegate {
     workspace: WeakEntity<Workspace>,
     focused_dock: Option<DockPosition>,
     current_branch_name: Option<String>,
-    default_branch: Option<RemoteBranchName>,
+    default_branch: Option<DefaultBranch>,
     has_multiple_repositories: bool,
     focus_handle: FocusHandle,
     show_footer: bool,
     modifiers: Modifiers,
     hovered_delete_index: Option<usize>,
     deleting_worktree_paths: HashSet<PathBuf>,
+    resolved_paths: HashMap<PathBuf, PathBuf>,
+}
+
+async fn resolve_symlinked_paths(
+    fs: Arc<dyn Fs>,
+    paths: HashSet<PathBuf>,
+) -> HashMap<PathBuf, PathBuf> {
+    let mut resolved_paths = HashMap::default();
+    for path in paths {
+        if let Some(resolved) = fs.canonicalize(&path).await.log_err()
+            && resolved != path
+        {
+            resolved_paths.insert(path, resolved);
+        }
+    }
+    resolved_paths
 }
 
 fn worktree_name_anchor<'a>(
@@ -439,7 +481,7 @@ fn unfiltered_entries(
 fn filtered_entries(
     matched_worktrees: Vec<(GitWorktree, Vec<usize>)>,
     name: String,
-    default_branch: Option<RemoteBranchName>,
+    default_branch: Option<DefaultBranch>,
     disabled_reason: Option<String>,
 ) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = matched_worktrees
@@ -479,9 +521,9 @@ fn dialog_prefill_for(
     entry: &WorktreeEntry,
     current_branch: Option<&str>,
 ) -> Option<NewWorktreePrefill> {
-    let current_branch = || current_branch.map(str::to_string);
+    let current_branch = || current_branch.unwrap_or("HEAD").to_string();
     let (branch_name, git_ref) = match entry {
-        WorktreeEntry::CreateFromCurrentBranch => (None, current_branch()),
+        WorktreeEntry::CreateFromCurrentBranch => (None, Some(current_branch())),
         WorktreeEntry::CreateFromDefaultBranch { default_branch } => {
             (None, Some(default_branch.display_name()))
         }
@@ -491,10 +533,12 @@ fn dialog_prefill_for(
             disabled_reason: None,
         } => (
             Some(name.clone()),
-            from_branch
-                .as_ref()
-                .map(RemoteBranchName::display_name)
-                .or_else(current_branch),
+            Some(
+                from_branch
+                    .as_ref()
+                    .map(DefaultBranch::display_name)
+                    .unwrap_or_else(current_branch),
+            ),
         ),
         WorktreeEntry::CreateNamed {
             disabled_reason: Some(_),
@@ -675,6 +719,17 @@ impl WorktreePickerDelegate {
         }
 
         self.project_worktree_paths = paths;
+
+        for paths in [
+            &mut self.active_worktree_paths,
+            &mut self.project_worktree_paths,
+        ] {
+            let resolved: Vec<PathBuf> = paths
+                .iter()
+                .filter_map(|path| self.resolved_paths.get(path).cloned())
+                .collect();
+            paths.extend(resolved);
+        }
     }
 
     fn is_force_delete_hovering_index(&self, index: usize) -> bool {
@@ -873,7 +928,14 @@ impl WorktreePickerDelegate {
                         .project()
                         .read(cx)
                         .visible_worktrees(cx)
-                        .any(|worktree| worktree.read(cx).abs_path().as_ref() == worktree_path)
+                        .any(|worktree| {
+                            let abs_path = worktree.read(cx).abs_path();
+                            abs_path.as_ref() == worktree_path
+                                || self
+                                    .resolved_paths
+                                    .get(abs_path.as_ref())
+                                    .is_some_and(|resolved| resolved == worktree_path)
+                        })
             })
     }
 
@@ -1110,10 +1172,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                             workspace,
                             &CreateWorktree {
                                 worktree_name: None,
-                                branch_target: NewWorktreeBranchTarget::RemoteBranch {
-                                    remote_name: default_branch.remote_name.clone(),
-                                    branch_name: default_branch.branch_name.clone(),
-                                },
+                                branch_target: default_branch.branch_target(),
                             },
                             window,
                             self.focused_dock,
@@ -1165,10 +1224,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     return;
                 }
                 let branch_target = match from_branch {
-                    Some(branch) => NewWorktreeBranchTarget::RemoteBranch {
-                        remote_name: branch.remote_name.clone(),
-                        branch_name: branch.branch_name.clone(),
-                    },
+                    Some(branch) => branch.branch_target(),
                     None => NewWorktreeBranchTarget::CurrentBranch,
                 };
                 if let Some(workspace) = self.workspace.upgrade() {
@@ -1465,7 +1521,7 @@ impl PickerDelegate for WorktreePickerDelegate {
             } => {
                 let branch_label = from_branch
                     .as_ref()
-                    .map(RemoteBranchName::display_name)
+                    .map(DefaultBranch::display_name)
                     .unwrap_or_else(|| {
                         self.current_branch_name
                             .clone()
@@ -1678,6 +1734,10 @@ fn create_new_list_item(
 }
 
 #[cfg(test)]
+#[path = "worktree_creation_tests.rs"]
+mod worktree_creation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fs::FakeFs;
@@ -1733,11 +1793,11 @@ mod tests {
         }
     }
 
-    fn origin(branch: &str) -> RemoteBranchName {
-        RemoteBranchName {
+    fn origin(branch: &str) -> DefaultBranch {
+        DefaultBranch::Remote(crate::worktree_service::RemoteBranchName {
             remote_name: "origin".to_string(),
             branch_name: branch.to_string(),
-        }
+        })
     }
 
     fn describe(entries: &[WorktreeEntry]) -> Vec<String> {
@@ -1759,7 +1819,7 @@ mod tests {
                     "create {name} from {} ({})",
                     from_branch
                         .as_ref()
-                        .map_or("current".to_string(), RemoteBranchName::display_name),
+                        .map_or("current".to_string(), DefaultBranch::display_name),
                     disabled_reason.as_deref().unwrap_or("enabled")
                 ),
             })
@@ -2083,8 +2143,8 @@ mod tests {
         );
         assert_eq!(
             prefill(&WorktreeEntry::CreateFromCurrentBranch, None),
-            Some((new, None, None)),
-            "a detached HEAD leaves the base to the dialog"
+            Some((new, None, Some("HEAD".to_string()))),
+            "a detached HEAD starts from HEAD as the entry says"
         );
         assert_eq!(
             prefill(
@@ -2187,6 +2247,10 @@ mod tests {
             path!("/root/project/.git").as_ref(),
             &[("file.txt", "buffer_text".to_string())],
             "deadbeef",
+        );
+        fs.insert_branches(
+            path!("/root/project/.git").as_ref(),
+            &["main", "origin/main"],
         );
 
         let project = Project::test(fs.clone(), [path!("/root/project").as_ref()], cx).await;
@@ -2339,6 +2403,232 @@ mod tests {
                     "stale project worktree path should be removed during refresh"
                 );
             });
+        });
+    }
+
+    async fn picker_for_branches(
+        branches: &[&str],
+        configure: impl FnOnce(&FakeFs),
+        cx: &mut TestAppContext,
+    ) -> (
+        Arc<FakeFs>,
+        Entity<WorktreePicker>,
+        Entity<project::git_store::Repository>,
+        VisualTestContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            workspace::WorkspaceSettings::register(cx);
+            cx.set_global(db::AppDatabase::test_new());
+        });
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        fs.insert_tree(
+            path!("/root"),
+            json!({ "project": { ".git": {}, "file.txt": "" }, "worktrees": {} }),
+        )
+        .await;
+        fs.insert_branches(path!("/root/project/.git").as_ref(), branches);
+        configure(&fs);
+        let project = Project::test(fs.clone(), [path!("/root/project").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project.repositories(cx).values().next().unwrap().clone()
+        });
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        let worktree_picker = cx.update(|window, cx| {
+            cx.new(|cx| WorktreePicker::new(project, workspace.downgrade(), window, cx))
+        });
+        cx.run_until_parked();
+        (fs, worktree_picker, repository, cx)
+    }
+
+    async fn type_query(
+        worktree_picker: &Entity<WorktreePicker>,
+        query: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        let update_matches = worktree_picker.update_in(cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker
+                    .delegate
+                    .update_matches(query.to_string(), window, cx)
+            })
+        });
+        update_matches.await;
+        cx.run_until_parked();
+    }
+
+    fn confirm_entry(
+        worktree_picker: &Entity<WorktreePicker>,
+        index: usize,
+        secondary: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        worktree_picker.update_in(cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.selected_index = index;
+                picker.delegate.confirm(secondary, window, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    async fn linked_worktree_commits(
+        repository: &Entity<project::git_store::Repository>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        repository
+            .update(cx, |repository, _| repository.worktrees())
+            .await
+            .expect("the job ran")
+            .expect("git listed the worktrees")
+            .into_iter()
+            .filter(|worktree| !worktree.is_main)
+            .map(|worktree| worktree.sha.to_string())
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn test_a_name_typed_in_the_picker_starts_from_a_local_only_default_branch(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, worktree_picker, repository, mut cx) =
+            picker_for_branches(&["topic", "main"], |_| {}, cx).await;
+        type_query(&worktree_picker, "spike", &mut cx).await;
+        confirm_entry(&worktree_picker, 0, true, &mut cx);
+        assert_eq!(
+            linked_worktree_commits(&repository, &mut cx).await,
+            ["main"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_the_local_default_entry_does_not_start_behind_its_upstream(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, worktree_picker, repository, mut cx) = picker_for_branches(
+            &["main", "fork/main"],
+            |fs| {
+                fs.with_git_state(path!("/root/project/.git").as_ref(), true, |state| {
+                    state.upstreams.insert(
+                        "main".to_string(),
+                        git::repository::Upstream {
+                            ref_name: "refs/remotes/fork/main".into(),
+                            tracking: git::repository::UpstreamTracking::Tracked(
+                                git::repository::UpstreamTrackingStatus {
+                                    ahead: 0,
+                                    behind: 2,
+                                },
+                            ),
+                        },
+                    );
+                })
+                .expect("the repository exists");
+            },
+            cx,
+        )
+        .await;
+        confirm_entry(&worktree_picker, 0, true, &mut cx);
+        assert_eq!(
+            linked_worktree_commits(&repository, &mut cx).await,
+            ["refs/remotes/fork/main"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_the_current_branch_entry_of_a_detached_head_fills_in_head(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, worktree_picker, _repository, mut cx) = picker_for_branches(
+            &["main", "origin/main"],
+            |fs| {
+                fs.with_git_state(path!("/root/project/.git").as_ref(), true, |state| {
+                    state.current_branch_name = None;
+                })
+                .expect("the repository exists");
+            },
+            cx,
+        )
+        .await;
+        let index = worktree_picker.read_with(&cx, |worktree_picker, cx| {
+            worktree_picker
+                .picker
+                .read(cx)
+                .delegate
+                .matches
+                .iter()
+                .position(|entry| matches!(entry, WorktreeEntry::CreateFromCurrentBranch))
+                .expect("a detached HEAD is offered")
+        });
+        confirm_entry(&worktree_picker, index, false, &mut cx);
+        let form = open_dialog_form(&worktree_picker, &mut cx).expect("the dialog is open");
+        form.read_with(&cx, |form, _| {
+            assert_eq!(form.chosen().map(|entry| entry.name.as_ref()), Some("HEAD"));
+        });
+    }
+
+    #[test]
+    fn a_default_branch_is_local_or_remote_by_the_branch_list_not_by_its_slash() {
+        let branch = |ref_name: &str| git::repository::Branch {
+            is_head: false,
+            ref_name: ref_name.to_string().into(),
+            upstream: None,
+            most_recent_commit: None,
+        };
+        let branches = [
+            branch("refs/heads/team/main"),
+            branch("refs/remotes/origin/main"),
+        ];
+        assert_eq!(
+            DefaultBranch::resolve("team/main", &branches),
+            Some(DefaultBranch::Local("team/main".to_string()))
+        );
+        assert_eq!(
+            DefaultBranch::resolve("origin/main", &branches),
+            Some(origin("main"))
+        );
+        assert_eq!(DefaultBranch::resolve("main", &branches), None);
+    }
+
+    #[gpui::test]
+    async fn test_a_worktree_open_through_a_symlink_cannot_be_deleted(cx: &mut TestAppContext) {
+        let (fs, old_picker, _repository, worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+        let link = Path::new(path!("/root/linked"));
+        fs::Fs::create_symlink(fs.as_ref(), link, worktree_path.clone())
+            .await
+            .expect("the fake file system makes symlinks");
+        let (project, workspace) = old_picker.read_with(&cx, |worktree_picker, cx| {
+            let delegate = &worktree_picker.picker.read(cx).delegate;
+            (delegate.project.clone(), delegate.workspace.clone())
+        });
+        project
+            .update(&mut cx, |project, cx| {
+                project.find_or_create_worktree(link, true, cx)
+            })
+            .await
+            .expect("the linked folder opens");
+        cx.run_until_parked();
+
+        let worktree_picker = cx
+            .update(|window, cx| cx.new(|cx| WorktreePicker::new(project, workspace, window, cx)));
+        cx.run_until_parked();
+
+        worktree_picker.read_with(&cx, |worktree_picker, cx| {
+            let delegate = &worktree_picker.picker.read(cx).delegate;
+            let worktree = delegate
+                .all_worktrees
+                .iter()
+                .find(|worktree| worktree.path == worktree_path)
+                .expect("git lists the worktree by its real path");
+            assert!(delegate.active_worktree_paths.contains(&worktree_path));
+            assert!(!delegate.can_delete_worktree(worktree));
         });
     }
 

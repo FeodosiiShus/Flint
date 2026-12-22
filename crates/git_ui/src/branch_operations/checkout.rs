@@ -17,6 +17,7 @@ use crate::branch_operations::new_branch_dialog::{
     self, NewBranchDialogOptions, NewBranchRequest, initial_branch_name,
 };
 use crate::branch_operations::ongoing::{RebaseReport, conflicts_remain, rebase_conflict_notice};
+use crate::branch_operations::ref_diff::display_ref_name;
 use crate::branch_operations::smart_operation::{
     RestoreLabels, SmartChoice, SmartOperation, confirm_smart_operation, restore_local_changes,
     stash_local_changes,
@@ -154,7 +155,7 @@ pub fn new_branch_from(
         initial_name: initial_branch_name(&start),
         show_checkout_option: true,
     };
-    let start_point = start.name.to_string();
+    let start_point = start.full_ref_name();
     let submit_context = context.clone();
     new_branch_dialog::open(
         &context,
@@ -228,13 +229,17 @@ impl CreateBranchRequest {
         }
     }
 
+    fn start_label(&self) -> &str {
+        display_ref_name(&self.start)
+    }
+
     fn progress_title(&self) -> String {
         if !self.checkout {
             creating_branch_progress_title(&self.name)
         } else if self.start == HEAD_REFERENCE {
             checking_out_new_branch_progress_title(&self.name)
         } else {
-            checking_out_from_progress_title(&self.name, &self.start)
+            checking_out_from_progress_title(&self.name, self.start_label())
         }
     }
 
@@ -353,7 +358,7 @@ impl StepRun {
         let completion = if request.checkout {
             Completion::CheckedOutNewBranch {
                 name: request.name.clone(),
-                start: request.start.clone(),
+                start: request.start_label().to_string(),
             }
         } else {
             Completion::BranchCreated {
@@ -369,7 +374,7 @@ impl StepRun {
             },
             completion,
             failure_title: if request.checks_out_remote_branch() {
-                format!("Could not checkout {}", request.start)
+                format!("Could not checkout {}", request.start_label())
             } else {
                 format!("Could not create new branch {}", request.name)
             },
@@ -482,14 +487,11 @@ impl LocalCommitsPrompt {
     }
 
     fn for_new_branch(request: &CreateBranchRequest) -> Self {
+        let start = request.start_label();
         if request.checkout {
-            Self::rebase_or_drop(&request.name, &request.start)
+            Self::rebase_or_drop(&request.name, start)
         } else {
-            Self::drop_only(
-                format!("Create Branch from {}", request.start),
-                &request.name,
-                &request.start,
-            )
+            Self::drop_only(format!("Create Branch from {start}"), &request.name, start)
         }
     }
 }
@@ -701,7 +703,7 @@ async fn create_branch_flow(
                         let run = StepRun::rebase(
                             &request.name,
                             &request.start,
-                            &request.start,
+                            request.start_label(),
                             REBASE_FAILED,
                         );
                         run_step_async(context, run, cx).await;
@@ -725,8 +727,9 @@ async fn local_commits_missing_from(
     start: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<bool> {
+    let local_ref = RefTarget::local(local.to_string()).full_ref_name();
     let receiver = context.repository.update(cx, |repository, _| {
-        repository.commits_between(start.to_string(), local.to_string(), 1)
+        repository.commits_between(start.to_string(), local_ref, 1)
     });
     Ok(!receive(receiver).await?.is_empty())
 }

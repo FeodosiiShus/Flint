@@ -656,6 +656,7 @@ impl Resolver {
         let remaining = self.unmerged_files(cx).await?;
         let should_finish_merge = result.should_finish_merge;
         Ok(if remaining.is_empty() {
+            self.remove_paths_deleted_on_both_sides(cx).await?;
             DialogCycle::AllMerged {
                 should_finish_merge,
             }
@@ -664,6 +665,23 @@ impl Resolver {
                 should_finish_merge,
             }
         })
+    }
+
+    async fn remove_paths_deleted_on_both_sides(&self, cx: &mut AsyncApp) -> Result<()> {
+        let listing = self
+            .context
+            .repository
+            .update(cx, |repository, cx| repository.unmerged_entries(cx));
+        let deleted_on_both_sides = listing
+            .await?
+            .into_iter()
+            .filter(|entry| !entry.stages.ours && !entry.stages.theirs)
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        let removal = self.context.repository.update(cx, |repository, cx| {
+            repository.mark_conflicts_resolved(Vec::new(), deleted_on_both_sides, cx)
+        });
+        removal.await
     }
 
     fn project_fs(&self, cx: &AsyncApp) -> Result<Arc<dyn Fs>> {

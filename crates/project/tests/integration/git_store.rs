@@ -2978,3 +2978,367 @@ mod git_log_backend_tests {
         assert_eq!(console_updates.get(), updates_before_clear + 1);
     }
 }
+
+mod repository_operation_tests {
+    use std::{
+        cell::Cell,
+        path::{Path, PathBuf},
+        rc::Rc,
+        time::Duration,
+    };
+
+    use fs::{FakeFs, Fs, RemoveOptions};
+    use futures::channel::oneshot;
+    use git::repository::{Tag, repo_path};
+    use gpui::TestAppContext;
+    use language::Point;
+    use project::git_store::RepositoryEvent;
+    use serde_json::json;
+    use util::{path, test::TempTree};
+
+    use crate::Project;
+
+    fn committed_repository_with_file(root: &Path) -> PathBuf {
+        let main_dir = crate::git_init(&root.join("main"));
+        crate::git_add("a.txt", &main_dir);
+        crate::git_commit("Initial commit", &main_dir);
+        main_dir
+    }
+
+    #[gpui::test]
+    #[cfg(not(windows))]
+    #[allow(clippy::disallowed_methods)]
+    async fn test_refused_forced_worktree_removal_keeps_files(cx: &mut TestAppContext) {
+        crate::init_test(cx);
+        cx.executor().allow_parking();
+        let root = TempTree::new(json!({ "main": { "a.txt": "a\n" } }));
+        let main_dir = committed_repository_with_file(root.path());
+        let locked_dir = root.path().join("locked");
+        crate::git_worktree_add("locked", &locked_dir, &main_dir);
+        std::fs::write(locked_dir.join("unsaved.txt"), "work in progress\n").unwrap();
+        let lock = crate::git_cmd(&main_dir)
+            .args(["worktree", "lock"])
+            .arg(&locked_dir)
+            .output()
+            .unwrap();
+        assert!(lock.status.success());
+        let (_project, _tree, repository) = crate::open_real_git_project(&main_dir, cx).await;
+
+        let locked_removal = repository
+            .update(cx, |repository, _| {
+                repository.remove_worktree(locked_dir.clone(), true)
+            })
+            .await
+            .unwrap();
+        let main_removal = repository
+            .update(cx, |repository, _| {
+                repository.remove_worktree(main_dir.clone(), true)
+            })
+            .await
+            .unwrap();
+
+        assert!(locked_removal.is_err());
+        assert!(main_removal.is_err());
+        assert_eq!(
+            std::fs::read_to_string(locked_dir.join("unsaved.txt")).ok(),
+            Some("work in progress\n".to_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(main_dir.join("a.txt")).ok(),
+            Some("a\n".to_string())
+        );
+    }
+
+    #[gpui::test]
+    #[cfg(not(windows))]
+    #[allow(clippy::disallowed_methods)]
+    async fn test_checkout_opened_through_symlink_is_not_its_own_linked_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        crate::init_test(cx);
+        cx.executor().allow_parking();
+        let root = TempTree::new(json!({ "main": { "a.txt": "a\n" } }));
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let main_dir = committed_repository_with_file(&root_path);
+        let linked_dir = root_path.join("linked");
+        crate::git_worktree_add("feature", &linked_dir, &main_dir);
+        let link_dir = root_path.join("link");
+        std::os::unix::fs::symlink(&main_dir, &link_dir).unwrap();
+
+        let (_project, _tree, repository) = crate::open_real_git_project(&link_dir, cx).await;
+        repository
+            .update(cx, |repository, _| repository.barrier())
+            .await
+            .unwrap();
+
+        let linked_worktree_paths = repository.read_with(cx, |repository, _| {
+            repository
+                .linked_worktrees()
+                .iter()
+                .map(|worktree| worktree.path.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(linked_worktree_paths, vec![linked_dir]);
+    }
+
+    #[gpui::test]
+    async fn test_diffs_update_again_after_a_failed_index_write(cx: &mut TestAppContext) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                ".git": {},
+                "file.txt": "one\nTWO\nthree\n",
+            }),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[("file.txt", "one\ntwo\nthree\n".into())],
+        );
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/root/file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let uncommitted_diff = project
+            .update(cx, |project, cx| {
+                project.open_uncommitted_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        fs.set_error_message_for_index_write(
+            path!("/root/.git").as_ref(),
+            Some("index is locked".into()),
+        );
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let range =
+            snapshot.anchor_before(Point::new(1, 0))..snapshot.anchor_before(Point::new(2, 0));
+        project
+            .update(cx, |project, cx| {
+                let unstaged_diff = uncommitted_diff.read(cx).secondary_diff().unwrap();
+                project.stage_hunks(buffer.clone(), unstaged_diff, vec![range], cx)
+            })
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(buffer.len()..buffer.len(), "four\n")], None, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.executor().run_until_parked();
+
+        let hunk_rows = uncommitted_diff.read_with(cx, |diff, cx| {
+            let snapshot = buffer.read(cx).snapshot();
+            diff.snapshot(cx)
+                .hunks(&snapshot)
+                .map(|hunk| hunk.range.start.row)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(hunk_rows, vec![1, 3]);
+    }
+
+    #[gpui::test]
+    async fn test_hunk_writes_wait_for_a_queued_whole_file_write(cx: &mut TestAppContext) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                ".git": {},
+                "file.txt": "ONE\ntwo\nthree\nfour\nFIVE\n",
+            }),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[("file.txt", "one\ntwo\nthree\nfour\nfive\n".into())],
+        );
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/root/file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let uncommitted_diff = project
+            .update(cx, |project, cx| {
+                project.open_uncommitted_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+        let repository =
+            project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let first_line =
+            snapshot.anchor_before(Point::new(0, 0))..snapshot.anchor_before(Point::new(1, 0));
+        let index_text = || {
+            fs.with_git_state(Path::new(path!("/root/.git")), false, |state| {
+                state.index_contents.get(&repo_path("file.txt")).cloned()
+            })
+            .unwrap()
+            .map(|contents| String::from_utf8(contents).unwrap())
+        };
+
+        let (release_queue, queue_held) = oneshot::channel::<()>();
+        let held_job = repository.update(cx, |repository, _| {
+            repository.send_job("hold", None, |_, _| async move {
+                queue_held.await.ok();
+            })
+        });
+        cx.executor().run_until_parked();
+        let stage_file = repository.update(cx, |repository, cx| {
+            repository.stage_entries(vec![repo_path("file.txt")], cx)
+        });
+        cx.executor().run_until_parked();
+        project
+            .update(cx, |project, cx| {
+                project.unstage_uncommitted_hunks(
+                    buffer.clone(),
+                    uncommitted_diff.clone(),
+                    vec![first_line.clone()],
+                    cx,
+                )
+            })
+            .unwrap();
+        cx.executor().run_until_parked();
+        release_queue.send(()).unwrap();
+        held_job.await.unwrap();
+        stage_file.await.unwrap();
+        cx.executor().run_until_parked();
+
+        assert_eq!(
+            index_text().as_deref(),
+            Some("one\ntwo\nthree\nfour\nFIVE\n")
+        );
+
+        let (release_queue, queue_held) = oneshot::channel::<()>();
+        let held_job = repository.update(cx, |repository, _| {
+            repository.send_job("hold", None, |_, _| async move {
+                queue_held.await.ok();
+            })
+        });
+        cx.executor().run_until_parked();
+        let unstage_file = repository.update(cx, |repository, cx| {
+            repository.unstage_entries(vec![repo_path("file.txt")], cx)
+        });
+        cx.executor().run_until_parked();
+        project
+            .update(cx, |project, cx| {
+                let unstaged_diff = uncommitted_diff.read(cx).secondary_diff().unwrap();
+                project.stage_hunks(buffer.clone(), unstaged_diff, vec![first_line], cx)
+            })
+            .unwrap();
+        cx.executor().run_until_parked();
+        release_queue.send(()).unwrap();
+        held_job.await.unwrap();
+        unstage_file.await.unwrap();
+        cx.executor().run_until_parked();
+
+        assert_eq!(
+            index_text().as_deref(),
+            Some("ONE\ntwo\nthree\nfour\nfive\n")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_tag_created_outside_the_app_reloads_ref_lists(cx: &mut TestAppContext) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                ".git": {},
+                "file.txt": "content",
+            }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let repository =
+            project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
+        let ref_list_changes = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let ref_list_changes = ref_list_changes.clone();
+            cx.subscribe(&repository, move |_, event: &RepositoryEvent, _| {
+                if matches!(event, RepositoryEvent::BranchListChanged) {
+                    ref_list_changes.set(ref_list_changes.get() + 1);
+                }
+            })
+        });
+
+        fs.with_git_state(Path::new(path!("/root/.git")), true, |state| {
+            state.tags.push(Tag {
+                name: "v1.0".into(),
+                commit_sha: "abc123".into(),
+                object_sha: "abc123".into(),
+            });
+        })
+        .unwrap();
+        cx.executor().run_until_parked();
+
+        assert_eq!(ref_list_changes.get(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_removing_the_active_repository_activates_a_remaining_one(
+        cx: &mut TestAppContext,
+    ) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                ".git": {},
+                "vendor": {
+                    ".git": {},
+                    "file.txt": "",
+                },
+            }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let nested_repository = project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| {
+                    repository.read(cx).work_directory_abs_path.as_ref()
+                        == Path::new(path!("/root/vendor"))
+                })
+                .cloned()
+                .unwrap()
+        });
+        nested_repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+
+        fs.remove_dir(
+            path!("/root/vendor/.git").as_ref(),
+            RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .unwrap();
+        cx.executor().run_until_parked();
+
+        let active_work_directory = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .map(|repository| repository.read(cx).work_directory_abs_path.clone())
+        });
+        assert_eq!(
+            active_work_directory.as_deref(),
+            Some(Path::new(path!("/root")))
+        );
+    }
+}

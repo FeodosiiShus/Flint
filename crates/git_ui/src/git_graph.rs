@@ -11,7 +11,9 @@ use file_icons::FileIcons;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
-    repository::{InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs},
+    repository::{
+        InitialGraphCommitData, LogFilter, LogOrder, LogSource, RepoPath, SearchCommitArgs,
+    },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
@@ -1160,6 +1162,39 @@ pub fn resolve_file_history_target_from_project_path(
     Some((repo.read(cx).id, log_source))
 }
 
+pub(crate) fn path_history_source(revision: SharedString, path: RepoPath) -> LogSource {
+    LogSource::Filtered(LogFilter {
+        revisions: vec![revision],
+        paths: vec![path],
+        ..LogFilter::default()
+    })
+}
+
+fn revision_path_history(log_source: &LogSource) -> Option<(&SharedString, &RepoPath)> {
+    match log_source {
+        LogSource::Filtered(filter) if !filter.has_commit_conditions() => {
+            match (filter.revisions.as_slice(), filter.paths.as_slice()) {
+                ([revision], [path]) => Some((revision, path)),
+                _ => None,
+            }
+        }
+        LogSource::Filtered(_)
+        | LogSource::All
+        | LogSource::Branch(_)
+        | LogSource::Sha(_)
+        | LogSource::Path(_) => None,
+    }
+}
+
+fn history_path(log_source: &LogSource) -> Option<&RepoPath> {
+    match log_source {
+        LogSource::Path(path) => Some(path),
+        LogSource::All | LogSource::Branch(_) | LogSource::Sha(_) | LogSource::Filtered(_) => {
+            revision_path_history(log_source).map(|(_, path)| path)
+        }
+    }
+}
+
 fn resolve_file_history_target(
     workspace: &Workspace,
     cx: &App,
@@ -1329,7 +1364,20 @@ pub struct GitGraph {
 }
 
 impl GitGraph {
+    fn reload_keeping_selection(&mut self, cx: &mut Context<Self>) {
+        let selected_sha = self
+            .selected_entry_idx
+            .and_then(|index| self.graph_data.commits.get(index))
+            .map(|commit| commit.data.sha);
+        self.pending_select_sha = selected_sha.or(self.pending_select_sha);
+        self.invalidate_state(cx);
+    }
+
     fn invalidate_state(&mut self, cx: &mut Context<Self>) {
+        self.selected_entry_idx = None;
+        self.selected_commit_diff = None;
+        self.selected_commit_diff_stats = None;
+        self._commit_diff_task = None;
         self.graph_data.clear();
         self.search_state.matches.clear();
         self.search_state.selected_index = None;
@@ -1389,7 +1437,7 @@ impl GitGraph {
             }
         };
 
-        let is_path_history = matches!(self.log_source, LogSource::Path(_));
+        let is_path_history = history_path(&self.log_source).is_some();
         let graph_fraction = if is_path_history { 0.0 } else { value(0) };
         let offset = if is_path_history { 0 } else { 1 };
 
@@ -1476,7 +1524,7 @@ impl GitGraph {
             state
         });
 
-        let column_widths = if matches!(log_source, LogSource::Path(_)) {
+        let column_widths = if history_path(&log_source).is_some() {
             cx.new(|_cx| {
                 RedistributableColumnsState::new(
                     4,
@@ -1517,7 +1565,7 @@ impl GitGraph {
         };
         let column_visibility = TableRow::from_element(
             false,
-            if matches!(log_source, LogSource::Path(_)) {
+            if history_path(&log_source).is_some() {
                 TABLE_COLUMN_COUNT
             } else {
                 TABLE_COLUMN_COUNT + 1
@@ -1643,6 +1691,7 @@ impl GitGraph {
                                 }
 
                                 pending_sha_index
+                                    .filter(|index| *index < self.graph_data.commits.len())
                             })
                         {
                             self.select_entry(pending_selection_index, ScrollStrategy::Nearest, cx);
@@ -1658,15 +1707,13 @@ impl GitGraph {
                 // meaning we are not inside the initial repo loading state
                 // NOTE: this fixes an loading performance regression
                 if repository.read(cx).scan_id > 1 {
-                    self.pending_select_sha = None;
-                    self.invalidate_state(cx);
+                    self.reload_keeping_selection(cx);
                 }
             }
             RepositoryEvent::StashEntriesChanged if self.log_source == LogSource::All => {
                 // Stash entries initial's scan id is 2, so we don't want to invalidate the graph before that
                 if repository.read(cx).scan_id > 2 {
-                    self.pending_select_sha = None;
-                    self.invalidate_state(cx);
+                    self.reload_keeping_selection(cx);
                 }
             }
             RepositoryEvent::GraphEvent(_, _) => {}
@@ -2492,7 +2539,7 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_path_history = matches!(self.log_source, LogSource::Path(_));
+        let is_path_history = history_path(&self.log_source).is_some();
         let columns: &[&str] = if is_path_history {
             &["Description", "Date", "Author", "Commit"]
         } else {
@@ -3816,7 +3863,7 @@ impl Render for GitGraph {
                     this.child(self.render_loading_spinner())
                 })
         } else {
-            let is_path_history = matches!(self.log_source, LogSource::Path(_));
+            let is_path_history = history_path(&self.log_source).is_some();
             let header_resize_info =
                 HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
 
@@ -4203,10 +4250,8 @@ impl Item for GitGraph {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
         });
-        let path_history_path = match &self.log_source {
-            LogSource::Path(path) => Some(path.as_unix_str().to_string()),
-            _ => None,
-        };
+        let path_history_path =
+            history_path(&self.log_source).map(|path| path.as_unix_str().to_string());
 
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             move |_, _| {
@@ -4228,7 +4273,7 @@ impl Item for GitGraph {
     }
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
-        if let LogSource::Path(path) = &self.log_source {
+        if let Some(path) = history_path(&self.log_source) {
             return path
                 .as_ref()
                 .file_name()
@@ -4468,6 +4513,8 @@ mod persistence {
     };
     use workspace::WorkspaceDb;
 
+    use super::{path_history_source, revision_path_history};
+
     pub struct GitGraphsDb(ThreadSafeConnection);
 
     impl Domain for GitGraphsDb {
@@ -4508,6 +4555,8 @@ mod persistence {
     pub const LOG_SOURCE_BRANCH: i32 = 1;
     pub const LOG_SOURCE_SHA: i32 = 2;
     pub const LOG_SOURCE_PATH: i32 = 3;
+    pub const LOG_SOURCE_PATH_AT_REVISION: i32 = 4;
+    const REVISION_PATH_SEPARATOR: char = ' ';
 
     pub const LOG_ORDER_DATE: i32 = 0;
     pub const LOG_ORDER_TOPO: i32 = 1;
@@ -4516,6 +4565,9 @@ mod persistence {
 
     pub fn serialize_log_source_type(log_source: &LogSource) -> i32 {
         match log_source {
+            LogSource::Filtered(_) if revision_path_history(log_source).is_some() => {
+                LOG_SOURCE_PATH_AT_REVISION
+            }
             LogSource::All | LogSource::Filtered(_) => LOG_SOURCE_ALL,
             LogSource::Branch(_) => LOG_SOURCE_BRANCH,
             LogSource::Sha(_) => LOG_SOURCE_SHA,
@@ -4525,7 +4577,10 @@ mod persistence {
 
     pub fn serialize_log_source_value(log_source: &LogSource) -> Option<String> {
         match log_source {
-            LogSource::All | LogSource::Filtered(_) => None,
+            LogSource::All => None,
+            LogSource::Filtered(_) => revision_path_history(log_source).map(|(revision, path)| {
+                format!("{revision}{REVISION_PATH_SEPARATOR}{}", path.as_unix_str())
+            }),
             LogSource::Branch(branch) => Some(branch.to_string()),
             LogSource::Sha(oid) => Some(oid.to_string()),
             LogSource::Path(path) => Some(path.as_unix_str().to_string()),
@@ -4560,6 +4615,15 @@ mod persistence {
                 .as_ref()
                 .and_then(|v| RepoPath::new(v).ok())
                 .map(LogSource::Path)
+                .unwrap_or_default(),
+            Some(LOG_SOURCE_PATH_AT_REVISION) => state
+                .log_source_value
+                .as_ref()
+                .and_then(|value| value.split_once(REVISION_PATH_SEPARATOR))
+                .and_then(|(revision, path)| {
+                    let path = RepoPath::new(path).ok()?;
+                    Some(path_history_source(revision.to_string().into(), path))
+                })
                 .unwrap_or_default(),
             None | Some(_) => LogSource::default(),
         }
@@ -6031,6 +6095,81 @@ mod tests {
             persistence::deserialize_hidden_columns(bits, 6),
             vec![true, false, true, false, true, false]
         );
+    }
+
+    #[gpui::test]
+    async fn test_selection_follows_its_commit_when_the_history_reloads(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            json!({
+                ".git": {},
+                "file.txt": "content",
+            }),
+        )
+        .await;
+
+        let mut rng = StdRng::seed_from_u64(7);
+        let commits = generate_random_commit_dag(&mut rng, 10, false);
+        fs.set_graph_commits(Path::new("/project/.git"), commits.clone());
+
+        let project = Project::test(fs.clone(), [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("should have a repository")
+        });
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().downgrade());
+        let git_graph = cx.new_window_entity(|window, cx| {
+            GitGraph::new(
+                repository.read(cx).id,
+                project.read(cx).git_store().clone(),
+                workspace,
+                None,
+                window,
+                cx,
+            )
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(1200.), px(800.)),
+                |_, _| git_graph.clone().into_any_element(),
+            );
+            cx.run_until_parked();
+        };
+        cx.run_until_parked();
+        draw(cx);
+
+        let selected_sha = commits[3].sha;
+        git_graph.update(cx, |graph, cx| {
+            graph.select_entry(3, ScrollStrategy::Nearest, cx)
+        });
+
+        let mut newer_history = generate_random_commit_dag(&mut StdRng::seed_from_u64(8), 2, false);
+        newer_history.extend(commits.iter().cloned());
+        for _ in 0..3 {
+            fs.set_graph_commits(Path::new("/project/.git"), newer_history.clone());
+            cx.run_until_parked();
+        }
+        repository.update(cx, |_, cx| cx.emit(RepositoryEvent::HeadChanged));
+        cx.run_until_parked();
+        draw(cx);
+
+        git_graph.read_with(&*cx, |graph, _| {
+            assert_eq!(graph.graph_data.commits.len(), 12);
+            let selected = graph
+                .selected_entry_idx
+                .and_then(|index| graph.graph_data.commits.get(index))
+                .map(|commit| commit.data.sha);
+            assert_eq!(selected, Some(selected_sha));
+        });
     }
 
     #[gpui::test]

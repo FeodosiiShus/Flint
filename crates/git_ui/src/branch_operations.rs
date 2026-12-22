@@ -19,6 +19,8 @@ pub mod update_dialog;
 
 #[cfg(test)]
 mod operation_tests;
+#[cfg(test)]
+mod scenario_tests;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,7 +34,9 @@ use git::repository::{
     Branch, GitFailure, REMOTE_CANCELLED_BY_USER, RemoteProgress, RemoteProgressSender,
 };
 use git_ui_core::askpass_modal::AskPassModal;
-use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window};
+use gpui::{
+    Action as _, App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window,
+};
 use language::{Buffer, DiskState};
 use project::git_store::{Repository, RepositorySnapshot};
 use util::ResultExt as _;
@@ -40,6 +44,7 @@ use workspace::{BackgroundTaskProgress, ModalView, Workspace, notifications::Not
 
 use self::branch_notification::BranchNotification;
 use crate::branch_refs::{RefKind, RefTarget};
+use crate::git_panel::GitPanel;
 use crate::merge_tool;
 use crate::merge_tool::conflict_resolution::{
     ConflictContext, ConflictParams, ResolveMode, ResolveOutcome, ResolverBehavior,
@@ -223,7 +228,49 @@ impl BranchContext {
         OperationProgress::start(&self.workspace, title, cx)
     }
 
-    pub fn notify(&self, notice: BranchNotice, cx: &mut App) {
+    pub(crate) fn activate_repository(&self, cx: &mut App) {
+        self.repository
+            .update(cx, |repository, cx| repository.set_as_active_repository(cx));
+    }
+
+    pub(crate) fn acting_on_repository(&self, action: NoticeAction) -> NoticeAction {
+        let context = self.clone();
+        let handler = action.handler;
+        NoticeAction {
+            label: action.label,
+            handler: Rc::new(move |window, cx| {
+                context.activate_repository(cx);
+                handler(window, cx);
+            }),
+            expires: action.expires,
+        }
+    }
+
+    pub(crate) fn commit_changes(&self, window: &mut Window, cx: &mut App) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(panel) = workspace.read(cx).panel::<GitPanel>(cx) else {
+            self.activate_repository(cx);
+            window.dispatch_action(git::Commit.boxed_clone(), cx);
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            panel.switch_repository_and_dispatch(
+                self.repository.clone(),
+                git::Commit.boxed_clone(),
+                window,
+                cx,
+            );
+        });
+    }
+
+    pub fn notify(&self, mut notice: BranchNotice, cx: &mut App) {
+        notice.actions = notice
+            .actions
+            .into_iter()
+            .map(|action| self.acting_on_repository(action))
+            .collect();
         let workspace = self.workspace.clone();
         cx.defer(move |cx| {
             workspace

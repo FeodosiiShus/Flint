@@ -12,6 +12,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, PromptLevel, SharedString,
     Subscription, WeakEntity, Window,
 };
+use merge_diff::Side;
 use project::{
     Fs, Project,
     git_store::{Repository, RepositoryId},
@@ -28,9 +29,10 @@ use crate::merge_tool::conflict_resolution::{
     labels::RepositoryFacts,
 };
 use crate::merge_tool::conflicts_dialog::{
-    messages,
+    FileText, messages,
     model_loading::{
-        ModelContext, PreparedModel, Unsupported, prepare_model, read_working_tree_text,
+        ModelContext, PreparedModel, Unsupported, has_mode_conflict, prepare_model,
+        read_working_tree_text,
     },
     pane_titles::{TitleContext, merge_pane_titles},
 };
@@ -62,6 +64,7 @@ struct PreparedMerge {
     original_content: String,
     presence: UnmergedStagePresence,
     reversed: bool,
+    mode_conflict: bool,
     system_path: String,
 }
 
@@ -212,6 +215,7 @@ async fn prepare_merge(request: &OpenRequest, cx: &mut AsyncApp) -> Result<Optio
         original_content,
         presence: entry.stages,
         reversed,
+        mode_conflict: has_mode_conflict(&entry),
         system_path: absolute_path.to_string_lossy().into_owned(),
     }))
 }
@@ -278,6 +282,7 @@ fn show_merge_window(request: OpenRequest, prepared: PreparedMerge, cx: &mut App
         original_content,
         presence,
         reversed,
+        mode_conflict,
         system_path,
     } = prepared;
     let title_context = TitleContext {
@@ -302,14 +307,24 @@ fn show_merge_window(request: OpenRequest, prepared: PreparedMerge, cx: &mut App
             if result == MergeResult::Cancel {
                 return;
             }
+            let model = finished_model.read(cx);
+            let content = FileText {
+                text: model.current_result_text(cx),
+                line_ending: match result {
+                    MergeResult::Left => model.line_ending_of(Side::Left),
+                    MergeResult::Right => model.line_ending_of(Side::Right),
+                    MergeResult::Resolved | MergeResult::Cancel => None,
+                },
+            };
             let applied = AppliedMerge {
                 project,
                 repository,
                 repo_path,
                 presence,
                 reversed,
+                mode_conflict,
                 result,
-                text: finished_model.read(cx).current_result_text(cx),
+                content,
             };
             let applying = apply_merge_result(applied, cx);
             cx.spawn(async move |cx| {

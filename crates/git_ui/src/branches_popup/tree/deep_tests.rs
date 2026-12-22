@@ -40,6 +40,7 @@ fn tag(name: &str) -> Tag {
     Tag {
         name: SharedString::from(name.to_string()),
         commit_sha: SharedString::from("0123456789abcdef"),
+        object_sha: SharedString::from("0123456789abcdef"),
     }
 }
 
