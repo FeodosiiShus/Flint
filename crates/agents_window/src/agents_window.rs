@@ -1,6 +1,7 @@
 mod acp;
 mod harness;
 mod inspector;
+mod text_style;
 mod thread;
 mod thread_view;
 mod usage;
@@ -23,12 +24,11 @@ use git_ui_core::worktree_dialog::{
     WorktreeFormRepository, recent_repositories,
 };
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, AnyView, AnyWindowHandle, App,
-    AppContext as _, AsyncApp, BorrowAppContext as _, Context, Corners, Entity, EventEmitter,
-    FocusHandle, Focusable, Global, KeyContext, PathPromptOptions, Pixels, PromptLevel, Render,
-    SharedString, StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window,
-    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions, ease_out_quint, point,
-    px, size,
+    Anchor, Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _,
+    AsyncApp, BorrowAppContext as _, Context, Corners, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, KeyContext, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea,
+    WindowHandle, WindowOptions, actions, ease_out_quint, point, px, size,
 };
 use picker::Picker;
 use settings::Settings as _;
@@ -1701,7 +1701,7 @@ impl AgentsWindow {
     fn tick(&mut self, cx: &mut Context<Self>) {
         for session in &self.sessions {
             if thread_view::needs_ticks(session.thread.read(cx)) {
-                session.view.update(cx, |_, cx| cx.notify());
+                session.view.update(cx, |view, cx| view.tick(cx));
             }
         }
     }
@@ -2357,12 +2357,10 @@ impl AgentsWindow {
         div()
             .relative()
             .size_full()
-            // Cached so that the sidebar's spinners and clock do not redraw the
-            // transcript; the view redraws when it or anything it reads changes.
+            // Not cached: a cached view draws all views in it again with it, and this one only
+            // places the transcript, the composer and the inspector, which are cached.
             // Painted before the header, whose glass blurs the timeline under it.
-            .child(div().size_full().child(
-                AnyView::from(session.view.clone()).cached(StyleRefinement::default().size_full()),
-            ))
+            .child(div().size_full().child(session.view.clone()))
             .child(
                 div()
                     .absolute()
@@ -2392,7 +2390,7 @@ impl AgentsWindow {
                                     .child(Label::new(thread.title.clone()).truncate())
                                     .child(
                                         Label::new(subtitle)
-                                            .size(LabelSize::XSmall)
+                                            .size(LabelSize::Small)
                                             .color(Color::Muted)
                                             .truncate(),
                                     ),
@@ -2640,7 +2638,7 @@ fn render_project_header(project: &Path) -> AnyElement {
         )
         .child(
             Label::new(folder_name(project))
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(Color::Muted)
                 .truncate(),
         )

@@ -1,0 +1,224 @@
+//! How the numbers, paths and tool calls of a session read.
+
+use std::{path::Path, time::Duration};
+
+use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+use ui::prelude::*;
+
+use crate::thread::{ComputedDiff, Subagent, ToolEntry, TurnStats};
+
+pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .child(
+            Label::new(format!("+{added}"))
+                .size(LabelSize::Small)
+                .color(Color::Created),
+        )
+        .child(
+            Label::new(format!("−{removed}"))
+                .size(LabelSize::Small)
+                .color(Color::Deleted),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn total_counts(diffs: &[ComputedDiff]) -> (usize, usize) {
+    diffs.iter().fold((0, 0), |(added, removed), diff| {
+        (added + diff.added, removed + diff.removed)
+    })
+}
+
+pub(crate) fn files_changed_label(count: usize) -> String {
+    if count == 1 {
+        "1 File Changed".to_string()
+    } else {
+        format!("{count} Files Changed")
+    }
+}
+
+pub(crate) fn relative_path(path: &Path, directory: &Path) -> String {
+    path.strip_prefix(directory)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(crate) fn tool_icon(kind: ToolKind) -> IconName {
+    match kind {
+        ToolKind::Read => IconName::Eye,
+        ToolKind::Edit | ToolKind::Move => IconName::ToolPencil,
+        ToolKind::Delete => IconName::ToolDeleteFile,
+        ToolKind::Search => IconName::ToolSearch,
+        ToolKind::Execute => IconName::ToolTerminal,
+        ToolKind::Think => IconName::ToolThink,
+        ToolKind::Fetch => IconName::ToolWeb,
+        _ => IconName::ToolHammer,
+    }
+}
+
+/// Reads like Grok Build's activity lines: a past-tense verb once the step is
+/// done, and the agent's own title otherwise.
+pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
+    let done = tool.status == ToolCallStatus::Completed;
+    let files = tool
+        .paths
+        .iter()
+        .chain(tool.diffs.iter().map(|diff| &diff.file.path))
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .fold(Vec::<String>::new(), |mut names, name| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            names
+        });
+    let verb = match tool.kind {
+        ToolKind::Read => Some("Read"),
+        ToolKind::Edit => Some("Edited"),
+        ToolKind::Delete => Some("Deleted"),
+        ToolKind::Move => Some("Moved"),
+        _ => None,
+    };
+    match verb {
+        Some(verb) if done && !files.is_empty() => format!("{verb} {}", files.join(", ")).into(),
+        _ if done && tool.kind == ToolKind::Execute => format!("Ran {}", tool.title).into(),
+        _ => tool.title.clone(),
+    }
+}
+
+pub(crate) fn format_rate(rate: f64) -> String {
+    if !rate.is_finite() || rate <= 0. {
+        return "0 tok/s".to_string();
+    }
+    if rate >= 999.5 {
+        format!("{} tok/s", format_tokens(rate.round() as u64))
+    } else if rate >= 100. {
+        format!("{rate:.0} tok/s")
+    } else {
+        format!("{rate:.1} tok/s")
+    }
+}
+
+pub(super) fn live_rate_label(rate: f64) -> String {
+    format!("~{}", format_rate(rate))
+}
+
+/// Token counts the way omp prints them: `70`, `3.1K`, `18K`, `1.2M`.
+pub(crate) fn format_tokens(tokens: u64) -> String {
+    let scaled = |value: f64, suffix: &str| {
+        if value < 10. {
+            let text = format!("{value:.1}");
+            format!("{}{suffix}", text.strip_suffix(".0").unwrap_or(&text))
+        } else {
+            format!("{value:.0}{suffix}")
+        }
+    };
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        // From 999,500 on, thousands would round up to "1000K".
+        1_000..999_500 => scaled(tokens as f64 / 1_000., "K"),
+        _ => scaled(tokens as f64 / 1_000_000., "M"),
+    }
+}
+
+pub(crate) fn format_cost(amount: f64) -> String {
+    if amount < 0.01 {
+        format!("${amount:.3}")
+    } else {
+        format!("${amount:.2}")
+    }
+}
+
+/// What a subagent spent: `12 tools · 18K tok · 41% ctx · $0.03 · 45s`.
+pub(crate) fn subagent_stats(subagent: &Subagent) -> String {
+    let mut parts = Vec::new();
+    if subagent.tool_count > 0 {
+        parts.push(match subagent.tool_count {
+            1 => "1 tool".to_string(),
+            count => format!("{count} tools"),
+        });
+    }
+    if subagent.tokens > 0 {
+        parts.push(format!("{} tok", format_tokens(subagent.tokens)));
+        if let Some(duration) = subagent.duration {
+            let seconds = duration.as_secs_f64();
+            if seconds > 0. {
+                parts.push(format_rate(subagent.tokens as f64 / seconds));
+            }
+        }
+    }
+    if let Some(context) = &subagent.context {
+        parts.push(format!("{}% ctx", context.percent()));
+    }
+    if let Some(cost) = subagent.cost.filter(|cost| *cost > 0.) {
+        parts.push(format_cost(cost));
+    }
+    if let Some(duration) = subagent.duration {
+        parts.push(format_duration(duration));
+    }
+    parts.join(" · ")
+}
+
+/// One turn, like omp's line under it: `18.8s · ↓18K ↑70 · 18K cached ·
+/// 21.4 tok/s · $0.21`.
+pub(crate) fn turn_summary(stats: &TurnStats) -> String {
+    let mut parts = vec![format!("{:.1}s", stats.duration.as_secs_f64())];
+    if let (Some(input), Some(output)) = (stats.input_tokens, stats.output_tokens) {
+        parts.push(format!(
+            "↓{} ↑{}",
+            format_tokens(input),
+            format_tokens(output)
+        ));
+    }
+    if let Some(cached) = stats.cached_read_tokens.filter(|tokens| *tokens > 0) {
+        parts.push(format!("{} cached", format_tokens(cached)));
+    }
+    if let Some(rate) = stats.tokens_per_second() {
+        parts.push(format_rate(rate));
+    }
+    if let Some(cost) = stats.cost {
+        parts.push(format!("{} this turn", format_cost(cost)));
+    }
+    if let Some(credits) = stats.credits {
+        parts.push(format!("{} this turn", format_credits(credits)));
+    }
+    parts.join(" · ")
+}
+
+pub(crate) fn format_credits(credits: f64) -> String {
+    if (credits - 1.).abs() < 0.005 {
+        "1 credit".to_string()
+    } else {
+        format!("{credits:.2} credits")
+    }
+}
+
+/// The model a subagent ran on, its thinking level and why it was chosen,
+/// the way omp's task rows show them.
+pub(crate) fn subagent_model_line(subagent: &Subagent) -> Option<String> {
+    let model = subagent.model.as_ref()?;
+    let mut parts = vec![model.to_string()];
+    if let Some(thinking) = &subagent.thinking {
+        parts.push(format!("thinking {thinking}"));
+    }
+    if let Some(role) = &subagent.role {
+        parts.push(format!("role {role}"));
+    }
+    if subagent.model_is_fallback {
+        parts.push("fallback".to_string());
+    }
+    Some(parts.join(" · "))
+}
+
+pub(super) fn format_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests;

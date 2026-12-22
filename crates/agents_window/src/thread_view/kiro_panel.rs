@@ -8,7 +8,7 @@ use ui::{
     CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, ToggleState, Tooltip, prelude::*,
 };
 
-use super::ThreadView;
+use super::{composer::ComposerArea, links};
 use crate::{
     harness::Harness,
     thread::{
@@ -20,7 +20,7 @@ use crate::{
 /// How much of a user message a rewind row shows.
 const REWIND_PREVIEW_CHARS: usize = 120;
 
-impl ThreadView {
+impl ComposerArea {
     fn is_kiro(&self, cx: &App) -> bool {
         self.thread.read(cx).harness == Harness::KiroCli
     }
@@ -59,13 +59,7 @@ impl ThreadView {
         if files.is_empty() {
             return;
         }
-        match workspace::AppState::try_global(cx) {
-            Some(app_state) => {
-                workspace::open_paths(&files, app_state, workspace::OpenOptions::default(), cx)
-                    .detach_and_log_err(cx)
-            }
-            None => log::error!("no app state to open {} files", files.len()),
-        }
+        links::open_paths(files, cx).detach_and_log_err(cx);
     }
 
     pub(super) fn open_kiro_tab(&mut self, tab: KiroTab, cx: &mut Context<Self>) {
@@ -277,7 +271,7 @@ impl ThreadView {
                         .when(!rule.matched, |row| {
                             row.child(
                                 Label::new("matches no file")
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Warning),
                             )
                         })
@@ -831,7 +825,7 @@ fn next_scope(scope: ConsentScope) -> ConsentScope {
 fn heading(text: &'static str) -> AnyElement {
     div()
         .pt_1()
-        .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
+        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
         .into_any_element()
 }
 

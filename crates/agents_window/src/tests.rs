@@ -368,6 +368,8 @@ mod window {
                 .composer()
                 .update(cx, |editor, cx| editor.set_text("/co", window, cx));
             let commands = thread_view
+                .composer_area
+                .read(cx)
                 .matching_commands(cx)
                 .into_iter()
                 .map(|command| command.name.to_string())
@@ -377,7 +379,13 @@ mod window {
             thread_view.composer().update(cx, |editor, cx| {
                 editor.set_text("and add a test", window, cx)
             });
-            assert!(thread_view.matching_commands(cx).is_empty());
+            assert!(
+                thread_view
+                    .composer_area
+                    .read(cx)
+                    .matching_commands(cx)
+                    .is_empty()
+            );
         });
         cx.dispatch_action(SendMessage);
         cx.run_until_parked();
@@ -429,13 +437,15 @@ mod window {
             thread_view
                 .composer()
                 .update(cx, |editor, cx| editor.set_text("/co", window, cx));
-            thread_view.update_suggestions(cx);
-            assert!(thread_view.has_open_suggestions(cx));
-            thread_view.send_or_accept_suggestion(window, cx);
+            thread_view.composer_area.update(cx, |composer_area, cx| {
+                composer_area.update_suggestions(cx);
+                assert!(composer_area.has_open_suggestions(cx));
+                composer_area.send_or_accept_suggestion(window, cx);
+            });
         });
 
         thread_view.read_with(&cx, |thread_view, cx| {
-            assert!(!thread_view.has_open_suggestions(cx));
+            assert!(!thread_view.composer_area.read(cx).has_open_suggestions(cx));
             let text = thread_view.composer().read(cx).text(cx);
             assert_eq!(text, "/compact ");
         });
@@ -538,9 +548,11 @@ mod window {
         });
         thread_view.update(&mut cx, |thread_view, cx| {
             thread_view.review_open = true;
-            for index in 0..8 {
-                thread_view.expanded_entries.insert(index);
-            }
+            thread_view.timeline.update(cx, |timeline, cx| {
+                for index in 0..8 {
+                    timeline.toggle_entry(index, cx);
+                }
+            });
             cx.notify();
         });
         cx.simulate_resize(gpui::size(px(1280.), px(820.)));
@@ -2134,6 +2146,67 @@ mod window {
         }
     }
 
+    #[gpui::test]
+    async fn browse_files_shows_the_files_at_the_default_window_size(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/code/app",
+                serde_json::json!({"src": {"main.rs": "fn main() {}\n"}, "notes.md": ""}),
+            )
+            .await;
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "first", &mut cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        draw_agents_window(&mut cx);
+        for shown in [true, false, true] {
+            let browse = cx
+                .debug_bounds("browse-session-files")
+                .expect("the button is painted");
+            cx.simulate_click(browse.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            draw_agents_window(&mut cx);
+            assert_eq!(cx.debug_bounds("inspector-tree").is_some(), shown);
+            assert!(cx.debug_bounds("inspector-changes").is_some());
+        }
+        let tree = cx
+            .debug_bounds("inspector-tree")
+            .expect("the tree is painted");
+        let row = cx
+            .debug_bounds("inspector-tree-row")
+            .expect("the tree lists the folder");
+        assert!(lies_within(row, tree), "{row:?} {tree:?}");
+
+        let find = cx
+            .debug_bounds("inspector-find-file")
+            .expect("the button is painted");
+        cx.simulate_click(find.center(), gpui::Modifiers::none());
+        cx.simulate_input("main");
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        let found = cx
+            .debug_bounds("inspector-tree-row")
+            .expect("the file is found");
+        cx.simulate_click(found.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let session_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        session_view.read_with(&cx, |view, cx| {
+            let inspector = view.review_panel().expect("the panel is open").read(cx);
+            assert_eq!(
+                inspector.active_file(),
+                Some(PathBuf::from("/code/app/src/main.rs").as_path())
+            );
+        });
+    }
+
     fn assert_review_toggles_in_place(
         session_view: &Entity<ThreadView>,
         cx: &mut VisualTestContext,
@@ -3687,6 +3760,8 @@ mod keyboard {
                 this.active_session()
                     .expect("a session is active")
                     .view
+                    .read(cx)
+                    .composer_area
                     .read(cx)
                     .matching_commands(cx)
                     .into_iter()
