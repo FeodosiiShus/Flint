@@ -632,6 +632,9 @@ fn branch_problem_for(choice: &BranchChoice<'_>, refs: &LoadedRefs) -> Option<St
             let Some(entry) = choice.checkout else {
                 return Some("Choose the branch to check out".to_string());
             };
+            if entry.is_head {
+                return Some(format!("{} is checked out in this worktree", entry.name));
+            }
             entry.checked_out_at.as_ref().map(|path| {
                 format!(
                     "{} is checked out in {}",
@@ -1500,6 +1503,12 @@ impl NewWorktreeForm {
         }
     }
 
+    fn branch_list_focused(&self, window: &Window, cx: &App) -> bool {
+        self.branch_list
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
     fn branch_choice(&self, cx: &App) -> BranchChoice<'_> {
         BranchChoice {
             mode: self.mode,
@@ -1594,6 +1603,7 @@ impl NewWorktreeForm {
         if let Some(path) = self
             .chosen_checkout
             .as_ref()
+            .filter(|entry| !entry.is_head)
             .and_then(|entry| entry.checked_out_at.clone())
         {
             cx.emit(NewWorktreeFormEvent::OpenWorktree(path));
@@ -1795,6 +1805,7 @@ impl NewWorktreeForm {
         .then(|| {
             self.chosen_checkout
                 .as_ref()
+                .filter(|entry| !entry.is_head)
                 .and_then(|entry| entry.checked_out_at.clone())
         })
         .flatten();
@@ -1936,8 +1947,16 @@ impl Render for NewWorktreeForm {
             .key_context("NewWorktreeForm")
             .w_full()
             .gap_2()
-            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.submit(false, cx)))
-            .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, _, cx| this.submit(true, cx)))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                if !this.branch_list_focused(window, cx) {
+                    this.submit(false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
+                if !this.branch_list_focused(window, cx) {
+                    this.submit(true, cx);
+                }
+            }))
             .child(form_row("Repository", self.render_repository_menu(cx)))
             .children(branch_rows)
             .children(location_rows)
@@ -2080,7 +2099,7 @@ impl BranchListDelegate {
 }
 
 impl PickerDelegate for BranchListDelegate {
-    type ListItem = ListItem;
+    type ListItem = AnyElement;
 
     fn name() -> &'static str {
         "new worktree branch list"
@@ -2117,6 +2136,10 @@ impl PickerDelegate for BranchListDelegate {
 
     fn editor_position(&self) -> PickerEditorPosition {
         PickerEditorPosition::Start
+    }
+
+    fn select_on_hover(&self) -> bool {
+        false
     }
 
     fn update_matches(
@@ -2205,28 +2228,37 @@ impl PickerDelegate for BranchListDelegate {
         };
         let badge = entry.badge();
         Some(
-            ListItem::new(index)
-                .inset(true)
-                .spacing(ListItemSpacing::Dense)
-                .toggle_state(selected)
-                .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            div()
+                .w_full()
+                .debug_selector(move || format!("new-worktree-branch-{index}"))
                 .child(
-                    HighlightedLabel::new(entry.name.clone(), branch_match.positions.clone())
-                        .size(LabelSize::Small)
-                        .truncate(),
+                    ListItem::new(index)
+                        .inset(true)
+                        .spacing(ListItemSpacing::Dense)
+                        .toggle_state(selected)
+                        .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                        .child(
+                            HighlightedLabel::new(
+                                entry.name.clone(),
+                                branch_match.positions.clone(),
+                            )
+                            .size(LabelSize::Small)
+                            .truncate(),
+                        )
+                        .when_some(badge, |this, badge| {
+                            this.end_slot(
+                                Label::new(badge)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        // A click chooses the branch; Enter, not a click, creates the worktree.
+                        .on_click(cx.listener(move |picker, _, window, cx| {
+                            cx.stop_propagation();
+                            picker.set_selected_index(index, None, false, window, cx);
+                        })),
                 )
-                .when_some(badge, |this, badge| {
-                    this.end_slot(
-                        Label::new(badge)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                })
-                // A click chooses the branch; Enter, not a click, creates the worktree.
-                .on_click(cx.listener(move |picker, _, window, cx| {
-                    cx.stop_propagation();
-                    picker.set_selected_index(index, None, false, window, cx);
-                })),
+                .into_any_element(),
         )
     }
 }
@@ -4600,6 +4632,133 @@ mod tests {
         assert!(
             worktrees.contains(&(expected_path, Some("refs/heads/login".to_string()))),
             "{worktrees:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn clicking_a_branch_only_selects_it(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic", "release"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                mode: Some(BranchMode::Existing),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        let current = form
+            .read_with(cx, |form, _| {
+                form.chosen().map(|entry| entry.name.to_string())
+            })
+            .expect("a branch is chosen");
+        let (target_index, target_name) = list.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .visible_entries()
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.as_ref() != current.as_str() && !entry.is_head)
+                .map(|(index, entry)| (index, entry.name.to_string()))
+                .expect("another free branch is listed")
+        });
+        let events: Rc<RefCell<Vec<NewWorktreeFormEvent>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&form, move |_, event: &NewWorktreeFormEvent, _| {
+                recorded.borrow_mut().push(event.clone());
+            })
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let selector = format!("new-worktree-branch-{target_index}");
+        let row = cx
+            .debug_bounds_with_prefix(&selector)
+            .into_iter()
+            .find(|(found, _)| found == &selector)
+            .map(|(_, bounds)| bounds)
+            .expect("the branch row is painted");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(
+                form.chosen().map(|entry| entry.name.as_ref()),
+                Some(target_name.as_str())
+            );
+        });
+        assert!(
+            events.borrow().is_empty(),
+            "clicking a branch does not submit"
+        );
+        assert!(
+            dialog_form(&workspace, cx).is_some(),
+            "clicking a branch keeps the dialog open"
+        );
+    }
+
+    #[gpui::test]
+    async fn enter_in_the_branch_list_submits_once_and_creates(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["main", "topic"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                mode: Some(BranchMode::Existing),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        form.update_in(cx, |form, window, cx| {
+            assert!(
+                form.branch_list()
+                    .focus_handle(cx)
+                    .contains_focused(window, cx),
+                "the branch list has focus"
+            );
+        });
+        let expected = request(&form, cx).expect("the form is valid").path;
+        let submits: Rc<RefCell<Vec<NewWorktreeFormEvent>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = submits.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&form, move |_, event: &NewWorktreeFormEvent, _| {
+                recorded.borrow_mut().push(event.clone());
+            })
+        });
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", menu::Confirm, None),
+                gpui::KeyBinding::new("cmd-enter", menu::SecondaryConfirm, None),
+            ]);
+        });
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        {
+            let events = submits.borrow();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, NewWorktreeFormEvent::Submit { .. }))
+                    .count(),
+                1,
+                "Enter in the branch list submits exactly once: {events:?}"
+            );
+        }
+        assert!(
+            dialog_form(&workspace, cx).is_none(),
+            "the dialog closes after creating"
+        );
+        assert!(
+            worktree_refs(&repository, cx)
+                .await
+                .contains(&(expected, Some("refs/heads/topic".to_string())))
         );
     }
 

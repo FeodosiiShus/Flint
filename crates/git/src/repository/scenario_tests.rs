@@ -10,18 +10,7 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    #[allow(clippy::undocumented_unsafe_blocks)]
     fn new(cx: &TestAppContext) -> Self {
-        unsafe {
-            std::env::set_var("GIT_CONFIG_GLOBAL", "");
-            std::env::set_var("GIT_CONFIG_SYSTEM", "");
-            std::env::set_var("GIT_AUTHOR_NAME", "Test Author");
-            std::env::set_var("GIT_AUTHOR_EMAIL", "author@example.com");
-            std::env::set_var("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z");
-            std::env::set_var("GIT_COMMITTER_NAME", "Test Committer");
-            std::env::set_var("GIT_COMMITTER_EMAIL", "committer@example.com");
-            std::env::set_var("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z");
-        }
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().unwrap();
         Self {
@@ -46,6 +35,21 @@ impl Sandbox {
         git(&self.root, &["clone", "--bare", "seed", "remote.git"]);
         git(&self.root, &["clone", "remote.git", "local"]);
         git(&self.root, &["clone", "remote.git", "teammate"]);
+        configure_test_repository(
+            &self.path("remote.git"),
+            "Test Committer",
+            "committer@example.com",
+        );
+        configure_test_repository(
+            &self.path("local").join(".git"),
+            "Test Committer",
+            "committer@example.com",
+        );
+        configure_test_repository(
+            &self.path("teammate").join(".git"),
+            "Test Committer",
+            "committer@example.com",
+        );
         Remotes {
             remote: self.path("remote.git"),
             local: self.path("local"),
@@ -60,11 +64,40 @@ struct Remotes {
     teammate: PathBuf,
 }
 
+fn scenario_git_envs() -> HashMap<String, String> {
+    HashMap::from_iter([
+        ("GIT_CONFIG_GLOBAL".to_string(), String::new()),
+        ("GIT_CONFIG_SYSTEM".to_string(), String::new()),
+        ("GIT_AUTHOR_NAME".to_string(), "Test Author".to_string()),
+        (
+            "GIT_AUTHOR_EMAIL".to_string(),
+            "author@example.com".to_string(),
+        ),
+        (
+            "GIT_AUTHOR_DATE".to_string(),
+            "2024-01-01T00:00:00Z".to_string(),
+        ),
+        (
+            "GIT_COMMITTER_NAME".to_string(),
+            "Test Committer".to_string(),
+        ),
+        (
+            "GIT_COMMITTER_EMAIL".to_string(),
+            "committer@example.com".to_string(),
+        ),
+        (
+            "GIT_COMMITTER_DATE".to_string(),
+            "2024-01-01T00:00:00Z".to_string(),
+        ),
+    ])
+}
+
 #[allow(clippy::disallowed_methods)]
 fn run_git(directory: &Path, arguments: &[&str]) -> Output {
     std::process::Command::new("git")
         .args(arguments)
         .current_dir(directory)
+        .envs(scenario_git_envs())
         .output()
         .unwrap()
 }
@@ -113,6 +146,11 @@ fn commit_file(directory: &Path, file: &str, contents: &str, message: &str) -> S
 fn init_repository(path: &Path) {
     fs::create_dir_all(path).unwrap();
     git(path, &["init", "-b", "main"]);
+    configure_test_repository(
+        &path.join(".git"),
+        "Test Committer",
+        "committer@example.com",
+    );
     commit_file(path, "file.txt", "base\n", "base");
 }
 
@@ -148,20 +186,25 @@ fn add_worktree(repository: &Path, path: &Path, branch: &str) {
 }
 
 fn open(directory: &Path, cx: &TestAppContext) -> RealGitRepository {
-    RealGitRepository::new(
+    let repository = RealGitRepository::new(
         &directory.join(".git"),
         None,
         Some("git".into()),
         cx.executor(),
     )
-    .unwrap()
+    .unwrap();
+    configure_test_repository(
+        &repository.common_dir,
+        "Test Committer",
+        "committer@example.com",
+    );
+    repository
 }
 
 fn environment() -> Arc<HashMap<String, String>> {
-    Arc::new(HashMap::from_iter([(
-        "GIT_ASKPASS".to_string(),
-        "false".to_string(),
-    )]))
+    let mut env = scenario_git_envs();
+    env.insert("GIT_ASKPASS".to_string(), "false".to_string());
+    Arc::new(env)
 }
 
 fn askpass(cx: &TestAppContext) -> AskPassDelegate {

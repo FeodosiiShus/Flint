@@ -42,11 +42,21 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-#[allow(clippy::undocumented_unsafe_blocks)]
-fn disable_global_git_config() {
-    unsafe {
-        std::env::set_var("GIT_CONFIG_GLOBAL", "");
-        std::env::set_var("GIT_CONFIG_SYSTEM", "");
+fn configure_repository(directory: &Path) {
+    let hooks = directory.join(".git/hooks");
+    for (key, value) in [
+        ("user.name", "test"),
+        ("user.email", "test@zed.dev"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+        ("branch.autoSetupMerge", "true"),
+        (
+            "core.hooksPath",
+            hooks.to_str().expect("the hooks path is valid"),
+        ),
+    ] {
+        git(directory, &["config", key, value]);
     }
 }
 
@@ -127,7 +137,6 @@ impl Clones {
     }
 
     fn with_default_branch(default_branch: &str) -> Self {
-        disable_global_git_config();
         let directory = TempTree::new(serde_json::json!({}));
         let root = directory.path().to_path_buf();
         git(
@@ -136,11 +145,13 @@ impl Clones {
         );
         git(&root, &["init", "-q", "-b", default_branch, "seed"]);
         let seed = root.join("seed");
+        configure_repository(&seed);
         git(&seed, &["remote", "add", "origin", "../origin.git"]);
         commit(&seed, "first");
         git(&seed, &["push", "-q", "origin", default_branch]);
         git(&root, &["clone", "-q", "origin.git", "app"]);
         let app = root.join("app");
+        configure_repository(&app);
         Self {
             _directory: directory,
             root,
@@ -775,6 +786,7 @@ async fn the_chosen_repository_of_two_gets_the_worktree(cx: &mut TestAppContext)
     let clones = Clones::new();
     git(&clones.root, &["clone", "-q", "origin.git", "lib"]);
     let lib = clones.root.join("lib");
+    configure_repository(&lib);
     let remote_tip = clones.advance();
     let mut harness = Harness::open(&[&clones.app, &lib], cx).await;
     harness.repository(&lib).await;
@@ -792,6 +804,7 @@ async fn a_nested_repository_gets_the_worktree_from_its_own_remote(cx: &mut Test
     let clones = Clones::new();
     git(&clones.app, &["clone", "-q", "../origin.git", "vendor/lib"]);
     let nested = clones.app.join("vendor/lib");
+    configure_repository(&nested);
     let remote_tip = clones.advance();
     let mut harness = Harness::open(&[&clones.app], cx).await;
     harness.repository(&nested).await;

@@ -368,13 +368,9 @@ async fn smart_checkout_carries_colliding_changes_onto_the_target_branch(cx: &mu
 
     fixture.cx.dispatch_action(menu::Confirm);
     reported(&mut fixture, "Checked out topic").await;
-    fixture
-        .wait_for("the changes to be restored", |_| {
-            read_file(root.join("file.txt")) == BOTH_ENDS_CHANGED
-        })
-        .await;
 
     assert_eq!(current(&root).await, "topic");
+    assert_eq!(read_file(root.join("file.txt")), BOTH_ENDS_CHANGED);
     assert_eq!(stashes(&root).await, "");
 }
 

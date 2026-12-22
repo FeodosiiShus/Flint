@@ -4,7 +4,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use git::repository::{RepositoryOperation, UpstreamTracking, UpstreamTrackingStatus};
-use gpui::{AppContext as _, InteractiveElement, TestAppContext, VisualTestContext, WindowHandle};
+use git_ui_core::worktree_dialog::{
+    BranchMode, NewWorktreeForm, NewWorktreeFormEvent, NewWorktreeModal, RefKind, WorktreeBranch,
+};
+use git_ui_core::worktree_service::RemoteBranchName;
+use gpui::{
+    AppContext as _, Focusable as _, InteractiveElement, TestAppContext, VisualTestContext,
+    WindowHandle,
+};
+use notifications::status_toast::StatusToast;
 use project::git_store::RepositoryEvent;
 use project::{FakeFs, Project};
 use serde_json::json;
@@ -249,6 +257,200 @@ impl Fixture {
                 .unwrap_or_else(|| panic!("ref row {name:?} not found"))
         })
     }
+}
+
+fn bounds_with_prefix(
+    cx: &mut VisualTestContext,
+    prefix: &str,
+    selector: &str,
+) -> gpui::Bounds<Pixels> {
+    let found = cx.debug_bounds_with_prefix(prefix);
+    found
+        .iter()
+        .find(|(name, _)| name.as_str() == selector)
+        .map(|(_, bounds)| *bounds)
+        .unwrap_or_else(|| panic!("{selector} is rendered; found {found:?}"))
+}
+
+async fn prepare_worktree_creation(fixture: &mut Fixture) {
+    let fs = fixture.fs.clone();
+    fixture.cx.update(|_, cx| {
+        <dyn fs::Fs>::set_global(fs, cx);
+        cx.bind_keys([
+            gpui::KeyBinding::new("enter", menu::Confirm, None),
+            gpui::KeyBinding::new("cmd-enter", menu::SecondaryConfirm, None),
+        ]);
+    });
+    let project = fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, _| workspace.project().clone());
+    project
+        .update(&mut fixture.cx, |project, cx| {
+            project.git_scans_complete(cx)
+        })
+        .await;
+    fixture.cx.run_until_parked();
+}
+
+fn draw_window(fixture: &mut Fixture) {
+    fixture.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn open_ref_menu(fixture: &mut Fixture, query: &str, row: &str) {
+    fixture.set_query(query);
+    fixture.select(row);
+    fixture.cx.update(|window, _| window.refresh());
+    fixture.cx.run_until_parked();
+    let index = fixture.index_of(row);
+    let selector = format!("branches-popup-ref-arrow-{index}");
+    let arrow = bounds_with_prefix(&mut fixture.cx, "branches-popup-ref-arrow-", &selector);
+    fixture
+        .cx
+        .simulate_click(arrow.center(), gpui::Modifiers::none());
+    fixture.cx.run_until_parked();
+    draw_window(fixture);
+    for _ in 0..2 {
+        fixture.cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        draw_window(fixture);
+    }
+    fixture.cx.run_until_parked();
+}
+
+fn click_ref_menu_item(fixture: &mut Fixture, name: &str) {
+    let label = format!("New Worktree from '{name}'…");
+    let selector = format!("MENU_ITEM-{label}");
+    let item = bounds_with_prefix(&mut fixture.cx, "MENU_ITEM-New Worktree from '", &selector);
+    fixture
+        .cx
+        .simulate_click(item.center(), gpui::Modifiers::none());
+    fixture.cx.run_until_parked();
+}
+
+fn open_new_worktree_from_ref(fixture: &mut Fixture, query: &str, row: &str, name: &str) {
+    open_ref_menu(fixture, query, row);
+    click_ref_menu_item(fixture, name);
+}
+
+fn active_dialog_form(fixture: &Fixture) -> Entity<NewWorktreeForm> {
+    fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, cx| {
+            workspace
+                .active_modal::<NewWorktreeModal>(cx)
+                .map(|modal| modal.read(cx).form().clone())
+        })
+        .expect("the New Worktree dialog is open")
+}
+
+fn dialog_focus(
+    form: &Entity<NewWorktreeForm>,
+    cx: &mut VisualTestContext,
+) -> Option<&'static str> {
+    form.update_in(cx, |form, window, cx| {
+        if form
+            .branch_name_editor()
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+        {
+            Some("name")
+        } else if form
+            .branch_list()
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+        {
+            Some("list")
+        } else if form
+            .folder_name_editor()
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+        {
+            Some("folder")
+        } else if form
+            .location_editor()
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+        {
+            Some("location")
+        } else {
+            None
+        }
+    })
+}
+
+fn observe_toasts(fixture: &mut Fixture) -> (Rc<Cell<usize>>, gpui::Subscription) {
+    let count = Rc::new(Cell::new(0));
+    let recorded = count.clone();
+    let subscription = fixture.cx.update(|_, cx| {
+        cx.observe_new::<StatusToast>(move |_, _, _| {
+            recorded.set(recorded.get() + 1);
+        })
+    });
+    (count, subscription)
+}
+
+fn observe_submits(
+    form: &Entity<NewWorktreeForm>,
+    fixture: &mut Fixture,
+) -> (Rc<Cell<usize>>, gpui::Subscription) {
+    let count = Rc::new(Cell::new(0));
+    let recorded = count.clone();
+    let subscription = fixture.cx.update(|_, cx| {
+        cx.subscribe(form, move |_, event: &NewWorktreeFormEvent, _| {
+            if matches!(event, NewWorktreeFormEvent::Submit { .. }) {
+                recorded.set(recorded.get() + 1);
+            }
+        })
+    });
+    (count, subscription)
+}
+
+async fn worktree_refs(fixture: &mut Fixture) -> Vec<(PathBuf, Option<String>)> {
+    let repository = fixture.repository.clone();
+    repository
+        .update(&mut fixture.cx, |repository, _| repository.worktrees())
+        .await
+        .expect("the job ran")
+        .expect("git listed the worktrees")
+        .into_iter()
+        .map(|worktree| {
+            (
+                worktree.path,
+                worktree.ref_name.map(|ref_name| ref_name.to_string()),
+            )
+        })
+        .collect()
+}
+
+fn active_roots(fixture: &Fixture) -> Vec<PathBuf> {
+    fixture
+        .window
+        .read_with(&fixture.cx, |multi_workspace, cx| {
+            multi_workspace
+                .workspace()
+                .read(cx)
+                .root_paths(cx)
+                .into_iter()
+                .map(|path| path.to_path_buf())
+                .collect()
+        })
+        .expect("window is alive")
+}
+
+fn popup_is_closed(fixture: &Fixture) -> bool {
+    fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace.active_modal::<BranchesPopup>(cx).is_none()
+    })
+}
+
+fn dialog_is_closed(fixture: &Fixture) -> bool {
+    fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace.active_modal::<NewWorktreeModal>(cx).is_none()
+    })
 }
 
 #[gpui::test]
@@ -2784,6 +2986,423 @@ fn worktree_prefill_for_tag_starts_new_branch() {
         Some(git_ui_core::worktree_dialog::BranchMode::New)
     );
     assert_eq!(prefill.git_ref.as_deref(), Some("refs/tags/v1.0"));
+}
+
+#[gpui::test]
+async fn new_worktree_from_a_free_local_branch_creates_it_from_the_popup(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-free"),
+        standard_repository,
+    )
+    .await;
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    open_new_worktree_from_ref(&mut fixture, "topic", "  ref:topic", "topic");
+
+    assert!(
+        popup_is_closed(&fixture),
+        "the popup closes when the dialog opens"
+    );
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::Existing);
+        assert_eq!(
+            form.chosen().map(|entry| entry.name.as_ref()),
+            Some("topic")
+        );
+        assert_eq!(form.folder_name(cx), "topic");
+        assert_eq!(form.branch_problem(cx), None);
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        form.request(cx).expect("the form is valid").path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1, "Enter in the branch list submits once");
+    assert!(
+        dialog_is_closed(&fixture),
+        "the dialog closes after creating"
+    );
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/topic".to_string()))),
+        "{worktrees:?}"
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
+}
+
+#[gpui::test]
+async fn new_worktree_from_the_current_branch_creates_a_new_branch_from_it(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-current"),
+        standard_repository,
+    )
+    .await;
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    open_new_worktree_from_ref(&mut fixture, "main", "  ref:main", "main");
+
+    assert!(popup_is_closed(&fixture));
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::New);
+        assert_eq!(form.chosen().map(|entry| entry.name.as_ref()), Some("main"));
+        assert_eq!(form.folder_name(cx), "");
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("name"));
+
+    fixture.cx.simulate_input("spike");
+    fixture.cx.run_until_parked();
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.folder_name(cx), "spike");
+    });
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        let request = form.request(cx).expect("the form is valid");
+        assert_eq!(
+            request.branch,
+            WorktreeBranch::New {
+                name: "spike".to_string(),
+                base_ref: "refs/heads/main".to_string(),
+                base_remote: Some(RemoteBranchName::parse("origin/main").expect("a remote branch")),
+            }
+        );
+        request.path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1, "Enter submits the new branch once");
+    assert!(dialog_is_closed(&fixture));
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/spike".to_string()))),
+        "{worktrees:?}"
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
+}
+
+#[gpui::test]
+async fn new_worktree_from_a_branch_checked_out_elsewhere_starts_a_new_branch(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-checked-out"),
+        standard_repository,
+    )
+    .await;
+    let other = PathBuf::from(path!("/branches-popup-worktree-checked-out-topic"));
+    fixture
+        .fs
+        .add_linked_worktree_for_repo(
+            &fixture.dot_git,
+            true,
+            git::repository::Worktree {
+                path: other,
+                ref_name: Some("refs/heads/topic".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+            },
+        )
+        .await;
+    fixture.cx.run_until_parked();
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    open_new_worktree_from_ref(&mut fixture, "topic", "  ref:topic", "topic");
+
+    assert!(popup_is_closed(&fixture));
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::New);
+        assert_eq!(
+            form.chosen().map(|entry| entry.name.as_ref()),
+            Some("topic")
+        );
+        assert_eq!(form.folder_name(cx), "");
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("name"));
+
+    fixture.cx.simulate_input("spike");
+    fixture.cx.run_until_parked();
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        let request = form.request(cx).expect("the form is valid");
+        assert_eq!(
+            request.branch,
+            WorktreeBranch::New {
+                name: "spike".to_string(),
+                base_ref: "refs/heads/topic".to_string(),
+                base_remote: None,
+            }
+        );
+        request.path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1);
+    assert!(dialog_is_closed(&fixture));
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/spike".to_string()))),
+        "{worktrees:?}"
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
+}
+
+#[gpui::test]
+async fn new_worktree_from_a_remote_only_branch_creates_a_tracking_branch(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-remote-only"),
+        |fs, dot_git| {
+            standard_repository(fs, dot_git);
+            fs.insert_branches(dot_git, &["origin/review"]);
+        },
+    )
+    .await;
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    open_new_worktree_from_ref(&mut fixture, "review", "    ref:review", "origin/review");
+
+    assert!(popup_is_closed(&fixture));
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::Existing);
+        assert_eq!(
+            form.chosen().map(|entry| entry.name.as_ref()),
+            Some("origin/review")
+        );
+        assert_eq!(form.folder_name(cx), "review");
+        assert_eq!(
+            form.branch_notice().as_deref(),
+            Some("Creates local branch review tracking origin/review")
+        );
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        let request = form.request(cx).expect("the form is valid");
+        assert_eq!(request.branch_name(), "review");
+        assert_eq!(
+            request.upstream(),
+            Some(("review".to_string(), "origin/review".to_string()))
+        );
+        request.path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1);
+    assert!(dialog_is_closed(&fixture));
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/review".to_string()))),
+        "{worktrees:?}"
+    );
+    let upstream = fixture
+        .fs
+        .with_git_state(&fixture.dot_git, false, |state| {
+            state.upstreams.get("review").cloned()
+        })
+        .expect("the repository exists");
+    assert_eq!(
+        upstream
+            .map(|upstream| upstream.ref_name.to_string())
+            .as_deref(),
+        Some("refs/remotes/origin/review")
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
+}
+
+#[gpui::test]
+async fn new_worktree_from_a_remote_branch_with_a_local_twin_checks_out_the_twin(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-remote-twin"),
+        |fs, dot_git| {
+            standard_repository(fs, dot_git);
+            fs.insert_branches(dot_git, &["origin/topic"]);
+        },
+    )
+    .await;
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    open_new_worktree_from_ref(
+        &mut fixture,
+        "origin/topic",
+        "    ref:topic",
+        "origin/topic",
+    );
+
+    assert!(popup_is_closed(&fixture));
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::Existing);
+        let chosen = form.chosen().expect("a branch is chosen");
+        assert_eq!(chosen.name.as_ref(), "topic");
+        assert_eq!(chosen.kind, RefKind::Local);
+        assert_eq!(form.folder_name(cx), "topic");
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        let request = form.request(cx).expect("the form is valid");
+        assert_eq!(
+            request.branch,
+            WorktreeBranch::Existing {
+                name: "topic".to_string()
+            }
+        );
+        request.path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1);
+    assert!(dialog_is_closed(&fixture));
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/topic".to_string()))),
+        "{worktrees:?}"
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
+}
+
+#[gpui::test]
+async fn new_worktree_from_a_tag_creates_a_branch_from_the_tag(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-tag"),
+        standard_repository,
+    )
+    .await;
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    open_new_worktree_from_ref(&mut fixture, "v1", "  ref:v1.0", "v1.0");
+
+    assert!(popup_is_closed(&fixture));
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::New);
+        let chosen = form.chosen().expect("a base is chosen");
+        assert_eq!(chosen.name.as_ref(), "v1.0");
+        assert_eq!(
+            chosen.kind,
+            RefKind::Other {
+                git_ref: "refs/tags/v1.0".to_string()
+            }
+        );
+        assert_eq!(form.folder_name(cx), "");
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("name"));
+
+    fixture.cx.simulate_input("hotfix");
+    fixture.cx.run_until_parked();
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        let request = form.request(cx).expect("the form is valid");
+        assert_eq!(
+            request.branch,
+            WorktreeBranch::New {
+                name: "hotfix".to_string(),
+                base_ref: "refs/tags/v1.0".to_string(),
+                base_remote: None,
+            }
+        );
+        request.path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1);
+    assert!(dialog_is_closed(&fixture));
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/hotfix".to_string()))),
+        "{worktrees:?}"
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
+}
+
+#[gpui::test]
+async fn the_new_worktree_action_creates_a_worktree_from_the_popup(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-action"),
+        standard_repository,
+    )
+    .await;
+    prepare_worktree_creation(&mut fixture).await;
+    fixture.open_in_modal_layer();
+    let (toasts, _toast_subscription) = observe_toasts(&mut fixture);
+
+    fixture.select("action:New Worktree…");
+    fixture.update_picker(|picker, window, cx| picker.delegate.confirm(false, window, cx));
+    fixture.cx.run_until_parked();
+
+    assert!(popup_is_closed(&fixture));
+    let form = active_dialog_form(&fixture);
+    form.read_with(&fixture.cx, |form, cx| {
+        assert_eq!(form.mode(), BranchMode::New);
+        assert_eq!(form.folder_name(cx), "");
+    });
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("name"));
+
+    fixture.cx.simulate_input("spike");
+    fixture.cx.run_until_parked();
+    let expected = form.read_with(&fixture.cx, |form, cx| {
+        form.request(cx).expect("the form is valid").path
+    });
+    let (submits, _submit_subscription) = observe_submits(&form, &mut fixture);
+
+    fixture.cx.simulate_keystrokes("enter");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(submits.get(), 1);
+    assert!(dialog_is_closed(&fixture));
+    let worktrees = worktree_refs(&mut fixture).await;
+    assert!(
+        worktrees.contains(&(expected.clone(), Some("refs/heads/spike".to_string()))),
+        "{worktrees:?}"
+    );
+    assert_eq!(active_roots(&fixture), vec![expected]);
+    assert_eq!(toasts.get(), 0, "no error toast is shown");
 }
 
 fn popup_branch(upstream: Option<&str>, tracking: UpstreamTracking) -> git::repository::Branch {

@@ -25,14 +25,6 @@ const FIXED_DATE: &str = "2026-01-02T03:04:05+0000";
 const COMMIT_BUTTON: &str = "commit-modal-commit-button";
 const COMMIT_AND_PUSH_BUTTON: &str = "commit-modal-commit-and-push-button";
 
-#[allow(clippy::undocumented_unsafe_blocks)]
-fn isolate_git_config() {
-    unsafe {
-        std::env::set_var("GIT_CONFIG_GLOBAL", "");
-        std::env::set_var("GIT_CONFIG_SYSTEM", "");
-    }
-}
-
 #[allow(clippy::disallowed_methods)]
 fn git_output(directory: &Path, arguments: &[&str]) -> std::process::Output {
     util::command::new_std_command("git")
@@ -118,12 +110,19 @@ fn commit_file(root: &Path, name: &str, content: &str, message: &str) {
 }
 
 fn configure(root: &Path) {
+    let hooks = root.join(".git/hooks");
     for (key, value) in [
         ("user.name", "Test"),
         ("user.email", "test@example.com"),
         ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
         ("pull.rebase", "false"),
         ("core.autocrlf", "false"),
+        ("branch.autoSetupMerge", "true"),
+        (
+            "core.hooksPath",
+            hooks.to_str().expect("the hooks path is valid"),
+        ),
     ] {
         git(root, &["config", key, value]);
     }
@@ -136,7 +135,6 @@ fn initialize(root: &Path) {
 }
 
 fn new_repository(cx: &mut TestAppContext) -> (TempTree, PathBuf) {
-    isolate_git_config();
     cx.executor().allow_parking();
     let directory = TempTree::new(json!({}));
     let root = directory.path().join("project");

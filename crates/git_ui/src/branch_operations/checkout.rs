@@ -1017,7 +1017,6 @@ async fn resolve_stopped_checkout_rebase(
         }
     };
     if proceeded {
-        notify_completion(context, run, cx);
         return StepOutcome::Completed;
     }
     if conflicts_remain(context, cx).await {
@@ -1170,17 +1169,33 @@ async fn stash_and_retry(
         .flatten()
         .map(|name| name.to_string());
     let outcome = match execute_step(&context.repository, &run.step, false, cx).await {
-        Ok(outcome) => Some(announce(context, run, outcome, initial_branch, stash, cx).await),
+        Ok(StepOutcome::Completed) => Some(StepOutcome::Completed),
+        Ok(StepOutcome::RebaseStopped) => Some(
+            announce(
+                context,
+                run,
+                StepOutcome::RebaseStopped,
+                initial_branch,
+                stash,
+                cx,
+            )
+            .await,
+        ),
         Err(error) => {
             report_failure(context, run, &error, cx);
             None
         }
     };
-    if outcome != Some(StepOutcome::RebaseStopped) {
-        let labels = RestoreLabels::new(run.operation.verb(), run.ref_name.clone());
-        restore_stashed_changes(context, stash, labels, cx).await;
+    if outcome == Some(StepOutcome::RebaseStopped) {
+        return false;
     }
-    outcome == Some(StepOutcome::Completed)
+    let completed = outcome == Some(StepOutcome::Completed);
+    let labels = RestoreLabels::new(run.operation.verb(), run.ref_name.clone());
+    restore_stashed_changes(context, stash, labels, cx).await;
+    if completed {
+        notify_completion(context, run, cx);
+    }
+    completed
 }
 
 fn stash_failure_title(operation: SmartOperation) -> String {

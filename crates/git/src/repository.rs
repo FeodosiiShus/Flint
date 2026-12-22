@@ -7902,6 +7902,45 @@ fn checkpoint_author_envs() -> HashMap<String, String> {
 }
 
 #[cfg(test)]
+fn configure_test_repository(common_dir: &Path, user_name: &str, user_email: &str) {
+    const MARKER: &str = "[flinttest]";
+    let config_path = common_dir.join("config");
+    let mut config = std::fs::read_to_string(&config_path).unwrap_or_default();
+    if config.contains(MARKER) {
+        return;
+    }
+    let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+    let hooks_path = common_dir.join("hooks");
+    if !config.is_empty() && !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(&format!(
+        "{MARKER}\n\tconfigured = true\n\
+         [user]\n\tname = {}\n\temail = {}\n\
+         [commit]\n\tgpgsign = false\n\tcleanup = default\n\
+         [tag]\n\tgpgsign = false\n\
+         [push]\n\tgpgsign = false\n\tdefault = simple\n\tautoSetupRemote = false\n\tfollowTags = false\n\
+         [core]\n\thooksPath = {}\n\tautocrlf = false\n\tsafecrlf = false\n\teol = lf\n\teditor = true\n\tquotePath = true\n\tlogAllRefUpdates = true\n\
+         [sequence]\n\teditor = true\n\
+         [merge]\n\tff = true\n\tconflictStyle = merge\n\tverifySignatures = false\n\trenames = true\n\
+         [rebase]\n\tautoStash = false\n\tautoSquash = false\n\
+         [rerere]\n\tenabled = false\n\tautoupdate = false\n\
+         [branch]\n\tautoSetupMerge = true\n\tautoSetupRebase = never\n\
+         [fetch]\n\tprune = false\n\
+         [protocol \"file\"]\n\tallow = always\n\
+         [submodule]\n\trecurse = false\n\
+         [diff]\n\trenames = true\n\talgorithm = myers\n\tnoprefix = false\n\tmnemonicPrefix = false\n\
+         [color]\n\tui = false\n\
+         [gc]\n\tauto = 0\n\
+         [maintenance]\n\tauto = false\n",
+        quote(user_name),
+        quote(user_email),
+        quote(hooks_path.to_string_lossy().as_ref()),
+    ));
+    std::fs::write(&config_path, config).expect("failed to configure test repository");
+}
+
+#[cfg(test)]
 mod extra_tests;
 
 #[cfg(test)]
@@ -7938,13 +7977,25 @@ mod tests {
         );
     }
 
-    fn disable_git_global_config() {
-        // SAFETY: nextest runs each test in its own process, and every caller does this first,
-        // before the test starts anything that could read the environment on another thread.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_GLOBAL", "");
-            std::env::set_var("GIT_CONFIG_SYSTEM", "");
-        }
+    fn git_config_isolation_envs() -> HashMap<String, String> {
+        HashMap::from_iter([
+            ("GIT_CONFIG_GLOBAL".to_string(), String::new()),
+            ("GIT_CONFIG_SYSTEM".to_string(), String::new()),
+        ])
+    }
+
+    fn git_command_envs() -> HashMap<String, String> {
+        let mut env = git_config_isolation_envs();
+        env.extend([
+            ("GIT_AUTHOR_NAME".to_string(), "test".to_string()),
+            ("GIT_AUTHOR_EMAIL".to_string(), "test@zed.dev".to_string()),
+            ("GIT_COMMITTER_NAME".to_string(), "test".to_string()),
+            (
+                "GIT_COMMITTER_EMAIL".to_string(),
+                "test@zed.dev".to_string(),
+            ),
+        ]);
+        env
     }
 
     #[allow(clippy::disallowed_methods)]
@@ -7957,12 +8008,7 @@ mod tests {
         let output = std::process::Command::new("git")
             .args(arguments)
             .current_dir(working_directory)
-            .env("GIT_CONFIG_GLOBAL", "")
-            .env("GIT_CONFIG_SYSTEM", "")
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@zed.dev")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@zed.dev")
+            .envs(git_command_envs())
             .output()
             .expect("failed to run git command");
         assert!(
@@ -7995,12 +8041,7 @@ mod tests {
         let output = std::process::Command::new("git")
             .args(arguments)
             .current_dir(working_directory)
-            .env("GIT_CONFIG_GLOBAL", "")
-            .env("GIT_CONFIG_SYSTEM", "")
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@zed.dev")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@zed.dev")
+            .envs(git_command_envs())
             .output()
             .expect("failed to run git command");
         assert!(
@@ -8013,11 +8054,11 @@ mod tests {
     fn git_init_repo(path: &Path) {
         fs::create_dir_all(path).expect("failed to create repo directory");
         git_command(path, ["init", "-b", "main"]);
+        configure_test_repository(&path.join(".git"), "test", "test@zed.dev");
     }
 
     #[gpui::test]
     async fn test_skip_empty_cherry_pick_cleans_state_before_next_commit(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -8076,7 +8117,6 @@ mod tests {
 
     #[gpui::test]
     async fn test_empty_revert_without_operation_continues_without_skip(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -8122,7 +8162,6 @@ mod tests {
     async fn test_skip_empty_commit_rejects_missing_wrong_or_dirty_operation(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -8182,7 +8221,6 @@ mod tests {
     async fn test_empty_revert_with_tracked_user_changes_is_error_not_skipped(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -8254,7 +8292,7 @@ exit 2
             ],
             RepositoryOperation::Revert,
             true,
-            &HashMap::default(),
+            &git_config_isolation_envs(),
         )
         .await;
         assert!(
@@ -8268,7 +8306,6 @@ exit 2
     #[gpui::test]
     async fn test_empty_commit_error_is_distinct_from_hook_failure(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt as _;
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -8324,7 +8361,6 @@ exit 2
 
     #[gpui::test]
     async fn test_skip_empty_commit_rejects_foreign_sequencer(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -8361,7 +8397,6 @@ exit 2
     async fn test_initial_graph_data_path_filter_marks_rewritten_parents_dotted(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -8463,12 +8498,14 @@ exit 2
                 clone_directory.as_os_str().into(),
             ],
         );
+        configure_test_repository(&clone_directory.join(".git"), "test", "test@zed.dev");
 
         (remote_directory, clone_directory)
     }
 
     fn test_commit_envs() -> HashMap<String, String> {
         let mut env = checkpoint_author_envs();
+        env.extend(git_config_isolation_envs());
         env.insert("GIT_ASKPASS".to_string(), "false".to_string());
         env
     }
@@ -8485,7 +8522,6 @@ exit 2
     async fn test_real_git_repository_new_resolves_normal_repository_paths(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -8515,7 +8551,6 @@ exit 2
     async fn test_merge_base_worktree_diff_handles_recreated_index_deletion(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -8574,7 +8609,6 @@ exit 2
     async fn test_merge_base_worktree_diff_handles_committed_deletion_recreated_on_disk(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -8632,7 +8666,6 @@ exit 2
     async fn test_merge_base_worktree_diff_handles_recreated_symlink(cx: &mut TestAppContext) {
         use std::os::unix::fs::symlink;
 
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -8729,7 +8762,6 @@ exit 2
 
     #[gpui::test]
     async fn test_show_and_load_commit_reject_option_like_revisions(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -8791,7 +8823,6 @@ exit 2
 
     #[gpui::test]
     async fn test_log_rejects_option_like_branches(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -8846,7 +8877,6 @@ exit 2
 
     #[gpui::test]
     async fn test_search_commits_with_option_like_query(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -8894,7 +8924,6 @@ exit 2
 
     #[gpui::test]
     async fn test_get_push_remote_rejects_option_like_branches(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -8920,7 +8949,6 @@ exit 2
 
     #[gpui::test]
     async fn test_reset_rejects_option_like_revisions(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -8957,7 +8985,6 @@ exit 2
 
     #[gpui::test]
     async fn test_diff_and_diff_tree_reject_option_like_revisions(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -9029,7 +9056,6 @@ exit 2
 
     #[gpui::test]
     async fn test_load_commit_with_type_changed_file(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -9090,7 +9116,6 @@ exit 2
         const FIRST_SUBMODULE_COMMIT: &str = "1111111111111111111111111111111111111111";
         const SECOND_SUBMODULE_COMMIT: &str = "2222222222222222222222222222222222222222";
 
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().expect("failed to create temporary repository");
@@ -9188,7 +9213,6 @@ exit 2
 
     #[gpui::test]
     async fn test_load_commit_shallow_boundary(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let source_dir = tempfile::tempdir().expect("failed to create source repository");
@@ -9210,6 +9234,11 @@ exit 2
                 format!("file://{}", source_dir.path().display()),
                 "shallow".to_string(),
             ],
+        );
+        configure_test_repository(
+            &clone_dir.path().join("shallow").join(".git"),
+            "test",
+            "test@zed.dev",
         );
 
         let repository = RealGitRepository::new(
@@ -9268,7 +9297,6 @@ exit 2
 
     #[gpui::test]
     async fn test_check_access(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -9287,7 +9315,6 @@ exit 2
 
     #[gpui::test]
     async fn test_real_git_repository_new_resolves_linked_worktree_paths(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -9329,7 +9356,6 @@ exit 2
 
     #[gpui::test]
     async fn test_real_git_repository_new_supports_bare_repositories(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -9342,6 +9368,7 @@ exit 2
                 repo_dir.as_os_str().into(),
             ],
         );
+        configure_test_repository(&repo_dir, "test", "test@zed.dev");
 
         let repository =
             RealGitRepository::new(&repo_dir, None, Some("git".into()), cx.executor()).unwrap();
@@ -9362,7 +9389,6 @@ exit 2
 
     #[gpui::test]
     async fn test_change_branch_creates_local_tracking_branch_from_remote(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -9435,7 +9461,6 @@ exit 2
 
     #[gpui::test]
     async fn test_change_branch_resolves_remote_head_to_tracking_branch(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -9489,7 +9514,6 @@ exit 2
 
     #[gpui::test]
     async fn test_change_branch_resolves_non_origin_remote_head(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -9544,8 +9568,6 @@ exit 2
 
     #[gpui::test]
     fn test_real_git_repository_new_rejects_malformed_git_file(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         let temp_dir = tempfile::tempdir().unwrap();
         let worktree_dir = temp_dir.path().join("worktree");
         fs::create_dir_all(&worktree_dir).unwrap();
@@ -9846,8 +9868,6 @@ exit 2
 
     #[gpui::test]
     async fn test_initial_graph_data_accepts_sha_log_source(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -9886,8 +9906,6 @@ exit 2
     /// history" and commit search silently returned nothing.
     #[gpui::test]
     async fn test_initial_graph_data_with_branch_named_after_a_path(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -9931,8 +9949,6 @@ exit 2
     /// terminator, so the base ref is terminated like the log sources are.
     #[gpui::test]
     async fn test_merge_base_worktree_diff_with_branch_named_after_a_path(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -9982,8 +9998,6 @@ exit 2
     /// branch named after a path in the working tree reaches git unqualified there too.
     #[gpui::test]
     async fn test_show_with_branch_named_after_a_path(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10042,7 +10056,6 @@ exit 2
     async fn test_cherry_pick_after_committing_conflict_resolution_applies_remaining_commits(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("repository directory");
         let path = directory.path();
@@ -10118,7 +10131,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             false,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["version"])
             .output()
@@ -10132,7 +10146,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             false,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["config", "--get", "core.fsmonitor"])
             .output()
@@ -10152,7 +10167,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             false,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["config", "--get", "core.hooksPath"])
             .output()
@@ -10171,6 +10187,7 @@ exit 2
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         git_init_repo(dir.path());
+        git_command(dir.path(), ["config", "--unset", "core.hooksPath"]);
 
         let git = GitBinary::new(
             PathBuf::from("git"),
@@ -10178,7 +10195,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             true,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["config", "--get", "core.fsmonitor"])
             .output()
@@ -10197,7 +10215,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             true,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["config", "--get", "core.hooksPath"])
             .output()
@@ -10221,7 +10240,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             true,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["config", "--get", "log.showSignature"])
             .output()
@@ -10240,7 +10260,8 @@ exit 2
             dir.path().join(".git"),
             cx.executor(),
             false,
-        );
+        )
+        .envs(git_config_isolation_envs());
         let output = git
             .build_command(&["config", "--get", "log.showSignature"])
             .output()
@@ -10277,8 +10298,6 @@ exit 2
 
     #[gpui::test]
     async fn test_checkpoint_basic(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10295,9 +10314,12 @@ exit 2
         )
         .unwrap();
 
-        repo.stage_paths(vec![repo_path("file")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Initial commit".into(),
             None,
@@ -10322,9 +10344,12 @@ exit 2
         smol::fs::write(&file_path, "modified after checkpoint")
             .await
             .unwrap();
-        repo.stage_paths(vec![repo_path("file")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Commit after checkpoint".into(),
             None,
@@ -10370,7 +10395,6 @@ exit 2
     async fn test_commit_runs_git_hooks(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt as _;
 
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10394,9 +10418,12 @@ exit 2
         write_hook("pre-commit", "#!/bin/sh\nexit 1\n");
 
         fs::write(repo_dir.path().join("file"), "one").unwrap();
-        repo.stage_paths(vec![repo_path("file")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
 
         // Hooks must not run for untrusted repositories.
         repo.commit(
@@ -10412,9 +10439,12 @@ exit 2
         repo.set_trusted(true);
 
         fs::write(repo_dir.path().join("file"), "two").unwrap();
-        repo.stage_paths(vec![repo_path("file")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
 
         repo.commit(
             "Commit blocked by hook".into(),
@@ -10447,9 +10477,12 @@ exit 2
 
         write_hook("pre-commit", "#!/bin/sh\nexit 1\n");
         fs::write(repo_dir.path().join("file"), "three").unwrap();
-        repo.stage_paths(vec![repo_path("file")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
 
         repo.commit(
             "Commit without verification".into(),
@@ -10470,7 +10503,6 @@ exit 2
 
     #[gpui::test]
     async fn test_load_revisions(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10505,7 +10537,7 @@ exit 2
                 repo_path("file2"),
                 repo_path("file with spaces"),
             ],
-            Arc::new(HashMap::default()),
+            Arc::new(git_config_isolation_envs()),
         )
         .await
         .unwrap();
@@ -10523,9 +10555,12 @@ exit 2
         smol::fs::write(&file1_path, "file1 index contents")
             .await
             .unwrap();
-        repo.stage_paths(vec![repo_path("file1")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file1")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
 
         // Write working tree contents (not indexed, not committed)
         smol::fs::write(&file1_path, "file1 worktree contents")
@@ -10567,7 +10602,6 @@ exit 2
 
     #[gpui::test]
     async fn test_conflict_stages_and_unresolve_paths(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10669,9 +10703,12 @@ exit 2
         fs::write(work_dir.join("file"), "first\nresolved line\nlast\n").unwrap();
         fs::remove_file(work_dir.join("removed")).unwrap();
         fs::remove_file(work_dir.join("gone")).unwrap();
-        repo.stage_paths(conflicted_paths.to_vec(), Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            conflicted_paths.to_vec(),
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         let status = repo.status(&conflicted_paths).await.unwrap();
         assert!(
             status
@@ -10682,9 +10719,12 @@ exit 2
             status.entries
         );
 
-        repo.unresolve_paths(conflicted_paths.to_vec(), Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.unresolve_paths(
+            conflicted_paths.to_vec(),
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         let status = repo.status(&conflicted_paths).await.unwrap();
         assert_eq!(status.entries.to_vec(), expected_conflict_statuses);
         assert_eq!(
@@ -10707,7 +10747,6 @@ exit 2
 
     #[gpui::test]
     async fn test_blame_at_revision(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10775,8 +10814,6 @@ exit 2
 
     #[gpui::test]
     async fn test_checkpoint_empty_repo(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10823,8 +10860,6 @@ exit 2
     async fn test_branches_return_head_when_commit_metadata_cannot_be_read(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10840,9 +10875,12 @@ exit 2
         smol::fs::write(repo_dir.path().join("file.txt"), "content")
             .await
             .unwrap();
-        repo.stage_paths(vec![repo_path("file.txt")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file.txt")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Initial commit".into(),
             None,
@@ -10879,8 +10917,6 @@ exit 2
 
     #[gpui::test]
     async fn test_compare_checkpoints(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10920,8 +10956,6 @@ exit 2
 
     #[gpui::test]
     async fn test_checkpoint_exclude_binary_files(cx: &mut TestAppContext) {
-        disable_git_global_config();
-
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -10945,9 +10979,12 @@ exit 2
         .unwrap();
 
         // initial commit
-        repo.stage_paths(vec![repo_path("main.rs")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("main.rs")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Initial commit".into(),
             None,
@@ -11195,7 +11232,6 @@ exit 2
 
     #[gpui::test]
     async fn test_create_and_list_worktrees(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11219,9 +11255,12 @@ exit 2
         smol::fs::write(repo_dir.join("file.txt"), "content")
             .await
             .unwrap();
-        repo.stage_paths(vec![repo_path("file.txt")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file.txt")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Initial commit".into(),
             None,
@@ -11287,7 +11326,6 @@ exit 2
 
     #[gpui::test]
     async fn test_remove_worktree(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11307,9 +11345,12 @@ exit 2
         smol::fs::write(repo_dir.join("file.txt"), "content")
             .await
             .unwrap();
-        repo.stage_paths(vec![repo_path("file.txt")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file.txt")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Initial commit".into(),
             None,
@@ -11384,7 +11425,6 @@ exit 2
 
     #[gpui::test]
     async fn test_rename_worktree(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11405,9 +11445,12 @@ exit 2
         smol::fs::write(repo_dir.join("file.txt"), "content")
             .await
             .unwrap();
-        repo.stage_paths(vec![repo_path("file.txt")], Arc::new(HashMap::default()))
-            .await
-            .unwrap();
+        repo.stage_paths(
+            vec![repo_path("file.txt")],
+            Arc::new(git_config_isolation_envs()),
+        )
+        .await
+        .unwrap();
         repo.commit(
             "Initial commit".into(),
             None,
@@ -11457,7 +11500,6 @@ exit 2
 
     #[gpui::test]
     async fn test_initial_graph_data_ref_set(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -11518,7 +11560,6 @@ exit 2
 
     #[gpui::test]
     async fn test_check_for_pushed_commit(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11599,7 +11640,6 @@ exit 2
 
     #[gpui::test]
     async fn test_default_branch(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -11714,7 +11754,6 @@ exit 2
     async fn test_create_worktree_new_branch_starts_at_base_without_upstream(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11789,7 +11828,6 @@ exit 2
 
     #[gpui::test]
     async fn test_worktrees_report_the_submodule_checkout_as_main(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11825,7 +11863,6 @@ exit 2
     async fn test_worktrees_find_the_main_checkout_opened_through_a_symlink(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -11851,7 +11888,6 @@ exit 2
 
     #[gpui::test]
     async fn test_discard_unstage_and_stash_treat_paths_literally(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -11897,7 +11933,6 @@ exit 2
 
     #[gpui::test]
     async fn test_unresolve_paths_leaves_other_conflicted_files_alone(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -11939,7 +11974,6 @@ exit 2
 
     #[gpui::test]
     async fn test_path_history_does_not_match_other_files_by_pattern(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -11971,7 +12005,6 @@ exit 2
 
     #[gpui::test]
     async fn test_stash_paths_accepts_staged_deletions_and_renames(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12026,7 +12059,6 @@ exit 2
 
     #[gpui::test]
     async fn test_branches_of_a_remote_with_a_slash_in_its_name(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -12082,7 +12114,6 @@ exit 2
 
     #[gpui::test]
     async fn test_stashing_more_paths_than_a_command_line_holds(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         const FILE_COUNT: usize = 2500;
@@ -12100,7 +12131,7 @@ exit 2
         git_command(path, ["add", "."]);
         git_command(path, ["commit", "-q", "-m", "base"]);
         let repository = open_real_repository(path, cx);
-        let environment = Arc::new(HashMap::default());
+        let environment = Arc::new(git_config_isolation_envs());
 
         write_all("two");
         repository
@@ -12114,7 +12145,6 @@ exit 2
 
     #[gpui::test]
     async fn test_get_push_remote_keeps_slashes_in_remote_names(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -12140,7 +12170,6 @@ exit 2
 
     #[gpui::test]
     async fn test_worktree_diff_includes_staged_changes(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12163,7 +12192,6 @@ exit 2
 
     #[gpui::test]
     async fn test_diff_stat_reports_non_ascii_paths(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12191,7 +12219,6 @@ exit 2
 
     #[gpui::test]
     async fn test_diff_tree_reports_file_type_changes(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12222,7 +12249,6 @@ exit 2
     async fn test_push_and_fast_forward_a_branch_that_shares_its_name_with_a_tag(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -12278,7 +12304,6 @@ exit 2
 
     #[gpui::test]
     async fn test_accepting_a_submodule_side_stages_that_commit(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -12370,7 +12395,6 @@ exit 2
 
     #[gpui::test]
     async fn test_remote_urls(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -12424,7 +12448,11 @@ exit 2
     }
 
     fn open_real_repository(path: &Path, cx: &TestAppContext) -> RealGitRepository {
-        RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor()).unwrap()
+        let repository =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .unwrap();
+        configure_test_repository(&repository.common_dir, "test", "test@zed.dev");
+        repository
     }
 
     fn commit_file(path: &Path, file: &str, contents: &str, message: &str) {
@@ -12741,7 +12769,6 @@ exit 2
     async fn test_tags_peel_annotated_tags_and_keep_names_that_collide_with_branches(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12787,7 +12814,6 @@ exit 2
 
     #[gpui::test]
     async fn test_tags_is_empty_without_tags(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12799,7 +12825,6 @@ exit 2
 
     #[gpui::test]
     async fn test_create_and_delete_tag(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12835,7 +12860,6 @@ exit 2
 
     #[gpui::test]
     async fn test_recent_branches_follow_reflog_and_skip_deleted_branches(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12867,7 +12891,6 @@ exit 2
 
     #[gpui::test]
     async fn test_recent_branches_is_empty_for_repository_without_commits(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12881,7 +12904,6 @@ exit 2
     async fn test_commits_between_lists_only_the_range_and_marks_root_commits(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12942,7 +12964,6 @@ exit 2
 
     #[gpui::test]
     async fn test_checkout_detached_resolves_tags_branches_and_shas(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -12999,7 +13020,6 @@ exit 2
     async fn test_change_branch_reports_local_changes_and_checkout_force_discards_them(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13041,7 +13061,6 @@ exit 2
     async fn test_change_branch_reports_untracked_files_missing_branches_and_worktrees(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13098,7 +13117,6 @@ exit 2
     async fn test_delete_branch_reports_unmerged_branches_as_not_fully_merged(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13133,7 +13151,6 @@ exit 2
     async fn test_create_branch_at_covers_checkout_and_overwrite_combinations(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13203,7 +13220,6 @@ exit 2
 
     #[gpui::test]
     async fn test_set_upstream_sets_and_unsets_tracking_branch(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13247,7 +13263,6 @@ exit 2
 
     #[gpui::test]
     async fn test_merge_reports_up_to_date_fast_forward_and_unknown_ref(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13289,7 +13304,6 @@ exit 2
 
     #[gpui::test]
     async fn test_merge_of_diverged_branches_creates_a_merge_commit(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13313,7 +13327,6 @@ exit 2
 
     #[gpui::test]
     async fn test_merge_conflict_is_reported_and_can_be_aborted(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13352,7 +13365,6 @@ exit 2
 
     #[gpui::test]
     async fn test_merge_reports_local_changes_that_would_be_overwritten(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13383,7 +13395,6 @@ exit 2
 
     #[gpui::test]
     async fn test_merge_prefers_the_branch_when_a_tag_has_the_same_name(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13408,7 +13419,6 @@ exit 2
 
     #[gpui::test]
     async fn test_rebase_start_replays_branch_onto_upstream(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13441,7 +13451,6 @@ exit 2
 
     #[gpui::test]
     async fn test_rebase_with_unknown_upstream_is_an_error_not_a_conflict(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13465,7 +13474,6 @@ exit 2
 
     #[gpui::test]
     async fn test_rebase_conflict_can_be_aborted(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13508,7 +13516,6 @@ exit 2
 
     #[gpui::test]
     async fn test_rebase_continue_after_resolving_conflict_completes(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13565,7 +13572,6 @@ exit 2
 
     #[gpui::test]
     async fn test_rebase_skip_drops_the_conflicting_commit(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13606,7 +13612,6 @@ exit 2
 
     #[gpui::test]
     async fn test_reset_hard_discards_commits_and_working_tree_changes(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -13634,7 +13639,6 @@ exit 2
 
     #[gpui::test]
     async fn test_delete_remote_branch_removes_it_from_the_remote(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13671,7 +13675,6 @@ exit 2
     async fn test_delete_remote_branch_prunes_when_the_remote_ref_is_already_gone(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13713,7 +13716,6 @@ exit 2
 
     #[gpui::test]
     async fn test_delete_remote_branch_reports_failures_as_git_failures(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13738,7 +13740,6 @@ exit 2
     async fn test_fast_forward_branch_updates_other_branch_and_rejects_divergence(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13806,7 +13807,6 @@ exit 2
 
     #[gpui::test]
     async fn test_push_tag_publishes_only_the_tag(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13870,7 +13870,6 @@ exit 2
     async fn test_delete_remote_tag_needs_the_tag_on_the_remote_and_respects_the_lease(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -13976,7 +13975,6 @@ exit 2
     async fn test_checkout_ignoring_other_worktrees_switches_to_a_branch_used_elsewhere(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -14029,7 +14027,6 @@ exit 2
 
     #[gpui::test]
     async fn test_abort_operation_stops_a_cherry_pick_and_a_revert(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let directory = tempfile::tempdir().unwrap();
@@ -14076,7 +14073,6 @@ exit 2
 
     #[gpui::test]
     async fn test_continue_cherry_pick_commits_the_resolved_pick(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let directory = tempfile::tempdir().unwrap();
@@ -14123,7 +14119,6 @@ exit 2
     async fn test_push_progress_reports_a_real_push(cx: &mut TestAppContext) {
         use futures::StreamExt as _;
 
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -14334,7 +14329,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
     async fn test_unmerged_entries_report_stage_presence_for_every_conflict_kind(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14387,7 +14381,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
 
     #[gpui::test]
     async fn test_has_unmerged_paths_follows_the_index_not_a_snapshot(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14430,7 +14423,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
     async fn test_load_revisions_filtered_returns_raw_bytes_and_missing_sides(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14493,7 +14485,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
     async fn test_load_revisions_filtered_applies_the_eol_filter_that_load_revisions_skips(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14538,7 +14529,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
 
     #[gpui::test]
     async fn test_merge_base_returns_the_fork_point_or_none(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14569,7 +14559,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
 
     #[gpui::test]
     async fn test_rebase_revisions_come_from_the_rebase_directory(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14606,7 +14595,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
     async fn test_accepting_conflict_sides_and_marking_them_resolved_leaves_a_clean_index(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14704,7 +14692,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
 
     #[gpui::test]
     async fn test_commit_merge_uses_merge_message_when_present(cx: &mut TestAppContext) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
@@ -14747,7 +14734,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
     async fn test_commit_merge_without_merge_message_names_the_branch_and_root(
         cx: &mut TestAppContext,
     ) {
-        disable_git_global_config();
         cx.executor().allow_parking();
 
         let repo_dir = tempfile::tempdir().unwrap();
