@@ -3,14 +3,15 @@
 
 # Flint
 
-Flint is a personal fork of [Zed](https://github.com/zed-industries/zed). It is built only for macOS on Apple Silicon (`aarch64-apple-darwin`), only in GitHub Actions, by the [`build-macos.yml`](.github/workflows/build-macos.yml) workflow.
+Flint is a personal fork of [Zed](https://github.com/zed-industries/zed). It is built only for macOS on Apple Silicon (`aarch64-apple-darwin`), on the maintainer's Mac by [`script/publish-mac`](script/publish-mac), with the [`build-macos.yml`](.github/workflows/build-macos.yml) workflow as a manual fallback.
 
 ## Getting a build
 
-- Every push runs the [`checks.yml`](.github/workflows/checks.yml) workflow on Ubuntu runners: `cargo fmt --check`, `cargo check` of the app, core tests via cargo-nextest (workspace excluding `zed` and `gpui`), GPUI/UI/app tests (`gpui`, `ui`, `zed --bin flint`), clippy/dylint, and `cargo audit`. Branch pushes filter each job to changed workspace packages (core tests via a nextest filterset over reverse dependencies; GPU/UI/zed steps run only when affected); pushes to `main`, manual runs, root Cargo/toolchain/Cargo config changes, `.config/nextest.toml` or `.github/*` changes, and unmapped changes run the full suite. It does not build the app.
-- The app is built on every push or merge to `main`, and on demand: Actions → Build macOS → Run workflow → branch `main`. Before bundling, it runs the macOS-only tests (`gpui_macos`, `gpui_apple`, Metal/pixel tests and tests gated to macOS). The DMG is attached to the run as the `flint-macos-aarch64` artifact.
-- Running Build macOS from a `v*` tag also publishes a GitHub Release with the DMG attached.
-- To run the tests locally, use `script/local-ci-tests` (details in [AGENTS.md](AGENTS.md) under "Build guidelines"). Narrow targeted loop: `bash script/local-ci-tests -p <crate> [<test_filter>]` (add `--bin flint` for `zed`). Before finishing, run `bash script/local-ci-tests --affected` (or `--affected --base <ref>`; `--list` prints the selected crates), which tests changed crates and their reverse dependents; `bash script/local-ci-tests` with no arguments runs the full core suite, for workspace-wide changes (root `Cargo.toml`/`Cargo.lock`, `rust-toolchain.toml`, `.cargo/*`) or when explicitly validating shared behavior. Release builds still run only in GitHub Actions.
+- `script/publish-mac` builds the newest `main` on a Mac and publishes it as the `nightly` release. It builds in its own git worktree next to the checkout (`Flint-publish`), so it does not matter which branch is checked out or what is uncommitted, and later builds recompile only what changed. `script/publish-mac --build-only` builds the DMG without publishing it. Publishing needs `gh auth login` with write access to the repository.
+- Without a Mac at hand, build in GitHub Actions: Actions → Build macOS → Run workflow. The DMG is attached to the run as the `flint-macos-aarch64` artifact; a run from `main` also updates `nightly`, and a run from a `v*` tag publishes that release. Nothing builds the app automatically.
+- Every pull request runs the [`checks.yml`](.github/workflows/checks.yml) workflow; pushes to `main` and to branches without a pull request do not. Ubuntu runners do `cargo fmt --check`, `cargo check` of the app, clippy, dylint, `cargo audit` and the tests. A macOS runner compiles and runs only the tests that need macOS, the `default-filter` of `[profile.macos]` in [`.config/nextest.toml`](.config/nextest.toml). [`script/ci-plan`](script/ci-plan) picks the crates the pull request changes and everything that depends on them, and splits their tests into up to 10 shards of equal length from the test times of earlier runs. Changes to root Cargo files, the toolchain, Cargo or nextest config and `.github/*` run everything, and so does Actions → Checks → Run workflow.
+- [`warm-cache.yml`](.github/workflows/warm-cache.yml) builds the dependency caches that pull requests restore, when a manifest or the toolchain changes on `main` and twice a week. It runs no tests.
+- To run the tests locally, use `script/local-ci-tests` (details in [AGENTS.md](AGENTS.md) under "Build guidelines"). Narrow targeted loop: `bash script/local-ci-tests -p <crate> [<test_filter>]` (add `--bin flint` for `zed`). Before finishing, run `bash script/local-ci-tests --affected` (or `--affected --base <ref>`; `--list` prints the selected crates), which tests changed crates and their reverse dependents; `bash script/local-ci-tests` with no arguments runs the full core suite, for workspace-wide changes (root `Cargo.toml`/`Cargo.lock`, `rust-toolchain.toml`, `.cargo/*`) or when explicitly validating shared behavior.
 - Local builds need Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) and the pinned toolchains (`rustup toolchain install`, plus `rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal`). `script/local-ci-tests` and the commands in [AGENTS.md](AGENTS.md) drive Cargo's workspace feature unification, so every command shares one build in `target/` instead of duplicating gpui, project and editor per package; `cargo sweep --maxsize 100GB .` caps it.
 - For local non-build checks, use `bash script/check-static`; the same checks run automatically through `.git/hooks/pre-commit`. Clippy-based checks remain build-dependent: `bash script/clippy-advisory` and `bash script/clippy`.
 
@@ -19,15 +20,16 @@ To cut a release:
 ```sh
 git tag vX.Y.Z
 git push origin vX.Y.Z
+script/publish-mac vX.Y.Z
 ```
 
-Then start Actions → Build macOS → Run workflow and pick the `vX.Y.Z` tag in "Use workflow from".
+Without a Mac, start Actions → Build macOS → Run workflow instead of the last command and pick the `vX.Y.Z` tag in "Use workflow from".
 
 ## First launch
 
 The app is ad-hoc signed and not notarized, so macOS Gatekeeper blocks a copy that carries the `com.apple.quarantine` attribute. Install it with [`script/install.sh`](script/install.sh). It mounts the DMG, copies `Flint.app` into `/Applications` (replacing an existing copy), removes the quarantine attribute from the whole bundle, checks that no file still carries it, and detaches the image. It refuses to run while Flint is open.
 
-Newest build of main (the `nightly` release, updated by every successful main build):
+Newest published build of main (the `nightly` release):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh | sh

@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly target_triple="aarch64-apple-darwin"
+readonly install_script_url="https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh"
+readonly release_tag_pattern='^(nightly|v[0-9]+\.[0-9]+\.[0-9]+)$'
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+build_only=false
+tag=""
+for argument in "$@"; do
+  if [[ "${argument}" == "--build-only" ]]; then
+    build_only=true
+  elif [[ -z "${tag}" && "${argument}" =~ ${release_tag_pattern} ]]; then
+    tag="${argument}"
+  else
+    echo "Usage: ${0##*/} [--build-only] [nightly | vX.Y.Z]" >&2
+    exit 2
+  fi
+done
+tag="${tag:-nightly}"
+
+[[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]] || fail "the app can only be built on macOS on Apple Silicon"
+
+if ! command -v rustup >/dev/null 2>&1 && [[ -d "${HOME}/.cargo/bin" ]]; then
+  export PATH="${HOME}/.cargo/bin:${PATH}"
+fi
+
+command -v rustup >/dev/null 2>&1 || fail "rustup is required. Install it from https://rustup.rs"
+
+if ! xcrun -sdk macosx --find metal >/dev/null 2>&1; then
+  if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  fi
+  xcrun -sdk macosx --find metal >/dev/null 2>&1 ||
+    fail "the Metal shader compiler is missing. Install Xcode and run: xcodebuild -downloadComponent MetalToolchain"
+fi
+
+if [[ "${build_only}" == false ]]; then
+  gh auth status --hostname github.com --active >/dev/null
+fi
+
+script_directory="$(cd "$(dirname "$0")" && pwd -P)"
+common_git_directory="$(git -C "${script_directory}" rev-parse --path-format=absolute --git-common-dir)"
+main_checkout="$(dirname "${common_git_directory}")"
+
+if [[ "${tag}" == "nightly" ]]; then
+  git -C "${script_directory}" fetch origin main
+  commit="$(git -C "${script_directory}" rev-parse --verify "refs/remotes/origin/main^{commit}")"
+else
+  git -C "${script_directory}" fetch origin "refs/tags/${tag}:refs/tags/${tag}"
+  commit="$(git -C "${script_directory}" rev-parse --verify "refs/tags/${tag}^{commit}")"
+fi
+
+publish_worktree="${FLINT_PUBLISH_WORKTREE:-${main_checkout}-publish}"
+[[ "${publish_worktree}" == /* ]] || publish_worktree="${PWD}/${publish_worktree}"
+
+is_linked_worktree_of_this_repository() {
+  local physical_path
+  [[ -d "$1" ]] || return 1
+  physical_path="$(cd "$1" && pwd -P)"
+  [[ "${physical_path}" != "${main_checkout}" ]] &&
+    [[ "$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" == "${physical_path}" ]] &&
+    [[ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" == "${common_git_directory}" ]]
+}
+
+if [[ ! -e "${publish_worktree}" ]]; then
+  git -C "${script_directory}" worktree add --detach "${publish_worktree}" "${commit}"
+elif is_linked_worktree_of_this_repository "${publish_worktree}"; then
+  git -C "${publish_worktree}" checkout --force --detach "${commit}"
+else
+  fail "${publish_worktree} exists and is not a separate worktree of this repository; nothing was changed there. Set FLINT_PUBLISH_WORKTREE to another path."
+fi
+
+cd "${publish_worktree}"
+CARGO_PROFILE_RELEASE_DEBUG=none CARGO_INCREMENTAL=0 script/bundle-mac
+
+release_directory="${PWD}/target/${target_triple}/release"
+shopt -s nullglob
+apps=("${release_directory}/dmg/"*.app)
+shopt -u nullglob
+[[ ${#apps[@]} -eq 1 ]] || fail "expected exactly one app bundle in ${release_directory}/dmg, found ${#apps[@]}"
+script/verify-macos-document-icon "${apps[0]}"
+codesign --verify --deep --strict "${apps[0]}"
+
+dmg="${release_directory}/Flint-aarch64.dmg"
+[[ -f "${dmg}" ]] || fail "DMG not found: ${dmg}"
+
+if [[ "${build_only}" == true ]]; then
+  checksum="$(shasum -a 256 "${dmg}")"
+  echo "DMG: ${dmg}"
+  echo "Commit: ${commit}"
+  echo "SHA-256: ${checksum%% *}"
+  exit 0
+fi
+
+"${script_directory}/publish-mac-release" "${tag}" "${commit}" "${dmg}"
+
+echo "Install with:"
+if [[ "${tag}" == "nightly" ]]; then
+  echo "curl -fsSL ${install_script_url} | sh"
+else
+  echo "curl -fsSL ${install_script_url} | FLINT_VERSION=${tag} sh"
+fi
