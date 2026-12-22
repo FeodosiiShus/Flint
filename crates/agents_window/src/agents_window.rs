@@ -33,7 +33,7 @@ use gpui::{
     FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent, PathPromptOptions,
     Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle,
-    WindowOptions, actions, deferred, point, px, size,
+    WindowId, WindowOptions, actions, deferred, point, px, size,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -148,6 +148,35 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+    // Deferred so that closing the agents window along with the editor is seen by whoever quits
+    // the app after its last window.
+    cx.on_window_closed(|cx, closed_window| {
+        cx.defer(move |cx| close_unless_busy(closed_window, cx))
+    })
+    .detach();
+}
+
+/// Closes the agents window if it was hidden in the place of `closed_window`. It is shown there
+/// instead while an agent works or waits for an answer.
+fn close_unless_busy(closed_window: WindowId, cx: &mut App) {
+    let Some(agents_window) = agents_window_handle(cx) else {
+        return;
+    };
+    agents_window
+        .update(cx, |this, window, cx| {
+            let was_replaced = window
+                .displaced_by()
+                .is_some_and(|replacer| replacer.window_id() == closed_window);
+            let is_busy = this
+                .sessions
+                .iter()
+                .any(|session| session.thread.read(cx).status.is_running());
+            if was_replaced && !is_busy {
+                this.clear_session_activity(cx);
+                window.remove_window();
+            }
+        })
+        .ok();
 }
 
 fn open_agents_window_for(workspace: &Workspace, window: &Window, cx: &mut Context<Workspace>) {
@@ -186,8 +215,8 @@ fn agents_window_handle(cx: &App) -> Option<WindowHandle<AgentsWindow>> {
         .map(|GlobalAgentsWindow(handle)| *handle)
 }
 
-/// Shows the agents window, opening it if needed. `code_window` is the window
-/// the user came from, so the same shortcut can take them back to it.
+/// Shows the agents window in the place of `code_window`, opening it if needed. `code_window` is
+/// the window the user came from, so the same shortcut can take them back to it.
 pub fn open_agents_window(
     folders: Vec<PathBuf>,
     code_window: Option<AnyWindowHandle>,
@@ -200,7 +229,11 @@ pub fn open_agents_window(
                 if code_window.is_some() {
                     agents_window.code_window = code_window;
                 }
-                open_in_editor::raise_window(window, cx);
+                match code_window {
+                    Some(code_window) => window.take_place_of(code_window),
+                    None => window.activate_window(),
+                }
+                cx.activate(true);
             })
             .is_ok()
     {
@@ -211,7 +244,20 @@ pub fn open_agents_window(
         return;
     };
 
-    let bounds = WindowBounds::centered(size(px(1180.), px(760.)), cx);
+    let code_window =
+        code_window.or_else(|| workspace::last_used_workspace_window(cx).map(Into::into));
+    let place = code_window.and_then(|code_window| {
+        code_window
+            .update(cx, |_, window, cx| {
+                let display_id = window.display(cx).map(|display| display.id());
+                (window.window_bounds().get_bounds(), display_id)
+            })
+            .log_err()
+    });
+    let (bounds, display_id) = match place {
+        Some((bounds, display_id)) => (WindowBounds::Windowed(bounds), display_id),
+        None => (WindowBounds::centered(size(px(1180.), px(760.)), cx), None),
+    };
     let handle = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -220,12 +266,13 @@ pub fn open_agents_window(
                 traffic_light_position: Some(point(px(9.), px(9.))),
             }),
             window_bounds: Some(bounds),
-            // Raised below, once it has something to show.
+            display_id,
+            // Shown below, once it has something to show.
             focus: false,
             show: false,
             is_movable: true,
             app_owns_titlebar_drag: true,
-            window_min_size: Some(size(px(720.), px(440.))),
+            window_min_size: Some(workspace::MIN_WINDOW_SIZE),
             app_id: Some(
                 release_channel::ReleaseChannel::global(cx)
                     .app_id()
@@ -244,7 +291,11 @@ pub fn open_agents_window(
             handle
                 .update(cx, |agents_window, window, cx| {
                     agents_window.code_window = code_window;
-                    open_in_editor::raise_window(window, cx);
+                    match code_window {
+                        Some(code_window) => window.take_place_of(code_window),
+                        None => window.activate_window(),
+                    }
+                    cx.activate(true);
                 })
                 .log_err();
         }
@@ -1654,7 +1705,7 @@ impl AgentsWindow {
         }
     }
 
-    /// Brings back the code window the user came from, so one shortcut flips
+    /// Shows the code window the user came from instead of this one, so one shortcut flips
     /// between the agents and the code they work on.
     fn show_code_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open_windows = cx.windows();
@@ -1678,11 +1729,12 @@ impl AgentsWindow {
                     open_in_editor::show_in_editor(folder, window, cx);
                     return;
                 }
+                let agents_window = window.window_handle();
                 // Deferred because this window is taken out while its action runs.
                 cx.defer(move |cx| {
                     code_window
                         .update(cx, |multi_workspace, window, cx| {
-                            open_in_editor::raise_window(window, cx);
+                            open_in_editor::show_editor_window(window, agents_window, cx);
                             if let Some(workspace) = open_workspace {
                                 multi_workspace.activate(workspace, None, window, cx);
                             }
@@ -1692,7 +1744,10 @@ impl AgentsWindow {
             }
             (None, Some(folder)) => open_in_editor::show_in_editor(folder, window, cx),
             (None, None) => workspace::open_new(
-                OpenOptions::default(),
+                OpenOptions {
+                    replace_window: Some(window.window_handle()),
+                    ..OpenOptions::default()
+                },
                 self.app_state.clone(),
                 cx,
                 |_, _, _| {},
@@ -3201,5 +3256,7 @@ fn folder_name(path: &Path) -> SharedString {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod window_swap_tests;
 #[cfg(test)]
 mod worktree_scenario_tests;

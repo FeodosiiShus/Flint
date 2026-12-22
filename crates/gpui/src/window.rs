@@ -6755,8 +6755,42 @@ impl Window {
     }
 
     /// Focus the current window and bring it to the foreground at the platform level.
+    ///
+    /// A window that another one took the place of (see [`Self::take_place_of`]) swaps back.
     pub fn activate_window(&self) {
         self.platform_window.activate();
+    }
+
+    /// Shows this window instead of `other`: with the same frame, on the same screen and with
+    /// `other` hidden, like switching between the two in one window. `other` comes back when it
+    /// is activated, or when this window closes or takes the place of yet another one.
+    ///
+    /// Platforms that cannot hide windows activate this window and leave `other` as it is.
+    pub fn take_place_of(&self, other: AnyWindowHandle) {
+        self.platform_window.take_place_of(other, false);
+    }
+
+    /// Like [`Self::take_place_of`], but if this window is on screen already, it stays where it
+    /// is and only `other` is hidden.
+    pub fn take_over_from(&self, other: AnyWindowHandle) {
+        self.platform_window.take_place_of(other, true);
+    }
+
+    /// Keeps this window, which was opened without `show`, hidden in the place of `other` as if
+    /// `other` had taken its place. Activating it then swaps the two. Only has an effect if
+    /// [`Self::can_take_places`].
+    pub fn wait_behind(&self, other: AnyWindowHandle) {
+        self.platform_window.wait_behind(other);
+    }
+
+    /// Whether [`Self::take_place_of`] and [`Self::wait_behind`] hide windows on this platform.
+    pub fn can_take_places(&self) -> bool {
+        self.platform_window.can_take_places()
+    }
+
+    /// The window that took the place of this one, while this one is hidden.
+    pub fn displaced_by(&self) -> Option<AnyWindowHandle> {
+        self.platform_window.displaced_by()
     }
 
     /// Requests that the operating system draw attention to this window.
@@ -6808,6 +6842,10 @@ impl Window {
     where
         T: Clone + Into<PromptButton>,
     {
+        if self.displaced_by().is_some() {
+            // The user would never see a question asked in a hidden window.
+            self.activate_window();
+        }
         let prompt_builder = cx.prompt_builder.take();
         let Some(prompt_builder) = prompt_builder else {
             unreachable!("Re-entrant window prompting is not supported by GPUI");

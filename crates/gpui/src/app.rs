@@ -1421,6 +1421,8 @@ impl App {
     /// Returns the window handles ordered by their appearance on screen, front to back.
     ///
     /// The first window in the returned list is the active/topmost window of the application.
+    /// A window that another one took the place of (see [`Window::take_place_of`]) is not on
+    /// screen, but listed right behind that one.
     ///
     /// This method returns None if the platform doesn't implement the method yet.
     pub fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
@@ -1941,7 +1943,9 @@ impl App {
                         .values()
                         .filter_map(|window| {
                             let window = window.as_deref()?;
-                            window.invalidator.is_dirty().then_some(window.handle)
+                            // Platforms request no frames for hidden windows.
+                            let is_shown = window.displaced_by().is_none();
+                            (is_shown && window.invalidator.is_dirty()).then_some(window.handle)
                         })
                         .collect::<Vec<_>>()
                     {
@@ -3107,6 +3111,7 @@ impl App {
                 cx.window_update_stack.pop();
 
                 if window.removed {
+                    window.platform_window.removed();
                     cx.end_platform_drag(window_id);
                     cx.window_handles.remove(&window_id);
                     cx.windows.remove(window_id);

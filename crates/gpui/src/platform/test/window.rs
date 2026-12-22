@@ -51,7 +51,9 @@ pub(crate) struct TestWindowState {
     input_handler: Option<PlatformInputHandler>,
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
-    is_fullscreen: bool,
+    pub(crate) is_fullscreen: bool,
+    pub(crate) is_simple_fullscreen: bool,
+    min_size: Option<Size<Pixels>>,
     kind: WindowKind,
     pub(crate) minimized: bool,
     scale_factor: f32,
@@ -127,6 +129,8 @@ impl TestWindow {
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
             is_fullscreen: false,
+            is_simple_fullscreen: false,
+            min_size: params.window_min_size,
             kind: params.kind,
             minimized: false,
             // Preserve the test platform's historical 2x default.
@@ -140,6 +144,24 @@ impl TestWindow {
     /// windows but no panels.
     pub(crate) fn is_in_window_stack(&self) -> bool {
         self.0.lock().kind == WindowKind::Normal
+    }
+
+    pub(crate) fn handle(&self) -> AnyWindowHandle {
+        self.0.lock().handle
+    }
+
+    /// Moves the window without telling it yet, as while App is borrowed.
+    pub(crate) fn place_at(&self, bounds: Bounds<Pixels>) {
+        let mut state = self.0.lock();
+        let min_size = state.min_size.unwrap_or_default();
+        state.bounds = Bounds::new(bounds.origin, bounds.size.max(&min_size));
+    }
+
+    /// Reports the frame that was set while the window was hidden and that it is visible.
+    pub(crate) fn simulate_shown(&self) {
+        let size = self.0.lock().bounds.size;
+        self.clone().simulate_resize(size);
+        self.simulate_visibility_change(WindowVisibility::Visible);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -416,6 +438,35 @@ impl PlatformWindow for TestWindow {
         platform.activate_window(self.clone());
     }
 
+    fn take_place_of(&self, other: AnyWindowHandle, stays: bool) {
+        let platform = self.0.lock().platform.upgrade().unwrap();
+        platform.take_place(self.clone(), other, stays);
+    }
+
+    fn wait_behind(&self, other: AnyWindowHandle) {
+        let platform = self.0.lock().platform.upgrade().unwrap();
+        platform.wait_behind(self, other);
+    }
+
+    fn can_take_places(&self) -> bool {
+        true
+    }
+
+    fn displaced_by(&self) -> Option<AnyWindowHandle> {
+        let (platform, handle) = {
+            let state = self.0.lock();
+            (state.platform.upgrade()?, state.handle)
+        };
+        platform.displaced_by(handle)
+    }
+
+    fn removed(&self) {
+        let platform = self.0.lock().platform.upgrade();
+        if let Some(platform) = platform {
+            platform.window_removed(self);
+        }
+    }
+
     fn is_active(&self) -> bool {
         false
     }
@@ -468,10 +519,26 @@ impl PlatformWindow for TestWindow {
     fn toggle_fullscreen(&self) {
         let mut lock = self.0.lock();
         lock.is_fullscreen = !lock.is_fullscreen;
+        let platform = (!lock.is_fullscreen)
+            .then(|| lock.platform.upgrade())
+            .flatten();
+        drop(lock);
+        if let Some(platform) = platform {
+            platform.left_fullscreen(self);
+        }
     }
 
     fn is_fullscreen(&self) -> bool {
         self.0.lock().is_fullscreen
+    }
+
+    fn toggle_simple_fullscreen(&self) {
+        let mut state = self.0.lock();
+        state.is_simple_fullscreen = !state.is_simple_fullscreen;
+    }
+
+    fn is_simple_fullscreen(&self) -> bool {
+        self.0.lock().is_simple_fullscreen
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {

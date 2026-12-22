@@ -35,7 +35,7 @@ use gpui::{
     CursorStyle, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem,
     OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
     PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Result, SystemMenuType, Task,
-    ThermalState, WindowAppearance, WindowKind, WindowParams, WindowingRequest,
+    ThermalState, WindowAppearance, WindowKind, WindowParams, WindowPlaces, WindowingRequest,
     popup::PopupNotSupportedError,
 };
 use gpui_util::{ResultExt, new_std_command};
@@ -222,6 +222,7 @@ pub(crate) struct MacPlatformState {
     keyboard_mapper: Rc<MacKeyboardMapper>,
     /// Mirrors `[NSCursor setHiddenUntilMouseMoves:]` state, which AppKit doesn't expose.
     cursor_visible: Arc<AtomicBool>,
+    window_places: Arc<Mutex<WindowPlaces>>,
     system_notifications: crate::system_notifications::SystemNotificationState,
 }
 
@@ -289,6 +290,7 @@ impl MacPlatform {
             menus: None,
             keyboard_mapper,
             cursor_visible: Arc::new(AtomicBool::new(true)),
+            window_places: Default::default(),
             system_notifications: crate::system_notifications::SystemNotificationState::new(),
         });
         Self(state, marker)
@@ -782,7 +784,9 @@ impl Platform for MacPlatform {
     // Returns the windows ordered front-to-back, meaning that the active
     // window is the first one in the returned vec.
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
-        Some(MacWindow::ordered_windows())
+        let window_places = self.0.lock().window_places.clone();
+        let ordered_windows = MacWindow::ordered_windows();
+        Some(window_places.lock().with_displaced_windows(ordered_windows))
     }
 
     fn open_window(
@@ -796,10 +800,17 @@ impl Platform for MacPlatform {
             return Err(PopupNotSupportedError.into());
         }
 
-        let (cursor_visible, foreground_executor, background_executor, renderer_context) = {
+        let (
+            cursor_visible,
+            window_places,
+            foreground_executor,
+            background_executor,
+            renderer_context,
+        ) = {
             let guard = self.0.lock();
             (
                 guard.cursor_visible.clone(),
+                guard.window_places.clone(),
                 guard.foreground_executor.clone(),
                 guard.background_executor.clone(),
                 guard.renderer_context.clone(),
@@ -810,6 +821,7 @@ impl Platform for MacPlatform {
             handle,
             options,
             cursor_visible,
+            window_places,
             foreground_executor,
             background_executor,
             renderer_context,

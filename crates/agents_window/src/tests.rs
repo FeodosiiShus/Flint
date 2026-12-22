@@ -3920,8 +3920,8 @@ mod keyboard {
             .expect("the agents window is open")
     }
 
-    /// Presses cmd-i in the agents window and checks it brings `code_window`
-    /// to the front, then goes back to the agents with cmd-i there.
+    /// Presses cmd-i in the agents window and checks it shows `code_window` instead, then goes
+    /// back to the agents with cmd-i there.
     #[track_caller]
     fn assert_cmd_i_round_trip(
         agents: WindowHandle<AgentsWindow>,
@@ -3930,28 +3930,15 @@ mod keyboard {
         cx: &mut TestAppContext,
     ) {
         assert_eq!(active_window(cx), Some(agents.into()), "{state}");
-        press(agents.into(), "cmd-i", cx);
-        assert_eq!(
-            active_window(cx),
-            Some(code_window),
-            "cmd-i returns to the code with {state}"
-        );
-        assert_eq!(
-            cx.window_stack().first(),
-            Some(&code_window),
-            "cmd-i brings the code in front with {state}"
-        );
-        press(code_window, "cmd-i", cx);
-        assert_eq!(
-            active_window(cx),
-            Some(agents.into()),
-            "cmd-i in the code window shows the agents again after {state}"
-        );
-        assert_eq!(
-            cx.window_stack().first(),
-            Some(&agents.into()),
-            "cmd-i in the code window brings the agents in front after {state}"
-        );
+        for (from, to) in [(agents.into(), code_window), (code_window, agents.into())] {
+            press(from, "cmd-i", cx);
+            assert_eq!(active_window(cx), Some(to), "cmd-i with {state}");
+            assert!(cx.is_window_on_screen(to), "it is shown with {state}");
+            assert!(
+                !cx.is_window_on_screen(from),
+                "the other window is hidden with {state}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -4159,20 +4146,35 @@ mod keyboard {
         })
     }
 
+    /// Checks that `window` is shown and that the agents window, or the editor the user came
+    /// from if `window` is the agents window, is hidden.
     #[track_caller]
-    fn assert_in_front(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    fn assert_shown(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        assert!(cx.is_window_on_screen(window), "on screen");
         assert_eq!(cx.window_stack().first(), Some(&window), "in front");
         assert_eq!(active_window(cx), Some(window), "takes the keyboard");
+        let agents = agents_window(cx);
+        let hidden = if window == agents.into() {
+            read(agents, cx, |this, cx| {
+                this.code_window
+                    .filter(|code_window| cx.windows().contains(code_window))
+            })
+        } else {
+            Some(agents.into())
+        };
+        if let Some(hidden) = hidden {
+            assert!(!cx.is_window_on_screen(hidden), "the other one is hidden");
+        }
     }
 
     #[gpui::test]
-    async fn cmd_i_raises_the_window_before_the_app(cx: &mut TestAppContext) {
+    async fn cmd_i_shows_the_window_before_the_app_is_activated(cx: &mut TestAppContext) {
         let Setup { code_window, .. } = setup(cx).await;
         cx.take_activations();
 
         press(code_window, "cmd-i", cx);
         let agents: AnyWindowHandle = agents_window(cx).into();
-        assert_in_front(agents, cx);
+        assert_shown(agents, cx);
         assert_eq!(
             cx.take_activations(),
             [TestActivation::Window(agents), TestActivation::App],
@@ -4180,14 +4182,14 @@ mod keyboard {
         );
 
         press(agents, "cmd-i", cx);
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
         assert_eq!(
             cx.take_activations(),
             [TestActivation::Window(code_window), TestActivation::App]
         );
 
         press(code_window, "cmd-i", cx);
-        assert_in_front(agents, cx);
+        assert_shown(agents, cx);
         assert_eq!(
             cx.take_activations(),
             [TestActivation::Window(agents), TestActivation::App]
@@ -4210,12 +4212,12 @@ mod keyboard {
         minimize(code_window, cx);
         press(agents, "cmd-i", cx);
         assert!(!cx.is_window_minimized(code_window));
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
 
         minimize(agents, cx);
         press(code_window, "cmd-i", cx);
         assert!(!cx.is_window_minimized(agents));
-        assert_in_front(agents, cx);
+        assert_shown(agents, cx);
 
         // Without a window to go back to, one that is only minimized is found too.
         agents_window(cx)
@@ -4224,12 +4226,12 @@ mod keyboard {
         minimize(code_window, cx);
         press(agents, "cmd-i", cx);
         assert!(!cx.is_window_minimized(code_window));
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
         assert_eq!(cx.update(|cx| cx.windows().len()), 2);
     }
 
     #[gpui::test]
-    async fn the_open_folder_button_brings_the_editor_forward(cx: &mut TestAppContext) {
+    async fn the_open_folder_button_shows_the_editor(cx: &mut TestAppContext) {
         let Setup {
             app_state,
             code_window,
@@ -4243,15 +4245,15 @@ mod keyboard {
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
         start_session_in(agents, "/code/app", Harness::KiroCli, cx);
-        assert_in_front(agents.into(), cx);
+        assert_shown(agents.into(), cx);
 
         click(agents.into(), "open-session-folder", cx);
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
 
         press(code_window, "cmd-i", cx);
-        assert_in_front(agents.into(), cx);
+        assert_shown(agents.into(), cx);
         press(agents.into(), "cmd-shift-o", cx);
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
         assert_eq!(open_folders(code_window, cx), [PathBuf::from("/code/app")]);
 
         press(code_window, "cmd-i", cx);
@@ -4259,7 +4261,7 @@ mod keyboard {
         start_session_in(agents, "/code/worktree", Harness::KiroCli, cx);
         cx.take_activations();
         click(agents.into(), "open-session-folder", cx);
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
         assert_eq!(
             open_folders(code_window, cx),
             [PathBuf::from("/code/worktree")]
@@ -4273,7 +4275,7 @@ mod keyboard {
     }
 
     #[gpui::test]
-    async fn open_in_flint_brings_the_editor_forward(cx: &mut TestAppContext) {
+    async fn open_in_flint_shows_the_editor(cx: &mut TestAppContext) {
         let Setup { code_window, .. } = setup(cx).await;
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
@@ -4282,7 +4284,7 @@ mod keyboard {
         assert_eq!(open_file(code_window, cx), None);
 
         click(agents.into(), "inspector-open-in-flint", cx);
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
         assert_eq!(
             open_file(code_window, cx),
             Some(PathBuf::from("/code/app/a.rs"))
@@ -4312,7 +4314,7 @@ mod keyboard {
         inspect_file(agents, "/code/elsewhere/notes.rs", cx);
 
         click(agents.into(), "inspector-open-in-flint", cx);
-        assert_in_front(lib_window, cx);
+        assert_shown(lib_window, cx);
         assert_eq!(
             open_file(lib_window, cx),
             Some(PathBuf::from("/code/elsewhere/notes.rs"))
@@ -4324,7 +4326,7 @@ mod keyboard {
         click_window(agents.into(), cx);
         inspect_file(agents, "/code/elsewhere/more.rs", cx);
         click(agents.into(), "inspector-open-in-flint", cx);
-        assert_in_front(lib_window, cx);
+        assert_shown(lib_window, cx);
         assert_eq!(
             open_file(lib_window, cx),
             Some(PathBuf::from("/code/elsewhere/more.rs"))
@@ -4342,7 +4344,7 @@ mod keyboard {
 
         type_text(agents.into(), "/memory ", cx);
         press(agents.into(), "enter", cx);
-        assert_in_front(code_window, cx);
+        assert_shown(code_window, cx);
         assert_eq!(
             open_file(code_window, cx),
             Some(PathBuf::from("/code/app/CLAUDE.md"))
@@ -4350,7 +4352,7 @@ mod keyboard {
     }
 
     #[gpui::test]
-    async fn files_an_agent_opens_leave_the_agents_window_in_front(cx: &mut TestAppContext) {
+    async fn files_an_agent_opens_change_nothing_on_screen(cx: &mut TestAppContext) {
         let Setup { code_window, .. } = setup(cx).await;
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
@@ -4375,7 +4377,7 @@ mod keyboard {
             open_file(code_window, cx),
             Some(PathBuf::from("/code/app/a.rs"))
         );
-        assert_in_front(agents.into(), cx);
+        assert_shown(agents.into(), cx);
         assert_eq!(cx.take_activations(), []);
         type_text(agents.into(), "still here", cx);
         assert_eq!(composer_text(agents, cx), "still here");
@@ -4385,10 +4387,11 @@ mod keyboard {
             .expect("the code window is open");
         cx.run_until_parked();
         open_from_agent("/code/app/a.rs", cx);
-        assert_in_front(agents.into(), cx);
+        assert_shown(agents.into(), cx);
         let [_, new_window] = cx.window_stack()[..] else {
-            panic!("a new editor opens behind the agents window");
+            panic!("a new editor waits in the place of the agents window");
         };
+        assert!(!cx.is_window_on_screen(new_window));
         assert_eq!(
             open_file(new_window, cx),
             Some(PathBuf::from("/code/app/a.rs"))
@@ -4444,7 +4447,7 @@ mod keyboard {
             [PathBuf::from("/code/worktree")],
             "the project was still loading"
         );
-        assert_in_front(agents_handle, cx);
+        assert_shown(agents_handle, cx);
     }
 
     #[gpui::test]
@@ -4480,7 +4483,7 @@ mod keyboard {
             assert!(text.starts_with("Could not open the file: "), "{text}");
             assert!(is_error);
         });
-        assert_in_front(agents.into(), cx);
+        assert_shown(agents.into(), cx);
     }
 
     #[gpui::test]
@@ -4500,6 +4503,9 @@ mod keyboard {
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
         start_session_in(agents, "/code/worktree", Harness::KiroCli, cx);
+        // A hidden agents window without a working agent closes together with the editor.
+        type_text(agents.into(), "long task", cx);
+        press(agents.into(), "enter", cx);
 
         agents
             .update(cx, |_, window, cx| {
