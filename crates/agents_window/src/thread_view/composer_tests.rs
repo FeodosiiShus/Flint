@@ -1205,6 +1205,7 @@ fn tool_entry(
         raw_output,
         raw_input,
         tool_name: tool_name.map(|name| name.to_string().into()),
+        failure: None,
     }
 }
 

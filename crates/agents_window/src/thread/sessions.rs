@@ -3,22 +3,122 @@
 //! picked up by `session/resume`), a fresh conversation is a `session/new` on
 //! the same connection, and a missing login is `authenticate`.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES};
-use anyhow::{Context as _, Result};
-use gpui::{Context, SharedString, Task};
+use anyhow::{Context as _, Result, anyhow};
+use futures::{
+    FutureExt as _,
+    future::{Either, LocalBoxFuture},
+};
+use gpui::{AsyncApp, Context, SharedString, Task, TaskExt as _, WeakEntity};
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, SlashCommand, ThreadEvent, ThreadStatus, UNTITLED, legacy_models,
-    thread_options,
+    AgentThread, OptionCategory, SlashCommand, ThreadEntry, ThreadEvent, ThreadStatus, UNTITLED,
+    activity::{Loading, LoadingEnd, PreviousSession},
+    legacy_models, thread_options,
 };
-use crate::harness::Harness;
+use crate::{acp::AcpConnection, harness::Harness};
 
 /// How many pages of `session/list` the picker reads at most.
 const MAX_LIST_PAGES: usize = 10;
+/// How long setting a session's options may hold up its first prompt.
+const SET_UP_TIME: Duration = Duration::from_secs(20);
+
+/// A session the agent opened, with the options it runs.
+pub(super) struct OpenedSession {
+    id: schema::SessionId,
+    config_options: Option<Vec<schema::SessionConfigOption>>,
+    modes: Option<schema::SessionModeState>,
+    /// The whole answer: Kiro's legacy `models` are not part of the typed one.
+    raw: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOrigin {
+    New,
+    Stored,
+}
+
+/// A choice made in one session, to make again in the next.
+struct KeptChoice {
+    option_id: SharedString,
+    category: OptionCategory,
+    value: SharedString,
+}
+
+fn request_new_session(
+    connection: &AcpConnection,
+    directory: &Path,
+    meta: Option<schema::Meta>,
+) -> impl Future<Output = Result<OpenedSession>> + use<> {
+    let response = connection.request::<_, Value>(
+        AGENT_METHOD_NAMES.session_new,
+        schema::NewSessionRequest::new(directory).meta(meta),
+    );
+    async move {
+        let raw = response.await?;
+        let session: schema::NewSessionResponse =
+            serde_json::from_value(raw.clone()).context("reading the session/new response")?;
+        Ok(OpenedSession {
+            id: session.session_id,
+            config_options: session.config_options,
+            modes: session.modes,
+            raw,
+        })
+    }
+}
+
+/// `session/load`, which replays the session, or else `session/resume`.
+fn request_stored_session(
+    connection: &AcpConnection,
+    features: &AgentFeatures,
+    session: &PastSession,
+) -> impl Future<Output = Result<OpenedSession>> + use<> {
+    let id = schema::SessionId::new(session.id.to_string());
+    let response = if features.load {
+        connection
+            .request::<_, Value>(
+                AGENT_METHOD_NAMES.session_load,
+                schema::LoadSessionRequest::new(id.clone(), session.cwd.clone()),
+            )
+            .left_future()
+    } else {
+        connection
+            .request::<_, Value>(
+                AGENT_METHOD_NAMES.session_resume,
+                schema::ResumeSessionRequest::new(id.clone(), session.cwd.clone()),
+            )
+            .right_future()
+    };
+    async move {
+        let raw = response.await?;
+        let config_options = raw
+            .get("configOptions")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .context("reading the session's options")?;
+        let modes = raw
+            .get("modes")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .context("reading the session's modes")?;
+        Ok(OpenedSession {
+            id,
+            config_options,
+            modes,
+            raw,
+        })
+    }
+}
 
 /// The session methods an agent offers beyond the basic ones.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -339,89 +439,45 @@ impl AgentThread {
         if self.status.is_running() || !self.can_resume() {
             return;
         }
-        let Some(connection) = self.connection.clone() else {
+        self.load_session(session, picking_up_terminal, cx);
+    }
+
+    /// Shows a stored session, whatever the thread is busy with.
+    pub(in crate::thread) fn load_session(
+        &mut self,
+        session: PastSession,
+        picking_up_terminal: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection) = &self.connection else {
             return;
         };
-        let previous_id = self.session_id.clone();
-        let previous_cost = self.cost.take();
-        let previous_credits = self.credits.take();
-        let previous = self.reset_transcript();
-        let previous_title = (self.title.clone(), self.has_agent_title);
         let session_id = schema::SessionId::new(session.id.to_string());
-        self.session_id = Some(session_id.clone());
-        self.title = session.title.clone().unwrap_or_else(|| UNTITLED.into());
+        let request = request_stored_session(connection, &self.features, &session);
+        let kept = self.choices_to_keep(SessionOrigin::Stored);
+        let is_same = self.session_id.as_ref() == Some(&session_id);
+        let previous = Box::new(self.leave_session());
+        let loading = if is_same {
+            Loading::Reload(previous)
+        } else {
+            Loading::Switch(previous)
+        };
+        self.session_id = Some(session_id);
         self.has_agent_title = session.title.is_some();
-        self.status = ThreadStatus::Starting;
+        self.title = session.title.unwrap_or_else(|| UNTITLED.into());
         cx.emit(ThreadEvent::TitleChanged);
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
-        let directory = session.cwd;
-        let load = self.features.load;
-        let close = self.features.close;
-        self._turn = cx.spawn(async move |this, cx| {
-            let response = if load {
-                connection
-                    .request::<_, Value>(
-                        AGENT_METHOD_NAMES.session_load,
-                        schema::LoadSessionRequest::new(session_id.clone(), directory),
-                    )
-                    .await
-            } else {
-                connection
-                    .request::<_, Value>(
-                        AGENT_METHOD_NAMES.session_resume,
-                        schema::ResumeSessionRequest::new(session_id.clone(), directory),
-                    )
-                    .await
-            };
-            this.update(cx, |this, cx| {
-                let mut resumed = false;
-                match response.and_then(|raw| {
-                    let config_options = raw
-                        .get("configOptions")
-                        .cloned()
-                        .map(serde_json::from_value::<Vec<schema::SessionConfigOption>>)
-                        .transpose()
-                        .context("reading the session's options")?;
-                    let modes = raw
-                        .get("modes")
-                        .cloned()
-                        .map(serde_json::from_value::<schema::SessionModeState>)
-                        .transpose()
-                        .context("reading the session's modes")?;
-                    anyhow::Ok((config_options, modes, raw))
-                }) {
-                    Ok((config_options, modes, raw)) => {
-                        resumed = true;
-                        this.adopt_options(config_options.as_deref(), modes.as_ref(), &raw);
-                        if picking_up_terminal {
-                            this.omp.in_terminal = false;
-                        }
-                        if close
-                            && let Some(previous_id) = previous_id
-                            && previous_id != session_id
-                        {
-                            this.close_session(previous_id, cx);
-                        }
-                    }
-                    Err(error) => {
-                        this.session_id = previous_id;
-                        this.restore_transcript(previous);
-                        this.cost = previous_cost;
-                        this.credits = previous_credits;
-                        (this.title, this.has_agent_title) = previous_title;
-                        cx.emit(ThreadEvent::TitleChanged);
-                        this.push_notice(format!("Could not resume the session: {error:#}"), true);
-                    }
+        self.open_session(
+            loading,
+            request,
+            kept,
+            "Could not resume the session",
+            move |this| {
+                if picking_up_terminal {
+                    this.omp.in_terminal = false;
                 }
-                this.end_thoughts();
-                this.status = ThreadStatus::Idle;
-                cx.emit(ThreadEvent::StatusChanged);
-                this.finish_kiro_switch(resumed, cx);
-                cx.notify();
-            })
-            .log_err();
-        });
+            },
+            cx,
+        );
     }
 
     /// Starts a fresh conversation with the same agent, as `/clear` and
@@ -436,74 +492,282 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = &self.connection else {
             return;
         };
         // Kiro starts the new session with the agent, model and effort the old one ran.
-        let new_session_meta = self.kiro_new_session_meta();
-        let previous_id = self.session_id.take();
-        let previous_cost = self.cost.take();
-        let previous_credits = self.credits.take();
-        let previous = self.reset_transcript();
-        let previous_title = (self.title.clone(), self.has_agent_title);
+        let request =
+            request_new_session(connection, &self.directory, self.kiro_new_session_meta());
+        let kept = self.choices_to_keep(SessionOrigin::New);
+        let previous = Box::new(self.leave_session());
         self.title = UNTITLED.into();
         self.has_agent_title = false;
-        self.status = ThreadStatus::Starting;
         cx.emit(ThreadEvent::TitleChanged);
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
-        let directory = self.directory.clone();
-        let close = self.features.close;
-        self._turn = cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    AGENT_METHOD_NAMES.session_new,
-                    schema::NewSessionRequest::new(directory).meta(new_session_meta),
-                )
-                .await
-                .and_then(|raw| {
-                    let session: schema::NewSessionResponse =
-                        serde_json::from_value(raw.clone())
-                            .context("reading the session/new response")?;
-                    anyhow::Ok((session, raw))
-                });
-            this.update(cx, |this, cx| {
-                let started = response.is_ok();
-                match response {
-                    Ok((session, raw)) => {
-                        this.session_id = Some(session.session_id);
-                        this.adopt_options(
-                            session.config_options.as_deref(),
-                            session.modes.as_ref(),
-                            &raw,
-                        );
-                        if close && let Some(previous_id) = previous_id {
-                            this.close_session(previous_id, cx);
-                        }
-                        this.status = ThreadStatus::Idle;
+        self.open_session(
+            Loading::Switch(previous),
+            request,
+            kept,
+            "Could not start a new conversation",
+            |_| {},
+            cx,
+        );
+    }
+
+    /// Empties the thread for another session.
+    fn leave_session(&mut self) -> PreviousSession {
+        PreviousSession {
+            title: self.title.clone(),
+            has_agent_title: self.has_agent_title,
+            cost: self.cost.take(),
+            credits: self.credits.take(),
+            options: self.options.clone(),
+            transcript: self.reset_transcript(),
+            id: self.session_id.take(),
+        }
+    }
+
+    /// Waits for `request`, sets the session up with the choices to keep, and
+    /// goes on in it. The agent goes on with the old session when there is no
+    /// new one, so the transcript shows it again then.
+    fn open_session(
+        &mut self,
+        loading: Loading,
+        request: impl Future<Output = Result<OpenedSession>> + 'static,
+        kept: Vec<KeptChoice>,
+        failure: &'static str,
+        on_open: impl FnOnce(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let loading = self.begin_loading(loading, cx);
+        // Detached, so that a session that opens after the user stopped
+        // waiting for it is closed again. It does not hold the connection.
+        cx.spawn(async move |this, cx| {
+            let opened = request.await;
+            let opened_id = opened.as_ref().ok().map(|opened| opened.id.clone());
+            let set_up = this.update(cx, |this, cx| {
+                if this.loading_id != loading {
+                    return None;
+                }
+                match opened {
+                    Ok(opened) => {
+                        this.adopt_session(opened);
+                        on_open(this);
+                        Some(this.set_up_session(kept, false, cx))
                     }
                     Err(error) => {
-                        // The agent goes on with the old session, so the
-                        // transcript shows it again.
-                        this.session_id = previous_id;
-                        this.restore_transcript(previous);
-                        this.cost = previous_cost;
-                        this.credits = previous_credits;
-                        (this.title, this.has_agent_title) = previous_title;
-                        cx.emit(ThreadEvent::TitleChanged);
-                        this.push_notice(
-                            format!("Could not start a new conversation: {error:#}"),
-                            true,
+                        this.finish_loading(
+                            LoadingEnd::Failed(format!("{failure}: {error:#}").into()),
+                            cx,
                         );
-                        this.status = ThreadStatus::Idle;
+                        None
                     }
                 }
-                cx.emit(ThreadEvent::StatusChanged);
-                this.finish_kiro_switch(started, cx);
-                cx.notify();
+            })?;
+            if let Some(set_up) = set_up {
+                set_up.await;
+            }
+            this.update(cx, |this, cx| {
+                if this.loading_id == loading {
+                    this.finish_loading(LoadingEnd::Opened, cx);
+                } else if let Some(id) = opened_id
+                    && this.features.close
+                    && this.session_id.as_ref() != Some(&id)
+                {
+                    this.close_session(id, cx);
+                }
             })
-            .log_err();
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn adopt_session(&mut self, opened: OpenedSession) {
+        self.session_id = Some(opened.id);
+        self.pending_choices.clear();
+        self.adopt_options(
+            opened.config_options.as_deref(),
+            opened.modes.as_ref(),
+            &opened.raw,
+        );
+    }
+
+    /// The request that opens the thread's first session: the stored one it
+    /// restores, or a new one.
+    pub(super) fn request_first_session(
+        &mut self,
+        connection: &AcpConnection,
+        cx: &mut Context<Self>,
+    ) -> LocalBoxFuture<'static, Result<OpenedSession>> {
+        let Some(session) = self.restored_session.clone() else {
+            return Box::pin(request_new_session(connection, &self.directory, None));
+        };
+        if !self.features.load && !self.features.resume {
+            return Box::pin(futures::future::ready(Err(anyhow!(
+                "This agent cannot go on in a stored session."
+            ))));
+        }
+        // Named already, since the agent replays the session before it
+        // answers.
+        self.session_id = Some(schema::SessionId::new(session.id.to_string()));
+        cx.notify();
+        Box::pin(request_stored_session(connection, &self.features, &session))
+    }
+
+    /// Goes on in the thread's first session once the agent also knows the
+    /// options the user chose before it.
+    pub(super) async fn enter_first_session(
+        this: WeakEntity<Self>,
+        opened: Result<OpenedSession>,
+        describe: impl FnOnce(anyhow::Error) -> String,
+        cx: &mut AsyncApp,
+    ) {
+        let set_up = this.update(cx, |this, cx| match opened {
+            Ok(opened) => {
+                this.adopt_session(opened);
+                Some(this.set_up_session(Vec::new(), true, cx))
+            }
+            Err(error) => {
+                this.session_id = None;
+                // What was replayed until then is replayed again by the next
+                // attempt.
+                if this.restored_session.is_some() {
+                    drop(this.reset_transcript());
+                }
+                this.fail(describe(error), cx);
+                None
+            }
         });
+        let Ok(Some(set_up)) = set_up else {
+            return;
+        };
+        set_up.await;
+        this.update(cx, |this, cx| {
+            this.finish_loading(LoadingEnd::Opened, cx);
+        })
+        .ok();
+    }
+
+    /// Tells the agent what the user chose, one choice after the other: a
+    /// model can change what the later ones offer. The first session gets the
+    /// model picked for it. An agent that does not answer holds the session
+    /// up no longer than [`SET_UP_TIME`].
+    fn set_up_session(
+        &mut self,
+        kept: Vec<KeptChoice>,
+        is_first: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        // A session that takes over how the last one asked for approval, on or
+        // off, must not have that decided for it again.
+        let keeps_approval = kept.iter().any(|choice| {
+            choice.category == OptionCategory::Mode
+                || choice.option_id == super::kiro::AUTOPILOT_OPTION
+        });
+        let sets_approval = is_first || !kept.is_empty() && !keeps_approval;
+        let startup_model = self.startup_model.clone().filter(|_| is_first);
+        cx.spawn(async move |this, cx| {
+            let timer = cx.background_executor().timer(SET_UP_TIME);
+            let set_up = async {
+                if let Some(model) = startup_model {
+                    let change = this.update(cx, |this, cx| this.model_request(&model, cx))?;
+                    if let Some(change) = change {
+                        change.await;
+                    }
+                }
+                for choice in kept {
+                    let change = this.update(cx, |this, cx| this.keep_choice(choice, cx))?;
+                    if let Some(change) = change {
+                        change.await;
+                    }
+                }
+                if sets_approval {
+                    let change = this.update(cx, |this, cx| this.auto_approval_request(cx))?;
+                    if let Some(change) = change {
+                        change.await;
+                    }
+                }
+                anyhow::Ok(())
+            };
+            let ended = futures::future::select(Box::pin(set_up), timer).await;
+            let is_late = matches!(ended, Either::Right(_));
+            drop(ended);
+            if is_late {
+                this.update(cx, |this, _| {
+                    this.push_notice(
+                        "The agent did not confirm the session's options in time.",
+                        true,
+                    )
+                })
+                .ok();
+            }
+        })
+    }
+
+    /// What of the user's choices a session opened from this one takes
+    /// along. Claude Code's and Codex's adapters start every session with
+    /// their defaults, while their terminals go on with what was chosen. omp
+    /// and Kiro store a session's model with it, and Kiro takes the old one's
+    /// for a new session in `session/new`, except for its autopilot.
+    fn choices_to_keep(&self, origin: SessionOrigin) -> Vec<KeptChoice> {
+        let mut kept = self
+            .options
+            .iter()
+            .filter(|option| match self.harness {
+                Harness::ClaudeCode | Harness::Codex => true,
+                Harness::Omp => origin == SessionOrigin::New,
+                Harness::KiroCli => option.id == super::kiro::AUTOPILOT_OPTION,
+            })
+            .map(|option| KeptChoice {
+                option_id: option.id.clone(),
+                category: option.category,
+                value: option.current.clone(),
+            })
+            .collect::<Vec<_>>();
+        kept.sort_by_key(|choice| match choice.category {
+            OptionCategory::Model => 0,
+            OptionCategory::Mode => 1,
+            OptionCategory::Thinking | OptionCategory::Other => 2,
+        });
+        kept
+    }
+
+    /// Makes `choice` again, when the session offers it.
+    fn keep_choice(&mut self, choice: KeptChoice, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let is_offered = self
+            .options
+            .iter()
+            .find(|option| option.id == choice.option_id)?
+            .choices
+            .iter()
+            .any(|offered| offered.value == choice.value);
+        if !is_offered {
+            return None;
+        }
+        self.change_option(
+            &choice.option_id,
+            choice.value,
+            Some("keeping the session's options"),
+            cx,
+        )
+    }
+
+    /// The session to go on with once its agent is gone, if it has a
+    /// conversation the agent can load again.
+    pub fn stored_session(&self) -> Option<PastSession> {
+        let has_conversation = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::User { .. }));
+        match &self.session_id {
+            Some(id) if has_conversation && (self.features.load || self.features.resume) => {
+                Some(PastSession {
+                    id: id.0.to_string().into(),
+                    cwd: self.directory.clone(),
+                    title: Some(self.title.clone()).filter(|title| title != UNTITLED),
+                    updated_at: None,
+                })
+            }
+            _ => self.restored_session.clone(),
+        }
     }
 
     /// Signs the agent in with `method`, then starts the session that failed
@@ -522,12 +786,14 @@ impl AgentThread {
             .auth_methods
             .iter()
             .any(|sign_in| sign_in.id == method && sign_in.terminal_command.is_some());
-        self.status = ThreadStatus::Starting;
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
-        let directory = self.directory.clone();
+        let loading = if self.restored_session.is_some() {
+            Loading::Restored
+        } else {
+            Loading::First
+        };
+        self.begin_loading(loading, cx);
         self._turn = cx.spawn(async move |this, cx| {
-            let response = async {
+            let opened = async {
                 if !in_terminal {
                     connection
                         .request::<_, Value>(
@@ -536,62 +802,17 @@ impl AgentThread {
                         )
                         .await?;
                 }
-                let raw: Value = connection
-                    .request(
-                        AGENT_METHOD_NAMES.session_new,
-                        schema::NewSessionRequest::new(directory),
-                    )
-                    .await?;
-                let session: schema::NewSessionResponse = serde_json::from_value(raw.clone())
-                    .context("reading the session/new response")?;
-                anyhow::Ok((session, raw))
+                this.update(cx, |this, cx| this.request_first_session(&connection, cx))?
+                    .await
             }
             .await;
-            let startup_requests = this.update(cx, |this, cx| match response {
-                Ok((session, raw)) => {
-                    this.session_id = Some(session.session_id);
-                    this.adopt_options(
-                        session.config_options.as_deref(),
-                        session.modes.as_ref(),
-                        &raw,
-                    );
-                    this.status = ThreadStatus::Idle;
-                    cx.emit(ThreadEvent::StatusChanged);
-                    this.watch_quota(cx);
-                    this.start_kiro_checkpoints(cx);
-                    let model_request = this
-                        .startup_model
-                        .clone()
-                        .and_then(|model| this.model_request(&model, cx));
-                    let mode_request = this.auto_approval_request(cx);
-                    cx.notify();
-                    (model_request, mode_request)
-                }
-                Err(error) => {
-                    this.status =
-                        ThreadStatus::Failed(format!("{SIGN_IN_FAILED}: {error:#}").into());
-                    cx.emit(ThreadEvent::StatusChanged);
-                    cx.notify();
-                    (None, None)
-                }
-            });
-            let Ok((model_request, mode_request)) = startup_requests else {
-                return;
-            };
-            if let Some(task) = model_request {
-                task.await;
-            }
-            if let Some(task) = mode_request {
-                task.await;
-            }
-            this.update(cx, |this, cx| {
-                if this.session_id.is_some()
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
-            })
-            .log_err();
+            Self::enter_first_session(
+                this,
+                opened,
+                |error| format!("{SIGN_IN_FAILED}: {error:#}"),
+                cx,
+            )
+            .await;
         });
     }
 
@@ -622,7 +843,7 @@ impl AgentThread {
         self.decorate_kiro_options(config_options.unwrap_or_default());
     }
 
-    fn close_session(&self, session_id: schema::SessionId, cx: &mut Context<Self>) {
+    pub(super) fn close_session(&self, session_id: schema::SessionId, cx: &mut Context<Self>) {
         let Some(connection) = &self.connection else {
             return;
         };
@@ -654,12 +875,11 @@ impl AgentThread {
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
-            queued_prompt: self.queued_prompt.take(),
             tool_indices: std::mem::take(&mut self.tool_indices),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
             unrendered_text: self.unrendered_text.take(),
             assistant_message_id: self.assistant_message_id.take(),
-            pending_images: std::mem::take(&mut self.pending_images),
+            reported_message: self.reported_message.take(),
             turn_credits: self.turn_credits.take(),
             kiro,
         }
@@ -675,12 +895,11 @@ impl AgentThread {
         self.context = state.context;
         self.context_percent = state.context_percent;
         self.last_turn = state.last_turn;
-        self.queued_prompt = state.queued_prompt;
         self.tool_indices = state.tool_indices;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
         self.unrendered_text = state.unrendered_text;
         self.assistant_message_id = state.assistant_message_id;
-        self.pending_images = state.pending_images;
+        self.reported_message = state.reported_message;
         self.turn_credits = state.turn_credits;
         if let (Some(kiro), Some(snapshot)) = (self.kiro.as_mut(), state.kiro) {
             kiro.restore_session(snapshot);

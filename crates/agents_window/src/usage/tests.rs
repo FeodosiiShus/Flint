@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 pub(crate) struct FakeCommands {
-    outputs: HashMap<String, Result<String, String>>,
+    outputs: Mutex<HashMap<String, Result<String, String>>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -15,10 +15,12 @@ impl FakeCommands {
         outputs: impl IntoIterator<Item = (&'static str, Result<String, String>)>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            outputs: outputs
-                .into_iter()
-                .map(|(program, output)| (program.to_string(), output))
-                .collect(),
+            outputs: Mutex::new(
+                outputs
+                    .into_iter()
+                    .map(|(program, output)| (program.to_string(), output))
+                    .collect(),
+            ),
             calls: Mutex::new(Vec::new()),
         })
     }
@@ -30,7 +32,7 @@ impl CommandRunner for FakeCommands {
         self.calls
             .lock()
             .push(format!("{program} {}", arguments.join(" ")));
-        match self.outputs.get(program) {
+        match self.outputs.lock().get(program) {
             Some(Ok(output)) => Ok(output.clone()),
             Some(Err(error)) => Err(anyhow!("{error}")),
             None => Err(anyhow!("{program} is not installed")),
@@ -550,6 +552,57 @@ async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext
     monitor.update(cx, |monitor, cx| monitor.retry(Harness::ClaudeCode, cx));
     cx.run_until_parked();
     assert_eq!(commands.calls.lock().len(), 2);
+}
+
+#[gpui::test]
+async fn a_failed_poll_keeps_the_last_numbers(cx: &mut TestAppContext) {
+    let commands = FakeCommands::new([(
+        "omp",
+        Ok(json!({"reports": [{"provider": "anthropic", "limits": [
+            {"window": {"label": "5h"}, "amount": {"usedFraction": 0.25}}]}]})
+        .to_string()),
+    )]);
+    let sources = UsageSources::new(
+        FakeHttpClient::with_404_response(),
+        FakeFs::new(cx.executor()),
+        commands.clone(),
+        environment(true),
+    );
+    let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    monitor.update(cx, |monitor, cx| {
+        monitor.watch_harnesses(vec![Harness::Omp], cx)
+    });
+    cx.run_until_parked();
+    let good = monitor.read_with(cx, |monitor, _| monitor.state(Harness::Omp).clone());
+    let UsageState::Ready(good) = good else {
+        panic!("omp usage not ready: {good:?}");
+    };
+
+    let answer = commands
+        .outputs
+        .lock()
+        .insert("omp".into(), Err("omp is busy".into()));
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(
+            monitor.state(Harness::Omp),
+            &UsageState::Stale {
+                report: good.clone(),
+                reason: "omp is busy".into()
+            }
+        )
+    });
+
+    commands
+        .outputs
+        .lock()
+        .insert("omp".into(), answer.expect("omp's first answer"));
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(monitor.state(Harness::Omp), &UsageState::Ready(good))
+    });
 }
 
 fn omp_reports(now_ms: i64) -> Value {

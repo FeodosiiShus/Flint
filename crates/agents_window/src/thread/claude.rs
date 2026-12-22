@@ -113,8 +113,8 @@ impl AgentThread {
     }
 
     /// Raises Claude Code's effort for a turn whose prompt says
-    /// `ultrathink`. Returns the request to send before the prompt.
-    pub(super) fn raise_effort_for(&mut self, text: &str) -> Option<super::OptionRequest> {
+    /// `ultrathink`. Returns the change to wait for before the prompt.
+    pub(super) fn raise_effort_for(&mut self, text: &str) -> Option<(u64, super::OptionRequest)> {
         if self.harness != Harness::ClaudeCode || !says_ultrathink(text) {
             return None;
         }
@@ -124,14 +124,14 @@ impl AgentThread {
         })?;
         let raised = ultrathink_level(option)?;
         let option_id = option.id.clone();
-        let request = self.option_request(option.source, option_id.clone(), raised.clone())?;
-        let previous = self.choose(&option_id, raised.clone())?;
+        let previous = option.current.clone();
+        let change = self.begin_option_change(&option_id, raised.clone())?;
         self.effort_raise = Some(EffortRaise {
             option_id,
             previous,
             raised,
         });
-        Some(request)
+        Some(change)
     }
 
     /// Puts back the effort an `ultrathink` turn raised, unless the user
@@ -146,13 +146,6 @@ impl AgentThread {
             .any(|option| option.id == raise.option_id && option.current == raise.raised);
         if still_raised {
             self.set_option(&raise.option_id, raise.previous, cx);
-        }
-    }
-
-    /// Forgets a raise the agent refused, showing the level it runs.
-    pub(super) fn drop_effort_raise(&mut self) {
-        if let Some(raise) = self.effort_raise.take() {
-            self.choose(&raise.option_id, raise.previous);
         }
     }
 }

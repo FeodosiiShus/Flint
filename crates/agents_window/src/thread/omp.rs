@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, ThreadEvent, ThreadOption, ToolCallStatus, ToolEntry,
+    AgentThread, OptionCategory, ThreadOption, ToolCallStatus, ToolEntry,
+    activity::{Loading, LoadingEnd},
     sessions::shell_quote,
 };
 use crate::acp::AgentCommand;
@@ -836,6 +837,9 @@ pub struct OmpState {
     /// What Flint's extension for omp read and left for the view.
     pub extension: extension::ExtensionState,
     pub scheduling: scheduling::SchedulingState,
+    /// Settings that still have to be written, oldest first.
+    unsaved_settings: Vec<(&'static str, Value)>,
+    saves_settings: bool,
     _load: Option<Task<()>>,
 }
 
@@ -1510,32 +1514,54 @@ impl AgentThread {
         cx.notify();
     }
 
+    /// Saves a setting. omp rewrites its whole settings file each time, so
+    /// one write waits for the other, and only the newest value of a setting
+    /// is written.
     fn write_omp_setting(&mut self, key: &'static str, value: Value, cx: &mut Context<Self>) {
         let Some(cli) = self.omp.cli.clone() else {
             return;
         };
+        self.omp
+            .unsaved_settings
+            .retain(|(unsaved, _)| *unsaved != key);
+        self.omp.unsaved_settings.push((key, value));
+        if self.omp.saves_settings {
+            return;
+        }
+        self.omp.saves_settings = true;
+        self.omp.error = None;
         cx.spawn(async move |this, cx| {
-            let result = cli
-                .run(vec![
-                    "config".into(),
-                    "set".into(),
-                    key.into(),
-                    value.to_string(),
-                    "--json".into(),
-                ])
-                .await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(_) => this.omp.error = None,
-                    Err(error) => {
+            let mut failure = None;
+            loop {
+                let next = this.update(cx, |this, cx| {
+                    if !this.omp.unsaved_settings.is_empty() {
+                        return Some(this.omp.unsaved_settings.remove(0));
+                    }
+                    this.omp.saves_settings = false;
+                    if let Some(failure) = failure.take() {
                         // What omp keeps is shown again, not what was asked.
                         this.refresh_omp_config(cx);
-                        this.omp.error = Some(format!("Could not save {key}: {error:#}").into());
+                        this.omp.error = Some(failure);
                     }
+                    cx.notify();
+                    None
+                });
+                let Ok(Some((key, value))) = next else {
+                    return;
+                };
+                let result = cli
+                    .run(vec![
+                        "config".into(),
+                        "set".into(),
+                        key.into(),
+                        value.to_string(),
+                        "--json".into(),
+                    ])
+                    .await;
+                if let Err(error) = result {
+                    failure = Some(format!("Could not save {key}: {error:#}").into());
                 }
-                cx.notify();
-            })
-            .log_err();
+            }
         })
         .detach();
     }
@@ -1607,14 +1633,13 @@ impl AgentThread {
 
     /// Lists omp's extensions, as its `/extensions` dashboard does.
     pub fn refresh_omp_extensions(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = &self.connection else {
             return;
         };
-        let directory = self.directory.clone();
+        let response =
+            connection.request::<_, Value>(EXTENSIONS_METHOD, json!({"cwd": self.directory}));
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(EXTENSIONS_METHOD, json!({"cwd": directory}))
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
                 match response {
                     Ok(response) => this.omp.extensions = Some(parse_extensions(&response)),
@@ -1633,17 +1658,16 @@ impl AgentThread {
     /// Turns every extension of one provider on or off, as the dashboard's
     /// provider switch does.
     pub fn toggle_omp_provider(&mut self, provider: &str, enabled: bool, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = &self.connection else {
             return;
         };
+        let response = connection.request::<_, Value>(
+            EXTENSIONS_TOGGLE_METHOD,
+            json!({"providerId": provider, "enabled": enabled}),
+        );
         let provider = provider.to_string();
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    EXTENSIONS_TOGGLE_METHOD,
-                    json!({"providerId": provider, "enabled": enabled}),
-                )
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
                 if let Err(error) = response {
                     this.omp.error = Some(format!("Could not switch {provider}: {error:#}").into());
@@ -1669,25 +1693,22 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             return;
         };
-        let directory = self.directory.clone();
+        let response = connection.request::<_, Value>(
+            "session/fork",
+            json!({
+                "sessionId": session_id.0.as_ref(),
+                "cwd": self.directory,
+                "mcpServers": [],
+            }),
+        );
+        let loading = self.begin_loading(Loading::Fork, cx);
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    "session/fork",
-                    json!({
-                        "sessionId": session_id.0.as_ref(),
-                        "cwd": directory,
-                        "mcpServers": [],
-                    }),
-                )
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
-                match response.and_then(|response| {
+                let fork = response.and_then(|response| {
                     let id = response
                         .get("sessionId")
                         .and_then(Value::as_str)
@@ -1699,10 +1720,20 @@ impl AgentThread {
                         .map(serde_json::from_value::<Vec<schema::SessionConfigOption>>)
                         .transpose()
                         .context("reading the fork's options")?;
-                    anyhow::Ok((id, options))
-                }) {
+                    anyhow::Ok((schema::SessionId::new(id), options))
+                });
+                if this.loading_id != loading {
+                    if let Ok((id, _)) = fork
+                        && this.features.close
+                    {
+                        this.close_session(id, cx);
+                    }
+                    return;
+                }
+                match fork {
                     Ok((id, options)) => {
-                        this.session_id = Some(schema::SessionId::new(id));
+                        this.session_id = Some(id);
+                        this.pending_choices.clear();
                         if let Some(options) = options {
                             this.replace_config_options(&options);
                         }
@@ -1710,13 +1741,13 @@ impl AgentThread {
                             "Forked: this is a copy of the session. The original stays as it was.",
                             false,
                         );
+                        this.finish_loading(LoadingEnd::Opened, cx);
                     }
-                    Err(error) => {
-                        this.push_notice(format!("Could not fork the session: {error:#}"), true)
-                    }
+                    Err(error) => this.finish_loading(
+                        LoadingEnd::Failed(format!("Could not fork the session: {error:#}").into()),
+                        cx,
+                    ),
                 }
-                cx.emit(ThreadEvent::StatusChanged);
-                cx.notify();
             })
             .log_err();
         })
@@ -1741,19 +1772,8 @@ impl AgentThread {
             return None;
         }
         let command_line = self.omp_terminal_command_line(&self.agent_command)?;
-        if let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        {
-            cx.spawn(async move |_, _| {
-                connection
-                    .request::<_, Value>(
-                        "session/close",
-                        json!({"sessionId": session_id.0.as_ref()}),
-                    )
-                    .await
-                    .log_err();
-            })
-            .detach();
+        if let Some(session_id) = self.session_id.clone() {
+            self.close_session(session_id, cx);
         }
         self.omp.in_terminal = true;
         self.omp.wants_terminal = None;

@@ -14,7 +14,7 @@ use std::{
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use anyhow::{Result, anyhow};
 use futures::lock::Mutex;
-use gpui::{AppContext as _, Context, SharedString, TaskExt as _};
+use gpui::{App, AppContext as _, Context, SharedString, TaskExt as _};
 use serde_json::{Map, Value};
 use util::ResultExt as _;
 
@@ -551,6 +551,9 @@ pub async fn is_git_work_tree(cli: &dyn KiroCli, directory: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub prompt: SharedString,
+    /// How many messages the transcript showed up to its prompt. Messages
+    /// that joined the turn follow, so the turn's number does not tell.
+    pub messages: usize,
     pub tools: Vec<SharedString>,
 }
 
@@ -562,7 +565,7 @@ pub struct Checkpoints {
     /// The tools of the running turn kept so far, by id and title.
     pub running_tools: Vec<(SharedString, SharedString)>,
     /// How many user messages the transcript showed when checkpoints
-    /// started, so turn N is the N-th one after them.
+    /// started.
     pub first_message: usize,
 }
 
@@ -600,21 +603,35 @@ impl Checkpoints {
     }
 }
 
+pub(in crate::thread) fn user_messages(entries: &[ThreadEntry]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| matches!(entry, ThreadEntry::User { .. }))
+        .count()
+}
+
 impl AgentThread {
     fn checkpoint_cli(&self) -> Option<Arc<dyn KiroCli>> {
         self.kiro.as_ref()?.cli.as_ref().map(|cli| cli.0.clone())
     }
 
-    fn user_messages(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| matches!(entry, ThreadEntry::User { .. }))
-            .count()
+    /// How many messages came before the running turn, whose files the first
+    /// checkpoint may already hold changes of.
+    fn user_messages_before_turn(&self) -> usize {
+        let turn = self.sent_messages.first().and_then(|sent| sent.entry);
+        user_messages(
+            turn.and_then(|turn| self.entries.get(..turn))
+                .unwrap_or(&self.entries),
+        )
     }
 
     /// Starts checkpoints for a new session when the user turned them on
     /// and the folder is a git repository, as V2 does.
-    pub(in crate::thread) fn start_kiro_checkpoints(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::thread) fn start_kiro_checkpoints(
+        &mut self,
+        replayed_messages: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some(kiro) = self.kiro.as_ref() else {
             return;
         };
@@ -627,19 +644,27 @@ impl AgentThread {
         let directory = self.directory.clone();
         cx.spawn(async move |this, cx| {
             if is_git_work_tree(cli.as_ref(), &directory).await {
-                this.update(cx, |this, cx| this.create_kiro_checkpoints(false, cx))
-                    .log_err();
+                this.update(cx, |this, cx| {
+                    this.create_kiro_checkpoints(replayed_messages, false, cx)
+                })
+                .log_err();
             }
         })
         .detach();
     }
 
-    fn create_kiro_checkpoints(&mut self, announce: bool, cx: &mut Context<Self>) {
+    /// `first_message` is how many messages the session had before its first
+    /// checkpoint.
+    fn create_kiro_checkpoints(
+        &mut self,
+        first_message: usize,
+        announce: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(cli) = self.checkpoint_cli() else {
             return;
         };
         let repository = Repository::new_in(&cli.checkpoint_root(), self.directory.clone());
-        let first_message = self.user_messages();
         let Some(kiro) = self.kiro.as_mut() else {
             return;
         };
@@ -673,6 +698,18 @@ impl AgentThread {
             .log_err();
         })
         .detach();
+    }
+
+    /// Deletes the checkpoints of a thread that goes away: nothing can reach
+    /// them any more.
+    pub(in crate::thread) fn remove_kiro_checkpoints(&mut self, cx: &mut App) {
+        let Some(cli) = self.checkpoint_cli() else {
+            return;
+        };
+        if let Some(checkpoints) = self.kiro.as_mut().and_then(|kiro| kiro.checkpoints.take()) {
+            cx.background_spawn(async move { checkpoints.repository.remove(cli.as_ref()).await })
+                .detach_and_log_err(cx);
+        }
     }
 
     fn snapshot_kiro(&mut self, tag: Tag, cx: &mut Context<Self>) {
@@ -736,9 +773,17 @@ impl AgentThread {
     }
 
     /// Keeps the checkpoint of the turn that just ended.
-    pub(in crate::thread) fn note_kiro_turn_end(&mut self, cx: &mut Context<Self>) {
-        let prompt = self
-            .entries
+    /// `prompt_entry` is where the transcript shows the turn's prompt.
+    pub(in crate::thread) fn note_kiro_turn_end(
+        &mut self,
+        prompt_entry: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = prompt_entry
+            .and_then(|entry| self.entries.get(..=entry))
+            .unwrap_or(&self.entries);
+        let messages = user_messages(shown);
+        let prompt = shown
             .iter()
             .rev()
             .find_map(|entry| match entry {
@@ -757,7 +802,11 @@ impl AgentThread {
             .into_iter()
             .map(|(_, title)| title)
             .collect();
-        checkpoints.turns.push(Turn { prompt, tools });
+        checkpoints.turns.push(Turn {
+            prompt,
+            messages,
+            tools,
+        });
         let tag = Tag::turn(checkpoints.turns.len());
         self.snapshot_kiro(tag, cx);
     }
@@ -785,7 +834,7 @@ impl AgentThread {
             cx.background_spawn(async move { previous.repository.remove(cli.as_ref()).await })
                 .detach_and_log_err(cx);
         }
-        self.start_kiro_checkpoints(cx);
+        self.start_kiro_checkpoints(user_messages(&self.entries), cx);
     }
 
     /// `/checkpoint …`, from the words after it.
@@ -808,7 +857,7 @@ impl AgentThread {
                 return;
             }
             (Request::Init, None) => {
-                self.create_kiro_checkpoints(true, cx);
+                self.create_kiro_checkpoints(self.user_messages_before_turn(), true, cx);
                 return;
             }
             (_, None) => {
@@ -1032,7 +1081,10 @@ impl AgentThread {
         let latest = tag.turn == checkpoints.turns.len();
         checkpoints.turns.truncate(tag.turn);
         checkpoints.running_tools.clear();
-        let message = checkpoints.first_message + tag.turn;
+        let message = match checkpoints.turns.last() {
+            Some(turn) => turn.messages,
+            None => checkpoints.first_message,
+        };
         if latest {
             self.push_notice(notice, false);
             return;

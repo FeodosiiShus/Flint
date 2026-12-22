@@ -8,17 +8,19 @@
 
 use std::{
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, FixedOffset};
-use futures::future::BoxFuture;
-use gpui::{Context, SharedString, Task};
+use futures::future::{BoxFuture, Either};
+use gpui::{BackgroundExecutor, Context, SharedString, Task};
 use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
-use super::{FORK_METHOD, KiroTab, text};
+use super::{KiroTab, text};
 use crate::{
     acp::AgentCommand,
     thread::{AgentThread, OptionCategory, ThreadEntry, ThreadEvent, sessions::PastSession},
@@ -26,6 +28,11 @@ use crate::{
 
 /// What Kiro's terminal names the agent that writes workflow recipes.
 const WORKFLOW_CREATOR: &str = "wf-workflow-creator";
+/// How long `kiro-cli` may take: it reads and writes files, or signs a
+/// server out.
+pub(crate) const CLI_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long `git` may take with a checkpoint of a large folder.
+const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 const APPROVE_FOR_ME: &str = "approve-for-me";
 const ASK_FOR_APPROVAL: &str = "ask-for-approval";
 const MODEL_FALLBACK_SETTING: &str = "krn:::setting/modelFallback/";
@@ -70,37 +77,59 @@ pub struct ProcessKiroCli {
     program: PathBuf,
     environment: Vec<(String, String)>,
     directory: PathBuf,
+    executor: BackgroundExecutor,
 }
 
 impl ProcessKiroCli {
-    pub fn new(command: &AgentCommand, directory: &Path) -> Self {
+    pub fn new(command: &AgentCommand, directory: &Path, executor: BackgroundExecutor) -> Self {
         Self {
             program: command.program.clone(),
             environment: command.environment.clone(),
             directory: directory.to_path_buf(),
+            executor,
         }
     }
-}
 
-impl KiroCli for ProcessKiroCli {
-    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
-        let program = self.program.clone();
-        let environment = self.environment.clone();
-        let directory = self.directory.clone();
+    /// Runs `command` to its end, and ends it when that takes too long or no
+    /// one waits for it any more.
+    fn output_of(
+        &self,
+        mut command: util::command::Command,
+        limit: Duration,
+    ) -> BoxFuture<'static, Result<CliOutput>> {
+        let timeout = self.executor.timer(limit);
         Box::pin(async move {
-            let output = util::command::new_command(&program)
-                .args(&arguments)
-                .envs(environment)
-                .current_dir(&directory)
-                .output()
-                .await
-                .with_context(|| format!("running {}", program.display()))?;
+            let program = command.get_program().to_string_lossy().into_owned();
+            command.kill_on_drop(true);
+            let output = std::pin::pin!(command.output());
+            let output = match futures::future::select(output, timeout).await {
+                Either::Left((output, _)) => {
+                    output.with_context(|| format!("running {program}"))?
+                }
+                Either::Right(_) => {
+                    return Err(anyhow!(
+                        "{program} did not finish within {} seconds",
+                        limit.as_secs()
+                    ));
+                }
+            };
             Ok(CliOutput {
                 success: output.status.success(),
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
         })
+    }
+}
+
+impl KiroCli for ProcessKiroCli {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
+        let mut command = util::command::new_command(&self.program);
+        command
+            .args(&arguments)
+            .envs(self.environment.iter().cloned())
+            .current_dir(&self.directory);
+        self.output_of(command, CLI_TIMEOUT)
     }
 
     fn read_file(&self, path: PathBuf) -> BoxFuture<'static, Result<String>> {
@@ -156,23 +185,15 @@ impl KiroCli for ProcessKiroCli {
     }
 
     fn git(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
-        Box::pin(async move {
-            // The shadow repository is named on the command line; git's
-            // own variables from Flint's environment would point it elsewhere.
-            let output = util::command::new_command("git")
-                .args(&arguments)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .output()
-                .await
-                .context("running git")?;
-            Ok(CliOutput {
-                success: output.status.success(),
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            })
-        })
+        // The shadow repository is named on the command line; git's own
+        // variables from Flint's environment would point it elsewhere.
+        let mut command = util::command::new_command("git");
+        command
+            .args(&arguments)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+        self.output_of(command, GIT_TIMEOUT)
     }
 
     fn checkpoint_root(&self) -> PathBuf {
@@ -1205,7 +1226,7 @@ impl AgentThread {
 
     /// Every session Kiro stores for this folder, with its parent.
     fn kiro_sessions(&self, cx: &mut Context<Self>) -> Task<Result<Vec<KiroSession>>> {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = self.connection.as_ref().map(Rc::downgrade) else {
             return Task::ready(Err(anyhow!("the session has not started")));
         };
         let directory = self.directory.clone();
@@ -1217,7 +1238,11 @@ impl AgentThread {
                 if let Some(cursor) = &cursor {
                     params["cursor"] = json!(cursor);
                 }
-                let response: Value = connection.request("session/list", params).await?;
+                let response = connection
+                    .upgrade()
+                    .context("the agent stopped")?
+                    .request::<_, Value>("session/list", params);
+                let response = response.await?;
                 sessions.extend(parse_sessions(&response));
                 match response.get("nextCursor").and_then(Value::as_str) {
                     Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.into()),
@@ -1362,47 +1387,22 @@ impl AgentThread {
             self.push_notice("Stop the running turn before switching sessions.", true);
             return;
         }
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        if !self.can_resume() || self.connection.is_none() {
+            self.push_notice("Kiro cannot load sessions in this connection.", true);
             return;
-        };
-        let directory = self.directory.clone();
-        cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    FORK_METHOD,
-                    json!({
-                        "sessionId": session_id.0.as_ref(),
-                        "cwd": directory,
-                        "_meta": {"kiro": {"createdReason": "tangent", "title": name}},
-                    }),
-                )
-                .await
-                .and_then(|response| {
-                    text(&response, "sessionId")
-                        .context("The engine copied the session but returned no session ID")
-                });
-            this.update(cx, |this, cx| {
-                match response {
-                    Ok(tangent) => this.switch_kiro_session(
-                        tangent,
-                        Some(name.clone().into()),
-                        FollowUp {
-                            notice: Some(format!("On tangent \"{name}\"")),
-                            prompt: None,
-                        },
-                        cx,
-                    ),
-                    Err(error) => {
-                        this.push_notice(format!("Failed to create tangent: {error:#}"), true)
-                    }
-                }
-                cx.notify();
-            })
-            .log_err();
-        })
-        .detach();
+        }
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.follow_up = Some(FollowUp {
+                notice: Some(format!("On tangent \"{name}\"")),
+                prompt: None,
+            });
+        }
+        self.fork_kiro_session(
+            json!({"createdReason": "tangent", "title": name}),
+            name.into(),
+            "Failed to create tangent",
+            cx,
+        );
     }
 
     fn merge_kiro_tangent(
@@ -1514,19 +1514,20 @@ impl AgentThread {
         self.run_turn(prompt, cx);
     }
 
-    /// Ends a merge once its summary turn is over: the summary goes to the
-    /// destination as a prompt of its own.
     /// What Kiro's terminal does once a turn ends: keep its checkpoint and
     /// finish a tangent's merge.
     pub(in crate::thread) fn finish_kiro_turn(
         &mut self,
         outcome: TurnOutcome,
+        prompt_entry: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        self.note_kiro_turn_end(cx);
+        self.note_kiro_turn_end(prompt_entry, cx);
         self.finish_kiro_merge(outcome, cx);
     }
 
+    /// Ends a merge once its summary turn is over: the summary goes to the
+    /// destination as a prompt of its own.
     fn finish_kiro_merge(&mut self, outcome: TurnOutcome, cx: &mut Context<Self>) {
         let Some(merge) = self.kiro.as_mut().and_then(|kiro| kiro.merge.take()) else {
             return;

@@ -4033,10 +4033,12 @@ fn checkpoints_with_turns() -> Checkpoints {
     );
     checkpoints.turns.push(checkpoints::Turn {
         prompt: "one".into(),
+        messages: 1,
         tools: vec!["Edit".into(), "Read".into()],
     });
     checkpoints.turns.push(checkpoints::Turn {
         prompt: "two".into(),
+        messages: 2,
         tools: vec!["Run".into()],
     });
     checkpoints

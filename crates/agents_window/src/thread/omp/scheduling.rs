@@ -4,12 +4,14 @@
 
 use std::{
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, Utc};
+use futures::{AsyncRead, AsyncReadExt as _, FutureExt, future::FusedFuture as _};
 use gpui::{AppContext as _, Context, Task};
 
 use super::super::{AgentThread, ThreadEntry, ThreadStatus};
@@ -19,6 +21,10 @@ use super::super::{AgentThread, ThreadEntry, ThreadStatus};
 pub const LOOP_DELAY: Duration = Duration::from_millis(800);
 /// omp's `loop.conditionTimeoutMs`.
 const CONDITION_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long after the condition's exit its output may still arrive.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
+/// How much of each output is kept, in bytes.
+const OUTPUT_KEPT: usize = 64 * 1024;
 /// `/schedule reset` sends this long after the limit lifts.
 const RESET_GRACE: Duration = Duration::from_secs(30);
 /// How far ahead a scheduled time shows its weekday.
@@ -277,34 +283,80 @@ pub enum ConditionExit {
 /// Runs a loop's condition command; tests answer without a shell.
 pub type ConditionRunner = Arc<dyn Fn(&str, &Path) -> Result<ConditionExit> + Send + Sync>;
 
+// It blocks a background thread, off GPUI's executor.
 #[allow(clippy::disallowed_methods)]
 fn run_condition_in_shell(command: &str, directory: &Path) -> Result<ConditionExit> {
-    let mut child = util::command::new_std_command("sh")
-        .arg("-c")
-        .arg(command)
-        .current_dir(directory)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .with_context(|| format!("starting {command}"))?;
-    let started = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            let output = child.wait_with_output()?;
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            return Ok(ConditionExit::Exited {
-                code: output.status.code(),
-                output: text,
-            });
+    let mut shell = util::command::new_std_command("sh");
+    shell.arg("-c").arg(command).current_dir(directory);
+    let mut child =
+        util::process::Child::spawn(shell, Stdio::null(), Stdio::piped(), Stdio::piped())
+            .with_context(|| format!("starting {command}"))?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    let status = smol::block_on(async {
+        let reading = async {
+            futures::join!(
+                read_beginning(stdout, &mut output),
+                read_beginning(stderr, &mut errors)
+            )
         }
-        if started.elapsed() >= CONDITION_TIMEOUT {
+        .fuse();
+        let exit = child.status().fuse();
+        let timeout = FutureExt::fuse(smol::Timer::after(CONDITION_TIMEOUT));
+        futures::pin_mut!(reading, exit, timeout);
+        let status = loop {
+            futures::select_biased! {
+                status = exit => break Some(status?),
+                _ = reading => {}
+                _ = timeout => break None,
+            }
+        };
+        if status.is_none() {
             child.kill()?;
-            child.wait()?;
-            return Ok(ConditionExit::TimedOut);
+            exit.await?;
+        } else if !reading.is_terminated() {
+            // A job the condition left in the background keeps its output
+            // open. The next iteration would start another, so it goes.
+            let grace = FutureExt::fuse(smol::Timer::after(OUTPUT_GRACE));
+            futures::pin_mut!(grace);
+            futures::select_biased! {
+                _ = reading => {}
+                _ = grace => child.kill()?,
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
+        anyhow::Ok(status)
+    })?;
+    Ok(match status {
+        Some(status) => {
+            output.extend(errors);
+            ConditionExit::Exited {
+                code: status.code(),
+                output: String::from_utf8_lossy(&output).into_owned(),
+            }
+        }
+        None => ConditionExit::TimedOut,
+    })
+}
+
+/// Reads `source` to its end, so that its writer never waits, and keeps what
+/// a notice can use of it.
+async fn read_beginning(source: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
+    let Some(mut source) = source else {
+        return;
+    };
+    let mut buffer = [0; 8192];
+    loop {
+        match source.read(&mut buffer).await {
+            Ok(0) => return,
+            Ok(count) => {
+                let room = OUTPUT_KEPT.saturating_sub(kept.len());
+                kept.extend(buffer.iter().take(count.min(room)));
+            }
+            Err(error) => {
+                log::warn!("reading a loop condition's output: {error}");
+                return;
+            }
+        }
     }
 }
 
@@ -1015,18 +1067,17 @@ impl AgentThread {
         if text.is_empty() {
             return;
         }
-        let in_turn = matches!(
-            self.status,
-            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
-        );
-        if !in_turn {
+        if !self.is_in_turn() || self.holds_messages() {
             self.send(text, cx);
             return;
         }
         self.entries.push(ThreadEntry::User {
             text: text.clone().into(),
         });
-        if self.harness == crate::harness::Harness::Omp && self.supports_steering {
+        if self.harness == crate::harness::Harness::Omp
+            && self.supports_steering
+            && self.turn_takes_messages()
+        {
             self.steer_as(text, Some("followUp"), cx);
         } else {
             self.queue(text);
@@ -1207,6 +1258,32 @@ mod tests {
             run_condition_in_shell("echo nope; exit 3", directory.path()).unwrap(),
             ConditionExit::Exited { code: Some(3), output } if output == "nope\n"
         ));
+    }
+
+    #[test]
+    fn a_condition_that_prints_a_lot_does_not_hang() {
+        let started = Instant::now();
+        let exit = run_condition_in_shell(
+            "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2; exit 4",
+            Path::new("/"),
+        )
+        .unwrap();
+        assert!(
+            matches!(exit, ConditionExit::Exited { code: Some(4), .. }),
+            "{exit:?}"
+        );
+        assert!(started.elapsed() < CONDITION_TIMEOUT);
+    }
+
+    #[test]
+    fn a_condition_ends_although_its_background_job_goes_on() {
+        let started = Instant::now();
+        let exit = run_condition_in_shell("sleep 60 & echo ready", Path::new("/")).unwrap();
+        assert!(
+            matches!(&exit, ConditionExit::Exited { code: Some(0), output } if output == "ready\n"),
+            "{exit:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::thread::kiro::commands::{CLI_TIMEOUT, KiroCli as _, ProcessKiroCli};
 use crate::thread::omp::{OMP_CLI_TIMEOUT, OmpCli as _, ProcessOmpCli};
 use gpui::TestAppContext;
 
@@ -342,6 +343,34 @@ async fn an_omp_command_that_hangs_is_stopped_after_its_timeout(cx: &mut TestApp
         "/bin/sh did not finish within 30 seconds"
     );
     assert_stops(cx, pids[0], "omp").await;
+}
+
+#[gpui::test]
+async fn a_kiro_command_that_hangs_is_stopped_after_its_timeout(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let folder = tempfile::tempdir().unwrap();
+    let pid_file = folder.path().join("pid");
+    let command = AgentCommand {
+        program: PathBuf::from("/bin/sh"),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+    };
+    let cli = ProcessKiroCli::new(&command, folder.path(), cx.executor());
+    let run = cx.executor().spawn(cli.run(vec![
+        "-c".into(),
+        r#"echo "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 1000"#.into(),
+        "kiro-cli".into(),
+        pid_file.to_string_lossy().into_owned(),
+    ]));
+    let pids = read_pids(cx, &pid_file).await;
+
+    cx.executor().advance_clock(CLI_TIMEOUT);
+    let error = within_five_seconds(cx, run).await.unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "/bin/sh did not finish within 120 seconds"
+    );
+    assert_stops(cx, pids[0], "kiro-cli").await;
 }
 
 #[test]

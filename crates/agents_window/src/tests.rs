@@ -19,6 +19,7 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         raw_output: None,
         raw_input: None,
         tool_name: None,
+        failure: None,
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
     assert_eq!(
@@ -4953,6 +4954,7 @@ fn simple_tool() -> thread::ToolEntry {
         raw_output: None,
         raw_input: None,
         tool_name: None,
+        failure: None,
     }
 }
 

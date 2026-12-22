@@ -539,6 +539,7 @@ mod tests {
                         raw_output: None,
                         raw_input: None,
                         tool_name: None,
+                        failure: None,
                     })
                 })
                 .collect(),

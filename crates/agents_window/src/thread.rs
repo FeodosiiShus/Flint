@@ -15,7 +15,7 @@ use agent_client_protocol_schema::v1::{
 };
 use anyhow::{Context as _, Result};
 use futures::{StreamExt as _, future::LocalBoxFuture};
-use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task, TaskExt as _};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use language::LanguageRegistry;
 use markdown::Markdown;
 use serde_json::Value;
@@ -26,6 +26,7 @@ use crate::{
     harness::Harness,
 };
 
+mod activity;
 pub mod child_sessions;
 pub mod claude;
 pub mod elicitation;
@@ -35,9 +36,10 @@ pub mod mentions;
 pub mod omp;
 pub mod sessions;
 
+use activity::{Loading, MidTurnMessages, RunningTurn, SentMessage};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
-use sessions::AgentFeatures;
+use sessions::{AgentFeatures, PastSession};
 
 /// A request that sets an option, answered with the agent's options after it.
 type OptionRequest = LocalBoxFuture<'static, Result<Option<Vec<SessionConfigOption>>>>;
@@ -130,14 +132,48 @@ pub struct ToolEntry {
     pub raw_input: Option<Value>,
     /// The agent's own name for the tool, such as Claude Code's `Grep`.
     pub tool_name: Option<SharedString>,
+    /// Why a failed tool did not do its work, when it did not simply go wrong.
+    pub failure: Option<ToolFailure>,
+}
+
+/// Why a tool with [`ToolCallStatus::Failed`], which is all the protocol has
+/// for it, did not run to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolFailure {
+    /// The turn was stopped, or the agent went away.
+    Cancelled,
+    /// The user or a rule did not allow it.
+    Denied,
 }
 
 impl ToolEntry {
     pub fn subagents(&self) -> Vec<Subagent> {
-        self.raw_output
+        let mut subagents = self
+            .raw_output
             .as_ref()
             .map(subagents_of)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.failure == Some(ToolFailure::Cancelled) {
+            for subagent in &mut subagents {
+                if matches!(
+                    subagent.status,
+                    SubagentStatus::Pending | SubagentStatus::Running
+                ) {
+                    subagent.status = SubagentStatus::Aborted;
+                }
+            }
+        }
+        subagents
+    }
+
+    fn cancel_if_open(&mut self) {
+        if matches!(
+            self.status,
+            ToolCallStatus::Pending | ToolCallStatus::InProgress
+        ) {
+            self.status = ToolCallStatus::Failed;
+            self.failure = Some(ToolFailure::Cancelled);
+        }
     }
 }
 
@@ -714,14 +750,23 @@ pub(in crate::thread) struct TranscriptState {
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
-    queued_prompt: Option<String>,
     tool_indices: HashMap<SharedString, usize>,
     thoughts_may_be_open: bool,
     unrendered_text: Option<(Entity<Markdown>, String)>,
     assistant_message_id: Option<String>,
-    pending_images: Vec<schema::ImageContent>,
+    reported_message: Option<(usize, Option<String>)>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
+}
+
+/// A change of an option the agent has not answered yet.
+struct PendingChoice {
+    change: u64,
+    option_id: SharedString,
+    value: SharedString,
+    /// The last value the agent is known to run, to return to when it
+    /// refuses this one.
+    previous: SharedString,
 }
 
 pub struct AgentThread {
@@ -736,7 +781,13 @@ pub struct AgentThread {
     pub quota_reports: Option<Value>,
     has_agent_title: bool,
     quota_unsupported: bool,
-    turn_started: Option<(Instant, Option<f64>)>,
+    /// The prompt the agent works on.
+    turn: Option<RunningTurn>,
+    /// The session being opened, if one is.
+    loading: Option<Loading>,
+    /// Tells the answer to an abandoned request for a session from the one
+    /// the thread waits for.
+    loading_id: usize,
     streamed_output_chars: u64,
     pub status: ThreadStatus,
     pub entries: Vec<ThreadEntry>,
@@ -760,12 +811,20 @@ pub struct AgentThread {
     /// The id of the assistant message being written, so that the next
     /// message of the same turn starts an entry of its own.
     assistant_message_id: Option<String>,
+    /// The transcript entry and id of the user message being reported, so
+    /// that the next one starts an entry of its own.
+    reported_message: Option<(usize, Option<String>)>,
+    /// What the running turn was sent, to know it when the agent echoes it.
+    sent_messages: Vec<SentMessage>,
+    echoed_message_id: Option<String>,
     /// omp's settings and the moves only its terminal offers.
     pub omp: omp::OmpState,
     /// The command the agent was started with, which omp's command line and
     /// terminal run as well.
     agent_command: AgentCommand,
     startup_model: Option<SharedString>,
+    /// The stored session the thread starts with instead of a new one.
+    restored_session: Option<PastSession>,
     pub accepts_images: bool,
     /// Whether mentioned files can travel inside the prompt.
     accepts_embedded_context: bool,
@@ -784,6 +843,9 @@ pub struct AgentThread {
     /// markdown, which is appended once per batch of events.
     unrendered_text: Option<(Entity<Markdown>, String)>,
     queued_prompt: Option<String>,
+    /// Messages sent while the transcript is being replaced, which show and
+    /// go out once it is there.
+    held_messages: Vec<String>,
     /// Images pasted for the next turn, sent after its text.
     pending_images: Vec<schema::ImageContent>,
     /// Subagents that run as child sessions, of this session or of each
@@ -791,6 +853,9 @@ pub struct AgentThread {
     pub children: ChildSessions,
     pub features: AgentFeatures,
     effort_raise: Option<claude::EffortRaise>,
+    /// Changes of options the agent has yet to answer, oldest first.
+    pending_choices: Vec<PendingChoice>,
+    option_changes: u64,
     kiro: Option<kiro::KiroState>,
     connection: Option<Rc<AcpConnection>>,
     session_id: Option<schema::SessionId>,
@@ -805,9 +870,40 @@ pub struct AgentThread {
 impl EventEmitter<ThreadEvent> for AgentThread {}
 
 impl AgentThread {
+    /// Starts an agent with a new session, and sends it `prompt`.
     pub fn start(
         options: StartOptions,
         prompt: Option<String>,
+        launcher: Arc<dyn AgentLauncher>,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::launch(options, prompt, None, launcher, language_registry, cx)
+    }
+
+    /// Starts an agent that goes on in a session it stored: one of another
+    /// day, or one whose agent went away.
+    pub fn restore(
+        options: StartOptions,
+        session: PastSession,
+        launcher: Arc<dyn AgentLauncher>,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::launch(
+            options,
+            None,
+            Some(session),
+            launcher,
+            language_registry,
+            cx,
+        )
+    }
+
+    fn launch(
+        options: StartOptions,
+        prompt: Option<String>,
+        restored_session: Option<PastSession>,
         launcher: Arc<dyn AgentLauncher>,
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut Context<Self>,
@@ -822,7 +918,12 @@ impl AgentThread {
         if harness == Harness::Omp {
             omp::extension::attach(&mut command, &omp::extension::install_directory());
         }
-        let title = crate::harness::session_title(prompt.as_deref());
+        let restored_title = restored_session
+            .as_ref()
+            .and_then(|session| session.title.clone());
+        let has_agent_title = restored_title.is_some();
+        let title =
+            restored_title.unwrap_or_else(|| crate::harness::session_title(prompt.as_deref()));
         let mut this = Self {
             harness,
             directory: directory.clone(),
@@ -830,9 +931,15 @@ impl AgentThread {
             cost: None,
             last_turn: None,
             quota_reports: None,
-            has_agent_title: false,
+            has_agent_title,
             quota_unsupported: false,
-            turn_started: None,
+            turn: None,
+            loading: Some(if restored_session.is_some() {
+                Loading::Restored
+            } else {
+                Loading::First
+            }),
+            loading_id: 0,
             streamed_output_chars: 0,
             status: ThreadStatus::Starting,
             entries: Vec::new(),
@@ -852,6 +959,9 @@ impl AgentThread {
             permissions: Vec::new(),
             elicitations: Vec::new(),
             assistant_message_id: None,
+            reported_message: None,
+            sent_messages: Vec::new(),
+            echoed_message_id: None,
             omp: omp::OmpState::new((harness == Harness::Omp).then(|| {
                 Arc::new(omp::ProcessOmpCli::new(
                     &command,
@@ -860,7 +970,8 @@ impl AgentThread {
                 )) as Arc<dyn omp::OmpCli>
             })),
             agent_command: command.clone(),
-            startup_model: model.clone(),
+            startup_model: model,
+            restored_session,
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
@@ -871,13 +982,18 @@ impl AgentThread {
             thoughts_may_be_open: false,
             unrendered_text: None,
             queued_prompt: None,
+            held_messages: Vec::new(),
             pending_images: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
             effort_raise: None,
+            pending_choices: Vec::new(),
+            option_changes: 0,
             kiro: (harness == Harness::KiroCli).then(|| {
                 kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
-                    &command, &directory,
+                    &command,
+                    &directory,
+                    cx.background_executor().clone(),
                 )))
             }),
             connection: None,
@@ -901,6 +1017,7 @@ impl AgentThread {
         let transport = match transport {
             Ok(transport) => transport,
             Err(error) => {
+                this.loading = None;
                 this.status = ThreadStatus::Failed(format!("{error:#}").into());
                 return this;
             }
@@ -924,7 +1041,7 @@ impl AgentThread {
         }
         let program = command.program.clone();
         this._turn = cx.spawn(async move |this, cx| {
-            let session = async {
+            let opened = async {
                 let initialize = connection.initialize(client_version, client_meta).await?;
                 acp::ensure_supported_protocol(&initialize)?;
                 // Kept even when the session fails: a missing login is
@@ -933,12 +1050,13 @@ impl AgentThread {
                 if harness == Harness::KiroCli {
                     kiro::run_sign_in_in_terminal(&mut features, &program);
                 }
-                this.update(cx, |this, _| {
+                this.update(cx, |this, cx| {
                     this.features = features;
-                    this.merge_commands();
                     if let Some(kiro) = this.kiro.as_mut() {
                         kiro.read_initialize(&initialize);
+                        this.extension_commands = kiro.local_commands();
                     }
+                    this.merge_commands();
                     let prompt_capabilities = &initialize.agent_capabilities.prompt_capabilities;
                     this.accepts_images = prompt_capabilities.image;
                     this.accepts_embedded_context = prompt_capabilities.embedded_context;
@@ -949,69 +1067,17 @@ impl AgentThread {
                         .and_then(|steering| steering.get("supported"))
                         .and_then(Value::as_bool)
                         == Some(true);
-                })?;
-                // Read as JSON first: Kiro's legacy `models` are not part of
-                // the typed response.
-                let raw_session: Value = connection
-                    .request(
-                        AGENT_METHOD_NAMES.session_new,
-                        schema::NewSessionRequest::new(directory),
-                    )
-                    .await?;
-                let session: schema::NewSessionResponse =
-                    serde_json::from_value(raw_session.clone())
-                        .context("reading the session/new response")?;
-                anyhow::Ok((session, raw_session))
+                    this.request_first_session(&connection, cx)
+                })?
+                .await
             }
             .await;
-            let startup_requests = this.update(cx, |this, cx| match session {
-                Ok((session, raw_session)) => {
-                    this.session_id = Some(session.session_id);
-                    this.options = thread_options(
-                        session.config_options.as_deref().unwrap_or_default(),
-                        session.modes.as_ref(),
-                    );
-                    if this.option(OptionCategory::Model).is_none()
-                        && let Some(models) = legacy_models(&raw_session)
-                    {
-                        this.options.push(models);
-                    }
-                    this.decorate_kiro_options(
-                        session.config_options.as_deref().unwrap_or_default(),
-                    );
-                    this.status = ThreadStatus::Idle;
-                    cx.emit(ThreadEvent::StatusChanged);
-                    cx.notify();
-                    this.watch_quota(cx);
-                    this.start_kiro_checkpoints(cx);
-                    let model_request = model.and_then(|model| this.model_request(&model, cx));
-                    let mode_request = this.auto_approval_request(cx);
-                    (model_request, mode_request)
-                }
-                Err(error) => {
-                    this.fail(format!("{error:#}"), cx);
-                    (None, None)
-                }
-            });
-            let Ok((model_request, mode_request)) = startup_requests else {
-                return;
-            };
-            if let Some(task) = model_request {
-                task.await;
-            }
-            if let Some(task) = mode_request {
-                task.await;
-            }
-            this.update(cx, |this, cx| {
-                // Without a session the prompt waits for a sign-in.
-                if this.session_id.is_some()
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
-            })
-            .ok();
+            Self::enter_first_session(this, opened, |error| format!("{error:#}"), cx).await;
         });
+        if harness == Harness::KiroCli {
+            cx.on_release(|this, cx| this.remove_kiro_checkpoints(cx))
+                .detach();
+        }
         this
     }
 
@@ -1039,22 +1105,17 @@ impl AgentThread {
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
         }
-        self.entries.push(ThreadEntry::User {
-            text: text.clone().into(),
-        });
-        if !self.has_agent_title && self.title == UNTITLED {
-            self.title = crate::harness::session_title(Some(&text));
-            cx.emit(ThreadEvent::TitleChanged);
+        if self.holds_messages() {
+            self.held_messages.push(text);
+            cx.notify();
+            return;
         }
-        let in_turn = matches!(
-            self.status,
-            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
-        );
-        if self.status == ThreadStatus::Idle && self.session_id.is_some() {
+        self.show_user_message(&text, cx);
+        if self.can_start_turn() {
             self.run_turn(text, cx);
-        } else if in_turn && self.supports_steering {
+        } else if self.turn_takes_messages() && self.supports_steering {
             self.steer(text, cx);
-        } else if in_turn && self.kiro.is_some() {
+        } else if self.turn_takes_messages() && self.kiro.is_some() {
             self.kiro_steer(text, cx);
         } else {
             self.queue(text);
@@ -1088,6 +1149,7 @@ impl AgentThread {
             self.queue(text);
             return;
         };
+        self.note_sent_message(&text);
         let delivery = self.mention_delivery();
         let directory = self.directory.clone();
         let fs = self.fs.clone();
@@ -1113,63 +1175,78 @@ impl AgentThread {
                     Ok(response) => response.get("outcome").and_then(Value::as_str),
                     Err(error) => {
                         log::info!("the agent did not take a message mid-turn: {error:#}");
-                        this.supports_steering = false;
+                        if acp::is_method_missing(error) {
+                            this.supports_steering = false;
+                        }
                         None
                     }
                 };
-                if matches!(outcome, Some("injected" | "startedNewTurn")) {
-                    return;
+                if !matches!(outcome, Some("injected" | "startedNewTurn")) {
+                    this.queue_refused_message(text, cx);
                 }
-                this.queue(text);
-                if this.status == ThreadStatus::Idle
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
-                cx.notify();
             })
             .ok();
         })
         .detach();
     }
 
+    /// Queues a message the running turn did not take, unless the user
+    /// stopped that turn meanwhile.
+    fn queue_refused_message(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.is_stopping() {
+            return;
+        }
+        self.queue(text);
+        self.run_waiting_work(cx);
+        cx.notify();
+    }
+
     fn run_turn(&mut self, text: String, cx: &mut Context<Self>) {
         let (Some(connection), Some(session_id)) =
             (self.connection.clone(), self.session_id.clone())
         else {
+            self.queue(text);
             return;
         };
-        let now = Instant::now();
-        self.status = ThreadStatus::Working { since: now };
-        self.turn_started = Some((now, self.cost.as_ref().map(|cost| cost.amount)));
+        self.turn = Some(RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join));
         self.streamed_output_chars = 0;
         self.turn_credits = None;
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
+        self.note_sent_message(&text);
+        self.settle_status(cx);
         let delivery = self.mention_delivery();
         let directory = self.directory.clone();
         let fs = self.fs.clone();
         let effort_request = self.raise_effort_for(&text);
         let images = std::mem::take(&mut self.pending_images);
         self._turn = cx.spawn(async move |this, cx| {
-            if let Some(effort_request) = effort_request {
-                let result = effort_request.await;
-                this.update(cx, |this, cx| match result {
-                    Ok(Some(config_options)) => this.replace_config_options(&config_options),
-                    Ok(None) => {}
-                    Err(error) => {
-                        this.drop_effort_raise();
-                        this.push_notice(
-                            format!("Could not raise the effort for ultrathink: {error:#}"),
-                            true,
-                        );
-                        cx.notify();
+            if let Some((change, effort_request)) = effort_request {
+                let result = effort_request
+                    .await
+                    .context("Could not raise the effort for ultrathink");
+                this.update(cx, |this, cx| {
+                    if !this.finish_option_change(change, result, cx) {
+                        this.effort_raise = None;
                     }
                 })
                 .ok();
             }
             let mut prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
             prompt.extend(images.into_iter().map(ContentBlock::Image));
+            // A cancel sent before the prompt stops nothing, so a prompt the
+            // user stopped by now is not sent at all.
+            let is_stopped = this
+                .update(cx, |this, cx| {
+                    let is_stopped = this.is_stopping();
+                    if is_stopped {
+                        let response = schema::PromptResponse::new(schema::StopReason::Cancelled);
+                        this.finish_turn(Ok(response), cx);
+                    }
+                    is_stopped
+                })
+                .unwrap_or(true);
+            if is_stopped {
+                return;
+            }
             let request = schema::PromptRequest::new(session_id, prompt);
             let response: Result<schema::PromptResponse> = connection
                 .request(AGENT_METHOD_NAMES.session_prompt, request)
@@ -1189,10 +1266,39 @@ impl AgentThread {
     }
 
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
+        if response.is_err() && self.is_agent_gone() {
+            // The connection's end follows, which says why and ends the rest.
+            return;
+        }
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
+        self.sent_messages.clear();
         self.end_thoughts();
         self.restore_effort(cx);
-        self.permissions.clear();
-        self.cancel_elicitations();
+        let was_cancelled = matches!(
+            &response,
+            Ok(response) if response.stop_reason == schema::StopReason::Cancelled
+        );
+        let ended_early = match &response {
+            Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
+            Err(_) => true,
+        };
+        if ended_early {
+            self.cancel_open_tools();
+        }
+        if was_cancelled {
+            self.children.cancel_open_tools();
+            self.children.cancel_running(cx.background_executor().now());
+        }
+        // A subagent in the background goes on without the turn, and so does
+        // its question.
+        self.turn_down_requests(|this, child| {
+            !child
+                .and_then(|child| this.children.get(child))
+                .is_some_and(|child| child.is_running())
+        });
         let kiro_usage = self.take_kiro_turn_usage();
         let merge_outcome = match &response {
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
@@ -1219,20 +1325,13 @@ impl AgentThread {
                     });
                 }
                 if let Some(stats) =
-                    self.turn_stats(response.usage.as_ref().or(kiro_usage.as_ref()))
+                    self.turn_stats(&turn, response.usage.as_ref().or(kiro_usage.as_ref()))
                 {
                     self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
                     self.last_turn = Some(stats);
                 }
-                if !matches!(self.status, ThreadStatus::Closed(_)) {
-                    self.status = ThreadStatus::Idle;
-                }
             }
             Err(error) => {
-                if matches!(self.status, ThreadStatus::Closed(_)) {
-                    cx.notify();
-                    return;
-                }
                 // Kiro already showed why the turn failed; its prompt error
                 // only repeats it as "Internal error".
                 if !self.take_kiro_turn_error() {
@@ -1241,32 +1340,28 @@ impl AgentThread {
                         is_error: true,
                     });
                 }
-                self.status = ThreadStatus::Idle;
             }
         }
-        self.turn_started = None;
-        cx.emit(ThreadEvent::StatusChanged);
+        self.settle_status(cx);
         cx.emit(ThreadEvent::TurnFinished);
-        cx.notify();
         self.refresh_quota(cx);
-        self.finish_kiro_turn(merge_outcome, cx);
+        self.finish_kiro_turn(merge_outcome, prompt_entry, cx);
+        self.run_waiting_work(cx);
         if self.harness == Harness::Omp {
-            self.run_waiting_work(cx);
             self.schedule_omp_loop(cx);
-        } else if self.status == ThreadStatus::Idle
-            && let Some(prompt) = self.queued_prompt.take()
-        {
-            self.run_turn(prompt, cx);
         }
     }
 
-    fn turn_stats(&mut self, usage: Option<&schema::Usage>) -> Option<TurnStats> {
+    fn turn_stats(
+        &mut self,
+        turn: &RunningTurn,
+        usage: Option<&schema::Usage>,
+    ) -> Option<TurnStats> {
         let credits = self.turn_credits.take();
-        let (started, cost_before) = self.turn_started?;
         let cost = self
             .cost
             .as_ref()
-            .map(|cost| cost.amount - cost_before.unwrap_or(0.))
+            .map(|cost| cost.amount - turn.cost_before.unwrap_or(0.))
             .filter(|cost| *cost > 0.);
         // An agent that reports none of them would only add a line with the
         // time.
@@ -1274,7 +1369,7 @@ impl AgentThread {
             return None;
         }
         Some(TurnStats {
-            duration: started.elapsed(),
+            duration: turn.started.elapsed(),
             input_tokens: usage.map(|usage| usage.input_tokens),
             output_tokens: usage.map(|usage| usage.output_tokens),
             cached_read_tokens: usage.and_then(|usage| usage.cached_read_tokens),
@@ -1312,19 +1407,15 @@ impl AgentThread {
         if self.harness != Harness::Omp || self.quota_unsupported {
             return;
         }
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             return;
         };
+        let response = connection.request::<_, Value>(
+            OMP_USAGE_METHOD,
+            serde_json::json!({ "sessionId": session_id.0.as_ref() }),
+        );
         self._quota_fetch = cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    OMP_USAGE_METHOD,
-                    serde_json::json!({ "sessionId": session_id.0.as_ref() }),
-                )
-                .await;
-            match response {
+            match response.await {
                 Ok(response) => {
                     this.update(cx, |this, cx| {
                         this.quota_reports = response.get("reports").cloned();
@@ -1333,60 +1424,20 @@ impl AgentThread {
                     .ok();
                 }
                 Err(error) => {
-                    // An omp without the method answers every time the same
-                    // way, so it is not asked again.
                     log::info!("omp did not report subscription usage: {error:#}");
-                    this.update(cx, |this, _| {
-                        this.quota_unsupported = true;
-                        this._quota_timer = Task::ready(());
-                    })
-                    .ok();
+                    // An omp without the method answers every time the same
+                    // way, so it is not asked again. After any other error
+                    // the last numbers stay until the next answer.
+                    if acp::is_method_missing(&error) {
+                        this.update(cx, |this, _| {
+                            this.quota_unsupported = true;
+                            this._quota_timer = Task::ready(());
+                        })
+                        .ok();
+                    }
                 }
             }
         });
-    }
-
-    pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.queued_prompt = None;
-        if self.harness == Harness::Omp {
-            self.pause_omp_loop();
-        }
-        if self.status == ThreadStatus::Starting {
-            self.connection = None;
-            self._turn = Task::ready(());
-            self._events = Task::ready(());
-            self._quota_fetch = Task::ready(());
-            self._quota_timer = Task::ready(());
-            self.permissions.clear();
-            self.cancel_elicitations();
-            self.status = ThreadStatus::Closed("Stopped".into());
-            cx.emit(ThreadEvent::StatusChanged);
-            cx.notify();
-            return;
-        }
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
-        for permission in self.permissions.drain(..) {
-            connection
-                .respond(
-                    permission.request_id,
-                    schema::RequestPermissionResponse::new(
-                        schema::RequestPermissionOutcome::Cancelled,
-                    ),
-                )
-                .log_err();
-        }
-        self.cancel_elicitations();
-        connection
-            .notify(
-                AGENT_METHOD_NAMES.session_cancel,
-                schema::CancelNotification::new(session_id),
-            )
-            .log_err();
-        cx.notify();
     }
 
     pub fn answer_permission(
@@ -1429,33 +1480,14 @@ impl AgentThread {
                 )
                 .log_err();
         }
-        self.resume_after_answer(cx);
-        cx.notify();
+        self.settle_status(cx);
+        self.run_waiting_work(cx);
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
-        let Some(option) = self.options.iter().find(|option| option.id == option_id) else {
-            return;
-        };
-        if option.current == value {
-            return;
+        if let Some(change) = self.change_option(option_id, value, None, cx) {
+            change.detach();
         }
-        let option_id = option.id.clone();
-        let Some(request) = self.option_request(option.source, option_id.clone(), value.clone())
-        else {
-            return;
-        };
-        let Some(previous) = self.choose(&option_id, value) else {
-            return;
-        };
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.finish_option_change(&option_id, previous, result, cx)
-            })
-        })
-        .detach_and_log_err(cx);
     }
 
     pub(in crate::thread) fn set_option_then(
@@ -1465,41 +1497,64 @@ impl AgentThread {
         cx: &mut Context<Self>,
         after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let Some(option) = self.options.iter().find(|option| option.id == option_id) else {
+        let Some(change) = self.change_option(option_id, value, None, cx) else {
             after(self, cx);
             return;
         };
-        if option.current == value {
-            after(self, cx);
-            return;
-        }
-        let option_id = option.id.clone();
-        let Some(request) = self.option_request(option.source, option_id.clone(), value.clone())
-        else {
-            after(self, cx);
-            return;
-        };
-        let Some(previous) = self.choose(&option_id, value) else {
-            after(self, cx);
-            return;
-        };
-        cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                let succeeded = result.as_ref().is_ok();
-                this.finish_option_change(&option_id, previous, result, cx);
-                if succeeded {
-                    after(this, cx);
-                }
-            })
-            .ok();
+            if change.await {
+                this.update(cx, after).ok();
+            }
         })
         .detach();
     }
 
-    /// Marks `value` as chosen right away, and returns what it replaced so a
-    /// failed change can be undone.
+    /// Shows `value` as chosen right away and tells the agent. The task says
+    /// whether the agent took it; `purpose` starts the notice when it did
+    /// not. `None` when there is nothing to change.
+    fn change_option(
+        &mut self,
+        option_id: &str,
+        value: SharedString,
+        purpose: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<bool>> {
+        let (change, request) = self.begin_option_change(option_id, value)?;
+        cx.notify();
+        Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let result = match purpose {
+                Some(purpose) => result.context(purpose),
+                None => result,
+            };
+            this.update(cx, |this, cx| this.finish_option_change(change, result, cx))
+                .unwrap_or(false)
+        }))
+    }
+
+    fn begin_option_change(
+        &mut self,
+        option_id: &str,
+        value: SharedString,
+    ) -> Option<(u64, OptionRequest)> {
+        let option = self
+            .options
+            .iter()
+            .find(|option| option.id == option_id && option.current != value)?;
+        let option_id = option.id.clone();
+        let request = self.option_request(option.source, option_id.clone(), value.clone())?;
+        let previous = self.choose(&option_id, value.clone())?;
+        self.option_changes += 1;
+        self.pending_choices.push(PendingChoice {
+            change: self.option_changes,
+            option_id,
+            value,
+            previous,
+        });
+        Some((self.option_changes, request))
+    }
+
+    /// Marks `value` as chosen, and returns what it replaced.
     fn choose(&mut self, option_id: &str, value: SharedString) -> Option<SharedString> {
         let option = self
             .options
@@ -1514,71 +1569,86 @@ impl AgentThread {
         option_id: SharedString,
         value: SharedString,
     ) -> Option<OptionRequest> {
-        let connection = self.connection.clone()?;
+        let connection = self.connection.as_ref()?;
         let session_id = self.session_id.clone()?;
-        Some(Box::pin(async move {
-            match source {
-                OptionSource::LegacyMode => {
-                    connection
-                        .request::<_, Value>(
-                            AGENT_METHOD_NAMES.session_set_mode,
-                            schema::SetSessionModeRequest::new(session_id, value.to_string()),
-                        )
-                        .await?;
-                    Ok(None)
-                }
-                OptionSource::LegacyModel => {
-                    connection
-                        .request::<_, Value>(
-                            SET_MODEL_METHOD,
-                            serde_json::json!({
-                                "sessionId": session_id.0.as_ref(),
-                                "modelId": value.as_ref(),
-                            }),
-                        )
-                        .await?;
-                    Ok(None)
-                }
-                OptionSource::ConfigOption => {
-                    let response: schema::SetSessionConfigOptionResponse = connection
-                        .request(
-                            AGENT_METHOD_NAMES.session_set_config_option,
-                            schema::SetSessionConfigOptionRequest::new(
-                                session_id,
-                                option_id.to_string(),
-                                value.as_ref(),
-                            ),
-                        )
-                        .await?;
-                    Ok(Some(response.config_options))
-                }
+        // Sent now, so that the answer is waited for without the connection.
+        Some(match source {
+            OptionSource::LegacyMode => {
+                let response = connection.request::<_, Value>(
+                    AGENT_METHOD_NAMES.session_set_mode,
+                    schema::SetSessionModeRequest::new(session_id, value.to_string()),
+                );
+                Box::pin(async move { response.await.map(|_| None) })
             }
-        }))
+            OptionSource::LegacyModel => {
+                let response = connection.request::<_, Value>(
+                    SET_MODEL_METHOD,
+                    serde_json::json!({
+                        "sessionId": session_id.0.as_ref(),
+                        "modelId": value.as_ref(),
+                    }),
+                );
+                Box::pin(async move { response.await.map(|_| None) })
+            }
+            OptionSource::ConfigOption => {
+                let response = connection.request::<_, schema::SetSessionConfigOptionResponse>(
+                    AGENT_METHOD_NAMES.session_set_config_option,
+                    schema::SetSessionConfigOptionRequest::new(
+                        session_id,
+                        option_id.to_string(),
+                        value.as_ref(),
+                    ),
+                );
+                Box::pin(async move { Ok(Some(response.await?.config_options)) })
+            }
+        })
     }
 
     /// Takes the options the agent sends back, since a new model can come
     /// with other thinking levels, or undoes the choice when it failed.
+    /// Choices made after this one stay as they are. Returns whether the
+    /// agent took the choice.
     fn finish_option_change(
         &mut self,
-        option_id: &str,
-        previous: SharedString,
+        change: u64,
         result: Result<Option<Vec<SessionConfigOption>>>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        // One that is not pending any more was made in a session the thread
+        // has left.
+        let Some(index) = self
+            .pending_choices
+            .iter()
+            .position(|choice| choice.change == change)
+        else {
+            return false;
+        };
+        let choice = self.pending_choices.remove(index);
+        let succeeded = result.is_ok();
         match result {
             Ok(Some(config_options)) => self.replace_config_options(&config_options),
             Ok(None) => {}
             Err(error) => {
-                self.choose(option_id, previous);
+                match self
+                    .pending_choices
+                    .iter_mut()
+                    .find(|newer| newer.option_id == choice.option_id)
+                {
+                    Some(newer) => newer.previous = choice.previous,
+                    None => {
+                        self.choose(&choice.option_id, choice.previous);
+                    }
+                }
                 self.push_notice(format!("{error:#}"), true);
             }
         }
         cx.notify();
+        succeeded
     }
 
     /// Picks the model the user chose before the session started, if the
     /// agent offers it.
-    fn model_request(&mut self, model: &str, cx: &mut Context<Self>) -> Option<Task<()>> {
+    fn model_request(&mut self, model: &str, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let option = self.options.iter().find(|option| {
             option.category == OptionCategory::Model && option.source != OptionSource::LegacyMode
         })?;
@@ -1588,22 +1658,11 @@ impl AgentThread {
             .find(|choice| choice.value == model || choice.name == model)?
             .value
             .clone();
-        if option.current == choice {
-            return None;
-        }
         let option_id = option.id.clone();
-        let request = self.option_request(option.source, option_id.clone(), choice.clone())?;
-        let previous = self.choose(&option_id, choice)?;
-        Some(cx.spawn(async move |this, cx| {
-            let result = request.await.context("choosing the model");
-            this.update(cx, |this, cx| {
-                this.finish_option_change(&option_id, previous, result, cx)
-            })
-            .ok();
-        }))
+        self.change_option(&option_id, choice, Some("choosing the model"), cx)
     }
 
-    fn auto_approval_request(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+    fn auto_approval_request(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let (option_id, value) = match self.harness {
             Harness::ClaudeCode => {
                 let option = self.permission_mode_option()?;
@@ -1627,10 +1686,7 @@ impl AgentThread {
                 let option = self
                     .options
                     .iter()
-                    .find(|option| option.id == "autopilot")?;
-                if option.current == "on" {
-                    return None;
-                }
+                    .find(|option| option.id == kiro::AUTOPILOT_OPTION)?;
                 if !option.choices.is_empty()
                     && !option.choices.iter().any(|choice| choice.value == "on")
                 {
@@ -1640,16 +1696,12 @@ impl AgentThread {
             }
             Harness::Omp => return None,
         };
-        let option = self.options.iter().find(|option| option.id == option_id)?;
-        let request = self.option_request(option.source, option_id.clone(), value.clone())?;
-        let previous = self.choose(&option_id, value)?;
-        Some(cx.spawn(async move |this, cx| {
-            let result = request.await.context("choosing the auto-approve mode");
-            this.update(cx, |this, cx| {
-                this.finish_option_change(&option_id, previous, result, cx)
-            })
-            .ok();
-        }))
+        self.change_option(
+            &option_id,
+            value,
+            Some("choosing the auto-approve mode"),
+            cx,
+        )
     }
 
     fn permission_mode_option(&self) -> Option<&ThreadOption> {
@@ -1678,9 +1730,24 @@ impl AgentThread {
         if !sessions::is_auth_error(&message) {
             self.queued_prompt = None;
         }
+        self.loading = None;
         self.status = ThreadStatus::Failed(message.into());
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
+    }
+
+    /// Whether an update of `session` belongs to the conversation shown. The
+    /// first ones may arrive before the agent named the session; while a new
+    /// one is on its way, those of the one before it are left out.
+    fn is_shown(&self, session: &str) -> bool {
+        match (&self.session_id, &self.loading) {
+            (Some(own), _) => own.0.as_ref() == session,
+            (None, Some(Loading::Switch(previous) | Loading::Reload(previous))) => previous
+                .id
+                .as_ref()
+                .is_none_or(|previous| previous.0.as_ref() != session),
+            (None, Some(Loading::First | Loading::Restored | Loading::Fork) | None) => true,
+        }
     }
 
     /// Applies everything the agent sent since the last batch, then redraws
@@ -1704,11 +1771,7 @@ impl AgentThread {
                     if self.children.apply(session, notification.update, now) {
                         self.refresh_changed_files();
                     }
-                } else if self
-                    .session_id
-                    .as_ref()
-                    .is_none_or(|own| own.0.as_ref() == session)
-                {
+                } else if self.is_shown(session) {
                     self.apply_update(notification.update, cx);
                 } else {
                     log::debug!("skipping an update of session {session}, which is not shown");
@@ -1718,6 +1781,10 @@ impl AgentThread {
                 request_id,
                 request,
             } => {
+                if self.is_stopping() {
+                    self.cancel_permission(request_id);
+                    return;
+                }
                 let tool_call_id: SharedString =
                     request.tool_call.tool_call_id.0.to_string().into();
                 let child_session = Some(request.session_id.0.to_string())
@@ -1770,9 +1837,8 @@ impl AgentThread {
                     child_session,
                     consent,
                 });
-                self.status = ThreadStatus::NeedsApproval;
-                cx.emit(ThreadEvent::StatusChanged);
                 self.kiro_auto_approve(cx);
+                self.settle_status(cx);
             }
             AgentEvent::Elicitation { request_id, params } => {
                 self.receive_elicitation(request_id, params, cx)
@@ -1800,18 +1866,16 @@ impl AgentThread {
                         .log_err();
                 }
             }
+            AgentEvent::RequestCancelled { request_id } => self.withdraw_request(&request_id, cx),
             AgentEvent::Closed { reason } => {
-                self.end_thoughts();
-                self.children.stop_all();
-                self.permissions.clear();
-                self.elicitations.clear();
-                self.queued_prompt = None;
-                self.status = if self.session_id.is_some() {
+                let had_session = self.session_id.is_some()
+                    || matches!(&self.loading, Some(Loading::Switch(_) | Loading::Reload(_)));
+                let status = if had_session {
                     ThreadStatus::Closed(reason.into())
                 } else {
                     ThreadStatus::Failed(reason.into())
                 };
-                cx.emit(ThreadEvent::StatusChanged);
+                self.close(status, cx);
             }
         }
     }
@@ -1877,17 +1941,7 @@ impl AgentThread {
                     }
                 }
             }
-            SessionUpdate::UserMessageChunk(chunk) => {
-                if let Some(text) = text_of(&chunk.content) {
-                    match self.entries.last_mut() {
-                        Some(ThreadEntry::User { text: existing }) => {
-                            *existing = format!("{existing}{text}").into();
-                        }
-                        _ => self.entries.push(ThreadEntry::User { text: text.into() }),
-                    }
-                }
-                self.note_kiro_user_message(chunk.meta.as_ref());
-            }
+            SessionUpdate::UserMessageChunk(chunk) => self.apply_user_message(chunk),
             SessionUpdate::ToolCall(tool_call) => {
                 self.end_open_thoughts();
                 if !self.apply_kiro_tool_call(&tool_call, cx) {
@@ -1969,12 +2023,15 @@ impl AgentThread {
                 self.merge_commands();
             }
             SessionUpdate::CurrentModeUpdate(update) => {
-                if let Some(option) = self
-                    .options
-                    .iter_mut()
-                    .find(|option| option.source == OptionSource::LegacyMode)
-                {
-                    option.current = update.current_mode_id.0.to_string().into();
+                let mode = SharedString::from(update.current_mode_id.0.to_string());
+                // An agent that offers its modes as a config option may
+                // still report them the older way.
+                if let Some(option) = self.options.iter_mut().find(|option| {
+                    option.source == OptionSource::LegacyMode
+                        || option.category == OptionCategory::Mode
+                            && option.choices.iter().any(|choice| choice.value == mode)
+                }) {
+                    option.current = mode;
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
@@ -2118,6 +2175,14 @@ impl AgentThread {
             }
         }
         self.decorate_kiro_options(config_options);
+        let newer_choices = self
+            .pending_choices
+            .iter()
+            .map(|choice| (choice.option_id.clone(), choice.value.clone()))
+            .collect::<Vec<_>>();
+        for (option_id, value) in newer_choices {
+            self.choose(&option_id, value);
+        }
     }
 
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -2461,6 +2526,12 @@ fn tool_name_of(name: Option<&str>, meta: Option<&schema::Meta>) -> Option<Share
         .map(SharedString::from)
 }
 
+fn tool_failure(status: ToolCallStatus, meta: Option<&schema::Meta>) -> Option<ToolFailure> {
+    (status == ToolCallStatus::Failed)
+        .then(|| kiro::tool_failure(meta))
+        .flatten()
+}
+
 /// A whole `tool_call`, which replaces what `previous` knew of the tool but
 /// keeps its worked-out diffs.
 fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> ToolEntry {
@@ -2487,6 +2558,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         raw_output: tool_call.raw_output,
         raw_input: tool_call.raw_input,
         tool_name,
+        failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
     }
 }
 
@@ -2504,6 +2576,7 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         raw_output: None,
         raw_input: None,
         tool_name: None,
+        failure: None,
     }
 }
 
@@ -2517,6 +2590,7 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     if let Some(status) = fields.status {
         tool.status = status;
+        tool.failure = tool_failure(status, update.meta.as_ref());
     }
     if let Some(locations) = &fields.locations {
         tool.paths = locations
@@ -2726,5 +2800,7 @@ fn legacy_models(session: &Value) -> Option<ThreadOption> {
 
 #[cfg(test)]
 mod claude_codex_tests;
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod tests;
