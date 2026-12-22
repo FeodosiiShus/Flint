@@ -2504,7 +2504,7 @@ mod tests {
         confirm_entry(&worktree_picker, 0, true, &mut cx);
         assert_eq!(
             linked_worktree_commits(&repository, &mut cx).await,
-            ["main"]
+            ["refs/heads/main"]
         );
     }
 
