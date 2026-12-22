@@ -3941,6 +3941,7 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<()>> {
         let git = self.git_binary();
         let mut args = vec![OsString::from("worktree"), OsString::from("add")];
+        let mut checked_out_remote_branch = None;
 
         match &target {
             CreateWorktreeTarget::ExistingBranch { branch_name } => {
@@ -3952,16 +3953,16 @@ impl GitRepository for RealGitRepository {
                 branch_name,
                 base_sha: start_point,
             } => {
-                let checks_out_remote_branch = start_point
+                checked_out_remote_branch = start_point
                     .as_deref()
-                    .and_then(|start_point| start_point.strip_prefix("refs/remotes/"))
-                    .and_then(|remote_branch| remote_branch.split_once('/'))
-                    .is_some_and(|(_, remote_branch)| remote_branch == branch_name);
-                args.push(OsString::from(if checks_out_remote_branch {
-                    "--track"
-                } else {
-                    "--no-track"
-                }));
+                    .filter(|start_point| {
+                        start_point
+                            .strip_prefix("refs/remotes/")
+                            .and_then(|remote_branch| remote_branch.split_once('/'))
+                            .is_some_and(|(_, remote_branch)| remote_branch == branch_name)
+                    })
+                    .map(|start_point| (branch_name.clone(), start_point.to_string()));
+                args.push(OsString::from("--no-track"));
                 args.push(OsString::from("-b"));
                 args.push(OsString::from(branch_name));
                 args.push(OsString::from("--"));
@@ -3982,12 +3983,18 @@ impl GitRepository for RealGitRepository {
             .spawn(async move {
                 std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
                 let output = git.build_command(&args).output().await?;
-                if output.status.success() {
-                    Ok(())
-                } else {
+                if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree add failed: {stderr}");
                 }
+                // `--track` would refuse to create the worktree when no fetch refspec covers the
+                // remote branch, as in a single-branch clone.
+                if let Some((branch_name, remote_branch)) = checked_out_remote_branch {
+                    git.run(&["branch", "--set-upstream-to", &remote_branch, &branch_name])
+                        .await
+                        .log_err();
+                }
+                Ok(())
             })
             .boxed()
     }

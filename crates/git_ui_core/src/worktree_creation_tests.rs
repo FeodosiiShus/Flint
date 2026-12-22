@@ -782,7 +782,7 @@ async fn the_chosen_repository_of_two_gets_the_worktree(cx: &mut TestAppContext)
     let form = harness.dialog(prefill_repository(&lib)).await;
     let path = harness.create(&form, "task").await;
 
-    assert_eq!(linked_worktrees(&lib), [path.clone()]);
+    assert_eq!(linked_worktrees(&lib), std::slice::from_ref(&path));
     assert_eq!(linked_worktrees(&clones.app), Vec::<PathBuf>::new());
     assert_eq!(checkout(&path), on_branch(&remote_tip, "task", None));
 }
@@ -799,7 +799,7 @@ async fn a_nested_repository_gets_the_worktree_from_its_own_remote(cx: &mut Test
     let form = harness.dialog(prefill_repository(&nested)).await;
     let path = harness.create(&form, "task").await;
 
-    assert_eq!(linked_worktrees(&nested), [path.clone()]);
+    assert_eq!(linked_worktrees(&nested), std::slice::from_ref(&path));
     assert_eq!(linked_worktrees(&clones.app), Vec::<PathBuf>::new());
     assert_eq!(checkout(&path), on_branch(&remote_tip, "task", None));
 }
@@ -915,7 +915,7 @@ async fn create_now_on_a_typed_name_detaches_at_the_remote_tip_under_that_name(
     harness.create_now().await;
 
     let path = clones.worktree_path("my-task").join("app");
-    assert_eq!(linked_worktrees(&clones.app), [path.clone()]);
+    assert_eq!(linked_worktrees(&clones.app), std::slice::from_ref(&path));
     assert_eq!(checkout(&path), detached(&remote_tip));
 }
 
@@ -1240,7 +1240,7 @@ async fn creating_in_a_new_window_leaves_this_window_alone(cx: &mut TestAppConte
         })
         .await;
 
-    assert_eq!(harness.roots(), [clones.app.clone()]);
+    assert_eq!(harness.roots(), std::slice::from_ref(&clones.app));
     assert_eq!(checkout(&path), on_branch(&remote_tip, "task", None));
 }
 
@@ -1264,7 +1264,7 @@ async fn switching_opens_the_chosen_worktree_and_leaves_its_checkout(cx: &mut Te
     harness.cx.dispatch_action(menu::Confirm);
     harness.creation_finished().await;
 
-    assert_eq!(harness.roots(), [other.clone()]);
+    assert_eq!(harness.roots(), std::slice::from_ref(&other));
     assert_eq!(checkout(&other), before);
 }
 
@@ -1304,7 +1304,7 @@ async fn deleting_a_dirty_worktree_keeps_it_when_the_force_prompt_is_cancelled(
     harness.cx.simulate_prompt_answer("Cancel");
     harness.cx.run_until_parked();
 
-    assert_eq!(linked_worktrees(&clones.app), [other.clone()]);
+    assert_eq!(linked_worktrees(&clones.app), std::slice::from_ref(&other));
     assert_eq!(
         std::fs::read_to_string(other.join("notes.txt")).expect("the file is still there"),
         "unsaved"
@@ -1365,7 +1365,7 @@ async fn force_delete_does_not_destroy_a_locked_worktree(cx: &mut TestAppContext
     harness.cx.dispatch_action(ForceDeleteWorktree);
     harness.deletion_finished(&picker).await;
 
-    assert_eq!(linked_worktrees(&clones.app), [other.clone()]);
+    assert_eq!(linked_worktrees(&clones.app), std::slice::from_ref(&other));
     assert_eq!(
         std::fs::read_to_string(other.join("notes.txt")).expect("the file is still there"),
         "unsaved"

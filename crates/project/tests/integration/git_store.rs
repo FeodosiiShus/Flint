@@ -2990,7 +2990,7 @@ mod repository_operation_tests {
 
     use anyhow::Result;
     use askpass::AskPassDelegate;
-    use buffer_diff::BufferDiff;
+    use buffer_diff::{BufferDiff, DiffHunkSecondaryStatus};
     use fs::{FakeFs, Fs, RemoveOptions};
     use futures::channel::oneshot;
     use git::repository::{CommitOptions, Tag, repo_path};
@@ -3412,6 +3412,92 @@ mod repository_operation_tests {
 
         let (_, staged) = file.committed_and_staged_text();
         assert_eq!(staged, "ONE\ntwo\nTHREE\nfour\nfive\n");
+    }
+
+    #[gpui::test]
+    async fn test_editing_between_the_reloads_of_two_staged_hunks_keeps_both(
+        cx: &mut TestAppContext,
+    ) {
+        let file = ModifiedFile::open(cx).await;
+        file.buffer.update(cx, |buffer, cx| {
+            buffer.edit(
+                [(Point::new(0, 0)..Point::new(0, 3), "a longer line")],
+                None,
+                cx,
+            );
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.executor().run_until_parked();
+        file.fs.pause_events();
+        file.stage_row(0, cx);
+
+        let release_queue = file.hold_queue(cx);
+        file.fs.flush_events(file.fs.buffered_event_count());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.executor().run_until_parked();
+        file.stage_row(4, cx);
+        release_queue.send(()).unwrap();
+        cx.executor().run_until_parked();
+        let (_, staged) = file.committed_and_staged_text();
+        assert_eq!(staged, "a longer line\ntwo\nthree\nfour\nFIVE\n");
+
+        file.buffer.update(cx, |buffer, cx| {
+            buffer.edit([(Point::new(2, 0)..Point::new(2, 5), "THREE")], None, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.executor().run_until_parked();
+        file.stage_row(2, cx);
+
+        let (_, staged) = file.committed_and_staged_text();
+        assert_eq!(staged, "a longer line\ntwo\nTHREE\nfour\nFIVE\n");
+    }
+
+    #[gpui::test]
+    async fn test_a_failed_save_does_not_freeze_the_diff_of_a_replaced_hunk_write(
+        cx: &mut TestAppContext,
+    ) {
+        let file = ModifiedFile::open(cx).await;
+        let path = Path::new(path!("/root/file.txt"));
+        file.fs.pause_events();
+        let release_queue = file.hold_queue(cx);
+        file.stage_row(0, cx);
+        file.buffer.update(cx, |buffer, cx| {
+            buffer.edit([(Point::new(2, 0)..Point::new(2, 5), "THREE")], None, cx);
+        });
+        file.fs.remove_file(path, Default::default()).await.unwrap();
+        file.fs.create_dir(path).await.unwrap();
+        let stage_file = file.repository.update(cx, |repository, cx| {
+            repository.stage_entries(vec![repo_path("file.txt")], cx)
+        });
+        release_queue.send(()).unwrap();
+        stage_file.await.unwrap_err();
+        cx.executor().run_until_parked();
+
+        file.buffer.update(cx, |buffer, cx| {
+            buffer.edit([(Point::new(3, 0)..Point::new(3, 4), "FOUR")], None, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.executor().run_until_parked();
+
+        let hunks = file.uncommitted_diff.read_with(cx, |diff, cx| {
+            diff.snapshot(cx)
+                .hunks(&file.buffer.read(cx).snapshot())
+                .map(|hunk| (hunk.range, hunk.secondary_status))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            hunks,
+            vec![
+                (
+                    Point::new(0, 0)..Point::new(1, 0),
+                    DiffHunkSecondaryStatus::HasSecondaryHunk
+                ),
+                (
+                    Point::new(2, 0)..Point::new(5, 0),
+                    DiffHunkSecondaryStatus::HasSecondaryHunk
+                ),
+            ]
+        );
     }
 
     #[gpui::test]

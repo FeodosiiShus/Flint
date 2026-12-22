@@ -33,6 +33,7 @@ fn isolate_git_config() {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn git_output(directory: &Path, arguments: &[&str]) -> std::process::Output {
     util::command::new_std_command("git")
         .args(arguments)

@@ -36,9 +36,12 @@ static NEXT_COMMIT_TIMESTAMP: AtomicI64 = AtomicI64::new(FIRST_COMMIT_TIMESTAMP)
 
 fn isolate_git_configuration() {
     static ISOLATION: Once = Once::new();
-    ISOLATION.call_once(|| unsafe {
-        std::env::set_var("GIT_CONFIG_GLOBAL", "");
-        std::env::set_var("GIT_CONFIG_SYSTEM", "");
+    ISOLATION.call_once(|| {
+        // SAFETY: the tests of this module set these variables once, always to the same value.
+        unsafe {
+            std::env::set_var("GIT_CONFIG_GLOBAL", "");
+            std::env::set_var("GIT_CONFIG_SYSTEM", "");
+        }
     });
 }
 

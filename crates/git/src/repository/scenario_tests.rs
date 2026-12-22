@@ -1307,6 +1307,35 @@ async fn a_worktree_tracks_a_remote_branch_only_when_it_checks_that_branch_out(
 }
 
 #[gpui::test]
+async fn a_worktree_checks_out_a_remote_branch_that_no_fetch_refspec_covers(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = Sandbox::new(cx);
+    let remotes = sandbox.remotes();
+    git(&remotes.teammate, &["push", "origin", "main:review"]);
+    git(&remotes.local, &["fetch", "origin"]);
+    git(
+        &remotes.local,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    );
+    let worktree = sandbox.path("review");
+
+    open(&remotes.local, cx)
+        .create_worktree(
+            new_branch("review", Some("refs/remotes/origin/review")),
+            worktree.clone(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "review");
+}
+
+#[gpui::test]
 async fn fetching_a_deleted_branch_keeps_the_default_of_the_remote(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
     let remotes = sandbox.remotes();

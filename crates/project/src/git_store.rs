@@ -6430,6 +6430,18 @@ impl BufferGitState {
                     if this.queued_index_write_finished() {
                         this.queued_index_write = None;
                     }
+                } else if index_changed {
+                    // The pending edits are offsets into the index text replaced below, and the
+                    // new text is already older than the last write: the next write has to load
+                    // the index again.
+                    this.clear_pending_index_edits();
+                    if this.queued_index_write.is_none() {
+                        let (_, finished) = oneshot::channel();
+                        this.queued_index_write = Some(QueuedIndexWrite {
+                            finished: finished.shared(),
+                            whole_file: true,
+                        });
+                    }
                 }
 
                 if let (Some(staged_diff), Some(new_staged_diff)) =
@@ -8975,8 +8987,29 @@ impl Repository {
             Some(status.into()),
             false,
             move |git_repo, mut cx| async move {
-                if let Some(saved) = saved {
-                    saved.await.context("saving buffers before staging")??;
+                if let Some(saved) = saved
+                    && let Err(error) = saved
+                        .await
+                        .context("saving buffers before staging")
+                        .and_then(|result| result)
+                {
+                    // This job may have replaced an earlier hunk write, whose operation would stay
+                    // pending forever and block every later diff recalculation.
+                    weak_this.update(&mut cx, |this, cx| {
+                        for (buffer, diff_state) in
+                            this.open_buffer_git_states(&entries, &git_store, cx)
+                        {
+                            let buffer_snapshot = buffer.read(cx).text_snapshot();
+                            diff_state.update(cx, |diff_state, cx| {
+                                diff_state.record_index_write(Some(
+                                    diff_state.hunk_staging_operation_count,
+                                ));
+                                diff_state.clear_pending_index_edits_and_hunks(cx);
+                                diff_state.recalculate_diffs(buffer_snapshot, cx);
+                            });
+                        }
+                    })?;
+                    return Err(error);
                 }
                 let hunk_staging_operation_counts = weak_this
                     .update(&mut cx, |this, cx| {
