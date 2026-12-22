@@ -15,7 +15,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
-use super::super::{AgentThread, ThreadEntry, ThreadEvent, ThreadStatus};
+use super::super::{
+    AgentThread, ThreadEntry, ThreadStatus,
+    activity::{MidTurnMessages, RunningTurn, SentMessage},
+};
 use crate::acp::AgentCommand;
 
 const SOURCE: &str = include_str!("flint_extension.ts");
@@ -148,6 +151,7 @@ impl AgentThread {
         &mut self,
         command: &'static str,
         mut arguments: Value,
+        messages: MidTurnMessages,
         cx: &mut Context<Self>,
         on_answer: impl FnOnce(&mut Self, Result<String>, &mut Context<Self>) + 'static,
     ) {
@@ -164,11 +168,13 @@ impl AgentThread {
             NEXT_ANSWER.fetch_add(1, Ordering::Relaxed)
         ));
         arguments["out"] = json!(answer_path.to_string_lossy());
-        self.status = ThreadStatus::Working {
-            since: std::time::Instant::now(),
-        };
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
+        let prompt = format!("/{command} {arguments}");
+        self.turn = Some(RunningTurn::new(self.cost.as_ref(), messages));
+        self.sent_messages.push(SentMessage {
+            text: prompt.clone(),
+            entry: None,
+        });
+        self.settle_status(cx);
         self._turn = cx.spawn(async move |this, cx| {
             let answer = async {
                 cx.background_spawn({
@@ -184,7 +190,7 @@ impl AgentThread {
                         AGENT_METHOD_NAMES.session_prompt,
                         json!({
                             "sessionId": session_id.0.as_ref(),
-                            "prompt": [{"type": "text", "text": format!("/{command} {arguments}")}],
+                            "prompt": [{"type": "text", "text": prompt}],
                         }),
                     );
                 request.await?;
@@ -198,30 +204,26 @@ impl AgentThread {
             }
             .await;
             this.update(cx, |this, cx| {
-                if matches!(this.status, ThreadStatus::Working { .. }) {
-                    this.status = ThreadStatus::Idle;
-                }
+                let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                this.sent_messages.clear();
+                let answer = if was_stopped {
+                    answer.map_err(|_| anyhow!("stopped"))
+                } else {
+                    answer
+                };
                 on_answer(this, answer, cx);
-                cx.emit(ThreadEvent::StatusChanged);
+                if this.is_agent_gone() {
+                    // The connection's end follows, and ends the rest.
+                    return;
+                }
+                this.settle_status(cx);
+                if !this.holds_messages() {
+                    this.release_held_messages(cx);
+                }
                 this.run_waiting_work(cx);
-                cx.notify();
             })
             .log_err();
         });
-    }
-
-    /// Runs what waited for the session to be free: commands typed during a
-    /// turn, then a queued message.
-    pub(in crate::thread) fn run_waiting_work(&mut self, cx: &mut Context<Self>) {
-        while self.status == ThreadStatus::Idle && !self.omp.extension.deferred.is_empty() {
-            let command = self.omp.extension.deferred.remove(0);
-            self.send(command, cx);
-        }
-        if self.status == ThreadStatus::Idle
-            && let Some(prompt) = self.queued_prompt.take()
-        {
-            self.run_turn(prompt, cx);
-        }
     }
 
     /// Reads the session tree again for the tree tab.
@@ -231,16 +233,22 @@ impl AgentThread {
         }
         self.omp.extension.tree_loading = true;
         self.omp.extension.tree_error = None;
-        self.call_flint_extension(TREE_COMMAND, json!({}), cx, |this, answer, _| {
-            this.omp.extension.tree_loading = false;
-            match answer.and_then(|text| parse_answer::<SessionTree>(&text)) {
-                Ok(tree) => this.omp.extension.tree = Some(tree),
-                Err(error) => {
-                    this.omp.extension.tree_error =
-                        Some(format!("Could not read the session tree: {error:#}").into())
+        self.call_flint_extension(
+            TREE_COMMAND,
+            json!({}),
+            MidTurnMessages::Wait,
+            cx,
+            |this, answer, _| {
+                this.omp.extension.tree_loading = false;
+                match answer.and_then(|text| parse_answer::<SessionTree>(&text)) {
+                    Ok(tree) => this.omp.extension.tree = Some(tree),
+                    Err(error) => {
+                        this.omp.extension.tree_error =
+                            Some(format!("Could not read the session tree: {error:#}").into())
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     /// Goes to `entry` of the session tree, as picking it in omp's `/tree`
@@ -260,6 +268,7 @@ impl AgentThread {
         self.call_flint_extension(
             NAVIGATE_COMMAND,
             json!({"id": entry.as_ref(), "summarize": summarize}),
+            MidTurnMessages::Hold,
             cx,
             |this, answer, cx| match answer.and_then(|text| parse_answer::<NavigateAnswer>(&text)) {
                 Ok(answer) if answer.cancelled => {}
@@ -285,15 +294,15 @@ impl AgentThread {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        self.status = ThreadStatus::Idle;
         let title = self.has_agent_title.then(|| self.title.clone());
-        self.resume_session(
+        self.load_session(
             super::super::sessions::PastSession {
                 id: session_id.0.to_string().into(),
                 cwd: self.directory.clone(),
                 title,
                 updated_at: None,
             },
+            false,
             cx,
         );
     }
@@ -304,29 +313,35 @@ impl AgentThread {
         self.entries.push(ThreadEntry::User {
             text: text.to_string().into(),
         });
-        self.call_flint_extension(CLEAR_COMMAND, json!({}), cx, |this, answer, _| match answer
-            .and_then(|text| parse_answer::<ClearAnswer>(&text))
-        {
-            Ok(answer) => {
-                drop(this.reset_transcript());
-                if let Some(tree) = answer.tree {
-                    this.omp.extension.tree = Some(tree);
+        self.call_flint_extension(
+            CLEAR_COMMAND,
+            json!({}),
+            MidTurnMessages::Hold,
+            cx,
+            |this, answer, _| match answer.and_then(|text| parse_answer::<ClearAnswer>(&text)) {
+                Ok(answer) => {
+                    drop(this.reset_transcript());
+                    if let Some(tree) = answer.tree {
+                        this.omp.extension.tree = Some(tree);
+                    }
+                    let noun = if answer.dropped == 1 {
+                        "message"
+                    } else {
+                        "messages"
+                    };
+                    this.push_notice(
+                        format!(
+                            "Context reset — {} {noun} dropped; session continues.",
+                            answer.dropped
+                        ),
+                        false,
+                    );
                 }
-                let noun = if answer.dropped == 1 {
-                    "message"
-                } else {
-                    "messages"
-                };
-                this.push_notice(
-                    format!(
-                        "Context reset — {} {noun} dropped; session continues.",
-                        answer.dropped
-                    ),
-                    false,
-                );
-            }
-            Err(error) => this.push_notice(format!("Could not clear the context: {error:#}"), true),
-        });
+                Err(error) => {
+                    this.push_notice(format!("Could not clear the context: {error:#}"), true)
+                }
+            },
+        );
     }
 
     /// omp's `/btw`: a side question answered from the conversation, which
@@ -342,6 +357,7 @@ impl AgentThread {
         self.call_flint_extension(
             BTW_COMMAND,
             json!({"question": question}),
+            MidTurnMessages::Wait,
             cx,
             |this, answer, cx| match answer.and_then(|text| parse_answer::<BtwAnswer>(&text)) {
                 Ok(answer) => {

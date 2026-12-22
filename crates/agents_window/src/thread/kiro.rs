@@ -20,7 +20,8 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, OptionChoice, SlashCommand, ThreadEntry, ThreadEvent,
-    ThreadOption, ThreadStatus,
+    ThreadOption, ToolFailure,
+    activity::{Loading, LoadingEnd},
 };
 
 /// Kiro's steering request: a message sent during a turn joins it. It keeps
@@ -30,6 +31,30 @@ const OPEN_URL_METHOD: &str = "_kiro/openExternalUrl";
 const FORK_METHOD: &str = "session/fork";
 /// The sign-in Kiro lists when no one is logged in.
 const KIRO_LOGIN: &str = "kiro-login";
+/// The session option that lets Kiro run tools without asking.
+pub(super) const AUTOPILOT_OPTION: &str = "autopilot";
+/// Methods Kiro CLI 3.13.0 answers without listing them.
+const UNLISTED_METHODS: &[&str] = &[
+    "_kiro/account/getUsage",
+    "_kiro/hooks/list",
+    "_kiro/mcp/resetServer",
+    "_kiro/mcp/identityProvider/signOut",
+    "_kiro/powers/refresh",
+];
+/// The commands that are only a call of an extension method, with the one
+/// they need first.
+const COMMAND_METHODS: &[(&str, &str)] = &[
+    ("code", "_kiro/codeIntelligence"),
+    ("compact", "_kiro/session/compact"),
+    ("context", "_kiro/session/context"),
+    ("knowledge", "_kiro/knowledge"),
+    ("memories", "_kiro/memory/list"),
+    ("permissions", "_kiro/permissions/presets/list"),
+    ("recap", "_kiro/session/recap"),
+    ("rename", "_kiro/session/rename"),
+    ("title", "_kiro/session/rename"),
+    ("workflow", "_kiro/workflow/listRecipes"),
+];
 const SESSIONLESS_METHODS: &[&str] = &[
     "_kiro/permissions/presets/list",
     "_kiro/permissions/presets/stores",
@@ -452,6 +477,8 @@ impl Consent {
 pub struct KiroState {
     /// Whether `session/fork` takes the message to fork at.
     pub can_rewind: bool,
+    /// The extension methods Kiro lists in `initialize`, if it does.
+    extension_methods: Option<std::collections::HashSet<String>>,
     pub mcp_servers: Vec<McpServer>,
     pub tool_tags: Vec<ToolTag>,
     pub steering: Vec<SteeringDocument>,
@@ -502,6 +529,7 @@ impl Default for KiroState {
     fn default() -> Self {
         Self {
             can_rewind: false,
+            extension_methods: None,
             mcp_servers: Vec::new(),
             tool_tags: Vec::new(),
             steering: Vec::new(),
@@ -596,6 +624,36 @@ impl KiroState {
             .and_then(|kiro| kiro.get("checkpoints"))
             .and_then(Value::as_bool)
             == Some(true);
+        self.extension_methods = kiro
+            .and_then(|kiro| kiro.get("extensionMethods"))
+            .and_then(Value::as_array)
+            .map(|methods| {
+                methods
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            });
+    }
+
+    /// Whether Kiro answers `method`. It lists its extension methods in
+    /// `initialize`; versions from before the list are asked for any.
+    pub fn offers(&self, method: &str) -> bool {
+        self.extension_methods
+            .as_ref()
+            .is_none_or(|methods| methods.contains(method) || UNLISTED_METHODS.contains(&method))
+    }
+
+    /// The commands Flint runs itself, without those this Kiro cannot answer.
+    pub(in crate::thread) fn local_commands(&self) -> Vec<SlashCommand> {
+        let mut commands = local_commands();
+        commands.retain(|command| {
+            COMMAND_METHODS
+                .iter()
+                .find(|(name, _)| *name == command.name.as_ref())
+                .is_none_or(|(_, method)| self.offers(method))
+        });
+        commands
     }
 
     pub(in crate::thread) fn session_snapshot(&self) -> KiroSessionSnapshot {
@@ -1414,7 +1472,10 @@ impl AgentThread {
             }
             "user_message_id_assigned" => {
                 if let Some(id) = text(&info, "userMessageId") {
-                    self.assign_kiro_message_id(id);
+                    // Messages sent since the turn's prompt joined the turn
+                    // or wait for the next.
+                    let prompt = self.sent_messages.first().and_then(|sent| sent.entry);
+                    self.assign_kiro_message_id(id, prompt);
                 }
             }
             "hook_update" if !replayed => {
@@ -1438,32 +1499,39 @@ impl AgentThread {
         cx.notify();
     }
 
-    /// Notes the id Kiro gave the latest user message that has none.
-    fn assign_kiro_message_id(&mut self, id: SharedString) {
+    /// Notes the id Kiro gave the message `entry` shows, or else the latest
+    /// one that has none.
+    fn assign_kiro_message_id(&mut self, id: SharedString, entry: Option<usize>) {
         let Some(kiro) = self.kiro.as_mut() else {
             return;
         };
         if kiro.message_ids.iter().any(|(_, known)| *known == id) {
             return;
         }
-        let Some(index) = self
-            .entries
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, entry)| {
-                matches!(entry, ThreadEntry::User { .. })
-                    .then_some(index)
-                    .filter(|index| kiro.message_ids.iter().all(|(known, _)| known != index))
-            })
-        else {
+        let has_no_id = |index: &usize| kiro.message_ids.iter().all(|(known, _)| known != index);
+        let latest = || {
+            self.entries
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, entry)| {
+                    matches!(entry, ThreadEntry::User { .. })
+                        .then_some(index)
+                        .filter(has_no_id)
+                })
+        };
+        let Some(index) = entry.filter(has_no_id).or_else(latest) else {
             return;
         };
         kiro.message_ids.push((index, id));
     }
 
     /// A replayed or echoed user message carries its id in `_meta.kiro`.
-    pub(super) fn note_kiro_user_message(&mut self, meta: Option<&Map<String, Value>>) {
+    pub(super) fn note_kiro_user_message(
+        &mut self,
+        meta: Option<&Map<String, Value>>,
+        entry: Option<usize>,
+    ) {
         self.note_kiro_user_timestamp(meta);
         let Some(kiro) = meta.and_then(|meta| meta.get("kiro")) else {
             return;
@@ -1476,7 +1544,7 @@ impl AgentThread {
         if text(kiro, "source").as_deref() == Some("steer") || id.starts_with("steer-") {
             return;
         }
-        self.assign_kiro_message_id(id);
+        self.assign_kiro_message_id(id, entry);
     }
 
     /// Whether the failed turn's error was already shown, so the prompt's
@@ -1668,7 +1736,10 @@ impl AgentThread {
                     );
                 }
                 Some(schema::ToolCallStatus::Failed) => {
-                    if subtask_aborted(update.fields.raw_output.as_ref()) {
+                    let failure = tool_failure(update.meta.as_ref());
+                    if failure == Some(ToolFailure::Cancelled)
+                        || subtask_aborted(update.fields.raw_output.as_ref())
+                    {
                         self.children.finish_kiro_child(
                             subtask_id.as_ref(),
                             None,
@@ -1708,19 +1779,17 @@ impl AgentThread {
     /// Hands a message to the running turn through `_session/steer`; one the
     /// agent drops waits for a turn of its own.
     pub(super) fn kiro_steer(&mut self, text: String, cx: &mut Context<Self>) {
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             self.queue(text);
             return;
         };
+        let response = connection.request::<_, Value>(
+            STEER_METHOD,
+            json!({"sessionId": session_id.0.as_ref(), "message": text}),
+        );
+        self.note_sent_message(&text);
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    STEER_METHOD,
-                    json!({"sessionId": session_id.0.as_ref(), "message": text}),
-                )
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
                 let queued = match &response {
                     Ok(response) => response.get("queued").and_then(Value::as_bool) != Some(false),
@@ -1729,16 +1798,9 @@ impl AgentThread {
                         false
                     }
                 };
-                if queued {
-                    return;
+                if !queued {
+                    this.queue_refused_message(text, cx);
                 }
-                this.queue(text);
-                if this.status == ThreadStatus::Idle
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
-                cx.notify();
             })
             .log_err();
         })
@@ -1803,11 +1865,14 @@ impl AgentThread {
         mut params: Map<String, Value>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Value>> {
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             return Task::ready(Err(anyhow!("the session has not started")));
         };
+        if self.kiro.as_ref().is_some_and(|kiro| !kiro.offers(method)) {
+            return Task::ready(Err(anyhow!(
+                "This version of Kiro does not offer {method}."
+            )));
+        }
         // Permission presets belong to the user and the workspace: Kiro
         // turns down a session id for them.
         if !SESSIONLESS_METHODS.contains(&method) {
@@ -1815,11 +1880,8 @@ impl AgentThread {
                 .entry("sessionId")
                 .or_insert_with(|| json!(session_id.0.as_ref()));
         }
-        cx.spawn(async move |_, _| {
-            connection
-                .request::<_, Value>(method, Value::Object(params))
-                .await
-        })
+        let response = connection.request::<_, Value>(method, Value::Object(params));
+        cx.spawn(async move |_, _| response.await)
     }
 
     /// Runs a call and reports what it says; `then` reads a successful
@@ -2049,10 +2111,14 @@ impl AgentThread {
 
     /// Starts a turn with `text` even though it was typed as a command.
     fn send_to_agent(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.holds_messages() {
+            self.held_messages.push(text);
+            return;
+        }
         self.entries.push(ThreadEntry::User {
             text: text.clone().into(),
         });
-        if self.status == ThreadStatus::Idle && self.session_id.is_some() {
+        if self.can_start_turn() {
             self.run_turn(text, cx);
         } else {
             self.queue(text);
@@ -2331,7 +2397,7 @@ impl AgentThread {
     /// `/rewind`: copies the session up to and including the turn of
     /// `entry_index`, then shows the copy, as the terminal does.
     pub fn rewind_kiro(&mut self, entry_index: usize, cx: &mut Context<Self>) {
-        if self.status.is_running() {
+        if self.status.is_running() || !self.can_resume() {
             return;
         }
         let Some(message_id) = self
@@ -2346,57 +2412,67 @@ impl AgentThread {
             );
             return;
         };
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        self.fork_kiro_session(
+            json!({"messageId": message_id.as_ref(), "createdReason": "rewind"}),
+            self.title.clone(),
+            "Rewind failed",
+            cx,
+        );
+    }
+
+    /// Copies the session, then shows the copy as `title`. `meta` tells Kiro
+    /// what the copy is for.
+    pub(super) fn fork_kiro_session(
+        &mut self,
+        meta: Value,
+        title: SharedString,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             return;
         };
-        self.status = ThreadStatus::Starting;
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
-        let directory = self.directory.clone();
+        let response = connection.request::<_, Value>(
+            FORK_METHOD,
+            json!({
+                "sessionId": session_id.0.as_ref(),
+                "cwd": self.directory,
+                "_meta": {"kiro": meta},
+            }),
+        );
+        let loading = self.begin_loading(Loading::Fork, cx);
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    FORK_METHOD,
-                    json!({
-                        "sessionId": session_id.0.as_ref(),
-                        "cwd": directory,
-                        "_meta": {"kiro": {"messageId": message_id.as_ref(), "createdReason": "rewind"}},
-                    }),
-                )
-                .await
-                .and_then(|response| {
-                    response
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .context("Kiro copied the session but returned no session id")
-                });
-            this.update(cx, |this, cx| match response {
-                Ok(forked) => {
-                    let title = this.title.clone();
-                    this.status = ThreadStatus::Idle;
-                    this.reset_kiro_session();
-                    this.resume_session(
+            let forked = response.await.and_then(|response| {
+                text(&response, "sessionId")
+                    .context("Kiro copied the session but returned no session id")
+            });
+            this.update(cx, |this, cx| {
+                if this.loading_id != loading {
+                    if let Ok(id) = forked
+                        && this.features.close
+                    {
+                        this.close_session(schema::SessionId::new(id.to_string()), cx);
+                    }
+                    return;
+                }
+                match forked {
+                    Ok(id) => this.load_session(
                         super::sessions::PastSession {
-                            id: forked.into(),
+                            id,
                             cwd: this.directory.clone(),
                             title: Some(title),
                             updated_at: None,
                         },
+                        false,
                         cx,
-                    );
-                }
-                Err(error) => {
-                    this.status = ThreadStatus::Idle;
-                    this.push_notice(format!("Rewind failed: {error:#}"), true);
-                    cx.emit(ThreadEvent::StatusChanged);
-                    this.finish_kiro_switch(false, cx);
-                    cx.notify();
+                    ),
+                    Err(error) => this.finish_loading(
+                        LoadingEnd::Failed(format!("{failure}: {error:#}").into()),
+                        cx,
+                    ),
                 }
             })
-            .log_err();
+            .ok();
         })
         .detach();
     }
@@ -2521,6 +2597,21 @@ pub fn parse_turn_usage(info: &Value) -> Option<schema::Usage> {
             .cached_read_tokens(cache_read)
             .cached_write_tokens(cache_write),
     )
+}
+
+/// The id Kiro gives a user message it reports.
+pub(super) fn message_id_of(meta: Option<&Map<String, Value>>) -> Option<String> {
+    Some(text(meta?.get("kiro")?, "messageId")?.to_string())
+}
+
+/// Why a tool did not run, which Kiro says in `_meta.kiro.failureReason`:
+/// `cancelled`, `denied`, or `error` for a tool that went wrong.
+pub(super) fn tool_failure(meta: Option<&Map<String, Value>>) -> Option<ToolFailure> {
+    match meta?.get("kiro")?.get("failureReason")?.as_str()? {
+        "cancelled" => Some(ToolFailure::Cancelled),
+        "denied" => Some(ToolFailure::Denied),
+        _ => None,
+    }
 }
 
 fn parse_hooks(params: &Value) -> Vec<Hook> {

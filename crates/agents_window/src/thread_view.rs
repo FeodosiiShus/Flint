@@ -1775,7 +1775,7 @@ impl ThreadView {
             );
         }
         match self.usage.read(cx).state(thread.harness) {
-            UsageState::Ready(report) => Some(report.clone()),
+            UsageState::Ready(report) | UsageState::Stale { report, .. } => Some(report.clone()),
             _ => None,
         }
     }
@@ -4226,6 +4226,7 @@ mod tests {
             raw_output: None,
             raw_input: None,
             tool_name: None,
+            failure: None,
         }
     }
 
@@ -4451,6 +4452,7 @@ mod tests {
             raw_output: None,
             raw_input: None,
             tool_name: None,
+            failure: None,
         }
     }
 

@@ -171,6 +171,8 @@ impl ChildSession {
 pub struct ChildSessions {
     sessions: Vec<ChildSession>,
     seen_messages: HashSet<String>,
+    /// The sessions Flint, not the agent, says were cancelled.
+    presumed_cancelled: HashSet<SharedString>,
 }
 
 impl ChildSessions {
@@ -326,6 +328,7 @@ impl ChildSessions {
         }
         if let MaybeUndefined::Value(state) = &update.state {
             child.apply_state(state, now);
+            self.presumed_cancelled.remove(&id);
         }
         is_new
     }
@@ -411,9 +414,22 @@ impl ChildSessions {
         if let SessionUpdate::SessionMessage(message) = &update {
             return self.message(session, message);
         }
+        let presumed_cancelled = self.presumed_cancelled.remove(session);
         let Some(child) = self.get_mut(session) else {
             return false;
         };
+        let shows_work = matches!(
+            update,
+            SessionUpdate::AgentMessageChunk(_)
+                | SessionUpdate::AgentThoughtChunk(_)
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::ToolCallUpdate(_)
+        );
+        if shows_work && presumed_cancelled {
+            child.state = ChildState::Running;
+            child.stop_reason = None;
+            child.duration = None;
+        }
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if let Some(text) = text_of(&chunk.content) {
@@ -461,8 +477,29 @@ impl ChildSessions {
         true
     }
 
+    pub(super) fn cancel_open_tools(&mut self) {
+        for tool in self.tools_mut() {
+            tool.cancel_if_open();
+        }
+    }
+
+    /// Ends the subagents of a turn the user stopped. Agents say so
+    /// themselves, except for those they lost track of; one that goes on in
+    /// the background is running again with its next word.
+    pub(super) fn cancel_running(&mut self, now: Instant) {
+        for child in &mut self.sessions {
+            if child.is_running() {
+                child.state = ChildState::Idle;
+                child.stop_reason = Some("cancelled".into());
+                child.duration = Some(now.saturating_duration_since(child.started));
+                self.presumed_cancelled.insert(child.id.clone());
+            }
+        }
+    }
+
     /// Ends what still runs when the agent stops: nothing will report it.
     pub fn stop_all(&mut self) {
+        self.cancel_open_tools();
         for child in &mut self.sessions {
             if child.is_running() {
                 child.state = ChildState::Unknown;

@@ -9,13 +9,11 @@
 //! `<question>_custom` property that names its question in `_meta`, and
 //! gives its options a preview there.
 
-use std::time::Instant;
-
 use gpui::{Context, SharedString};
 use serde_json::{Map, Value};
 use util::ResultExt as _;
 
-use super::{AgentThread, ThreadEvent, ThreadStatus};
+use super::AgentThread;
 
 /// The property omp puts beside a choice for an answer of the user's own.
 const OTHER_SUFFIX: &str = "__other";
@@ -540,10 +538,12 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) {
         match Elicitation::parse(request_id.clone(), &params) {
+            Ok(elicitation) if self.is_stopping() => {
+                self.cancel_elicitation(elicitation.request_id)
+            }
             Ok(elicitation) => {
                 self.elicitations.push(elicitation);
-                self.status = ThreadStatus::NeedsApproval;
-                cx.emit(ThreadEvent::StatusChanged);
+                self.settle_status(cx);
             }
             Err(reason) => {
                 // An error, not a decline: the agent then tells the model the
@@ -582,35 +582,7 @@ impl AgentThread {
                 .respond(elicitation.request_id, response.to_json())
                 .log_err();
         }
-        self.resume_after_answer(cx);
-        cx.notify();
-    }
-
-    /// Takes the status back to working once nothing waits on the user.
-    pub(super) fn resume_after_answer(&mut self, cx: &mut Context<Self>) {
-        if self.permissions.is_empty()
-            && self.elicitations.is_empty()
-            && self.status == ThreadStatus::NeedsApproval
-        {
-            self.status = ThreadStatus::Working {
-                since: Instant::now(),
-            };
-            cx.emit(ThreadEvent::StatusChanged);
-        }
-    }
-
-    /// Answers every open form as cancelled, as when the turn stops.
-    pub(super) fn cancel_elicitations(&mut self) {
-        for elicitation in self.elicitations.drain(..) {
-            if let Some(connection) = &self.connection {
-                connection
-                    .respond(
-                        elicitation.request_id,
-                        ElicitationResponse::Cancel.to_json(),
-                    )
-                    .log_err();
-            }
-        }
+        self.settle_status(cx);
     }
 
     /// `elicitation/complete`: the page a url elicitation opened is done, so
@@ -626,7 +598,7 @@ impl AgentThread {
                     if elicitation_id.as_ref() == id
             )
         });
-        self.resume_after_answer(cx);
+        self.settle_status(cx);
     }
 }
 

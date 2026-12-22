@@ -831,6 +831,7 @@ fn finished_subagents_take_their_results() {
                     "output": "", "aborted": true, "tokens": 0, "durationMs": 10},
             ],
         }})),
+        failure: None,
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -1720,6 +1721,7 @@ fn subagents_say_which_model_they_ran_on() {
                     "resolvedModelIsFallback": false},
             ],
         }})),
+        failure: None,
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -2281,6 +2283,7 @@ fn task_tool(details: Value) -> ToolEntry {
         raw_output: Some(json!({"details": details})),
         raw_input: None,
         tool_name: Some("task".into()),
+        failure: None,
     }
 }
 

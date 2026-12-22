@@ -32,16 +32,32 @@ use util::ResultExt as _;
 const STDERR_LINES_KEPT: usize = 40;
 
 /// How long the agent may take to answer a request before the request fails,
-/// so that an agent that hangs does not leave the thread starting forever.
-/// Prompts and the rest wait as long as the agent works: a turn has no limit.
+/// so that an agent that hangs does not leave what waits on it stuck forever.
+/// Only a prompt waits as long as the agent works: a turn has no limit.
 fn request_timeout(method: &str) -> Option<Duration> {
-    match method {
-        "initialize" | "session/new" => Some(Duration::from_secs(60)),
-        // Replaying a long session takes a while.
-        "session/load" | "session/resume" => Some(Duration::from_secs(120)),
-        "session/list" | "_omp/usage" => Some(Duration::from_secs(20)),
-        _ => None,
-    }
+    let seconds = match method {
+        "session/prompt" => return None,
+        // The first prompt waits for the options chosen before it.
+        "session/set_config_option"
+        | "session/set_mode"
+        | "session/set_model"
+        | "session/list"
+        | "_omp/usage" => 20,
+        // Replaying or copying a long session takes a while.
+        "session/load" | "session/resume" | "session/fork" => 120,
+        // The user signs in in a browser meanwhile.
+        "authenticate" => 600,
+        // Kiro asks its model before it answers these.
+        "_kiro/session/compact"
+        | "_kiro/session/recap"
+        | "_kiro/memory/import"
+        | "_kiro/workflow/new"
+        | "_kiro/workflow/invoke"
+        | "_kiro/workflow/retry"
+        | "_kiro/workflow/resume" => 600,
+        _ => 60,
+    };
+    Some(Duration::from_secs(seconds))
 }
 
 /// A message from the agent that the window has to act on.
@@ -71,10 +87,20 @@ pub enum AgentEvent {
         method: String,
         params: Value,
     },
+    /// `$/cancel_request`: the agent no longer waits for an answer to one of
+    /// its requests, such as a permission its turn moved past.
+    RequestCancelled {
+        request_id: Value,
+    },
     Closed {
         reason: String,
     },
 }
+
+const METHOD_NOT_FOUND: i64 = -32601;
+/// ACP's code for a request that was cancelled.
+pub const REQUEST_CANCELLED: i64 = -32800;
+const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -89,6 +115,19 @@ impl std::fmt::Display for RpcError {
 }
 
 impl std::error::Error for RpcError {}
+
+/// Whether a request failed because the agent has no such method, which will
+/// not change while it runs. Some agents say so only in words: Kiro answers
+/// an unknown extension method with an internal error.
+pub fn is_method_missing(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RpcError>().is_some_and(|error| {
+        error.code == METHOD_NOT_FOUND || {
+            let message = error.message.to_ascii_lowercase();
+            message.contains("method not found")
+                || message.contains("has no persistence classification")
+        }
+    })
+}
 
 type PendingResponses = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
 
@@ -231,6 +270,12 @@ impl AcpConnection {
         }))
     }
 
+    /// Whether the agent is gone. Requests that waited on it then fail before
+    /// [`AgentEvent::Closed`] is handled.
+    pub fn is_closed(&self) -> bool {
+        self.outgoing.is_closed()
+    }
+
     fn send(&self, message: Value) -> Result<()> {
         self.outgoing
             .unbounded_send(message.to_string())
@@ -336,6 +381,14 @@ fn handle_message(
                     // A newer agent may send updates this schema does not
                     // know yet; the rest of the session still works.
                     Err(error) => log::debug!("skipping an unknown session update: {error}"),
+                }
+            } else if method == CANCEL_REQUEST_METHOD {
+                if let Some(request_id) = params.get("requestId") {
+                    events
+                        .unbounded_send(AgentEvent::RequestCancelled {
+                            request_id: request_id.clone(),
+                        })
+                        .ok();
                 }
             } else if method.starts_with('_') || method == CLIENT_METHOD_NAMES.elicitation_complete
             {

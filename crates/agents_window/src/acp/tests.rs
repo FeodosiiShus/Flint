@@ -799,7 +799,7 @@ fn a_response_that_quotes_its_id_reaches_its_request() {
 }
 
 #[test]
-fn only_starting_listing_and_loading_sessions_have_a_time_limit() {
+fn every_request_but_a_prompt_has_a_time_limit() {
     let limits = [
         "initialize",
         "session/new",
@@ -824,10 +824,10 @@ fn only_starting_listing_and_loading_sessions_have_a_time_limit() {
             ("session/list", Some(20)),
             ("_omp/usage", Some(20)),
             ("session/prompt", None),
-            ("session/set_mode", None),
-            ("session/close", None),
-            ("authenticate", None),
-            ("_session/steering", None),
+            ("session/set_mode", Some(20)),
+            ("session/close", Some(60)),
+            ("authenticate", Some(600)),
+            ("_session/steering", Some(60)),
         ]
     );
 }
@@ -889,20 +889,20 @@ acp_ext_timeout!(acp_ext_timeout_session_resume, "session/resume", Some(120));
 acp_ext_timeout!(acp_ext_timeout_session_list, "session/list", Some(20));
 acp_ext_timeout!(acp_ext_timeout_omp_usage, "_omp/usage", Some(20));
 acp_ext_timeout!(acp_ext_timeout_prompt, "session/prompt", None);
-acp_ext_timeout!(acp_ext_timeout_cancel, "session/cancel", None);
-acp_ext_timeout!(acp_ext_timeout_set_mode, "session/set_mode", None);
-acp_ext_timeout!(acp_ext_timeout_set_model, "session/set_model", None);
+acp_ext_timeout!(acp_ext_timeout_compact, "_kiro/session/compact", Some(600));
+acp_ext_timeout!(acp_ext_timeout_set_mode, "session/set_mode", Some(20));
+acp_ext_timeout!(acp_ext_timeout_set_model, "session/set_model", Some(20));
 acp_ext_timeout!(
     acp_ext_timeout_set_config_option,
     "session/set_config_option",
-    None
+    Some(20)
 );
-acp_ext_timeout!(acp_ext_timeout_session_close, "session/close", None);
-acp_ext_timeout!(acp_ext_timeout_authenticate, "authenticate", None);
-acp_ext_timeout!(acp_ext_timeout_empty, "", None);
-acp_ext_timeout!(acp_ext_timeout_unknown, "session/fork", None);
-acp_ext_timeout!(acp_ext_timeout_uppercase, "INITIALIZE", None);
-acp_ext_timeout!(acp_ext_timeout_prefix, "_omp/usage/more", None);
+acp_ext_timeout!(acp_ext_timeout_session_close, "session/close", Some(60));
+acp_ext_timeout!(acp_ext_timeout_authenticate, "authenticate", Some(600));
+acp_ext_timeout!(acp_ext_timeout_empty, "", Some(60));
+acp_ext_timeout!(acp_ext_timeout_fork, "session/fork", Some(120));
+acp_ext_timeout!(acp_ext_timeout_uppercase, "INITIALIZE", Some(60));
+acp_ext_timeout!(acp_ext_timeout_prefix, "_omp/usage/more", Some(60));
 
 macro_rules! acp_ext_error_message {
     ($name:ident, $error:expr, $expected:expr) => {
