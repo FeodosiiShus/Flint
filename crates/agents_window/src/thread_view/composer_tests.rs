@@ -1794,7 +1794,7 @@ async fn kiro_tool_actions_render_command_read_write_and_edit_cards(cx: &mut Tes
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.simulate_resize(gpui::size(px(1400.), px(1100.)));
     cx.run_until_parked();
 
     let command = tool_entry(

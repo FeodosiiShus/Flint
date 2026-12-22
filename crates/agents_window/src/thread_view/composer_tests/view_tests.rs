@@ -458,10 +458,15 @@ async fn send_and_stop_are_both_there_while_a_turn_runs(cx: &mut TestAppContext)
     draw(cx);
     assert!(has_bounds(cx, "ICON-Stop"));
     assert!(!has_bounds(cx, "ICON-ArrowUp"), "there is nothing to send");
+    assert!(!has_bounds(cx, "ICON-QueueMessage"));
 
     cx.simulate_input("second");
     draw(cx);
-    let send = assert_bounds(cx, "ICON-ArrowUp");
+    assert!(
+        !has_bounds(cx, "ICON-ArrowUp"),
+        "this agent takes no messages into a running turn"
+    );
+    let send = assert_bounds(cx, "ICON-QueueMessage");
     let stop = assert_bounds(cx, "ICON-Stop");
     assert!(send.right() <= stop.left());
     cx.simulate_click(send.center(), Modifiers::none());

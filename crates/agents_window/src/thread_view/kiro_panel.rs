@@ -12,8 +12,8 @@ use super::{composer::ComposerArea, links};
 use crate::{
     harness::Harness,
     thread::{
-        PendingPermission, ThreadEntry,
-        kiro::{self, ConsentScope, KiroTab, McpState},
+        ThreadEntry,
+        kiro::{self, KiroTab, McpState},
     },
 };
 
@@ -115,27 +115,11 @@ impl ComposerArea {
         )
     }
 
-    /// What runs in the background of a Kiro turn: compaction, and the
-    /// messages waiting to join it.
+    /// What else Kiro does with the conversation: compaction.
     pub(super) fn render_kiro_status(&self, cx: &App) -> Option<AnyElement> {
         let kiro = self.thread.read(cx).kiro()?;
-        if !kiro.compacting && kiro.queued_steering.is_empty() {
-            return None;
-        }
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if kiro.compacting {
-            rows.push(status_row(
-                IconName::ArrowCircle,
-                "Compacting the conversation…".into(),
-            ));
-        }
-        for (_, content) in &kiro.queued_steering {
-            rows.push(status_row(
-                IconName::ListTodo,
-                format!("Joins the running turn: {content}").into(),
-            ));
-        }
-        Some(v_flex().gap_0p5().px_1().children(rows).into_any_element())
+        kiro.compacting
+            .then(|| status_row(IconName::ArrowCircle, "Compacting the conversation…".into()))
     }
 
     pub(super) fn render_kiro_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -754,72 +738,6 @@ impl ComposerArea {
         );
         v_flex().gap_1().children(rows).into_any_element()
     }
-
-    /// What a Kiro permission covers, and how far its "always" answers
-    /// reach: this session, this workspace or every session of the user.
-    pub(super) fn render_kiro_consent(
-        &self,
-        index: usize,
-        permission: &PendingPermission,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let consent = permission.consent.as_ref()?;
-        let lasting = permission.options.iter().any(|option| {
-            matches!(
-                option.kind,
-                agent_client_protocol_schema::v1::PermissionOptionKind::AllowAlways
-                    | agent_client_protocol_schema::v1::PermissionOptionKind::RejectAlways
-            )
-        });
-        let subject = match (&consent.capability, &consent.resource) {
-            (Some(capability), Some(resource)) => Some(format!("{capability}: {resource}")),
-            (Some(capability), None) => Some(capability.to_string()),
-            (None, Some(resource)) => Some(resource.to_string()),
-            (None, None) => None,
-        };
-        let scope = self.kiro_consent_scope;
-        Some(
-            h_flex()
-                .gap_2()
-                .children(subject.map(|subject| {
-                    Label::new(subject)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate()
-                }))
-                .child(div().flex_1())
-                .when(lasting && consent.persistable, |row| {
-                    row.child(
-                        Button::new(
-                            ("kiro-consent-scope", index),
-                            format!("Always: {}", scope.label()),
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall))
-                        .tooltip(Tooltip::text(
-                            "Where an \"always\" answer is kept; click to change",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.kiro_consent_scope = next_scope(this.kiro_consent_scope);
-                            cx.notify();
-                        })),
-                    )
-                })
-                .into_any_element(),
-        )
-    }
-}
-
-fn next_scope(scope: ConsentScope) -> ConsentScope {
-    let index = ConsentScope::ALL
-        .iter()
-        .position(|each| *each == scope)
-        .unwrap_or(0);
-    ConsentScope::ALL
-        .get(index + 1)
-        .copied()
-        .unwrap_or(ConsentScope::Session)
 }
 
 fn heading(text: &'static str) -> AnyElement {
@@ -865,14 +783,7 @@ mod tests {
     use serde_json::json;
 
     use crate::thread::ThreadOption;
-    use crate::thread::kiro::{self, Consent, Credits, KiroTab as Tab};
-
-    #[test]
-    fn the_consent_scope_cycles_through_session_workspace_and_user() {
-        assert_eq!(next_scope(ConsentScope::Session), ConsentScope::Workspace);
-        assert_eq!(next_scope(ConsentScope::Workspace), ConsentScope::User);
-        assert_eq!(next_scope(ConsentScope::User), ConsentScope::Session);
-    }
+    use crate::thread::kiro::{self, Consent, ConsentScope, Credits, KiroTab as Tab};
 
     #[test]
     fn kiro_tabs_keep_their_order() {
@@ -940,13 +851,6 @@ mod tests {
             ConsentScope::ALL.map(ConsentScope::label),
             ["for this session", "in this workspace", "for your user"]
         );
-    }
-
-    #[test]
-    fn cycling_consent_scope_three_times_returns_to_start() {
-        let start = ConsentScope::Workspace;
-        let twice = next_scope(next_scope(next_scope(start)));
-        assert_eq!(twice, start);
     }
 
     fn credits(value: f64, unit: &str, plural: &str) -> Credits {

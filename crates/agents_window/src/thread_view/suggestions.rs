@@ -11,8 +11,8 @@ use std::{
 
 use editor::MultiBufferOffset;
 use gpui::{
-    AnyElement, App, Context, Focusable as _, Pixels, ScrollStrategy, SharedString, Task, Window, px,
-    uniform_list,
+    AnyElement, App, Context, Focusable as _, Pixels, ScrollStrategy, SharedString, Task, Window,
+    px, uniform_list,
 };
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use workspace::AppState;

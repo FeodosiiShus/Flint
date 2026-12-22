@@ -1,12 +1,19 @@
-//! Pasting a screenshot into the composer, as the terminals of Claude Code
-//! and Codex take one: the image goes with the next message, and
-//! `[Image #1]` marks where it was pasted.
+//! Images for the next message: pasted into the composer, as the terminals of
+//! Claude Code and Codex take a screenshot, or picked from disk.
+//! `[Image #1]` marks where one belongs in the text.
+
+use std::path::Path;
 
 use agent_client_protocol_schema::v1 as schema;
+use anyhow::Context as _;
 use base64::Engine as _;
-use gpui::{ClipboardEntry, Context, Window};
+use gpui::{
+    AnyElement, ClipboardEntry, Context, Focusable as _, ImageFormat, PathPromptOptions, Window,
+};
+use ui::{Tooltip, prelude::*};
+use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
-use super::composer::ComposerArea;
+use super::{composer::ComposerArea, named};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PastedImage {
@@ -39,14 +46,30 @@ impl ComposerArea {
         if images.is_empty() {
             return false;
         }
+        self.insert_images(
+            images
+                .iter()
+                .map(|image| (image.format, image.bytes.as_slice())),
+            window,
+            cx,
+        );
+        true
+    }
+
+    fn insert_images<'a>(
+        &mut self,
+        images: impl IntoIterator<Item = (ImageFormat, &'a [u8])>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut markers = String::new();
-        for image in images {
+        for (format, bytes) in images {
             let number = next_image_number(&self.pasted_images);
             self.pasted_images.push(PastedImage {
                 number,
                 content: schema::ImageContent::new(
-                    base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-                    image.format.mime_type(),
+                    base64::engine::general_purpose::STANDARD.encode(bytes),
+                    format.mime_type(),
                 ),
             });
             markers.push_str(&image_marker(number));
@@ -54,13 +77,80 @@ impl ComposerArea {
         }
         self.composer
             .update(cx, |editor, cx| editor.insert(&markers, window, cx));
-        true
+    }
+
+    pub(super) fn render_attach_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.thread.read(cx).accepts_images {
+            return None;
+        }
+        Some(
+            named(
+                "attach-images",
+                IconButton::new("attach-images", IconName::Image)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .aria_label("Attach Images")
+                    .tooltip(Tooltip::text("Attach Images"))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        let app_state = AppState::try_global(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = picked.await?? else {
+                return Ok(());
+            };
+            let fs = &app_state.context("Flint has not finished starting yet")?.fs;
+            let mut images = Vec::new();
+            for path in paths {
+                let format = image_format(&path).with_context(|| {
+                    format!("{} is not a PNG, JPEG, GIF or WebP image", path.display())
+                })?;
+                images.push((format, fs.load_bytes(&path).await?));
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.insert_images(
+                    images
+                        .iter()
+                        .map(|(format, bytes)| (*format, bytes.as_slice())),
+                    window,
+                    cx,
+                );
+                window.focus(&this.composer.focus_handle(cx), cx);
+            })
+        })
+        .detach_and_prompt_err(
+            "Could not attach the images",
+            window,
+            cx,
+            |error, _, _| Some(error.to_string()),
+        );
     }
 
     /// The pasted images whose marker is still in `text`; the rest were
     /// deleted with their marker.
     pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<schema::ImageContent> {
         drain_marked_images(&mut self.pasted_images, text)
+    }
+}
+
+/// The formats every agent that takes images reads.
+fn image_format(path: &Path) -> Option<ImageFormat> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "gif" => Some(ImageFormat::Gif),
+        "webp" => Some(ImageFormat::Webp),
+        _ => None,
     }
 }
 

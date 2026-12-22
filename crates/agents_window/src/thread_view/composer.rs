@@ -4,34 +4,39 @@
 
 use std::{
     cell::Cell,
+    collections::HashSet,
     ops::Range,
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
-use agent_client_protocol_schema::v1::{PermissionOptionKind, PlanEntryStatus};
 use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, Hsla, Pixels, ScrollHandle, SharedString, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, linear_color_stop, linear_gradient, px, relative,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla,
+    Pixels, Rems, ScrollHandle, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, linear_color_stop, linear_gradient, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
+use ui::{CircularProgress, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{
     TIMELINE_WIDTH,
+    activity_bar::ActivitySection,
     elicitation_card::ElicitationCard,
     format::{
         format_cost, format_credits, format_duration, format_rate, format_tokens, live_rate_label,
+        total_counts,
     },
     image_paste::PastedImage,
     model_picker::ModelPickerDelegate,
+    named,
     omp_panel::OmpTab,
+    permission_prompts::{PermissionPrompts, is_in_transcript},
     session_controls::SessionPickerDelegate,
     suggestions::{SuggestionKind, Suggestions},
     tool_body::{ToolCache, ToolLook, render_sections},
@@ -43,11 +48,19 @@ use crate::{
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEntry, ThreadOption,
         ThreadStatus, TurnStats, keywords,
-        kiro::{self, ConsentScope, KiroTab},
+        kiro::{self, KiroTab},
         mentions::FileIndex,
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
+
+/// How high the details of a permission get above the composer before they scroll, so that its
+/// answers stay in sight.
+const MAX_PERMISSION_DETAILS_HEIGHT: Rems = rems(18.);
+
+const CONTEXT_RING_SIZE: Pixels = px(16.);
+/// From here on the agent soon has to forget something.
+const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
 
 /// While text only streams into the transcript, the numbers under the composer are drawn again this often.
 const STREAMING_REFRESH: Duration = Duration::from_millis(250);
@@ -55,7 +68,10 @@ const STREAMING_REFRESH: Duration = Duration::from_millis(250);
 pub(crate) enum ComposerEvent {
     /// Something was sent, so the end of the transcript is what to look at.
     Sent,
-    ShowChanges,
+    /// The changes are to be reviewed, starting with the given file.
+    ShowChanges(Option<PathBuf>),
+    /// The tool call with this id is to be scrolled to.
+    ShowTool(SharedString),
     OpenTerminal,
 }
 
@@ -67,6 +83,9 @@ struct ShownState {
     plan: Vec<PlanItem>,
     permissions: usize,
     elicitations: usize,
+    /// How many files changed, and by how many lines.
+    changes: (usize, (usize, usize)),
+    queued_length: usize,
 }
 
 impl ShownState {
@@ -76,6 +95,11 @@ impl ShownState {
             plan: thread.plan.clone(),
             permissions: thread.permissions.len(),
             elicitations: thread.elicitations.len(),
+            changes: (
+                thread.changed_diffs().len(),
+                total_counts(thread.changed_diffs()),
+            ),
+            queued_length: thread.queued_prompt().map_or(0, str::len),
         }
     }
 }
@@ -112,8 +136,9 @@ pub(crate) struct ComposerArea {
     /// The tab of Kiro's panel that is open, if any.
     pub(super) kiro_tab: Option<KiroTab>,
     pub(super) omp_tab: Option<OmpTab>,
-    /// How far an "always" answer to a Kiro permission reaches.
-    pub(super) kiro_consent_scope: ConsentScope,
+    pub(super) permission_prompts: Entity<PermissionPrompts>,
+    /// The parts of the activity bar shown the other way than at first.
+    pub(super) toggled_sections: HashSet<ActivitySection>,
     pub(crate) suggestions: Option<Suggestions>,
     pub(super) suggestion_scroll: UniformListScrollHandle,
     /// The session folder's files for `@`, built when first needed.
@@ -147,6 +172,7 @@ impl ComposerArea {
         branch: Option<SharedString>,
         is_linked_worktree: bool,
         usage: Entity<UsageMonitor>,
+        permission_prompts: Entity<PermissionPrompts>,
         max_height: Rc<Cell<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -187,6 +213,7 @@ impl ComposerArea {
                 _ => {}
             }),
             cx.observe(&usage, |_, _, cx| cx.notify()),
+            cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
         ];
         let shown_state = ShownState::of(thread.read(cx));
         let transcript_length = transcript_length(thread.read(cx));
@@ -202,7 +229,8 @@ impl ComposerArea {
             pasted_images: Vec::new(),
             kiro_tab: None,
             omp_tab: None,
-            kiro_consent_scope: ConsentScope::Session,
+            permission_prompts,
+            toggled_sections: HashSet::default(),
             suggestions: None,
             suggestion_scroll: UniformListScrollHandle::new(),
             mention_index: None,
@@ -355,73 +383,65 @@ impl ComposerArea {
         self.highlighted_stops = paint_keywords(&self.composer, harness, previous_stops, cx);
     }
 
-    fn render_permissions(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The permissions the transcript does not show at the moment, or never does.
+    fn render_permissions(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
-        if thread.permissions.is_empty() {
-            return None;
-        }
+        let prompts = self.permission_prompts.read(cx);
         let cards = thread
             .permissions
             .iter()
             .enumerate()
+            .filter(|(_, permission)| prompts.floats(permission, cx))
             .map(|(index, permission)| {
-                let buttons =
-                    permission
-                        .options
-                        .iter()
-                        .enumerate()
-                        .map(|(option_index, option)| {
-                            let request_id = permission.request_id.clone();
-                            let option_id = option.option_id.clone();
-                            let scope = self.kiro_consent_scope;
-                            let allows = matches!(
-                                option.kind,
-                                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
-                            );
-                            Button::new(
-                                permission_option_id(index, option_index),
-                                option.name.clone(),
-                            )
-                            .style(if allows {
-                                ButtonStyle::Filled
-                            } else {
-                                ButtonStyle::Subtle
-                            })
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    let request_id = request_id.clone();
-                                    let option_id = option_id.clone();
-                                    this.thread.update(cx, |thread, cx| {
-                                        thread.answer_permission_in_scope(
-                                            &request_id,
-                                            option_id,
-                                            scope,
-                                            cx,
-                                        )
-                                    });
-                                },
-                            ))
-                        });
+                let tool_id =
+                    is_in_transcript(thread, permission).then(|| permission.tool_call_id.clone());
                 composer_card(cx)
-                    .gap_2()
-                    .p_3()
+                    .debug_selector(move || format!("permission-card-{index}"))
+                    .overflow_hidden()
                     .border_1()
                     .border_color(cx.theme().status().warning_border)
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .px_2()
+                            .py_1p5()
                             .gap_2()
                             .child(
                                 Icon::new(IconName::Warning)
                                     .size(IconSize::Small)
                                     .color(Color::Warning),
                             )
-                            .child(Label::new(permission.title.clone())),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(permission.title.clone())),
+                            )
+                            .children(tool_id.map(|tool_id| {
+                                named(
+                                    format!("show-permission-{index}"),
+                                    Button::new(("show-permission", index), "Show")
+                                        .size(ButtonSize::Compact)
+                                        .label_size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .tooltip(Tooltip::text("Scroll to the Tool Call"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(ComposerEvent::ShowTool(tool_id.clone()))
+                                        })),
+                                )
+                            })),
                     )
-                    .children(self.render_permission_details(permission, window, cx))
-                    .children(self.render_kiro_consent(index, permission, cx))
-                    .child(h_flex().gap_1().flex_wrap().children(buttons))
-            });
-        Some(v_flex().gap_2().children(cards).into_any_element())
+                    .children(self.render_permission_details(index, permission, window, cx))
+                    .child(PermissionPrompts::render_answers(
+                        &self.permission_prompts,
+                        index,
+                        permission,
+                        cx,
+                    ))
+            })
+            .collect::<Vec<_>>();
+        (!cards.is_empty()).then(|| v_flex().gap_2().children(cards).into_any_element())
     }
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
@@ -429,6 +449,7 @@ impl ComposerArea {
     /// command; and the subagent that asks.
     fn render_permission_details(
         &self,
+        index: usize,
         permission: &PendingPermission,
         window: &Window,
         cx: &App,
@@ -461,16 +482,28 @@ impl ComposerArea {
         }
         Some(
             v_flex()
-                .gap_2()
+                .id(("permission-details", index))
+                .debug_selector(move || format!("permission-details-{index}"))
+                .w_full()
                 .min_w_0()
+                .max_h(MAX_PERMISSION_DETAILS_HEIGHT)
+                .overflow_y_scroll()
+                .px_2()
+                .pb_2()
+                .gap_2()
                 .children(asker)
                 .when_some(details, |this, sections| {
-                    this.children(render_sections(
-                        &format!("permission-{}", permission.request_id),
-                        &sections,
-                        window,
-                        cx,
-                    ))
+                    this.children(
+                        render_sections(
+                            &format!("permission-{}", permission.request_id),
+                            &sections,
+                            &thread.directory,
+                            window,
+                            cx,
+                        )
+                        .into_iter()
+                        .map(|section| div().flex_none().w_full().min_w_0().child(section)),
+                    )
                 })
                 .into_any_element(),
         )
@@ -515,113 +548,6 @@ impl ComposerArea {
         {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
-    }
-
-    fn render_plan(&self, cx: &App) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        // omp keeps its todo list across turns and clears it once every item
-        // is done, so an unfinished list stays in view between turns.
-        let unfinished = thread
-            .plan
-            .iter()
-            .any(|item| item.status != PlanEntryStatus::Completed);
-        if thread.plan.is_empty() || !(unfinished || thread.status.is_running()) {
-            return None;
-        }
-        let colors = cx.theme().colors();
-        let success = cx.theme().status().success;
-        let done = thread
-            .plan
-            .iter()
-            .filter(|item| item.status == PlanEntryStatus::Completed)
-            .count();
-        let total = thread.plan.len();
-        let progress = if total == 0 {
-            0.
-        } else {
-            done as f32 / total as f32
-        };
-        Some(
-            composer_card(cx)
-                .debug_selector(|| "thread-plan".into())
-                .min_w_0()
-                .overflow_hidden()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .child(
-                    h_flex()
-                        .debug_selector(|| "thread-plan-header".into())
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .child(
-                            Icon::new(IconName::ListTodo)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(
-                            Label::new("Plan")
-                                .size(LabelSize::Default)
-                                .weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            Label::new(format!("{done} of {total} done"))
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Label::new(format!("{done}/{total}"))
-                                .size(LabelSize::Small)
-                                .color(if done == total {
-                                    Color::Success
-                                } else {
-                                    Color::Accent
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(colors.element_background)
-                        .child(div().w(relative(progress)).h_full().rounded_full().bg(
-                            if done == total {
-                                success
-                            } else {
-                                colors.text_accent
-                            },
-                        )),
-                )
-                .children(thread.plan.iter().enumerate().map(|(index, item)| {
-                    let (icon, color) = match item.status {
-                        PlanEntryStatus::Completed => (IconName::Check, Color::Success),
-                        PlanEntryStatus::InProgress => (IconName::ArrowRight, Color::Accent),
-                        _ => (IconName::Circle, Color::Muted),
-                    };
-                    h_flex()
-                        .debug_selector(move || format!("thread-plan-item-{index}"))
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .gap_2()
-                        .items_start()
-                        .child(Icon::new(icon).size(IconSize::Small).color(color))
-                        .child(
-                            Label::new(item.content.clone())
-                                .flex_1()
-                                .size(LabelSize::Default)
-                                .color(if item.status == PlanEntryStatus::Completed {
-                                    Color::Muted
-                                } else {
-                                    Color::Default
-                                }),
-                        )
-                }))
-                .into_any_element(),
-        )
     }
 
     fn render_options(&self, cx: &App) -> Vec<AnyElement> {
@@ -719,20 +645,32 @@ impl ComposerArea {
             .into_any_element()
     }
 
+    /// Whether what is sent now waits for the turn to end instead of joining it.
+    fn sending_queues(&self, cx: &App) -> bool {
+        let thread = self.thread.read(cx);
+        thread.status.is_running() && !thread.supports_steering && thread.kiro().is_none()
+    }
+
     /// Stopping is always possible while a turn runs, and so is sending what is typed: the agent
     /// takes it into the turn or right after it.
     fn render_actions(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.thread.read(cx).status.is_running();
         let has_text = !self.composer.read(cx).text(cx).trim().is_empty();
+        let (icon, title) = if self.sending_queues(cx) {
+            (IconName::QueueMessage, "Queue for After This Turn")
+        } else {
+            (IconName::ArrowUp, "Send")
+        };
         h_flex()
             .flex_none()
             .gap_1()
             .when(!running || has_text, |this| {
                 this.child(
-                    IconButton::new("send-message", IconName::ArrowUp)
+                    IconButton::new("send-message", icon)
                         .style(ButtonStyle::Filled)
                         .disabled(!self.can_send(cx))
-                        .tooltip(Tooltip::for_action_title("Send", &SendMessage))
+                        .aria_label(title)
+                        .tooltip(Tooltip::for_action_title(title, &SendMessage))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.send_or_accept_suggestion(window, cx)
                         })),
@@ -743,11 +681,50 @@ impl ComposerArea {
                     IconButton::new("stop-turn", IconName::Stop)
                         .style(ButtonStyle::Filled)
                         .icon_color(Color::Error)
+                        .aria_label("Stop")
                         .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx))),
                 )
             })
             .into_any_element()
+    }
+
+    /// How full the agent's context window is, as a ring; the numbers are in its tooltip.
+    fn render_context_usage(&self, cx: &App) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        let (percent, tooltip) = if let Some(context) = &thread.context {
+            let percent = context.percent();
+            (
+                percent as f32,
+                format!(
+                    "Context: {} of {} tokens ({percent}%)",
+                    format_tokens(context.used),
+                    format_tokens(context.size),
+                ),
+            )
+        } else {
+            let percent = thread.context_percent?;
+            (percent as f32, format!("Context: {percent:.1}% used"))
+        };
+        let is_nearly_full = percent >= NEARLY_FULL_CONTEXT_PERCENT;
+        Some(
+            div()
+                .id("context-usage")
+                .debug_selector(|| "context-usage".into())
+                .flex_none()
+                .p_1()
+                .child(
+                    CircularProgress::new(percent.min(100.), 100., CONTEXT_RING_SIZE, cx)
+                        .stroke_width(px(2.))
+                        .progress_color(if is_nearly_full {
+                            cx.theme().status().warning
+                        } else {
+                            cx.theme().colors().icon_muted
+                        }),
+                )
+                .tooltip(Tooltip::text(tooltip))
+                .into_any_element(),
+        )
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -797,6 +774,7 @@ impl ComposerArea {
                     .children(self.render_history_button(cx))
                     .children(kiro_button)
                     .children(omp_button)
+                    .children(self.render_attach_button(cx))
                     .child(
                         h_flex()
                             .flex_1()
@@ -806,6 +784,7 @@ impl ComposerArea {
                             .gap_0p5()
                             .children(options),
                     )
+                    .children(self.render_context_usage(cx))
                     .child(actions),
             )
             .into_any_element()
@@ -860,11 +839,6 @@ impl ComposerArea {
                 )
                 .into_any_element(),
         ];
-        for category in [OptionCategory::Model, OptionCategory::Thinking] {
-            if let Some(option) = thread.option(category) {
-                left.push(footer_label(option.current_name(), Color::Default));
-            }
-        }
         if let Some(quota) = self.quota(cx) {
             if let Some(plan) = quota.plan.clone() {
                 left.push(footer_label(plan, Color::Accent));
@@ -909,51 +883,6 @@ impl ComposerArea {
         ];
         if self.is_linked_worktree {
             right.push(footer_label("Worktree".into(), Color::Muted));
-        }
-        if let Some(context) = thread.context.clone() {
-            right.push(
-                div()
-                    .id("context-usage")
-                    .child(
-                        Label::new(format!(
-                            "{}/{}",
-                            format_tokens(context.used),
-                            format_tokens(context.size)
-                        ))
-                        .size(LabelSize::Small)
-                        .color(if context.percent() >= 85 {
-                            Color::Warning
-                        } else {
-                            Color::Muted
-                        }),
-                    )
-                    .tooltip(Tooltip::text(format!(
-                        "Context: {} of {} tokens ({}%)",
-                        context.used,
-                        context.size,
-                        context.percent()
-                    )))
-                    .into_any_element(),
-            );
-        }
-        if thread.context.is_none()
-            && let Some(percent) = thread.context_percent
-        {
-            right.push(
-                div()
-                    .id("context-usage")
-                    .child(
-                        Label::new(format!("{percent:.0}% ctx"))
-                            .size(LabelSize::Small)
-                            .color(if percent >= 85. {
-                                Color::Warning
-                            } else {
-                                Color::Muted
-                            }),
-                    )
-                    .tooltip(Tooltip::text(format!("Context: {percent:.1}% used")))
-                    .into_any_element(),
-            );
         }
         if matches!(thread.status, ThreadStatus::Working { .. }) {
             if let Some(rate) = thread.live_tokens_per_second() {
@@ -1028,7 +957,7 @@ impl Render for ComposerArea {
             .into_iter()
             .chain(self.render_permissions(window, cx))
             .chain(elicitations)
-            .chain(self.render_plan(cx))
+            .chain(self.render_activity_bar(cx))
             .chain(self.render_kiro_status(cx))
             .chain(self.render_kiro_panel(cx))
             .chain(self.render_omp_status(cx))
@@ -1251,28 +1180,9 @@ fn keyword_highlight_key(stop: usize) -> HighlightKey {
     HighlightKey::ConsoleAnsiHighlight(stop)
 }
 
-fn permission_option_id(card_index: usize, option_index: usize) -> SharedString {
-    SharedString::from(format!("permission-option-{card_index}-{option_index}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
-
-    #[test]
-    fn permission_option_ids_stay_unique_past_sixteen_options() {
-        let mut ids = HashSet::new();
-        for card_index in 0..3 {
-            for option_index in 0..24 {
-                assert!(
-                    ids.insert(permission_option_id(card_index, option_index)),
-                    "every permission option has its own id"
-                );
-            }
-        }
-    }
 
     #[test]
     fn quota_colours_warn_past_half_and_alarm_near_the_limit() {

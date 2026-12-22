@@ -1062,6 +1062,11 @@ impl AgentThread {
         cx.notify();
     }
 
+    /// What is sent once the turn ends.
+    pub fn queued_prompt(&self) -> Option<&str> {
+        self.queued_prompt.as_deref()
+    }
+
     fn queue(&mut self, text: String) {
         self.queued_prompt = Some(match self.queued_prompt.take() {
             Some(queued) => format!("{queued}\n\n{text}"),

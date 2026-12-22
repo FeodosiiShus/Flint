@@ -1,6 +1,6 @@
-//! The breathing of what is still running. The timeline only says where its running icons are;
-//! the thread's view paints them over it, so a breath redraws neither the transcript nor the
-//! composer.
+//! What moves while the agent works: breathing icons, the spinner and its clock. The timeline
+//! only says where they are; the thread's view paints them over it, so a step redraws neither
+//! the transcript nor the composer.
 
 use std::{
     cell::{Cell, RefCell},
@@ -9,21 +9,32 @@ use std::{
 };
 
 use gpui::{
-    Bounds, ContentMask, EntityId, Hsla, Pixels, TransformationMatrix, canvas, fill,
-    pulsating_between,
+    Bounds, ContentMask, EntityId, Hsla, Pixels, TextAlign, TextRun, TransformationMatrix, canvas,
+    fill, point, pulsating_between, radians,
 };
 use ui::prelude::*;
 use util::ResultExt as _;
+
+use super::format::format_duration;
+use crate::text_style::AgentText;
 
 const PULSE_PERIOD: Duration = Duration::from_millis(1200);
 /// Often enough for a slow fade; every step redraws the window.
 pub(crate) const PULSE_STEP: Duration = Duration::from_millis(66);
 const FAINTEST: f32 = 0.35;
+const SPIN_PERIOD: Duration = Duration::from_millis(960);
+/// The spinner jumps from one of these positions to the next, like the clock hands of a terminal's
+/// spinner.
+const SPIN_STEPS: f32 = 8.;
+/// A turn shorter than this is not worth counting.
+const CLOCK_SHOWS_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 enum PulseShape {
     Icon { path: SharedString, color: Hsla },
     Bar { color: Hsla, corner_radius: Pixels },
+    Spinner { color: Hsla },
+    Clock { since: Instant, color: Hsla },
 }
 
 struct PlacedShape {
@@ -70,6 +81,23 @@ impl Pulses {
         })
     }
 
+    pub(crate) fn spinner(&self, size: IconSize, color: Color, cx: &App) -> Div {
+        self.shape(PulseShape::Spinner {
+            color: color.color(cx),
+        })
+        .flex_none()
+        .size(size.rems())
+    }
+
+    /// How long something has been running, once that is long enough to say.
+    pub(crate) fn clock(&self, since: Instant, color: Color, cx: &App) -> Div {
+        self.shape(PulseShape::Clock {
+            since,
+            color: color.color(cx),
+        })
+        .h(AgentText::Caption.row_height(cx))
+    }
+
     fn shape(&self, shape: PulseShape) -> Div {
         let state = self.0.clone();
         div().child(
@@ -98,14 +126,18 @@ impl Pulses {
             self.0.started.set(None);
             return;
         }
-        let opacity = if cx.reduce_motion() {
-            1.
+        let (opacity, turn) = if cx.reduce_motion() {
+            (1., 0.)
         } else {
             let now = cx.background_executor().now();
             let started = self.0.started.get().unwrap_or(now);
             self.0.started.set(Some(started));
             let elapsed = now.saturating_duration_since(started).as_secs_f32();
-            pulsating_between(FAINTEST, 1.)((elapsed / PULSE_PERIOD.as_secs_f32()).fract())
+            let breath = (elapsed / PULSE_PERIOD.as_secs_f32()).fract();
+            (
+                pulsating_between(FAINTEST, 1.)(breath),
+                stepped_turn(elapsed / SPIN_PERIOD.as_secs_f32()),
+            )
         };
         for placed in shapes.iter() {
             window.with_content_mask(Some(placed.mask.clone()), |window| match &placed.shape {
@@ -127,6 +159,29 @@ impl Pulses {
                 } => window.paint_quad(
                     fill(placed.bounds, color.opacity(opacity)).corner_radii(*corner_radius),
                 ),
+                PulseShape::Spinner { color } => {
+                    let center = placed.bounds.center();
+                    let scale_factor = window.scale_factor();
+                    let rotation = TransformationMatrix::unit()
+                        .translate(center.scale(scale_factor))
+                        .rotate(radians(turn * std::f32::consts::TAU))
+                        .translate(center.scale(-scale_factor));
+                    window
+                        .paint_svg(
+                            placed.bounds,
+                            IconName::LoadCircle.path().into(),
+                            None,
+                            rotation,
+                            *color,
+                            cx,
+                        )
+                        .log_err();
+                }
+                PulseShape::Clock { since, color } => {
+                    if let Some(text) = clock_text(since.elapsed()) {
+                        paint_clock(text, placed.bounds, *color, window, cx);
+                    }
+                }
             });
         }
         if !cx.reduce_motion() && !self.0.step_pending.replace(true) {
@@ -139,5 +194,64 @@ impl Pulses {
                 })
                 .detach();
         }
+    }
+}
+
+/// The part of a whole turn a spinner has made after `turns`, in steps.
+fn stepped_turn(turns: f32) -> f32 {
+    (turns.fract() * SPIN_STEPS).floor() / SPIN_STEPS
+}
+
+fn clock_text(elapsed: Duration) -> Option<SharedString> {
+    (elapsed >= CLOCK_SHOWS_AFTER).then(|| format_duration(elapsed).into())
+}
+
+fn paint_clock(
+    text: SharedString,
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let run = TextRun {
+        len: text.len(),
+        font: AgentText::Caption.font(cx),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text, AgentText::Caption.size(cx), &[run], None);
+    line.paint(
+        point(bounds.left(), bounds.top()),
+        bounds.size.height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    )
+    .log_err();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_spinner_goes_round_in_steps() {
+        assert_eq!(stepped_turn(0.), 0.);
+        assert_eq!(stepped_turn(0.12), 0.);
+        assert_eq!(stepped_turn(0.13), 0.125);
+        assert_eq!(stepped_turn(3.99), 0.875);
+        assert_eq!(stepped_turn(4.), 0.);
+    }
+
+    #[test]
+    fn the_clock_shows_only_for_turns_that_take_long() {
+        assert_eq!(clock_text(Duration::from_secs(9)), None);
+        assert_eq!(clock_text(Duration::from_secs(10)), Some("10s".into()));
+        assert_eq!(clock_text(Duration::from_secs(75)), Some("1m 15s".into()));
     }
 }

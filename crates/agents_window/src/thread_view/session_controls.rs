@@ -56,7 +56,7 @@ impl ComposerArea {
                 self.thread
                     .update(cx, |thread, cx| thread.new_conversation(cx));
             }
-            FlintCommand::ShowChanges => cx.emit(ComposerEvent::ShowChanges),
+            FlintCommand::ShowChanges => cx.emit(ComposerEvent::ShowChanges(None)),
             FlintCommand::OpenFile(file) => {
                 let path = self.thread.read(cx).directory.join(file.path());
                 links::open_paths(vec![path], cx).detach_and_log_err(cx);

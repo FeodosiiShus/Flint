@@ -127,14 +127,14 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
     )
 }
 
-/// The style of the agent's answers: the preview's proportions, in the fonts and sizes of
-/// [`AgentText`] instead of the preview's own settings.
-pub(crate) fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
+/// The style of what the agent writes: the preview's proportions, in the fonts and sizes of
+/// [`AgentText`] instead of the preview's own settings. `body` is the text around its code.
+pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
-    let body_size = AgentText::Body.size(cx);
-    style.base_text_style = AgentText::Body.text_style(cx.theme().colors().text, cx);
+    let body_size = body.size(cx);
+    style.base_text_style = body.text_style(cx.theme().colors().text, cx);
     style.container_style.text.font_size = Some(body_size.into());
-    style.paragraph_line_height = AgentText::Body.line_height(cx);
+    style.paragraph_line_height = body.line_height(cx);
     style.code_block.text = AgentText::Code.refinement(cx);
     let inline_code = AgentText::Code.refinement(cx);
     style.inline_code.font_family = inline_code.font_family;
@@ -206,7 +206,7 @@ mod tests {
                 assert_eq!(AgentText::Body.size(cx), px(ui.1));
                 assert_eq!(AgentText::Code.size(cx), px(buffer.1));
 
-                let markdown = markdown_style(window, cx);
+                let markdown = markdown_style(AgentText::Body, window, cx);
                 assert_eq!(markdown.base_text_style.font_family.as_ref(), ui_font);
                 assert_eq!(markdown.base_text_style.font_size, px(ui.1).into());
                 assert_eq!(

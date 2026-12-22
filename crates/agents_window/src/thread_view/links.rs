@@ -69,7 +69,8 @@ fn line_of_fragment(fragment: &str) -> Option<u32> {
     digits.get(..end)?.parse().ok()
 }
 
-fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut App) {
+/// Opens a file the user clicked in the editor window, at the line it names.
+pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut App) {
     let Some(app_state) = AppState::try_global(cx) else {
         log::error!("no app state to open {}", file.path.display());
         return;

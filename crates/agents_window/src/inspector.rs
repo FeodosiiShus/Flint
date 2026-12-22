@@ -13,8 +13,8 @@ use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListState, Pixels, ScrollHandle, SharedString, Stateful, Subscription, Task,
-    UniformListScrollHandle, Window, list, px, uniform_list,
+    ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
+    Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use theme::ActiveTheme as _;
@@ -310,6 +310,23 @@ impl Inspector {
     pub fn show_changes(&mut self, cx: &mut Context<Self>) {
         self.active_file = None;
         cx.notify();
+    }
+
+    /// Shows the changes with those of `path` open and at the top.
+    pub(crate) fn show_change(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.show_changes(cx);
+        self.collapsed_changes.remove(path);
+        if let Some(index) = self
+            .changes
+            .iter()
+            .position(|change| change.diff.path == path)
+        {
+            self.changes_list.remeasure_items(index..index + 1);
+            self.changes_list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     #[cfg(test)]
@@ -1335,7 +1352,7 @@ fn status_letter(color: Color) -> impl IntoElement {
     Label::new(letter).size(LabelSize::Small).color(color)
 }
 
-fn file_icon(path: &Path, cx: &App) -> Icon {
+pub(crate) fn file_icon(path: &Path, cx: &App) -> Icon {
     FileIcons::get_icon(path, cx)
         .map(Icon::from_path)
         .unwrap_or_else(|| Icon::new(IconName::File))

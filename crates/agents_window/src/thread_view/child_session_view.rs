@@ -62,7 +62,7 @@ impl Timeline {
         };
         let colors = cx.theme().colors();
         let key = EntryKey::ChildSession(child.id.clone());
-        let expanded = self.is_expanded(&key);
+        let expanded = self.is_expanded(&key, false);
         let running = child.is_running();
         let (icon, icon_color) = if child.failed() {
             (IconName::XCircle, Color::Error)
@@ -155,7 +155,7 @@ impl Timeline {
                         .truncate(),
                 ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, expanded, cx)));
         let body = if expanded {
             let selector = format!("thread-child-body-{index}-{}", child.id);
             Some(
@@ -407,6 +407,7 @@ impl Timeline {
                     .children(render_sections(
                         &format!("child-{child_id}-{}", tool.id),
                         sections,
+                        &self.thread.read(cx).directory,
                         window,
                         cx,
                     ))
