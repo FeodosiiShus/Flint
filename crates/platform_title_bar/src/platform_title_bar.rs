@@ -34,6 +34,28 @@ fn title_bar_top_inset(height: Pixels, cx: &App) -> Pixels {
         .max(Pixels::ZERO)
 }
 
+/// How far a window's title bar reaches from its top edge, down to where its islands begin.
+pub fn title_bar_extent(window: &Window, cx: &App) -> Pixels {
+    let height = platform_title_bar_height(window, cx);
+    height + title_bar_top_inset(height, cx)
+}
+
+/// Centres the macOS window buttons in a title bar that is `height` tall, unless `placed_y` says
+/// they already are.
+#[cfg(target_os = "macos")]
+pub fn center_traffic_lights(height: Pixels, placed_y: &mut Option<Pixels>, window: &Window) {
+    let default_position = DEFAULT_TRAFFIC_LIGHT_POSITION;
+    let centered_y = default_position.y + (height - DEFAULT_TITLE_BAR_HEIGHT) / 2.;
+    if *placed_y != Some(centered_y) {
+        window.set_traffic_light_position(gpui::point(default_position.x, centered_y));
+        *placed_y = Some(centered_y);
+    }
+}
+
+/// Only macOS draws its window buttons over the title bar.
+#[cfg(not(target_os = "macos"))]
+pub fn center_traffic_lights(_height: Pixels, _placed_y: &mut Option<Pixels>, _window: &Window) {}
+
 pub struct PlatformTitleBar {
     id: ElementId,
     platform_style: PlatformStyle,
@@ -112,12 +134,7 @@ impl PlatformTitleBar {
 
     #[cfg(target_os = "macos")]
     fn update_traffic_light_position(&mut self, height: Pixels, window: &Window) {
-        let default_position = DEFAULT_TRAFFIC_LIGHT_POSITION;
-        let centered_y = default_position.y + (height - DEFAULT_TITLE_BAR_HEIGHT) / 2.;
-        if self.traffic_light_y != Some(centered_y) {
-            window.set_traffic_light_position(gpui::point(default_position.x, centered_y));
-            self.traffic_light_y = Some(centered_y);
-        }
+        center_traffic_lights(height, &mut self.traffic_light_y, window);
     }
 }
 

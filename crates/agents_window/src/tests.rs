@@ -79,13 +79,13 @@ fn diffs_list_changed_lines_by_hunk() {
     assert_eq!(new_file.line_counts(), (1, 0));
 }
 
-mod window {
+pub(crate) mod window {
     use super::super::*;
     use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
 
-    fn init(cx: &mut TestAppContext) -> Arc<AppState> {
+    pub(crate) fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
             let app_state = AppState::test(cx);
             cx.set_global(db::AppDatabase::test_new());
@@ -108,7 +108,7 @@ mod window {
     }
 
     /// An agent that replies to every prompt with what it was asked.
-    fn echo_agent() -> Arc<FakeLauncher> {
+    pub(crate) fn echo_agent() -> Arc<FakeLauncher> {
         Arc::new(FakeLauncher::new(
             |message: &Value, agent: &FakeAgentHandle| {
                 let id = &message["id"];
@@ -140,7 +140,7 @@ mod window {
         ))
     }
 
-    fn open(
+    pub(crate) fn open(
         app_state: Arc<AppState>,
         folders: Vec<PathBuf>,
         launcher: Arc<FakeLauncher>,
@@ -176,7 +176,7 @@ mod window {
         }
     }
 
-    fn add_session(
+    pub(crate) fn add_session(
         view: &Entity<AgentsWindow>,
         harness: Harness,
         prompt: &str,
@@ -2944,7 +2944,7 @@ mod window {
             assert_eq!(this.active_session, Some(spawned.id));
             assert_eq!(spawned.harness, Harness::KiroCli);
             assert_eq!(spawned.directory, PathBuf::from("/code/app"));
-            assert_eq!(spawned.project, PathBuf::from("/code/app"));
+            assert_eq!(spawned.project.as_ref(), Path::new("/code/app"));
             let thread = spawned.thread.read(cx);
             assert_eq!(thread.title.as_ref(), "reviewer");
             assert!(matches!(
@@ -4020,7 +4020,7 @@ mod keyboard {
             assert_eq!(this.error, None);
             let session = this.active_session().expect("a session started");
             assert_eq!(session.branch.as_deref(), Some("agent-one"));
-            assert_eq!(session.project, PathBuf::from("/code/app"));
+            assert_eq!(session.project.as_ref(), Path::new("/code/app"));
             assert_ne!(session.directory, PathBuf::from("/code/app"));
             assert_eq!(session_subtitle(session), "app · agent-one");
         });
