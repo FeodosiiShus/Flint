@@ -68,6 +68,7 @@ jobs:
       - name: Run macOS-only tests
         run: |
           cargo test --locked --no-fail-fast --package gpui_apple --package gpui_macos --lib
+          cargo test --locked --package gpui_macos --test window_activation
           cargo test --locked --no-fail-fast --package util --lib command::darwin
           cargo test --locked --no-fail-fast --package gpui --lib test_wrap_shaped_line
           cargo test --locked --no-fail-fast --package gpui --test rounded_content_mask

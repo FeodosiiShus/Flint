@@ -1397,6 +1397,13 @@ impl MacWindow {
 
             if focus && show {
                 native_window.makeKeyAndOrderFront_(nil);
+            } else if show && kind == WindowKind::Normal && !main_window.is_null() {
+                let main_window_number: NSInteger = msg_send![main_window, windowNumber];
+                let _: () = msg_send![
+                    native_window,
+                    orderWindow: NSWindowOrderingMode::NSWindowBelow
+                    relativeTo: main_window_number
+                ];
             } else if show {
                 native_window.orderFront_(nil);
             }
@@ -1898,15 +1905,40 @@ impl PlatformWindow for MacWindow {
     fn activate(&self) {
         let lock = self.0.lock();
         let window = lock.native_window;
+        let view = lock.native_view.as_ptr() as id;
         let closed = lock.closed.clone();
         let executor = lock.foreground_executor.clone();
+        // AppKit reports the key status change synchronously, and that callback takes this lock.
+        drop(lock);
         executor
             .spawn(async move {
-                if !closed.load(Ordering::Acquire) {
-                    unsafe {
-                        let _: () = msg_send![window, makeKeyAndOrderFront: nil];
+                if_window_not_closed(closed, || unsafe {
+                    let app = NSApplication::sharedApplication(nil);
+                    let is_app_hidden: BOOL = msg_send![app, isHidden];
+                    if is_app_hidden == YES {
+                        let _: () = msg_send![app, unhideWithoutActivation];
                     }
-                }
+                    let is_miniaturized: BOOL = msg_send![window, isMiniaturized];
+                    if is_miniaturized == YES {
+                        window.deminiaturize_(nil);
+                    }
+                    if window.isVisible() == NO {
+                        // Draws in the same transaction that shows the window, which would
+                        // otherwise appear blank until its first display link frame.
+                        let _: () = msg_send![view, setNeedsDisplay: YES];
+                    }
+                    window.makeKeyAndOrderFront_(nil);
+                    // AppKit can make a window key without putting it in front. Ordering it
+                    // regardless would cover other apps' windows while this app is inactive.
+                    let is_app_active: BOOL = msg_send![app, isActive];
+                    if is_app_active == YES {
+                        let _: () = msg_send![window, orderFrontRegardless];
+                    }
+                    let is_on_active_space: BOOL = msg_send![window, isOnActiveSpace];
+                    if is_on_active_space == NO {
+                        log::info!("activated a window that is on another Space");
+                    }
+                })
             })
             .detach();
     }

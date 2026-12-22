@@ -674,10 +674,19 @@ impl Platform for MacPlatform {
     }
 
     fn activate(&self, ignoring_other_apps: bool) {
-        unsafe {
-            let app = NSApplication::sharedApplication(nil);
-            app.activateIgnoringOtherApps_(ignoring_other_apps.to_objc());
-        }
+        // Activating brings the key window forward. This runs on the same queue as
+        // `MacWindow::activate`, so that a window activated first is the key window by then.
+        self.foreground_executor()
+            .spawn(async move {
+                unsafe {
+                    let app = NSApplication::sharedApplication(nil);
+                    let is_active: BOOL = msg_send![app, isActive];
+                    if is_active == NO {
+                        app.activateIgnoringOtherApps_(ignoring_other_apps.to_objc());
+                    }
+                }
+            })
+            .detach();
     }
 
     fn set_activation_policy(&self, policy: ActivationPolicy) {
