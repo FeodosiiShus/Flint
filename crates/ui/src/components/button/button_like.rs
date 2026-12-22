@@ -900,9 +900,7 @@ impl RenderOnce for ButtonLike {
             .border_color(style.enabled(self.layer, cx).border_color)
             .bg(background)
             // A theme may fill its buttons in the colour of a surface, which glass clears.
-            .when(self.style == ButtonStyle::Filled, |this| {
-                this.keep_glass_fill()
-            })
+            .when(style == ButtonStyle::Filled, |this| this.keep_glass_fill())
             .when(self.disabled, |this| {
                 if self.cursor_style == CursorStyle::PointingHand {
                     this.cursor_not_allowed()
