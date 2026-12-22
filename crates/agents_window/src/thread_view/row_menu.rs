@@ -1,0 +1,126 @@
+//! The menu a right click opens on the transcript.
+
+use std::fmt::Write as _;
+
+use gpui::{App, ClipboardItem, Context, Entity, Window};
+use ui::{ContextMenu, prelude::*};
+
+use super::timeline::Timeline;
+use crate::thread::{AgentThread, ThreadEntry};
+
+/// What copying one row of the transcript copies.
+fn row_text(entry: &ThreadEntry) -> Option<String> {
+    let text = match entry {
+        ThreadEntry::User { text } | ThreadEntry::Notice { text, .. } => text.to_string(),
+        ThreadEntry::Assistant { text, .. } | ThreadEntry::Thought { text, .. } => text.clone(),
+        ThreadEntry::Tool(tool) => tool
+            .output
+            .as_ref()
+            .filter(|output| !output.trim().is_empty())
+            .unwrap_or(&tool.title)
+            .to_string(),
+        ThreadEntry::TurnEnd(_) | ThreadEntry::Subagent(_) => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The messages of both sides as Markdown.
+fn conversation_text(thread: &AgentThread) -> String {
+    let mut conversation = String::new();
+    let mut speaker = None;
+    for entry in &thread.entries {
+        let (name, text) = match entry {
+            ThreadEntry::User { text } => ("You", text.trim()),
+            ThreadEntry::Assistant { text, .. } => (thread.harness.name(), text.trim()),
+            ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => continue,
+        };
+        if text.is_empty() {
+            continue;
+        }
+        if speaker != Some(name) {
+            write!(conversation, "## {name}\n\n").ok();
+            speaker = Some(name);
+        }
+        write!(conversation, "{text}\n\n").ok();
+    }
+    conversation.truncate(conversation.trim_end().len());
+    conversation
+}
+
+fn copy(text: String, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
+impl Timeline {
+    pub(super) fn row_menu(
+        &self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let thread = self.thread.read(cx);
+        let entry = thread.entries.get(row);
+        let selection = match entry {
+            Some(ThreadEntry::Assistant { markdown, .. }) => Some(markdown.clone()),
+            Some(ThreadEntry::Thought { .. }) => self
+                .entry_key(row, cx)
+                .and_then(|key| self.thoughts.get(&key).cloned()),
+            Some(
+                ThreadEntry::User { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_),
+            )
+            | None => None,
+        }
+        .and_then(|markdown| markdown.read(cx).context_menu_selected_text().cloned());
+        let (copy_label, text) = match entry {
+            Some(entry) => (
+                match entry {
+                    ThreadEntry::Tool(_) => "Copy Output",
+                    ThreadEntry::User { .. }
+                    | ThreadEntry::Assistant { .. }
+                    | ThreadEntry::Thought { .. }
+                    | ThreadEntry::Notice { .. }
+                    | ThreadEntry::TurnEnd(_)
+                    | ThreadEntry::Subagent(_) => "Copy Message",
+                },
+                row_text(entry),
+            ),
+            None => ("Copy Message", None),
+        };
+        let timeline = cx.weak_entity();
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let to_top = timeline.clone();
+            let to_end = timeline.clone();
+            menu.when_some(selection, |menu, selection| {
+                menu.entry("Copy Selection", None, move |_, cx| {
+                    copy(selection.to_string(), cx)
+                })
+            })
+            .when_some(text, |menu, text| {
+                menu.entry(copy_label, None, move |_, cx| copy(text.clone(), cx))
+            })
+            .entry("Copy Conversation as Markdown", None, move |_, cx| {
+                timeline
+                    .update(cx, |this, cx| {
+                        let conversation = conversation_text(this.thread.read(cx));
+                        copy(conversation, cx)
+                    })
+                    .ok();
+            })
+            .separator()
+            .entry("Scroll to Top", None, move |_, cx| {
+                to_top.update(cx, |this, cx| this.scroll_to_row(0, cx)).ok();
+            })
+            .entry("Scroll to Bottom", None, move |_, cx| {
+                to_end.update(cx, |this, cx| this.follow_end(cx)).ok();
+            })
+        })
+    }
+}

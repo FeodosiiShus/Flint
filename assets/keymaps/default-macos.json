@@ -1793,5 +1793,40 @@
       "cmd-.": "agents_window::StopTurn",
       "cmd-shift-r": "agents_window::ToggleReview"
     }
+  },
+  {
+    "context": "AgentThread",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-y": "agents_window::AllowOnce",
+      "cmd-alt-y": "agents_window::AllowAlways",
+      "cmd-alt-z": "agents_window::RejectOnce",
+      "pageup": "agents_window::ScrollPageUp",
+      "pagedown": "agents_window::ScrollPageDown",
+      "home": "agents_window::ScrollToTop",
+      "end": "agents_window::ScrollToBottom",
+      "up": "agents_window::ScrollLineUp",
+      "down": "agents_window::ScrollLineDown",
+      "shift-pageup": "agents_window::ScrollToPreviousPrompt",
+      "shift-pagedown": "agents_window::ScrollToNextPrompt"
+    }
+  },
+  {
+    // The composer is too low to need its own page keys.
+    "context": "AgentComposer > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-y": "agents_window::AllowOnce",
+      "cmd-alt-y": "agents_window::AllowAlways",
+      "cmd-alt-z": "agents_window::RejectOnce",
+      "pageup": "agents_window::ScrollPageUp",
+      "pagedown": "agents_window::ScrollPageDown",
+      "shift-pageup": "agents_window::ScrollToPreviousPrompt",
+      "shift-pagedown": "agents_window::ScrollToNextPrompt",
+      "ctrl-home": "agents_window::ScrollToTop",
+      "ctrl-end": "agents_window::ScrollToBottom",
+      "ctrl-alt-up": "agents_window::ScrollLineUp",
+      "ctrl-alt-down": "agents_window::ScrollLineDown"
+    }
   }
 ]

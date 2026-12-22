@@ -5,23 +5,26 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, hash_map::Entry},
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
 
+use agent_client_protocol_schema::v1::ToolKind;
 use gpui::AnyElement;
-use ui::prelude::*;
+use ui::{Tooltip, prelude::*};
+use util::paths::PathWithPosition;
 
 use super::{
     code_blocks::{
         MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
         render_diff_card, render_lines, render_output,
     },
-    format::{tool_label, total_counts},
+    format::{relative_path, tool_label, total_counts},
     kiro_tools::{
         KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_has_details, kiro_tool_view,
     },
-    omp_tools,
+    links, omp_tools,
 };
 use crate::{
     harness::Harness,
@@ -61,12 +64,18 @@ pub(super) struct ToolSummary {
     pub(super) counts: Option<(usize, usize)>,
     /// Whether there is a body to open.
     pub(super) expandable: bool,
+    /// The file the call is about, when it is about a single one.
+    pub(super) location: Option<PathBuf>,
 }
 
 /// One part of a tool call's body, ready to draw.
 #[derive(Debug, Clone)]
 pub(super) enum ToolSection {
-    Diff(Rc<PreparedDiff>),
+    Diff {
+        /// Which file changed, when the call's line does not say it.
+        path: Option<PathBuf>,
+        diff: Rc<PreparedDiff>,
+    },
     Output(PreparedOutput),
     Command {
         selector: &'static str,
@@ -85,11 +94,13 @@ pub(super) enum ToolSection {
 fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
     let counts = (!tool.diffs.is_empty()).then(|| total_counts(&tool.diffs));
     let has_plain_body = !tool.diffs.is_empty() || shown_output(tool).is_some();
+    let location = single_location(tool);
     let plain = |label: SharedString| ToolSummary {
         label,
         detail: None,
         counts,
         expandable: has_plain_body,
+        location: location.clone(),
     };
     match look {
         ToolLook::Plain => plain(tool_label(tool)),
@@ -99,6 +110,7 @@ fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
                 label: view.label,
                 detail: view.summary,
                 counts,
+                location,
             },
             None => plain(kiro_fallback_label(tool)),
         },
@@ -108,10 +120,24 @@ fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
                 label: view.label,
                 detail: view.summary,
                 counts,
+                location,
             },
             None => plain(tool_label(tool)),
         },
     }
+}
+
+fn single_location(tool: &ToolEntry) -> Option<PathBuf> {
+    // A command says where it runs, which is not what its line reads like.
+    if tool.kind == ToolKind::Execute {
+        return None;
+    }
+    let mut paths = tool
+        .paths
+        .iter()
+        .chain(tool.diffs.iter().map(|diff| &diff.file.path));
+    let first = paths.next()?;
+    paths.all(|path| path == first).then(|| first.clone())
 }
 
 fn shown_output(tool: &ToolEntry) -> Option<&SharedString> {
@@ -132,9 +158,11 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
 }
 
 fn diff_sections(tool: &ToolEntry) -> impl Iterator<Item = ToolSection> {
-    tool.diffs
-        .iter()
-        .map(|diff| ToolSection::Diff(PreparedDiff::new(diff.lines.clone())))
+    let names_files = tool.diffs.len() > 1;
+    tool.diffs.iter().map(move |diff| ToolSection::Diff {
+        path: names_files.then(|| diff.file.path.clone()),
+        diff: PreparedDiff::new(diff.lines.clone()),
+    })
 }
 
 fn output_section(tool: &ToolEntry) -> Option<ToolSection> {
@@ -227,10 +255,32 @@ fn omp_section(body: OmpToolBody) -> Option<ToolSection> {
     })
 }
 
-/// Draws a body; `prefix` tells the parts of one body from those of every other.
+fn render_file_name(id: &str, path: &Path, directory: &Path) -> AnyElement {
+    let file = PathWithPosition::from_path(directory.join(path));
+    let selector = format!("{id}-file");
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .min_w_0()
+        .cursor_pointer()
+        .hover(|style| style.underline())
+        .tooltip(Tooltip::text("Open File"))
+        .on_click(move |_, window, cx| links::open_file(file.clone(), window, cx))
+        .child(
+            Label::new(relative_path(path, directory))
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate(),
+        )
+        .into_any_element()
+}
+
+/// Draws a body; `prefix` tells the parts of one body from those of every other. The paths in it
+/// are shown and opened from `directory`.
 pub(super) fn render_sections(
     prefix: &str,
     sections: &[ToolSection],
+    directory: &Path,
     window: &Window,
     cx: &App,
 ) -> Vec<AnyElement> {
@@ -240,7 +290,17 @@ pub(super) fn render_sections(
         .map(|(index, section)| {
             let id = format!("{prefix}-{index}");
             match section {
-                ToolSection::Diff(diff) => render_diff_card(id, diff, window, cx),
+                ToolSection::Diff { path: None, diff } => render_diff_card(id, diff, window, cx),
+                ToolSection::Diff {
+                    path: Some(path),
+                    diff,
+                } => v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .child(render_file_name(&id, path, directory))
+                    .child(render_diff_card(id, diff, window, cx))
+                    .into_any_element(),
                 ToolSection::Output(output) => render_output(id, output, cx),
                 ToolSection::Command {
                     selector,

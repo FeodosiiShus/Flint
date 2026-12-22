@@ -1,10 +1,11 @@
 use std::{cell::Cell, rc::Rc};
 
+use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString,
-    Style, StyleRefinement, Subscription, WeakEntity, Window, point, px, relative, size,
+    Style, StyleRefinement, Subscription, WeakEntity, Window, actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -19,6 +20,7 @@ use crate::{
     usage::UsageMonitor,
 };
 
+mod activity_bar;
 mod child_session_view;
 mod code_blocks;
 mod composer;
@@ -31,11 +33,15 @@ mod links;
 pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
+mod permission_prompts;
 mod pulse;
+mod row_menu;
 mod session_controls;
 mod suggestions;
 mod timeline;
 mod tool_body;
+mod tool_card;
+mod turn;
 
 pub(crate) use code_blocks::{PreparedDiff, copyable, render_diff};
 pub(crate) use composer::paint_keywords;
@@ -44,8 +50,34 @@ pub(crate) use format::tool_label;
 pub(crate) use format::{files_changed_label, line_counts, relative_path};
 
 use composer::{ComposerArea, ComposerEvent};
+use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
-use timeline::{Timeline, TimelineEvent};
+use timeline::Timeline;
+
+actions!(
+    agents_window,
+    [
+        /// Scrolls the transcript up by a page.
+        ScrollPageUp,
+        /// Scrolls the transcript down by a page.
+        ScrollPageDown,
+        /// Scrolls the transcript up by a few lines.
+        ScrollLineUp,
+        /// Scrolls the transcript down by a few lines.
+        ScrollLineDown,
+        /// Scrolls to the start of the transcript.
+        ScrollToTop,
+        /// Scrolls to the end of the transcript and stays there as it grows.
+        ScrollToBottom,
+        /// Scrolls to the previous message you sent.
+        ScrollToPreviousPrompt,
+        /// Scrolls to the next message you sent.
+        ScrollToNextPrompt,
+    ]
+);
+
+/// How far a line key scrolls.
+const SCROLLED_LINES: f32 = 3.;
 
 const TIMELINE_WIDTH: f32 = 1240.;
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
@@ -56,6 +88,15 @@ const COMPOSER_MAX_FRACTION: f32 = 0.7;
 /// Room for the composer and its footer, which a low window must not cut.
 const COMPOSER_MIN_MAX_HEIGHT: Pixels = px(240.);
 
+/// `element` under a name tests find it by, for controls that have none of their own.
+fn named(selector: impl Into<String>, element: impl IntoElement) -> Div {
+    let selector = selector.into();
+    div()
+        .flex_none()
+        .debug_selector(move || selector)
+        .child(element)
+}
+
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
 /// parts, which are views of their own, so that each is drawn again only for its own changes.
 pub struct ThreadView {
@@ -64,6 +105,7 @@ pub struct ThreadView {
     is_linked_worktree: bool,
     pub(crate) timeline: Entity<Timeline>,
     pub(crate) composer_area: Entity<ComposerArea>,
+    permission_prompts: Entity<PermissionPrompts>,
     layout: Rc<ConversationLayout>,
     pulses: Pulses,
     inspector: Option<Entity<Inspector>>,
@@ -86,11 +128,13 @@ impl ThreadView {
     ) -> Self {
         let layout = Rc::new(ConversationLayout::default());
         let pulses = Pulses::default();
+        let permission_prompts = cx.new(|_| PermissionPrompts::new(thread.clone()));
         let timeline = cx.new(|cx| {
             Timeline::new(
                 thread.clone(),
                 layout.composer_height.clone(),
                 pulses.clone(),
+                permission_prompts.clone(),
                 cx,
             )
         });
@@ -100,6 +144,7 @@ impl ThreadView {
                 branch,
                 is_linked_worktree,
                 usage,
+                permission_prompts.clone(),
                 layout.composer_max_height.clone(),
                 window,
                 cx,
@@ -107,18 +152,20 @@ impl ThreadView {
         });
         let subscriptions = vec![
             cx.subscribe_in(
-                &timeline,
-                window,
-                |this, _, event, window, cx| match event {
-                    TimelineEvent::ShowChanges => this.show_panel(window, cx),
-                },
-            ),
-            cx.subscribe_in(
                 &composer_area,
                 window,
                 |this, _, event, window, cx| match event {
                     ComposerEvent::Sent => this.jump_to_latest(cx),
-                    ComposerEvent::ShowChanges => this.show_panel(window, cx),
+                    ComposerEvent::ShowChanges(file) => {
+                        this.show_panel(window, cx);
+                        if let Some((file, inspector)) = file.as_ref().zip(this.inspector.as_ref())
+                        {
+                            inspector.update(cx, |inspector, cx| inspector.show_change(file, cx));
+                        }
+                    }
+                    ComposerEvent::ShowTool(id) => this
+                        .timeline
+                        .update(cx, |timeline, cx| timeline.scroll_to_tool(id, cx)),
                     ComposerEvent::OpenTerminal => this.open_terminal(window, cx),
                 },
             ),
@@ -137,6 +184,7 @@ impl ThreadView {
             is_linked_worktree,
             timeline,
             composer_area,
+            permission_prompts,
             layout,
             pulses,
             inspector: None,
@@ -181,6 +229,53 @@ impl ThreadView {
         } else {
             self.show_panel(window, cx);
         }
+    }
+
+    fn answer_permission(&mut self, kind: PermissionOptionKind, cx: &mut Context<Self>) {
+        let answered = self
+            .permission_prompts
+            .update(cx, |prompts, cx| prompts.answer_first(kind, cx));
+        if !answered {
+            cx.propagate();
+        }
+    }
+
+    /// Listens to the keys that scroll the transcript.
+    fn with_scroll_actions(&self, element: Div) -> Div {
+        fn scrolls<A: gpui::Action>(
+            element: Div,
+            timeline: &Entity<Timeline>,
+            scroll: fn(&mut Timeline, &Window, &mut Context<Timeline>),
+        ) -> Div {
+            let timeline = timeline.clone();
+            element.on_action(move |_: &A, window, cx| {
+                timeline.update(cx, |timeline, cx| scroll(timeline, window, cx))
+            })
+        }
+        let timeline = &self.timeline;
+        let element = scrolls::<ScrollPageUp>(element, timeline, |timeline, _, cx| {
+            timeline.scroll_pages(-1., cx)
+        });
+        let element = scrolls::<ScrollPageDown>(element, timeline, |timeline, _, cx| {
+            timeline.scroll_pages(1., cx)
+        });
+        let element = scrolls::<ScrollLineUp>(element, timeline, |timeline, window, cx| {
+            timeline.scroll_lines(-SCROLLED_LINES, window, cx)
+        });
+        let element = scrolls::<ScrollLineDown>(element, timeline, |timeline, window, cx| {
+            timeline.scroll_lines(SCROLLED_LINES, window, cx)
+        });
+        let element = scrolls::<ScrollToTop>(element, timeline, |timeline, _, cx| {
+            timeline.scroll_to_row(0, cx)
+        });
+        let element =
+            scrolls::<ScrollToBottom>(element, timeline, |timeline, _, cx| timeline.follow_end(cx));
+        let element = scrolls::<ScrollToPreviousPrompt>(element, timeline, |timeline, _, cx| {
+            timeline.scroll_to_previous_prompt(cx)
+        });
+        scrolls::<ScrollToNextPrompt>(element, timeline, |timeline, _, cx| {
+            timeline.scroll_to_next_prompt(cx)
+        })
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -269,6 +364,7 @@ impl Render for ThreadView {
             view: cx.weak_entity(),
             timeline: self.timeline.clone(),
             composer_area: self.composer_area.clone(),
+            permission_prompts: self.permission_prompts.clone(),
             layout: self.layout.clone(),
             pulses: self.pulses.clone(),
         };
@@ -285,6 +381,15 @@ impl Render for ThreadView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::toggle_review))
+            .on_action(cx.listener(|this, _: &AllowOnce, _, cx| {
+                this.answer_permission(PermissionOptionKind::AllowOnce, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AllowAlways, _, cx| {
+                this.answer_permission(PermissionOptionKind::AllowAlways, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RejectOnce, _, cx| {
+                this.answer_permission(PermissionOptionKind::RejectOnce, cx)
+            }))
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -292,7 +397,8 @@ impl Render for ThreadView {
             .overflow_hidden()
             .gap(IslandMetrics::current(cx).column_gap)
             .child(
-                div()
+                self.with_scroll_actions(div())
+                    .key_context("AgentThread")
                     .debug_selector(|| "thread-island".into())
                     .flex_1()
                     .min_w_0()
@@ -332,6 +438,7 @@ struct Conversation {
     view: WeakEntity<ThreadView>,
     timeline: Entity<Timeline>,
     composer_area: Entity<ComposerArea>,
+    permission_prompts: Entity<PermissionPrompts>,
     layout: Rc<ConversationLayout>,
     pulses: Pulses,
 }
@@ -479,6 +586,12 @@ impl Element for Conversation {
         timeline.prepaint_at(
             point(bounds.left(), bounds.top() + header_height),
             window,
+            cx,
+        );
+
+        PermissionPrompts::transcript_was_placed(
+            &self.permission_prompts,
+            bounds.top() + header_height..composer_top,
             cx,
         );
 
