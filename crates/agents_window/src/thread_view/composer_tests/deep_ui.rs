@@ -78,7 +78,10 @@ async fn omp_tree_command_opens_panel_and_navigation_restores_composer(cx: &mut 
     });
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.omp_tab, Some(super::super::omp_panel::OmpTab::Tree));
+        assert_eq!(
+            view.composer_area.read(cx).omp_tab,
+            Some(super::super::omp_panel::OmpTab::Tree)
+        );
         assert!(!view.thread.read(cx).omp.extension.open_tree);
     });
     draw(cx);
@@ -107,8 +110,11 @@ async fn omp_tree_error_is_shown_in_the_tree_panel(cx: &mut TestAppContext) {
             .update(cx, |thread, cx| thread.send("/tree".into(), cx))
     });
     cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.omp_tab, Some(super::super::omp_panel::OmpTab::Tree));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.composer_area.read(cx).omp_tab,
+            Some(super::super::omp_panel::OmpTab::Tree)
+        );
     });
     draw(cx);
     assert_bounds(cx, "omp-tree-error");

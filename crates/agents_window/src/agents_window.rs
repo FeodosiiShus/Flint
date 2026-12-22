@@ -4,6 +4,7 @@ mod inspector;
 mod open_in_editor;
 mod session_switcher;
 mod sidebar;
+mod text_style;
 mod thread;
 mod thread_view;
 mod usage;
@@ -56,6 +57,7 @@ use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
     SidebarSnapshot,
 };
+use text_style::{AgentText, text_field};
 use thread::{
     AgentThread, OptionCategory, OptionChoice, StartOptions, ThreadEvent, ThreadOption,
     ThreadStatus,
@@ -2118,7 +2120,7 @@ impl AgentsWindow {
     fn tick(&mut self, cx: &mut Context<Self>) {
         for session in &self.sessions {
             if thread_view::needs_ticks(session.thread.read(cx)) {
-                session.view.update(cx, |_, cx| cx.notify());
+                session.view.update(cx, |view, cx| view.tick(cx));
             }
         }
         if !self.sidebar_hidden {
@@ -2505,7 +2507,7 @@ impl AgentsWindow {
                     .px_4()
                     .pt_3p5()
                     .pb_2()
-                    .child(thread_view::composer_editor(&self.prompt_editor, cx)),
+                    .child(text_field(&self.prompt_editor, AgentText::Body, cx)),
             )
             .child(
                 h_flex()
@@ -2759,12 +2761,10 @@ impl AgentsWindow {
         div()
             .relative()
             .size_full()
-            // Cached so that the sidebar's spinners and clock do not redraw the
-            // transcript; the view redraws when it or anything it reads changes.
+            // Not cached: a cached view draws all views in it again with it, and this one only
+            // places the transcript, the composer and the inspector, which are cached.
             // Painted before the header, whose glass blurs the timeline under it.
-            .child(div().size_full().child(
-                AnyView::from(session.view.clone()).cached(StyleRefinement::default().size_full()),
-            ))
+            .child(div().size_full().child(session.view.clone()))
             .child(
                 div()
                     .absolute()

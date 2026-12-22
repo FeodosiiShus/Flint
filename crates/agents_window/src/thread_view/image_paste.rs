@@ -6,7 +6,7 @@ use agent_client_protocol_schema::v1 as schema;
 use base64::Engine as _;
 use gpui::{ClipboardEntry, Context, Window};
 
-use super::ThreadView;
+use super::composer::ComposerArea;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PastedImage {
@@ -18,7 +18,7 @@ pub(crate) fn image_marker(number: usize) -> String {
     format!("[Image #{number}]")
 }
 
-impl ThreadView {
+impl ComposerArea {
     /// Takes the images on the clipboard when the agent accepts images;
     /// returns whether there were any.
     pub(super) fn paste_images(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

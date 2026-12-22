@@ -1,0 +1,532 @@
+//! What the composer completes at the cursor: commands, files and models.
+
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use editor::MultiBufferOffset;
+use gpui::{
+    AnyElement, App, Context, Focusable as _, Pixels, ScrollStrategy, SharedString, Task, Window,
+    px, uniform_list,
+};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use workspace::AppState;
+
+use super::composer::ComposerArea;
+use crate::{
+    harness::Harness,
+    text_style::AgentText,
+    thread::{
+        OptionCategory, SlashCommand, ThreadOption,
+        mentions::{self, FileIndex},
+    },
+};
+
+/// Typing faster than this searches once, for the last query.
+pub(crate) const MENTION_SEARCH_DELAY: Duration = Duration::from_millis(40);
+/// Files the agent adds show up once the index is this old.
+const MENTION_INDEX_LIFETIME: Duration = Duration::from_secs(20);
+const MAX_FILE_SUGGESTIONS: usize = 50;
+const MAX_MODEL_SUGGESTIONS: usize = 50;
+/// The room around the text of a suggestion.
+const SUGGESTION_PADDING: Pixels = px(8.);
+const MAX_VISIBLE_SUGGESTIONS: usize = 8;
+
+/// What the composer can complete at the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuggestionKind {
+    /// `/name` at the start, or Codex's `$skill`.
+    Commands,
+    /// `@path` anywhere.
+    Files,
+    /// omp's `^provider/id` model tags, which pick the model of subagents.
+    Models,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Suggestion {
+    Command(SlashCommand),
+    File {
+        path: SharedString,
+        positions: Vec<usize>,
+    },
+    Model {
+        value: SharedString,
+        name: SharedString,
+    },
+}
+
+pub(crate) struct Suggestions {
+    pub(crate) kind: SuggestionKind,
+    /// The composer's text these were found for; once it changes they are
+    /// stale.
+    text: String,
+    /// What a chosen suggestion replaces.
+    range: Range<usize>,
+    pub(crate) query: String,
+    pub(crate) items: Vec<Suggestion>,
+    pub(crate) selected: usize,
+    pub(crate) searching: bool,
+}
+
+impl ComposerArea {
+    /// The commands matching what is typed, while the composer holds only a
+    /// command name.
+    #[cfg(test)]
+    pub fn matching_commands(&self, cx: &App) -> Vec<SlashCommand> {
+        commands_matching(
+            &self.composer.read(cx).text(cx),
+            &self.thread.read(cx).commands,
+        )
+    }
+
+    fn composer_text_and_cursor(&self, cx: &mut App) -> (String, usize) {
+        self.composer.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let cursor = editor
+                .selections
+                .newest::<MultiBufferOffset>(&snapshot)
+                .head()
+                .0;
+            (editor.text(cx), cursor)
+        })
+    }
+
+    /// Finds what the composer can complete at the cursor: commands while it
+    /// holds only a command name, files after `@`, and for omp models after
+    /// `^`.
+    pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = self.composer_text_and_cursor(cx);
+        let previous = self.suggestions.take();
+        let thread = self.thread.read(cx);
+        let found = |kind, range: Range<usize>, query: String, items: Vec<Suggestion>| {
+            let selected = previous
+                .as_ref()
+                .filter(|previous| previous.kind == kind && previous.query == query)
+                .map(|previous| previous.selected.min(items.len().saturating_sub(1)))
+                .unwrap_or(0);
+            Suggestions {
+                kind,
+                text: text.clone(),
+                range,
+                query,
+                items,
+                selected,
+                searching: false,
+            }
+        };
+        // `None` stops a running search, as nothing to search is typed.
+        let mut file_search: Option<Option<String>> = None;
+        self.suggestions = if text.starts_with(['/', '$']) && !text.contains(char::is_whitespace) {
+            let commands = commands_matching(&text, &thread.commands);
+            (!commands.is_empty()).then(|| {
+                found(
+                    SuggestionKind::Commands,
+                    0..text.len(),
+                    text.clone(),
+                    commands.into_iter().map(Suggestion::Command).collect(),
+                )
+            })
+        } else if let Some((range, query)) = mentions::query_at(&text, cursor, '@') {
+            match previous
+                .as_ref()
+                .filter(|previous| previous.kind == SuggestionKind::Files)
+            {
+                // The cursor moved within the same query: the results, or the
+                // search still running for them, stay.
+                Some(previous) if previous.query == query => {
+                    file_search = Some(None);
+                    Some(Suggestions {
+                        kind: SuggestionKind::Files,
+                        text: text.clone(),
+                        range,
+                        query,
+                        items: previous.items.clone(),
+                        selected: previous.selected,
+                        searching: previous.searching,
+                    })
+                }
+                // The last results stay until the new ones come, so the list
+                // does not flicker while typing.
+                previous => {
+                    let items = previous
+                        .map(|previous| previous.items.clone())
+                        .unwrap_or_default();
+                    file_search = Some(Some(query.clone()));
+                    let mut suggestions = found(SuggestionKind::Files, range, query, items);
+                    suggestions.searching = true;
+                    Some(suggestions)
+                }
+            }
+        } else if thread.harness == Harness::Omp
+            && let Some((range, query)) = mentions::query_at(&text, cursor, '^')
+        {
+            let models = model_tags(thread.option(OptionCategory::Model), &query);
+            (!models.is_empty()).then(|| found(SuggestionKind::Models, range, query, models))
+        } else {
+            None
+        };
+        match file_search {
+            Some(Some(query)) => self.search_files(query, cx),
+            Some(None) => {}
+            None => {
+                self.mention_cancel.store(true, Ordering::Relaxed);
+                self._mention_search = Task::ready(());
+            }
+        }
+        if let Some(suggestions) = &self.suggestions {
+            self.suggestion_scroll
+                .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    /// Searches the folder's files off the main thread. A newer query
+    /// cancels the one still running, and the search waits a moment so fast
+    /// typing searches once.
+    fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
+        self.mention_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.mention_cancel = cancel.clone();
+        self.ensure_mention_index(cx);
+        let Some(index) = self.mention_index.clone() else {
+            // The search runs once the index is built.
+            self._mention_search = Task::ready(());
+            return;
+        };
+        self._mention_search = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MENTION_SEARCH_DELAY).await;
+            let executor = cx.background_executor().clone();
+            let matches = cx
+                .background_spawn({
+                    let query = query.clone();
+                    async move {
+                        index
+                            .search(&query, MAX_FILE_SUGGESTIONS, &cancel, executor)
+                            .await
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(suggestions) = this.suggestions.as_mut().filter(|suggestions| {
+                    suggestions.kind == SuggestionKind::Files && suggestions.query == query
+                }) else {
+                    return;
+                };
+                suggestions.items = matches
+                    .into_iter()
+                    .map(|found| Suggestion::File {
+                        path: found.string.into(),
+                        positions: found.positions,
+                    })
+                    .collect();
+                suggestions.selected = 0;
+                suggestions.searching = false;
+                this.suggestion_scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Lists the session folder's files in the background, again once the
+    /// list is old enough to miss files the agent made.
+    fn ensure_mention_index(&mut self, cx: &mut Context<Self>) {
+        let fresh =
+            mention_index_is_fresh(self.mention_index_built, cx.background_executor().now());
+        if fresh || self.mention_index_building {
+            return;
+        }
+        let Some(fs) = AppState::try_global(cx).map(|app_state| app_state.fs.clone()) else {
+            return;
+        };
+        self.mention_index_building = true;
+        let root = self.thread.read(cx).directory.clone();
+        self._mention_index_task = cx.spawn(async move |this, cx| {
+            let index = cx
+                .background_spawn(FileIndex::build(fs, root, mentions::MAX_INDEXED_FILES))
+                .await;
+            this.update(cx, |this, cx| {
+                this.mention_index = Some(Arc::new(index));
+                this.mention_index_built = Some(cx.background_executor().now());
+                this.mention_index_building = false;
+                if let Some(query) = this
+                    .suggestions
+                    .as_ref()
+                    .filter(|suggestions| suggestions.kind == SuggestionKind::Files)
+                    .map(|suggestions| suggestions.query.clone())
+                {
+                    this.search_files(query, cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    pub(crate) fn has_open_suggestions(&self, cx: &App) -> bool {
+        self.suggestions.as_ref().is_some_and(|suggestions| {
+            !suggestions.items.is_empty() && suggestions.text == self.composer.read(cx).text(cx)
+        })
+    }
+
+    /// Moves the highlighted suggestion; false when no list is open, so the
+    /// key moves the cursor instead.
+    pub(super) fn move_suggestion(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+        if !self.has_open_suggestions(cx) {
+            return false;
+        }
+        let Some(suggestions) = self.suggestions.as_mut() else {
+            return false;
+        };
+        suggestions.selected =
+            stepped_selection(suggestions.selected, step, suggestions.items.len());
+        self.suggestion_scroll
+            .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn accept_selected_suggestion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(selected) = self
+            .suggestions
+            .as_ref()
+            .map(|suggestions| suggestions.selected)
+        {
+            self.accept_suggestion(selected, window, cx);
+        }
+    }
+
+    pub(crate) fn accept_suggestion(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(suggestions) = self.suggestions.take() else {
+            return;
+        };
+        let Some(item) = suggestions.items.get(index) else {
+            self.suggestions = Some(suggestions);
+            return;
+        };
+        let replacement = suggestion_text(item);
+        let range = suggestions.range;
+        let cursor = MultiBufferOffset(range.start + replacement.len());
+        self.composer.update(cx, |editor, cx| {
+            editor.edit(
+                [(
+                    MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                    replacement,
+                )],
+                cx,
+            );
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([cursor..cursor])
+            });
+        });
+        // The edit opened no new list, and the one just used stays closed.
+        self.suggestions = None;
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The list of what the composer can complete, above it: commands with
+    /// their arguments, files, or models.
+    pub(super) fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let suggestions = self.suggestions.as_ref()?;
+        if suggestions.items.is_empty() {
+            return suggestions.searching.then(|| {
+                div()
+                    .id("composer-suggestions")
+                    .popup_surface(cx)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        Label::new("Searching files…")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            });
+        }
+        let items = suggestions.items.clone();
+        let selected = suggestions.selected;
+        let count = items.len();
+        let list = uniform_list(
+            "composer-suggestion-list",
+            count,
+            cx.processor(move |_, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|index| {
+                        let item = items.get(index)?;
+                        Some(render_suggestion(index, item, index == selected, cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.suggestion_scroll)
+        .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32);
+        Some(
+            div()
+                .id("composer-suggestions")
+                .popup_surface(cx)
+                .p_1()
+                .child(list)
+                .into_any_element(),
+        )
+    }
+}
+
+/// The commands for a composer holding only a command name: `/name`, or
+/// `$name` for Codex's skills. Names starting with what is typed come first,
+/// then names containing it.
+pub(crate) fn commands_matching(text: &str, commands: &[SlashCommand]) -> Vec<SlashCommand> {
+    if text.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let (skills, query) = match text.strip_prefix('/') {
+        Some(query) => (false, query),
+        None if text.starts_with('$') => (true, text),
+        None => return Vec::new(),
+    };
+    let query = query.to_lowercase();
+    let (mut starting, containing): (Vec<_>, Vec<_>) = commands
+        .iter()
+        .filter(|command| command.name.starts_with('$') == skills)
+        .filter(|command| command.name.to_lowercase().contains(&query))
+        .cloned()
+        .partition(|command| command.name.to_lowercase().starts_with(&query));
+    starting.extend(containing);
+    starting
+}
+
+/// omp's `^provider/id` tags for the models the session offers.
+fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
+    let Some(option) = option else {
+        return Vec::new();
+    };
+    let query = query.to_lowercase();
+    option
+        .choices
+        .iter()
+        .filter(|choice| choice.value.contains('/'))
+        .filter(|choice| {
+            choice.value.to_lowercase().contains(&query)
+                || choice.name.to_lowercase().contains(&query)
+        })
+        .take(MAX_MODEL_SUGGESTIONS)
+        .map(|choice| Suggestion::Model {
+            value: choice.value.clone(),
+            name: choice.name.clone(),
+        })
+        .collect()
+}
+
+/// How high every row of the list is.
+fn suggestion_height(cx: &App) -> Pixels {
+    AgentText::Secondary.row_height(cx) + SUGGESTION_PADDING
+}
+
+fn render_suggestion(
+    index: usize,
+    item: &Suggestion,
+    selected: bool,
+    cx: &mut Context<ComposerArea>,
+) -> AnyElement {
+    let (icon, label, detail, hint): (
+        IconName,
+        AnyElement,
+        Option<SharedString>,
+        Option<SharedString>,
+    ) = match item {
+        Suggestion::Command(command) => (
+            IconName::Terminal,
+            Label::new(command.invocation()).into_any_element(),
+            Some(command.description.clone()).filter(|description| !description.is_empty()),
+            command.hint.clone(),
+        ),
+        Suggestion::File { path, positions } => (
+            IconName::File,
+            HighlightedLabel::new(path.clone(), positions.clone()).into_any_element(),
+            None,
+            None,
+        ),
+        Suggestion::Model { value, name } => (
+            IconName::Sparkle,
+            Label::new(format!("^{value}")).into_any_element(),
+            Some(name.clone()),
+            None,
+        ),
+    };
+    ListItem::new(("composer-suggestion", index))
+        .inset(true)
+        .spacing(ListItemSpacing::Sparse)
+        .toggle_state(selected)
+        .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+        .child(
+            h_flex()
+                .h(suggestion_height(cx) - px(4.))
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(label)
+                .when_some(hint, |this, hint| {
+                    this.child(
+                        Label::new(hint)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+                })
+                .when_some(detail, |this, detail| {
+                    this.child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                }),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)))
+        .into_any_element()
+}
+
+/// The selection `step` rows away in a list of `count`, wrapping around at
+/// either end.
+pub(crate) fn mention_index_is_fresh(built: Option<Instant>, now: Instant) -> bool {
+    built.is_some_and(|built| now.saturating_duration_since(built) < MENTION_INDEX_LIFETIME)
+}
+
+pub(crate) fn stepped_selection(selected: usize, step: isize, count: usize) -> usize {
+    let Ok(count) = isize::try_from(count) else {
+        return 0;
+    };
+    if count == 0 {
+        return 0;
+    }
+    let selected = isize::try_from(selected).unwrap_or(0);
+    usize::try_from(selected.saturating_add(step).rem_euclid(count)).unwrap_or(0)
+}
+
+/// What accepting `item` puts in the composer in place of what was typed.
+pub(crate) fn suggestion_text(item: &Suggestion) -> String {
+    match item {
+        Suggestion::Command(command) => format!("{} ", command.invocation()),
+        Suggestion::File { path, .. } => mentions::mention_text(path),
+        Suggestion::Model { value, .. } => format!("^{value} "),
+    }
+}
+
+#[cfg(test)]
+mod tests;

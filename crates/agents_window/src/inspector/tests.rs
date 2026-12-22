@@ -853,7 +853,7 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
             changed_file("src/main.rs", Some("fn main() {}\n"), &main_text),
             changed_file("notes.md", None, "# Notes\n\nBody\n"),
         ];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     cx.run_until_parked();
@@ -863,14 +863,15 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
     assert!(inspector_bounds.size.width.as_f32() >= 560.);
     assert!(inspector_bounds.size.width.as_f32() <= INSPECTOR_WIDTH);
     let card0 = assert_bounds(cx, "inspector-change-card-0");
-    let card1 = assert_bounds(cx, "inspector-change-card-1");
     assert!(card0.size.width.as_f32() > 380.);
     assert!(card0.right() <= inspector_bounds.right());
-    assert!(card1.right() <= inspector_bounds.right());
     assert_bounds(cx, "inspector-changes-header");
     assert_bounds(cx, "inspector-change-0");
-    assert_bounds(cx, "inspector-change-1");
     assert_bounds(cx, "inspector-change-diff-0");
+    assert!(
+        !has_bounds(cx, "inspector-change-1"),
+        "files far below the panel are not drawn"
+    );
     let tree = assert_bounds(cx, "inspector-tree");
     assert!(tree.right() <= inspector_bounds.right());
     let diff_scroll = assert_bounds(cx, "diff-scroll");
@@ -897,11 +898,13 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
         "long diff lines should scroll horizontally: {before_x:?} -> {after_x:?}"
     );
 
-    let before_changes_y =
-        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let before_changes_y = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     scroll_wheel(cx, scroll_position, 0., -180.);
-    let after_changes_y =
-        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_changes_y = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     let after_x2 = inspector.read_with(cx, |inspector, _| {
         inspector
             .diff_scrolls
@@ -917,6 +920,12 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
         after_x2, after_x,
         "vertical wheel over a diff must not scroll it sideways"
     );
+
+    scroll_wheel(cx, scroll_position, 0., -5000.);
+    draw(cx);
+    let card1 = assert_bounds(cx, "inspector-change-card-1");
+    assert!(card1.right() <= inspector_bounds.right());
+    assert_bounds(cx, "inspector-change-1");
 }
 
 #[gpui::test]
@@ -945,7 +954,7 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
         .collect::<Vec<_>>();
     inspector.update(cx, |inspector, cx| {
         inspector.changes = changes;
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     cx.run_until_parked();
@@ -960,18 +969,25 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
     assert!(tree_bounds.size.height < viewport.height);
     assert_bounds(cx, "inspector-tree-row");
 
-    let before_changes =
-        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let before_changes = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     scroll_wheel(cx, changes_bounds.center(), 0., -300.);
-    let after_changes = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_changes = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     assert!(
         after_changes < before_changes,
         "changes scroll handle should move: {before_changes:?} -> {after_changes:?}"
     );
 
-    let before_tree = inspector.read_with(cx, |inspector, _| inspector.tree_scroll.offset().y);
+    let before_tree = inspector.read_with(cx, |inspector, _| {
+        inspector.tree_scroll.0.borrow().base_handle.offset().y
+    });
     scroll_wheel(cx, tree_bounds.center(), 0., -300.);
-    let after_tree = inspector.read_with(cx, |inspector, _| inspector.tree_scroll.offset().y);
+    let after_tree = inspector.read_with(cx, |inspector, _| {
+        inspector.tree_scroll.0.borrow().base_handle.offset().y
+    });
     assert!(
         after_tree < before_tree,
         "tree scroll handle should move: {before_tree:?} -> {after_tree:?}"
@@ -984,9 +1000,13 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
     assert!(narrow_inspector.size.width.as_f32() <= 380.);
     assert!(!has_bounds(cx, "inspector-tree"));
     let narrow_changes = assert_bounds(cx, "inspector-changes");
-    let before_narrow = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let before_narrow = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     scroll_wheel(cx, narrow_changes.center(), 0., 120.);
-    let after_narrow = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_narrow = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     assert!(after_narrow != before_narrow);
 }
 
@@ -1040,7 +1060,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 removed: pending.removed,
             },
         ];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     cx.run_until_parked();
@@ -1453,9 +1473,9 @@ async fn diff_scroll_handles_track_current_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
         inspector.changes = vec![changed_file("src/a.rs", None, "a\n")];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         inspector.changes = vec![changed_file("src/b.rs", None, "b\n")];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     inspector.read_with(cx, |inspector, _| {
@@ -1513,4 +1533,31 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
         );
         assert_eq!(inspector.total_line_counts(), (3, 1));
     });
+}
+
+#[gpui::test]
+async fn a_changed_files_diff_can_be_copied(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![changed_file("notes.md", Some("old\n"), "new\n")];
+        inspector.sync_changes();
+        cx.notify();
+    });
+    draw(cx);
+    let copy = assert_bounds(cx, "copy-inspector-diff-0");
+    cx.simulate_mouse_move(
+        copy.center(),
+        None::<gpui::MouseButton>,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    let copied = cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text())
+        .expect("the diff is copied");
+    assert!(copied.contains("-old\n+new\n"), "{copied}");
 }

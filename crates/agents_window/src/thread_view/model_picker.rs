@@ -192,7 +192,7 @@ impl PickerDelegate for ModelPickerDelegate {
     ) -> Task<()> {
         if query.trim().is_empty() {
             self.entries = grouped_entries(&self.choices);
-            self.selected_index = first_choice(&self.entries).unwrap_or(0);
+            self.selected_index = current_entry(&self.entries, &self.choices, &self.current);
             cx.notify();
             return Task::ready(());
         }

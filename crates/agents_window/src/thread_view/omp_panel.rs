@@ -13,7 +13,7 @@ use ui::{
     ToggleState, Tooltip, prelude::*,
 };
 
-use super::{ThreadView, model_picker::ModelPickerDelegate};
+use super::{composer::ComposerArea, model_picker::ModelPickerDelegate};
 use crate::{
     composer_card,
     harness::Harness,
@@ -45,7 +45,7 @@ impl OmpTab {
     }
 }
 
-impl ThreadView {
+impl ComposerArea {
     pub(super) fn open_omp_tab(&mut self, tab: OmpTab, cx: &mut Context<Self>) {
         self.omp_tab = Some(tab);
         if tab == OmpTab::Extensions {
@@ -443,7 +443,7 @@ impl ThreadView {
                         .child(Label::new(role.name).size(LabelSize::Small))
                         .child(
                             Label::new(format!("@{}", role.id))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Placeholder),
                         ),
                 )
@@ -457,7 +457,7 @@ impl ThreadView {
                 Label::new(
                     "Saved to omp's settings. Subagents pick a change up when they start; the default role also switches this session.",
                 )
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(Color::Muted),
             )
             .children(rows)
@@ -558,7 +558,7 @@ impl ThreadView {
                         .when(is_current, |row| {
                             row.child(
                                 Label::new("current")
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Accent),
                             )
                         })
@@ -686,7 +686,7 @@ impl ThreadView {
                         .child(Label::new(name).size(LabelSize::Small))
                         .child(
                             Label::new(source)
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Placeholder),
                         )
                         .child(div().flex_1())
@@ -702,13 +702,13 @@ impl ThreadView {
                             .map(|thinking| format!(", thinking {thinking}"))
                             .unwrap_or_default()
                     ))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
                 )
                 .when_some(agent.description.clone(), |this, description| {
                     this.child(
                         Label::new(description)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Placeholder)
                             .truncate(),
                     )
@@ -718,7 +718,7 @@ impl ThreadView {
     }
 }
 
-impl ThreadView {
+impl ComposerArea {
     fn render_extensions(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(extensions) = self.thread.read(cx).omp.extensions.clone() else {
             return Label::new("Listing omp's extensions…")
@@ -775,7 +775,7 @@ impl ThreadView {
                             .child(Label::new(name).size(LabelSize::Small))
                             .child(
                                 Label::new(format!("{}", items.len()))
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Placeholder),
                             ),
                     )
@@ -785,12 +785,12 @@ impl ThreadView {
                             .gap_2()
                             .child(
                                 Label::new(extension.kind.clone())
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Placeholder),
                             )
                             .child(
                                 Label::new(extension.name.clone())
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(if extension.state == "active" {
                                         Color::Default
                                     } else {
@@ -800,14 +800,14 @@ impl ThreadView {
                             .when(extension.state != "active", |this| {
                                 this.child(
                                     Label::new(extension.state.clone())
-                                        .size(LabelSize::XSmall)
+                                        .size(LabelSize::Small)
                                         .color(Color::Placeholder),
                                 )
                             })
                             .when_some(extension.description.clone(), |this, description| {
                                 this.child(
                                     Label::new(description)
-                                        .size(LabelSize::XSmall)
+                                        .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .truncate(),
                                 )

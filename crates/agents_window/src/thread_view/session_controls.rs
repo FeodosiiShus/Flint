@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, WeakEntity, Window,
-    actions,
+    AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, TaskExt as _,
+    WeakEntity, Window, actions,
 };
 use picker::{Picker, PickerDelegate};
 use ui::{ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*};
 
-use super::ThreadView;
+use super::composer::{ComposerArea, ComposerEvent};
 use crate::{
     composer_card,
     harness::Harness,
@@ -33,7 +33,7 @@ actions!(
     ]
 );
 
-impl ThreadView {
+impl ComposerArea {
     pub(super) fn cycle_mode(&mut self, _: &CycleMode, _: &mut Window, cx: &mut Context<Self>) {
         self.thread.update(cx, |thread, cx| thread.cycle_mode(cx));
     }
@@ -54,7 +54,7 @@ impl ThreadView {
                 self.thread
                     .update(cx, |thread, cx| thread.new_conversation(cx));
             }
-            FlintCommand::ShowChanges => self.show_panel(window, cx),
+            FlintCommand::ShowChanges => cx.emit(ComposerEvent::ShowChanges),
             FlintCommand::OpenFile(file) => {
                 let path = self.thread.read(cx).directory.join(file.path());
                 open_in_editor::show_in_editor(path, window, cx);
@@ -137,9 +137,9 @@ impl ThreadView {
                         .tooltip(Tooltip::text(format!(
                             "Opens a terminal and copies the sign-in command: {command}"
                         )))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |_, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
-                            this.open_terminal(window, cx);
+                            cx.emit(ComposerEvent::OpenTerminal);
                         })),
                     None => {
                         let weak_thread = self.thread.downgrade();

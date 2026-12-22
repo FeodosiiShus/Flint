@@ -44,7 +44,12 @@ pub(crate) fn open_behind(paths: Vec<PathBuf>, cx: &mut App) -> Task<Result<()>>
     })
 }
 
-fn open_paths(paths: Vec<PathBuf>, raise_window: bool, cx: &mut App) -> Task<Result<OpenResult>> {
+/// Opens `paths` in the editor, bringing its window to the front if `raise_window`.
+pub(crate) fn open_paths(
+    paths: Vec<PathBuf>,
+    raise_window: bool,
+    cx: &mut App,
+) -> Task<Result<OpenResult>> {
     // Spawned because the agents window, which knows where the user came from, is taken out while
     // it handles the click that leads here.
     cx.spawn(async move |cx| {

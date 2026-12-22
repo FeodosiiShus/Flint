@@ -5,19 +5,20 @@
 
 use std::time::Duration;
 
-use agent_client_protocol_schema::v1::ToolCallStatus;
-use gpui::{AnyElement, App, Context, SharedString};
+use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
 use ui::{Tooltip, prelude::*};
 
 use super::{
-    ThreadView, activity_line, format_duration, kiro_fallback_label, kiro_tool_view,
-    render_diff_card, render_kiro_tool_details, render_output, tool_icon, tool_label,
+    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, render_output},
+    format::format_duration,
+    timeline::{EntryKey, Timeline, activity_line, tool_detail},
+    tool_body::{ToolLook, render_sections},
 };
 use crate::{
-    harness::Harness,
+    text_style::{AgentText, StyledAgentText as _},
     thread::{
-        PendingPermission, ToolEntry,
+        ToolEntry,
         child_sessions::{ChildEntry, ChildSession, ChildState},
     },
 };
@@ -47,62 +48,21 @@ pub(crate) fn child_summary(child: &ChildSession, elapsed: Duration) -> String {
     format!("{verb} ({tools} · {duration})")
 }
 
-impl ThreadView {
-    /// What a permission is asked for, as the terminal's prompt shows it: the
-    /// plan Claude Code's ExitPlanMode wants approved, the edit or the
-    /// command; and the subagent that asks.
-    pub(super) fn render_permission_details(
-        &self,
-        permission: &PendingPermission,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        let asker = permission
-            .child_session
-            .as_ref()
-            .and_then(|child| thread.children.get(child))
-            .map(|child| {
-                Label::new(format!("Asked by the {} subagent", child.label()))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-            });
-        let tool = thread.permission_tool(permission);
-        let diffs = tool.map(|tool| tool.diffs.as_slice()).unwrap_or_default();
-        let output = tool.and_then(|tool| tool.output.clone());
-        if asker.is_none() && diffs.is_empty() && output.is_none() {
-            return None;
-        }
-        Some(
-            v_flex()
-                .gap_2()
-                .min_w_0()
-                .children(asker)
-                .children(diffs.iter().enumerate().map(|(diff_index, diff)| {
-                    render_diff_card(
-                        format!("permission-diff-{}-{diff_index}", permission.request_id),
-                        &diff.lines,
-                        cx,
-                    )
-                }))
-                .children(output.map(|output| render_output(&output, cx)))
-                .into_any_element(),
-        )
-    }
-
+impl Timeline {
     pub(super) fn render_child_session(
         &self,
         index: usize,
         session_id: &SharedString,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let thread = self.thread.read(cx);
         let Some(child) = thread.children.get(session_id) else {
             return div().into_any_element();
         };
-        let kiro = thread.harness == Harness::KiroCli;
         let colors = cx.theme().colors();
-        let key = (index, child.id.clone());
-        let expanded = self.expanded_subagents.contains(&key);
+        let key = EntryKey::ChildSession(child.id.clone());
+        let expanded = self.is_expanded(&key);
         let running = child.is_running();
         let (icon, icon_color) = if child.failed() {
             (IconName::XCircle, Color::Error)
@@ -195,12 +155,7 @@ impl ThreadView {
                         .truncate(),
                 ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.expanded_subagents.remove(&key) {
-                    this.expanded_subagents.insert(key.clone());
-                }
-                cx.notify();
-            }));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)));
         let body = if expanded {
             let selector = format!("thread-child-body-{index}-{}", child.id);
             Some(
@@ -208,7 +163,7 @@ impl ThreadView {
                     .debug_selector(move || selector)
                     .w_full()
                     .min_w_0()
-                    .child(self.render_child_transcript(index, child, kiro, cx))
+                    .child(self.render_child_transcript(index, child, window, cx))
                     .into_any_element(),
             )
         } else if running {
@@ -218,7 +173,7 @@ impl ThreadView {
                     .debug_selector(move || selector)
                     .w_full()
                     .min_w_0()
-                    .child(render_recent_tools(index, child, kiro, cx))
+                    .child(self.render_recent_tools(index, child, window, cx))
                     .into_any_element(),
             )
         } else {
@@ -259,7 +214,7 @@ impl ThreadView {
         &self,
         index: usize,
         child: &ChildSession,
-        kiro: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let thread = self.thread.read(cx);
@@ -276,8 +231,7 @@ impl ThreadView {
                 ChildEntry::Thought(text) => div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(14.))
-                    .line_height(relative(1.5))
+                    .agent_text(AgentText::Secondary, cx)
                     .text_color(colors.text_muted)
                     .whitespace_normal()
                     .italic()
@@ -301,7 +255,7 @@ impl ThreadView {
                     )
                     .into_any_element(),
                 ChildEntry::Tool(tool) => {
-                    child_tool_line(index, &child.id, row, tool, kiro, true, cx)
+                    self.render_child_tool(index, &child.id, row, tool, true, window, cx)
                 }
                 ChildEntry::Child(id) => {
                     let label = thread
@@ -320,10 +274,12 @@ impl ThreadView {
                         .unwrap_or_else(|| id.to_string());
                     activity_line(
                         SharedString::from(format!("subagent-{}-{row}", child.id)),
-                        IconName::UserGroup,
+                        Icon::new(IconName::UserGroup)
+                            .size(IconSize::Small)
+                            .color(Color::Muted)
+                            .into_any_element(),
                         label.into(),
                         None,
-                        false,
                         None,
                         |_, _, _| {},
                     )
@@ -369,7 +325,11 @@ impl ThreadView {
                                 .size(LabelSize::Small)
                                 .color(Color::Placeholder),
                         )
-                        .child(render_output(&answer, cx)),
+                        .child(render_output(
+                            format!("report-{}", child.id),
+                            &PreparedOutput::new(answer.into(), MAX_SHOWN_LINES),
+                            cx,
+                        )),
                 )
             })
             .when_some(child.error.clone(), |this, error| {
@@ -383,133 +343,90 @@ impl ThreadView {
             })
             .into_any_element()
     }
-}
 
-fn render_recent_tools(index: usize, child: &ChildSession, kiro: bool, cx: &App) -> AnyElement {
-    let tools = child.tools().collect::<Vec<_>>();
-    let hidden = tools.len().saturating_sub(RECENT_TOOLS);
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_0p5()
-        .pl(px(24.))
-        .children(
-            tools
-                .iter()
-                .enumerate()
-                .skip(hidden)
-                .map(|(row, tool)| child_tool_line(index, &child.id, row, tool, kiro, false, cx)),
-        )
-        .when(hidden > 0, |this| {
-            this.child(
-                Label::new(format!("+{hidden} more tool uses"))
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-        })
-        .into_any_element()
-}
-
-fn child_tool_line(
-    index: usize,
-    child_id: &SharedString,
-    row: usize,
-    tool: &ToolEntry,
-    kiro: bool,
-    with_body: bool,
-    cx: &App,
-) -> AnyElement {
-    let running = matches!(
-        tool.status,
-        ToolCallStatus::Pending | ToolCallStatus::InProgress
-    );
-    let failed = tool.status == ToolCallStatus::Failed;
-    let kiro_view = kiro.then(|| kiro_tool_view(tool)).flatten();
-    let summary = kiro_view.as_ref().and_then(|view| {
-        view.summary.clone().map(|summary| {
-            Label::new(summary)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .into_any_element()
-        })
-    });
-    let label = kiro_view
-        .as_ref()
-        .map(|view| view.label.clone())
-        .unwrap_or_else(|| {
-            if kiro {
-                kiro_fallback_label(tool)
-            } else {
-                tool_label(tool)
-            }
-        });
-    let line = activity_line(
-        SharedString::from(format!("subagent-tool-{index}-{child_id}-{row}")),
-        if failed {
-            IconName::XCircle
-        } else {
-            tool_icon(tool.kind)
-        },
-        label,
-        summary,
-        running,
-        None,
-        |_, _, _| {},
-    );
-    let row_selector = format!("thread-child-tool-{index}-{child_id}-{row}");
-    let prefix = SharedString::from(format!("child-{index}-{child_id}-{row}"));
-    let has_details = match &kiro_view {
-        Some(view) => super::kiro_tool_has_details(view, tool),
-        None => {
-            !tool.diffs.is_empty()
-                || tool
-                    .output
-                    .as_deref()
-                    .is_some_and(|output| !output.trim().is_empty())
-        }
-    };
-    let details = (with_body && has_details).then(|| {
-        let body = if let Some(kiro_view) = &kiro_view {
-            v_flex()
-                .pl(px(24.))
-                .gap_2()
-                .min_w_0()
-                .children(render_kiro_tool_details(kiro_view, tool, prefix, cx))
-        } else {
-            v_flex()
-                .pl(px(24.))
-                .gap_2()
-                .min_w_0()
-                .children(tool.diffs.iter().enumerate().map(|(diff_index, diff)| {
-                    render_diff_card(
-                        format!("child-diff-{index}-{child_id}-{row}-{diff_index}"),
-                        &diff.lines,
-                        cx,
-                    )
-                }))
-                .children(
-                    tool.output
-                        .as_deref()
-                        .filter(|output| !output.trim().is_empty())
-                        .map(|output| render_output(output, cx)),
+    fn render_recent_tools(
+        &self,
+        index: usize,
+        child: &ChildSession,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let tools = child.tools().collect::<Vec<_>>();
+        let hidden = tools.len().saturating_sub(RECENT_TOOLS);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_0p5()
+            .pl(px(24.))
+            .children(tools.iter().enumerate().skip(hidden).map(|(row, tool)| {
+                self.render_child_tool(index, &child.id, row, tool, false, window, cx)
+            }))
+            .when(hidden > 0, |this| {
+                this.child(
+                    Label::new(format!("+{hidden} more tool uses"))
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
                 )
+            })
+            .into_any_element()
+    }
+
+    fn render_child_tool(
+        &self,
+        index: usize,
+        child_id: &SharedString,
+        row: usize,
+        tool: &ToolEntry,
+        with_body: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let look = match ToolLook::of(self.thread.read(cx).harness) {
+            ToolLook::Kiro => ToolLook::Kiro,
+            ToolLook::Plain | ToolLook::Omp => ToolLook::Plain,
         };
-        div().w_full().min_w_0().child(body)
-    });
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .debug_selector(move || row_selector)
-        .child(line)
-        .children(details)
-        .into_any_element()
+        let prepared = self.tools.prepare(Some(child_id), look, tool, with_body);
+        let line = activity_line(
+            SharedString::from(format!("subagent-tool-{child_id}-{}", tool.id)),
+            self.tool_status_icon(tool, cx),
+            prepared.summary.label.clone(),
+            prepared.summary.detail.clone().map(tool_detail),
+            None,
+            |_, _, _| {},
+        );
+        let details = prepared
+            .sections
+            .as_ref()
+            .filter(|sections| !sections.is_empty())
+            .map(|sections| {
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .pl(px(24.))
+                    .gap_2()
+                    .children(render_sections(
+                        &format!("child-{child_id}-{}", tool.id),
+                        sections,
+                        window,
+                        cx,
+                    ))
+            });
+        let row_selector = format!("thread-child-tool-{index}-{child_id}-{row}");
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .debug_selector(move || row_selector)
+            .child(line)
+            .children(details)
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use agent_client_protocol_schema::v1::ToolKind;
+    use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 
     use super::*;
 
