@@ -263,6 +263,9 @@ fn parse_cat_file_commit(sha: Oid, content: &str) -> Option<CommitData> {
 pub struct Branch {
     pub is_head: bool,
     pub ref_name: SharedString,
+    /// The remote of a remote branch when the remote's own name contains a slash: the ref name
+    /// alone does not tell where such a name ends.
+    pub slashed_remote: Option<SharedString>,
     pub upstream: Option<Upstream>,
     pub most_recent_commit: Option<CommitSummary>,
 }
@@ -282,6 +285,50 @@ impl From<Vec<Branch>> for BranchesScanResult {
     }
 }
 
+/// Splits `origin/main` into the remote and its branch. Both can contain slashes, so the longest
+/// matching name of `remotes` decides; an unknown remote is assumed to have none.
+pub fn split_remote_branch<'a>(
+    name: &'a str,
+    remotes: &[SharedString],
+) -> Option<(&'a str, &'a str)> {
+    remotes
+        .iter()
+        .filter(|remote| {
+            name.strip_prefix(remote.as_ref())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .map(|remote| remote.len())
+        .max()
+        .and_then(|length| Some((name.get(..length)?, name.get(length + 1..)?)))
+        .or_else(|| name.split_once('/'))
+}
+
+/// The value of [`Branch::slashed_remote`] and [`Upstream::slashed_remote`] for `ref_name`.
+pub fn slashed_remote(ref_name: &str, remotes: &[SharedString]) -> Option<SharedString> {
+    let (remote, _) = split_remote_branch(ref_name.strip_prefix("refs/remotes/")?, remotes)?;
+    remote
+        .contains('/')
+        .then(|| SharedString::from(remote.to_string()))
+}
+
+fn remote_of_ref<'a>(
+    ref_name: &'a str,
+    slashed_remote: &'a Option<SharedString>,
+) -> Option<&'a str> {
+    let name = ref_name.strip_prefix("refs/remotes/")?;
+    slashed_remote.as_deref().or_else(|| name.split('/').next())
+}
+
+fn remote_branch_of_ref<'a>(
+    ref_name: &'a str,
+    slashed_remote: &'a Option<SharedString>,
+) -> Option<&'a str> {
+    ref_name
+        .strip_prefix("refs/remotes/")?
+        .strip_prefix(remote_of_ref(ref_name, slashed_remote)?)?
+        .strip_prefix('/')
+}
+
 impl Branch {
     pub fn name(&self) -> &str {
         self.ref_name
@@ -296,9 +343,17 @@ impl Branch {
     }
 
     pub fn remote_name(&self) -> Option<&str> {
-        self.ref_name
-            .strip_prefix("refs/remotes/")
-            .and_then(|stripped| stripped.split("/").next())
+        remote_of_ref(&self.ref_name, &self.slashed_remote)
+    }
+
+    /// The name of a remote branch on its remote.
+    pub fn remote_branch_name(&self) -> Option<&str> {
+        remote_branch_of_ref(&self.ref_name, &self.slashed_remote)
+    }
+
+    /// `main` for both the local branch `main` and the remote branch `origin/main`.
+    pub fn name_without_remote(&self) -> &str {
+        self.remote_branch_name().unwrap_or(self.name())
     }
 
     pub fn tracking_status(&self) -> Option<UpstreamTrackingStatus> {
@@ -1513,6 +1568,8 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Upstream {
     pub ref_name: SharedString,
+    /// See [`Branch::slashed_remote`].
+    pub slashed_remote: Option<SharedString>,
     pub tracking: UpstreamTracking,
 }
 
@@ -1522,9 +1579,7 @@ impl Upstream {
     }
 
     pub fn remote_name(&self) -> Option<&str> {
-        self.ref_name
-            .strip_prefix("refs/remotes/")
-            .and_then(|stripped| stripped.split("/").next())
+        remote_of_ref(&self.ref_name, &self.slashed_remote)
     }
 
     pub fn stripped_ref_name(&self) -> Option<&str> {
@@ -1532,9 +1587,7 @@ impl Upstream {
     }
 
     pub fn branch_name(&self) -> Option<&str> {
-        self.ref_name
-            .strip_prefix("refs/remotes/")
-            .and_then(|stripped| stripped.split_once('/').map(|(_, name)| name))
+        remote_branch_of_ref(&self.ref_name, &self.slashed_remote)
     }
 }
 
@@ -3840,6 +3893,13 @@ impl GitRepository for RealGitRepository {
 
                 let input = String::from_utf8_lossy(&output.stdout);
                 let mut branches = parse_branch_input(&input)?;
+                let remotes = remote_names(&git).await.log_err().unwrap_or_default();
+                for branch in &mut branches {
+                    branch.slashed_remote = slashed_remote(&branch.ref_name, &remotes);
+                    if let Some(upstream) = &mut branch.upstream {
+                        upstream.slashed_remote = slashed_remote(&upstream.ref_name, &remotes);
+                    }
+                }
                 if branches.is_empty() {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
@@ -3851,6 +3911,7 @@ impl GitRepository for RealGitRepository {
                         let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
                         branches.push(Branch {
+                            slashed_remote: None,
                             ref_name: name.into(),
                             is_head: true,
                             upstream: None,
@@ -3958,8 +4019,8 @@ impl GitRepository for RealGitRepository {
                     .filter(|start_point| {
                         start_point
                             .strip_prefix("refs/remotes/")
-                            .and_then(|remote_branch| remote_branch.split_once('/'))
-                            .is_some_and(|(_, remote_branch)| remote_branch == branch_name)
+                            .and_then(|remote_branch| remote_branch.strip_suffix(branch_name))
+                            .is_some_and(|remote| remote.ends_with('/'))
                     })
                     .map(|start_point| (branch_name.clone(), start_point.to_string()));
                 args.push(OsString::from("--no-track"));
@@ -3989,7 +4050,13 @@ impl GitRepository for RealGitRepository {
                 }
                 // `--track` would refuse to create the worktree when no fetch refspec covers the
                 // remote branch, as in a single-branch clone.
-                if let Some((branch_name, remote_branch)) = checked_out_remote_branch {
+                if let Some((branch_name, remote_branch)) = checked_out_remote_branch
+                    && let Some(remotes) = remote_names(&git).await.log_err()
+                    && remote_branch
+                        .strip_prefix("refs/remotes/")
+                        .and_then(|name| split_remote_branch(name, &remotes))
+                        .is_some_and(|(_, name)| name == branch_name)
+                {
                     git.run(&["branch", "--set-upstream-to", &remote_branch, &branch_name])
                         .await
                         .log_err();
@@ -4088,7 +4155,9 @@ impl GitRepository for RealGitRepository {
                         .unwrap_or(name),
                     Err(_) => name,
                 };
-                let (_, branch_name) = name.split_once('/').context("Unexpected branch format")?;
+                let remotes = remote_names(&git_binary).await?;
+                let (_, branch_name) =
+                    split_remote_branch(&name, &remotes).context("Unexpected branch format")?;
                 let local_branch_ref = format!("refs/heads/{branch_name}");
                 if git_binary
                     .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
@@ -7369,10 +7438,20 @@ async fn apply_commits(
     Err(git_failure_from_output(&output))
 }
 
+async fn remote_names(git: &GitBinary) -> Result<Vec<SharedString>> {
+    Ok(git
+        .run(&["remote"])
+        .await?
+        .lines()
+        .map(|name| SharedString::from(name.to_string()))
+        .collect())
+}
+
 async fn commits_are_published(git: &GitBinary, commits: &[Oid]) -> Result<bool> {
     if commits.is_empty() {
         return Ok(false);
     }
+    let remotes = remote_names(git).await?;
     for commit in commits {
         let output = ensure_git_success(
             git.build_stable_command(&[
@@ -7390,7 +7469,7 @@ async fn commits_are_published(git: &GitBinary, commits: &[Oid]) -> Result<bool>
             .any(|ref_name| {
                 ref_name
                     .strip_prefix("refs/remotes/")
-                    .and_then(|name| name.split_once('/'))
+                    .and_then(|name| split_remote_branch(name, &remotes))
                     .is_some_and(|(_, branch)| PUBLISHED_BRANCH_NAMES.contains(&branch))
             });
         if !published {
@@ -7675,6 +7754,7 @@ fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
         };
 
         branches.push(Branch {
+            slashed_remote: None,
             is_head: head == "*",
             ref_name,
             most_recent_commit: Some(CommitSummary {
@@ -7688,6 +7768,7 @@ fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
                 None
             } else {
                 Some(Upstream {
+                    slashed_remote: None,
                     ref_name: upstream_name.into(),
                     tracking: upstream_tracking,
                 })
@@ -10836,9 +10917,11 @@ exit 2
         assert_eq!(
             parse_branch_input(input).unwrap(),
             vec![Branch {
+                slashed_remote: None,
                 is_head: true,
                 ref_name: "refs/heads/zed-patches".into(),
                 upstream: Some(Upstream {
+                    slashed_remote: None,
                     ref_name: "refs/remotes/origin/zed-patches".into(),
                     tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                         ahead: 0,
@@ -10867,6 +10950,7 @@ exit 2
             branches,
             vec![
                 Branch {
+                    slashed_remote: None,
                     is_head: false,
                     ref_name: "refs/heads/dev".into(),
                     upstream: None,
@@ -10879,6 +10963,7 @@ exit 2
                     })
                 },
                 Branch {
+                    slashed_remote: None,
                     is_head: true,
                     ref_name: "refs/heads/main".into(),
                     upstream: None,
@@ -10897,6 +10982,7 @@ exit 2
     #[test]
     fn test_upstream_branch_name() {
         let upstream = Upstream {
+            slashed_remote: None,
             ref_name: "refs/remotes/origin/feature/branch".into(),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                 ahead: 0,
@@ -10906,6 +10992,7 @@ exit 2
         assert_eq!(upstream.branch_name(), Some("feature/branch"));
 
         let upstream = Upstream {
+            slashed_remote: None,
             ref_name: "refs/remotes/upstream/main".into(),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                 ahead: 0,
@@ -10915,6 +11002,7 @@ exit 2
         assert_eq!(upstream.branch_name(), Some("main"));
 
         let upstream = Upstream {
+            slashed_remote: None,
             ref_name: "refs/heads/local".into(),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                 ahead: 0,
@@ -10925,6 +11013,7 @@ exit 2
 
         // Test case where upstream branch name differs from what might be the local branch name
         let upstream = Upstream {
+            slashed_remote: None,
             ref_name: "refs/remotes/origin/feature/git-pull-request".into(),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                 ahead: 0,
@@ -11845,6 +11934,76 @@ exit 2
         assert_eq!(
             fs::read_to_string(path.join("modified")).unwrap(),
             "changed\n"
+        );
+    }
+
+    #[test]
+    fn remote_branches_split_at_the_longest_configured_remote() {
+        let remotes = ["team", "team/fork", "origin"].map(SharedString::new_static);
+        for (name, split) in [
+            ("origin/feature/x", Some(("origin", "feature/x"))),
+            ("team/fork/feature/x", Some(("team/fork", "feature/x"))),
+            ("team/forked", Some(("team", "forked"))),
+            ("gone/feature/x", Some(("gone", "feature/x"))),
+            ("main", None),
+        ] {
+            assert_eq!(split_remote_branch(name, &remotes), split, "{name}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_branches_of_a_remote_with_a_slash_in_its_name(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        git_command(temp_dir.path(), ["init", "--bare", "remote.git"]);
+        let path = temp_dir.path().join("repo");
+        init_repo_with_base_commit(&path);
+        git_command(&path, ["remote", "add", "my/fork", "../remote.git"]);
+        for branch in ["feature/x", "review"] {
+            git_command(&path, ["checkout", "-b", branch]);
+            git_command(&path, ["push", "my/fork", branch]);
+            git_command(&path, ["checkout", "-"]);
+            git_command(&path, ["branch", "-D", branch]);
+        }
+        let repository = open_real_repository(&path, cx);
+
+        repository
+            .change_branch("my/fork/feature/x".into())
+            .await
+            .unwrap();
+        repository
+            .create_worktree(
+                CreateWorktreeTarget::NewBranch {
+                    branch_name: "review".into(),
+                    base_sha: Some("refs/remotes/my/fork/review".into()),
+                },
+                temp_dir.path().join("review"),
+            )
+            .await
+            .unwrap();
+
+        let branches = repository.branches().await.unwrap().branches;
+        let remote = branches
+            .iter()
+            .find(|branch| branch.name() == "my/fork/feature/x")
+            .unwrap();
+        assert_eq!(remote.remote_name(), Some("my/fork"));
+        assert_eq!(remote.name_without_remote(), "feature/x");
+        for name in ["feature/x", "review"] {
+            let local = branches
+                .iter()
+                .find(|branch| !branch.is_remote() && branch.name() == name)
+                .unwrap();
+            let upstream = local.upstream.as_ref().unwrap();
+            assert_eq!(upstream.remote_name(), Some("my/fork"));
+            assert_eq!(upstream.branch_name(), Some(name));
+        }
+        assert!(
+            !branches
+                .iter()
+                .any(|branch| branch.ref_name.starts_with("refs/heads/fork/"))
         );
     }
 

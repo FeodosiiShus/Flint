@@ -1,3 +1,4 @@
+use crate::branch_refs::remote_names;
 use anyhow::Result;
 use git::Oid;
 use git::repository::{
@@ -371,23 +372,16 @@ fn cherry_pick_message(commit: &CommitDescription, published: bool) -> String {
 
 fn published_to_protected_branch(
     remote_branches: &[String],
+    remotes: &[SharedString],
     containing: &[SharedString],
     patterns: &[String],
 ) -> bool {
     remote_branches.iter().any(|branch| {
-        is_protected_remote_reference(branch, patterns)
+        is_protected_remote_reference(branch, remotes, patterns)
             && containing
                 .iter()
                 .any(|containing| containing.as_ref() == branch.as_str())
     })
-}
-
-fn remote_operation_name(branch: &Branch) -> String {
-    let name = branch.name();
-    name.split_once('/')
-        .map(|(_, rest)| rest)
-        .unwrap_or(name)
-        .to_string()
 }
 
 fn suggested_branch_name(labels: &[RefLabel], branches: &[Branch]) -> Option<String> {
@@ -404,11 +398,7 @@ fn suggested_branch_name(labels: &[RefLabel], branches: &[Branch]) -> Option<Str
         else {
             continue;
         };
-        let name = if is_remote {
-            remote_operation_name(branch)
-        } else {
-            branch.name().to_string()
-        };
+        let name = branch.name_without_remote().to_string();
         if !names.contains(&name) {
             names.push(name);
         }
@@ -691,7 +681,7 @@ async fn resolve_conflicts_flow(
 }
 
 async fn is_published(context: &BranchContext, sha: Oid, cx: &mut AsyncWindowContext) -> bool {
-    let Some((containing, remote_branches, patterns)) = cx
+    let Some((containing, remote_branches, remotes, patterns)) = cx
         .update(|_, app| {
             let repository = context.repository.read(app);
             let remote_branches: Vec<String> = repository
@@ -703,6 +693,7 @@ async fn is_published(context: &BranchContext, sha: Oid, cx: &mut AsyncWindowCon
             (
                 repository.branches_containing_commit(sha, app),
                 remote_branches,
+                remote_names(&repository.branch_list),
                 protected_branch_patterns(app),
             )
         })
@@ -711,7 +702,7 @@ async fn is_published(context: &BranchContext, sha: Oid, cx: &mut AsyncWindowCon
         return false;
     };
     let containing = containing.await.log_err().unwrap_or_default();
-    published_to_protected_branch(&remote_branches, &containing, &patterns)
+    published_to_protected_branch(&remote_branches, &remotes, &containing, &patterns)
 }
 
 fn show_commit_dialog(
@@ -1492,6 +1483,7 @@ mod tests {
 
     fn branch(ref_name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: ref_name.to_string().into(),
             upstream: None,
@@ -1612,11 +1604,13 @@ mod tests {
         let patterns = vec!["master".to_string(), "main".to_string()];
         assert!(published_to_protected_branch(
             &remote_branches,
+            &[],
             &["origin/main".into(), "main".into()],
             &patterns
         ));
         assert!(!published_to_protected_branch(
             &remote_branches,
+            &[],
             &["origin/feature".into(), "main".into()],
             &patterns
         ));

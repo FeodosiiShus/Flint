@@ -305,9 +305,11 @@ mod tests {
 
     fn branch_tracking(upstream: &str, tracking: UpstreamTracking) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: true,
             ref_name: SharedString::from("refs/heads/main"),
             upstream: Some(Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(format!("refs/remotes/{upstream}")),
                 tracking,
             }),
@@ -654,6 +656,7 @@ mod tests {
         );
 
         let untracked = Branch {
+            slashed_remote: None,
             upstream: None,
             ..branch
         };

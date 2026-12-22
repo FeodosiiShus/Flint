@@ -394,6 +394,7 @@ mod tests {
 
     fn local(name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(format!("refs/heads/{name}")),
             upstream: None,
@@ -403,6 +404,7 @@ mod tests {
 
     fn remote(name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(format!("refs/remotes/{name}")),
             upstream: None,
@@ -412,7 +414,9 @@ mod tests {
 
     fn tracking(name: &str, upstream: &str, ahead: u32, behind: u32) -> Branch {
         Branch {
+            slashed_remote: None,
             upstream: Some(Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(format!("refs/remotes/{upstream}")),
                 tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus { ahead, behind }),
             }),

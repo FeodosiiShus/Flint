@@ -220,7 +220,7 @@ impl LoadedRefs {
             let name = branch.name();
             if branch.is_remote() {
                 // `origin/HEAD` points at the default branch, which is listed itself.
-                let Some(remote) = RemoteBranchName::parse(name) else {
+                let Some(remote) = RemoteBranchName::from_branch(branch) else {
                     continue;
                 };
                 if remote.branch_name == "HEAD" {
@@ -355,8 +355,8 @@ impl LoadedRefs {
     /// checked out as that local branch.
     fn find_checkout(&self, name: &str) -> Option<&BranchEntry> {
         self.find(BranchMode::Existing, name).or_else(|| {
-            let remote = RemoteBranchName::parse(name)?;
-            self.find(BranchMode::Existing, &remote.branch_name)
+            let remote = self.find(BranchMode::New, name)?;
+            self.find(BranchMode::Existing, remote.local_branch_name())
         })
     }
 }
@@ -366,7 +366,7 @@ pub(crate) fn tracked_remote_upstream(branch: &Branch) -> Option<RemoteBranchNam
     if branch.is_remote() || upstream.tracking.is_gone() {
         return None;
     }
-    RemoteBranchName::parse(upstream.stripped_ref_name()?)
+    RemoteBranchName::from_upstream(upstream)
 }
 
 pub(crate) fn upstream_ahead_of(branches: &[Branch], local_ref: &str) -> Option<String> {
@@ -2587,6 +2587,7 @@ mod tests {
 
     fn branch(ref_name: &str, is_head: bool, commit_timestamp: i64) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head,
             ref_name: ref_name.to_string().into(),
             upstream: None,
@@ -2888,6 +2889,7 @@ mod tests {
 
     fn branch_without_commits(ref_name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             most_recent_commit: None,
             ..branch(ref_name, false, 0)
         }
@@ -3422,6 +3424,7 @@ mod tests {
             vec![
                 branch("refs/heads/fresh", false, 100),
                 Branch {
+                    slashed_remote: None,
                     is_head: true,
                     ..branch_without_commits("refs/heads/unborn")
                 },
@@ -4742,6 +4745,7 @@ mod tests {
         assert_eq!(
             upstream,
             Some(Upstream {
+                slashed_remote: None,
                 ref_name: "refs/remotes/origin/review".into(),
                 tracking: UpstreamTracking::Tracked(git::repository::UpstreamTrackingStatus {
                     ahead: 0,
@@ -5533,6 +5537,7 @@ mod tests {
                 state.upstreams.insert(
                     branch.to_string(),
                     Upstream {
+                        slashed_remote: None,
                         ref_name: format!("refs/remotes/origin/{branch}").into(),
                         tracking: UpstreamTracking::Tracked(
                             git::repository::UpstreamTrackingStatus { ahead, behind },

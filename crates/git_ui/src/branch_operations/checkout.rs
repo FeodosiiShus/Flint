@@ -29,7 +29,7 @@ use crate::branch_operations::{
     creating_branch_progress_title, rebasing_progress_title,
 };
 use crate::branch_operations::{branch_workspace, checkout_revision_dialog};
-use crate::branch_refs::{RefKind, RefTarget};
+use crate::branch_refs::{RefKind, RefTarget, remote_names};
 use crate::merge_tool::conflict_resolution::{
     ConflictParams, RebaseCustomizerSpec, RebaseUpstream, ResolveMode, ResolverBehavior,
 };
@@ -150,10 +150,11 @@ pub fn new_branch_from(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let remotes = remote_names(&context.repository.read(cx).branch_list);
     let options = NewBranchDialogOptions {
         title: format!("Create Branch from {}", start.name).into(),
         confirm_label: CREATE_LABEL.into(),
-        initial_name: initial_branch_name(&start),
+        initial_name: initial_branch_name(&start, &remotes),
         show_checkout_option: true,
     };
     let start_point = start.full_ref_name();
@@ -525,7 +526,8 @@ async fn rebase_may_start(
 
 fn checkout_remote(context: BranchContext, target: RefTarget, window: &mut Window, cx: &mut App) {
     let remote = target.name.to_string();
-    let local_name = target.name_without_remote().to_string();
+    let remotes = remote_names(&context.repository.read(cx).branch_list);
+    let local_name = target.name_without_remote(&remotes).to_string();
     let existing = local_branch(&context, &local_name, cx);
     let collides = existing
         .as_ref()
@@ -567,7 +569,8 @@ fn checkout_and_rebase_remote(
     cx: &mut App,
 ) {
     let remote = target.name.to_string();
-    let local_name = target.name_without_remote().to_string();
+    let remotes = remote_names(&context.repository.read(cx).branch_list);
+    let local_name = target.name_without_remote(&remotes).to_string();
     let existing = local_branch(&context, &local_name, cx);
     let collides = existing
         .as_ref()

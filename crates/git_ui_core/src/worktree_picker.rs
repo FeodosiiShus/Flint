@@ -2519,6 +2519,7 @@ mod tests {
                     state.upstreams.insert(
                         "main".to_string(),
                         git::repository::Upstream {
+                            slashed_remote: None,
                             ref_name: "refs/remotes/fork/main".into(),
                             tracking: git::repository::UpstreamTracking::Tracked(
                                 git::repository::UpstreamTrackingStatus {
@@ -2576,6 +2577,7 @@ mod tests {
     #[test]
     fn a_default_branch_is_local_or_remote_by_the_branch_list_not_by_its_slash() {
         let branch = |ref_name: &str| git::repository::Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: ref_name.to_string().into(),
             upstream: None,
@@ -2594,6 +2596,15 @@ mod tests {
             Some(origin("main"))
         );
         assert_eq!(DefaultBranch::resolve("main", &branches), None);
+
+        let mut slashed = branch("refs/remotes/my/fork/main");
+        slashed.slashed_remote = Some("my/fork".into());
+        assert_eq!(
+            DefaultBranch::resolve("my/fork/main", &[slashed])
+                .as_ref()
+                .map(DefaultBranch::branch_name),
+            Some("main")
+        );
     }
 
     #[gpui::test]

@@ -94,11 +94,13 @@ message Branch {
   optional uint64 unix_timestamp = 3;
   optional GitUpstream upstream = 4;
   optional CommitSummary most_recent_commit = 5;
+  optional string slashed_remote = 6;
 }
 
 message GitUpstream {
   string ref_name = 1;
   optional UpstreamTracking tracking = 2;
+  optional string slashed_remote = 3;
 }
 
 message UpstreamTracking {

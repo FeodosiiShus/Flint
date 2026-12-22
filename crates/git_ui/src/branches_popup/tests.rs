@@ -2623,6 +2623,7 @@ fn default_expanded_contains_only_recent() {
 #[test]
 fn default_favorites_include_main_local_branch() {
     let main = git::repository::Branch {
+        slashed_remote: None,
         is_head: true,
         ref_name: SharedString::from("refs/heads/main"),
         upstream: None,
@@ -2635,6 +2636,7 @@ fn default_favorites_include_main_local_branch() {
 #[test]
 fn default_favorites_include_origin_master_remote() {
     let remote = git::repository::Branch {
+        slashed_remote: None,
         is_head: false,
         ref_name: SharedString::from("refs/remotes/origin/master"),
         upstream: None,
@@ -2647,6 +2649,7 @@ fn default_favorites_include_origin_master_remote() {
 #[test]
 fn default_favorites_ignore_unlisted_names() {
     let branch = git::repository::Branch {
+        slashed_remote: None,
         is_head: true,
         ref_name: SharedString::from("refs/heads/develop"),
         upstream: None,
@@ -2785,9 +2788,11 @@ fn worktree_prefill_for_tag_starts_new_branch() {
 
 fn popup_branch(upstream: Option<&str>, tracking: UpstreamTracking) -> git::repository::Branch {
     git::repository::Branch {
+        slashed_remote: None,
         is_head: false,
         ref_name: SharedString::from("refs/heads/topic"),
         upstream: upstream.map(|name| git::repository::Upstream {
+            slashed_remote: None,
             ref_name: SharedString::from(name.to_string()),
             tracking,
         }),

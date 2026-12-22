@@ -1,4 +1,23 @@
+use git::repository::{Branch, split_remote_branch};
 use gpui::SharedString;
+
+/// The remotes that have branches in `branches`, in their order.
+pub fn remote_names(branches: &[Branch]) -> Vec<SharedString> {
+    let mut names: Vec<SharedString> = Vec::new();
+    for branch in branches {
+        if let Some(remote) = branch.remote_name()
+            && !names.iter().any(|known| known.as_ref() == remote)
+        {
+            names.push(SharedString::from(remote.to_string()));
+        }
+    }
+    names
+}
+
+pub fn is_branch_of_known_remote(name: &str, remotes: &[SharedString]) -> bool {
+    split_remote_branch(name, remotes)
+        .is_some_and(|(remote, _)| remotes.iter().any(|known| known.as_ref() == remote))
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RefKind {
@@ -39,18 +58,16 @@ impl RefTarget {
         matches!(self.kind, RefKind::Local | RefKind::Remote)
     }
 
-    pub fn remote_name(&self) -> Option<&str> {
+    pub fn remote_name(&self, remotes: &[SharedString]) -> Option<&str> {
         match self.kind {
-            RefKind::Remote => self.name.split_once('/').map(|(remote, _)| remote),
+            RefKind::Remote => split_remote_branch(&self.name, remotes).map(|(remote, _)| remote),
             RefKind::Local | RefKind::Tag => None,
         }
     }
 
-    pub fn name_without_remote(&self) -> &str {
+    pub fn name_without_remote(&self, remotes: &[SharedString]) -> &str {
         match self.kind {
-            RefKind::Remote => self
-                .name
-                .split_once('/')
+            RefKind::Remote => split_remote_branch(&self.name, remotes)
                 .map(|(_, branch)| branch)
                 .unwrap_or(&*self.name),
             RefKind::Local | RefKind::Tag => &self.name,
@@ -73,21 +90,29 @@ mod tests {
     #[test]
     fn remote_target_splits_remote_and_branch_at_the_first_slash() {
         let target = RefTarget::remote("origin/feature/login");
-        assert_eq!(target.remote_name(), Some("origin"));
-        assert_eq!(target.name_without_remote(), "feature/login");
+        assert_eq!(target.remote_name(&[]), Some("origin"));
+        assert_eq!(target.name_without_remote(&[]), "feature/login");
         assert_eq!(target.full_ref_name(), "refs/remotes/origin/feature/login");
+    }
+
+    #[test]
+    fn remote_target_splits_after_a_configured_remote_with_a_slash() {
+        let remotes = [SharedString::new_static("my/fork")];
+        let target = RefTarget::remote("my/fork/feature/login");
+        assert_eq!(target.remote_name(&remotes), Some("my/fork"));
+        assert_eq!(target.name_without_remote(&remotes), "feature/login");
     }
 
     #[test]
     fn local_and_tag_targets_keep_their_whole_name() {
         let local = RefTarget::local("feature/login");
-        assert_eq!(local.remote_name(), None);
-        assert_eq!(local.name_without_remote(), "feature/login");
+        assert_eq!(local.remote_name(&[]), None);
+        assert_eq!(local.name_without_remote(&[]), "feature/login");
         assert_eq!(local.full_ref_name(), "refs/heads/feature/login");
 
         let tag = RefTarget::tag("v1.0.0");
-        assert_eq!(tag.remote_name(), None);
-        assert_eq!(tag.name_without_remote(), "v1.0.0");
+        assert_eq!(tag.remote_name(&[]), None);
+        assert_eq!(tag.name_without_remote(&[]), "v1.0.0");
         assert_eq!(tag.full_ref_name(), "refs/tags/v1.0.0");
         assert!(!tag.is_branch());
     }
@@ -95,12 +120,12 @@ mod tests {
     #[test]
     fn a_remote_target_without_a_slash_is_all_branch_and_no_remote() {
         let target = RefTarget::remote("origin");
-        assert_eq!(target.remote_name(), None);
-        assert_eq!(target.name_without_remote(), "origin");
+        assert_eq!(target.remote_name(&[]), None);
+        assert_eq!(target.name_without_remote(&[]), "origin");
         assert!(target.is_branch());
         let empty_branch = RefTarget::remote("origin/");
-        assert_eq!(empty_branch.remote_name(), Some("origin"));
-        assert_eq!(empty_branch.name_without_remote(), "");
+        assert_eq!(empty_branch.remote_name(&[]), Some("origin"));
+        assert_eq!(empty_branch.name_without_remote(&[]), "");
     }
 
     #[test]
@@ -121,7 +146,7 @@ mod tests {
             assert_eq!(target.full_ref_name(), full_ref);
         }
         assert_eq!(
-            RefTarget::remote("оригин/ветка").remote_name(),
+            RefTarget::remote("оригин/ветка").remote_name(&[]),
             Some("оригин")
         );
     }

@@ -811,6 +811,7 @@ mod tests {
 
     fn local_branch(name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(format!("refs/heads/{name}")),
             upstream: None,
@@ -820,6 +821,7 @@ mod tests {
 
     fn remote_branch(name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(format!("refs/remotes/{name}")),
             upstream: None,
@@ -829,7 +831,9 @@ mod tests {
 
     fn tracking_branch(name: &str, upstream: &str, tracking: UpstreamTracking) -> Branch {
         Branch {
+            slashed_remote: None,
             upstream: Some(Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(upstream.to_string()),
                 tracking,
             }),
@@ -2155,6 +2159,7 @@ mod tests {
             ("refs/tags/v1", "refs/tags/v1"),
         ] {
             let upstream = Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(ref_name.to_string()),
                 tracking: UpstreamTracking::Gone,
             };

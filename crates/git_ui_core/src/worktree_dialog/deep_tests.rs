@@ -12,6 +12,7 @@ use zed_actions::NewWorktreeBranchTarget;
 
 fn git_branch(ref_name: &str, is_head: bool, timestamp: i64) -> Branch {
     Branch {
+        slashed_remote: None,
         is_head,
         ref_name: SharedString::from(ref_name.to_string()),
         upstream: None,
@@ -27,6 +28,7 @@ fn git_branch(ref_name: &str, is_head: bool, timestamp: i64) -> Branch {
 
 fn git_branch_without_commit(ref_name: &str) -> Branch {
     Branch {
+        slashed_remote: None,
         is_head: false,
         ref_name: SharedString::from(ref_name.to_string()),
         upstream: None,

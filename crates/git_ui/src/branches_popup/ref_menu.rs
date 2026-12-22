@@ -9,7 +9,7 @@ use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, prelude::*};
 use crate::branch_operations::{
     BranchContext, checkout, compare, integrate, manage, quoted_ref_label,
 };
-use crate::branch_refs::{RefKind, RefTarget};
+use crate::branch_refs::{RefKind, RefTarget, remote_names};
 use crate::branches_popup::DeleteRef;
 
 const PUSH_TAG_SUBMENU_THRESHOLD: usize = 6;
@@ -403,6 +403,7 @@ fn remote_groups(context: &MenuContext<'_>) -> Vec<Vec<MenuItemPlan>> {
         MenuItem::new(MenuAction::Delete, "Delete").enabled_unless(
             integrate::is_protected_remote_reference(
                 &context.target.name,
+                context.remotes,
                 context.protected_branches,
             ),
             PROTECTED_BRANCH_DELETE_TOOLTIP,
@@ -678,7 +679,7 @@ fn local_twin_stands_for_remote(
             .iter()
             .find(|branch| branch.is_remote() == remote && branch.name() == name)
     };
-    let Some(local) = branch(false, target.name_without_remote()) else {
+    let Some(local) = branch(false, target.name_without_remote(&remote_names(branches))) else {
         return true;
     };
     let tip = |branch: &Branch| {
@@ -1167,9 +1168,11 @@ mod tests {
     #[test]
     fn the_tracked_branch_is_the_remote_upstream_while_it_exists() {
         let branch = |upstream: &str, tracking: UpstreamTracking| Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from("refs/heads/topic"),
             upstream: Some(git::repository::Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(upstream.to_string()),
                 tracking,
             }),
@@ -1515,9 +1518,11 @@ mod tests {
     #[test]
     fn a_branch_without_an_upstream_tracks_nothing() {
         let tracked = |upstream: Option<&str>, ahead: u32| Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from("refs/heads/ветка"),
             upstream: upstream.map(|upstream| git::repository::Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(upstream.to_string()),
                 tracking: UpstreamTracking::Tracked(git::repository::UpstreamTrackingStatus {
                     ahead,

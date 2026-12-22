@@ -116,8 +116,8 @@ impl BranchNameProblem {
     }
 }
 
-pub fn initial_branch_name(start: &RefTarget) -> String {
-    start.name_without_remote().to_string()
+pub fn initial_branch_name(start: &RefTarget, remotes: &[SharedString]) -> String {
+    start.name_without_remote(remotes).to_string()
 }
 
 pub fn clean_up_branch_name_on_typing(input: &str) -> String {
@@ -876,13 +876,13 @@ mod tests {
     #[test]
     fn initial_name_keeps_local_names_and_drops_the_remote_prefix() {
         assert_eq!(
-            initial_branch_name(&RefTarget::local("feature/x")),
+            initial_branch_name(&RefTarget::local("feature/x"), &[]),
             "feature/x"
         );
         assert_eq!(
-            initial_branch_name(&RefTarget::remote("origin/feature/x")),
+            initial_branch_name(&RefTarget::remote("origin/feature/x"), &[]),
             "feature/x"
         );
-        assert_eq!(initial_branch_name(&RefTarget::tag("v1.0")), "v1.0");
+        assert_eq!(initial_branch_name(&RefTarget::tag("v1.0"), &[]), "v1.0");
     }
 }

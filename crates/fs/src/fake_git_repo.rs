@@ -21,7 +21,7 @@ use git::{
         RemoteCommandOutput, RemoteProgressSender, RemoteTagTarget, RepoPath, RepositoryOperation,
         ResetMode, RevertOutcome, SearchCommitArgs, Tag, UnmergedEntry, UnmergedStagePresence,
         Upstream, UpstreamTracking, UpstreamTrackingStatus, Worktree, commit_hash_search_query,
-        visible_graph_commits,
+        slashed_remote, visible_graph_commits,
     },
     stash::GitStash,
     status::{
@@ -2082,6 +2082,7 @@ impl GitRepository for FakeGitRepository {
                         local_name == Some(current) || branch_name == current
                     });
                     Branch {
+                        slashed_remote: None,
                         is_head,
                         ref_name,
                         most_recent_commit: None,
@@ -2094,6 +2095,17 @@ impl GitRepository for FakeGitRepository {
             // compute snapshot expects these to be sorted by ref_name
             // because that's what git itself does
             branches.sort_by(|a, b| a.ref_name.cmp(&b.ref_name));
+            let remotes: Vec<SharedString> = state
+                .remotes
+                .keys()
+                .map(|remote| remote.clone().into())
+                .collect();
+            for branch in &mut branches {
+                branch.slashed_remote = slashed_remote(&branch.ref_name, &remotes);
+                if let Some(upstream) = &mut branch.upstream {
+                    upstream.slashed_remote = slashed_remote(&upstream.ref_name, &remotes);
+                }
+            }
             Ok(branches.into())
         })
     }
@@ -2744,6 +2756,7 @@ impl GitRepository for FakeGitRepository {
                 state.upstreams.insert(
                     name.clone(),
                     Upstream {
+                        slashed_remote: None,
                         ref_name: remote_ref.into(),
                         tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                             ahead: 0,
@@ -2787,6 +2800,7 @@ impl GitRepository for FakeGitRepository {
             state.upstreams.insert(
                 branch,
                 Upstream {
+                    slashed_remote: None,
                     ref_name: ref_name.into(),
                     tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                         ahead: 0,

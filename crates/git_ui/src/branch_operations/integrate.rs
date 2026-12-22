@@ -4,10 +4,10 @@ use anyhow::Result;
 use collections::HashSet;
 use db::kvp::KeyValueStore;
 use git::Oid;
-use git::repository::RepoPath;
 use git::repository::{
     Branch, FetchOptions, GitFailure, GitFailureKind, MergeOutcome, Remote, RepositoryOperation,
 };
+use git::repository::{RepoPath, split_remote_branch};
 use git::status::{DiffTreeType, FileStatus, StatusCode, TreeDiff, TreeDiffStatus};
 use gpui::{App, AsyncWindowContext, PromptLevel, SharedString, Task, Window};
 use project::project_settings::ProjectSettings;
@@ -28,7 +28,7 @@ use super::{
     BranchContext, BranchNotice, UPDATE_BRANCHES_PROGRESS_TITLE, UPDATE_PROGRESS_TITLE,
     error_notice, merging_progress_title, quoted_ref_label, rebasing_onto_progress_title,
 };
-use crate::branch_refs::{RefKind, RefTarget};
+use crate::branch_refs::{RefKind, RefTarget, remote_names};
 use crate::merge_tool::conflict_resolution::{
     ConflictParams, ResolveMode, ResolveOutcome, ResolverBehavior,
 };
@@ -546,9 +546,12 @@ pub(crate) fn is_protected_branch_name(name: &str, patterns: &[String]) -> bool 
         .any(|pattern| matches_whole_branch_name(name, pattern))
 }
 
-pub(crate) fn is_protected_remote_reference(reference: &str, patterns: &[String]) -> bool {
-    reference
-        .split_once('/')
+pub(crate) fn is_protected_remote_reference(
+    reference: &str,
+    remotes: &[SharedString],
+    patterns: &[String],
+) -> bool {
+    split_remote_branch(reference, remotes)
         .is_some_and(|(_, branch)| is_protected_branch_name(branch, patterns))
 }
 
@@ -781,9 +784,11 @@ pub(super) async fn confirm_published_rebase(
             .read(app)
             .branch_list
             .iter()
-            .filter(|candidate| candidate.is_remote())
+            .filter(|candidate| {
+                candidate.is_remote()
+                    && is_protected_branch_name(candidate.name_without_remote(), &patterns)
+            })
             .map(|candidate| candidate.name().to_string())
-            .filter(|name| is_protected_remote_reference(name, &patterns))
             .collect::<Vec<_>>()
     })?;
     let mut unpublished_per_protected_branch = Vec::new();
@@ -1140,7 +1145,8 @@ async fn pull_flow(
         notify(context, BranchNotice::info("Nothing to update"), cx);
         return Ok(());
     };
-    let Some(remote) = target.remote_name() else {
+    let remotes = cx.update(|_, app| remote_names(&context.repository.read(app).branch_list))?;
+    let Some(remote) = target.remote_name(&remotes) else {
         notify(
             context,
             BranchNotice::error(format!("{} is not a remote branch", target.name))
@@ -1670,9 +1676,11 @@ mod tests {
 
     fn branch_tracking(upstream_ref: Option<&str>) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: true,
             ref_name: "refs/heads/feature".into(),
             upstream: upstream_ref.map(|reference| Upstream {
+                slashed_remote: None,
                 ref_name: reference.to_string().into(),
                 tracking: UpstreamTracking::Gone,
             }),
@@ -1763,13 +1771,18 @@ mod tests {
     #[test]
     fn remote_reference_is_protected_when_its_branch_part_is_protected() {
         let patterns = default_patterns();
-        assert!(is_protected_remote_reference("origin/main", &patterns));
-        assert!(is_protected_remote_reference("upstream/master", &patterns));
-        assert!(!is_protected_remote_reference(
-            "origin/feature/main",
+        assert!(is_protected_remote_reference("origin/main", &[], &patterns));
+        assert!(is_protected_remote_reference(
+            "upstream/master",
+            &[],
             &patterns
         ));
-        assert!(!is_protected_remote_reference("main", &patterns));
+        assert!(!is_protected_remote_reference(
+            "origin/feature/main",
+            &[],
+            &patterns
+        ));
+        assert!(!is_protected_remote_reference("main", &[], &patterns));
     }
 
     fn shas(values: &[&str]) -> HashSet<SharedString> {
@@ -2124,15 +2137,20 @@ mod tests {
     #[test]
     fn a_remote_reference_is_split_at_its_first_slash() {
         let patterns = vec!["main".to_string(), "release/.*".to_string()];
-        assert!(is_protected_remote_reference("fork/main", &patterns));
+        assert!(is_protected_remote_reference("fork/main", &[], &patterns));
         assert!(is_protected_remote_reference(
             "origin/release/2024",
+            &[],
             &patterns
         ));
-        assert!(!is_protected_remote_reference("origin/", &patterns));
-        assert!(!is_protected_remote_reference("/main", &[String::new()]));
-        assert!(is_protected_remote_reference("/main", &patterns));
-        assert!(!is_protected_remote_reference("", &patterns));
+        assert!(!is_protected_remote_reference("origin/", &[], &patterns));
+        assert!(!is_protected_remote_reference(
+            "/main",
+            &[],
+            &[String::new()]
+        ));
+        assert!(is_protected_remote_reference("/main", &[], &patterns));
+        assert!(!is_protected_remote_reference("", &[], &patterns));
     }
 
     #[test]

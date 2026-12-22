@@ -714,6 +714,58 @@ async fn checkout_and_update_switches_and_takes_the_incoming_commits(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_remote_with_a_slash_in_its_name_is_checked_out_and_updated_from(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = remote_sandbox(cx).await;
+    publish_branch(&sandbox, "feature/topic", "topic.txt").await;
+    git(
+        &sandbox.root,
+        &["remote", "rename", "origin", "team/origin"],
+    )
+    .await;
+    advance_remote(&sandbox, "feature/topic", "newer.txt").await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::Checkout,
+        RefTarget::remote("team/origin/feature/topic"),
+    );
+    reported(
+        &mut fixture,
+        "Checked out new branch feature/topic from team/origin/feature/topic",
+    )
+    .await;
+    assert_eq!(current(&root).await, "feature/topic");
+    assert_ne!(
+        tip(&root, "HEAD").await,
+        tip(&origin, "feature/topic").await
+    );
+
+    menu(
+        &mut fixture,
+        MenuAction::Update,
+        RefTarget::local("feature/topic"),
+    );
+    reported(
+        &mut fixture,
+        "Updated feature/topic from team/origin/feature/topic",
+    )
+    .await;
+    assert_eq!(
+        tip(&root, "HEAD").await,
+        tip(&origin, "feature/topic").await
+    );
+}
+
+#[gpui::test]
 async fn a_new_branch_from_the_current_one_takes_the_uncommitted_change_with_it(
     cx: &mut TestAppContext,
 ) {

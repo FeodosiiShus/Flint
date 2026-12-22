@@ -1,3 +1,4 @@
+use crate::branch_refs::is_branch_of_known_remote;
 use std::cmp::Ordering;
 
 use gpui::{Hsla, SharedString, rgb};
@@ -225,11 +226,7 @@ fn ref_type_for_name(name: &str, remote_names: &[SharedString]) -> RefType {
         RefType::Head
     } else if name.starts_with(OTHER_REF_PREFIX) {
         RefType::Other
-    } else if name.split_once('/').is_some_and(|(remote, _)| {
-        remote_names
-            .iter()
-            .any(|remote_name| remote_name.as_ref() == remote)
-    }) {
+    } else if is_branch_of_known_remote(name, remote_names) {
         RefType::RemoteBranch
     } else {
         RefType::LocalBranch

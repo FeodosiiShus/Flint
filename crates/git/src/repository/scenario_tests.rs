@@ -697,6 +697,7 @@ async fn branches_report_the_head_and_how_far_each_upstream_is(cx: &mut TestAppC
     assert_eq!(
         main.upstream,
         Some(Upstream {
+            slashed_remote: None,
             ref_name: "refs/remotes/origin/main".into(),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                 ahead: 1,

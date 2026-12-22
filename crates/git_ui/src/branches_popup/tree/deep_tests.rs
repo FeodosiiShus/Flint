@@ -10,6 +10,7 @@ use crate::branch_refs::RefTarget;
 
 fn local_branch(name: &str) -> Branch {
     Branch {
+        slashed_remote: None,
         is_head: false,
         ref_name: SharedString::from(format!("refs/heads/{name}")),
         upstream: None,
@@ -19,6 +20,7 @@ fn local_branch(name: &str) -> Branch {
 
 fn remote_branch(name: &str) -> Branch {
     Branch {
+        slashed_remote: None,
         is_head: false,
         ref_name: SharedString::from(format!("refs/remotes/{name}")),
         upstream: None,
@@ -28,7 +30,9 @@ fn remote_branch(name: &str) -> Branch {
 
 fn tracking_branch(name: &str, upstream: &str, ahead: u32, behind: u32) -> Branch {
     Branch {
+        slashed_remote: None,
         upstream: Some(Upstream {
+            slashed_remote: None,
             ref_name: SharedString::from(upstream.to_string()),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus { ahead, behind }),
         }),
@@ -618,7 +622,9 @@ fn tracking_branch_without_remote_upstream_uses_branch_name() {
 #[test]
 fn gone_upstream_still_reports_tracked_name_but_no_counts() {
     let branch = Branch {
+        slashed_remote: None,
         upstream: Some(Upstream {
+            slashed_remote: None,
             ref_name: SharedString::from("refs/remotes/origin/gone"),
             tracking: UpstreamTracking::Gone,
         }),
@@ -1513,6 +1519,7 @@ fn is_remote_head_rejects_partial_suffixes() {
 #[test]
 fn tracked_name_uses_stripped_ref_name_variants() {
     let upstream = |name: &str| Upstream {
+        slashed_remote: None,
         ref_name: SharedString::from(name.to_string()),
         tracking: UpstreamTracking::Gone,
     };

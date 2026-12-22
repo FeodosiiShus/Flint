@@ -22,7 +22,7 @@ use workspace::{
 };
 use zed_actions::NewWorktreeBranchTarget;
 
-use git::repository::{Branch, FetchOptions, Remote};
+use git::repository::{Branch, FetchOptions, Remote, Upstream};
 
 use util::ResultExt as _;
 
@@ -49,10 +49,19 @@ impl RemoteBranchName {
             name
         };
         let (remote_name, branch_name) = name.split_once('/')?;
-        if remote_name.is_empty() || branch_name.is_empty() {
-            return None;
-        }
-        Some(Self {
+        Self::from_parts(remote_name, branch_name)
+    }
+
+    pub fn from_branch(branch: &Branch) -> Option<Self> {
+        Self::from_parts(branch.remote_name()?, branch.remote_branch_name()?)
+    }
+
+    pub fn from_upstream(upstream: &Upstream) -> Option<Self> {
+        Self::from_parts(upstream.remote_name()?, upstream.branch_name()?)
+    }
+
+    fn from_parts(remote_name: &str, branch_name: &str) -> Option<Self> {
+        (!remote_name.is_empty() && !branch_name.is_empty()).then(|| Self {
             remote_name: remote_name.to_string(),
             branch_name: branch_name.to_string(),
         })
@@ -92,15 +101,15 @@ pub enum DefaultBranch {
 
 impl DefaultBranch {
     pub fn resolve(name: &str, branches: &[Branch]) -> Option<Self> {
-        let is_listed = |is_remote: bool| {
+        let listed = |is_remote: bool| {
             branches
                 .iter()
-                .any(|branch| branch.is_remote() == is_remote && branch.name() == name)
+                .find(|branch| branch.is_remote() == is_remote && branch.name() == name)
         };
-        if is_listed(true) {
-            RemoteBranchName::parse(name).map(Self::Remote)
+        if let Some(branch) = listed(true) {
+            RemoteBranchName::from_branch(branch).map(Self::Remote)
         } else {
-            is_listed(false).then(|| Self::Local(name.to_string()))
+            listed(false).map(|_| Self::Local(name.to_string()))
         }
     }
 
