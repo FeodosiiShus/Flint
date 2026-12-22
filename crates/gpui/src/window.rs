@@ -201,6 +201,13 @@ impl WindowInvalidator {
         }
     }
 
+    /// Has the view drawn anew in the next frame without telling its observers: the view itself
+    /// did not change, something it reads did.
+    pub fn invalidate_reader(&self, view: EntityId) {
+        self.inner.borrow_mut().dirty_views.insert(view);
+        self.set_dirty(true);
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.inner.borrow().dirty
     }
@@ -990,6 +997,9 @@ pub(crate) struct Frame {
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
+    /// The entities each cached view read when it was last rendered. A cached view inside another
+    /// one that was reused is missing, and the outer view stands for it.
+    pub(crate) cached_view_reads: Vec<(EntityId, Rc<FxHashSet<EntityId>>)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
@@ -1046,6 +1056,7 @@ impl Frame {
             window_active: false,
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
+            cached_view_reads: Vec::new(),
             mouse_listeners: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
@@ -1073,6 +1084,7 @@ impl Frame {
     pub(crate) fn clear(&mut self) {
         self.element_states.clear();
         self.accessed_element_states.clear();
+        self.cached_view_reads.clear();
         self.mouse_listeners.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
@@ -2239,6 +2251,14 @@ impl Window {
         {
             if !self.dirty_views.insert(view_id) {
                 break;
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_readers(&self, entity_id: EntityId) {
+        for (view_id, reads) in &self.rendered_frame.cached_view_reads {
+            if reads.contains(&entity_id) {
+                self.invalidator.invalidate_reader(*view_id);
             }
         }
     }

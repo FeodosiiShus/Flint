@@ -2,6 +2,7 @@ use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
     cell::{BorrowMutError, Cell, Ref, RefCell, RefMut},
+    collections::hash_map::Entry,
     ffi::OsString,
     marker::PhantomData,
     mem,
@@ -845,6 +846,10 @@ pub struct App {
     pub(crate) reduce_motion: bool,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
+    /// The views to redraw at each coming tick of the animations limited by
+    /// [`Animation::with_max_fps`](crate::Animation::with_max_fps), by the time since
+    /// `synced_animation_epoch` the tick is due.
+    animation_ticks: FxHashMap<Duration, FxHashSet<EntityId>>,
     /// Whether the app was created by [`Application::new_inaccessible`]. No
     /// accesskit APIs will be called when this flag is set.
     pub(crate) accessibility_force_disabled: bool,
@@ -951,6 +956,7 @@ impl App {
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
                 synced_animation_epoch,
+                animation_ticks: FxHashMap::default(),
                 accessibility_force_disabled: false,
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
@@ -1284,16 +1290,12 @@ impl App {
         &mut self,
         callback: impl FnOnce(&mut App) -> R,
     ) -> (R, FxHashSet<EntityId>) {
-        let accessed_entities_start = self.entities.accessed_entities.get_mut().clone();
+        let accessed_before = mem::take(self.entities.accessed_entities.get_mut());
         let result = callback(self);
-        let entities_accessed_in_callback = self
-            .entities
-            .accessed_entities
-            .get_mut()
-            .difference(&accessed_entities_start)
-            .copied()
-            .collect::<FxHashSet<EntityId>>();
-        (result, entities_accessed_in_callback)
+        let accessed_in_callback =
+            mem::replace(self.entities.accessed_entities.get_mut(), accessed_before);
+        self.entities.extend_accessed(&accessed_in_callback);
+        (result, accessed_in_callback)
     }
 
     pub(crate) fn record_entities_accessed(
@@ -2985,6 +2987,53 @@ impl App {
 
         self.window_invalidators_by_entity
             .insert(entity_id, window_invalidators);
+    }
+
+    /// [`Self::notify`], which also redraws every cached view that read the entity when it was last
+    /// drawn. `notify` reaches a cached view only through the place the entity was last painted at
+    /// as a view of its own, so it misses one that only measured the entity, left it out because
+    /// of its state, or shows it in a second place.
+    pub fn notify_readers(&mut self, entity_id: EntityId) {
+        self.notify(entity_id);
+        // A window that is being updated is not in `windows` until the update ends.
+        self.defer(move |cx| {
+            for (window_id, window) in cx.windows.iter() {
+                if let Some(window) = window
+                    && cx
+                        .tracked_entities
+                        .get(&window_id)
+                        .is_some_and(|tracked| tracked.contains(&entity_id))
+                {
+                    window.invalidate_readers(entity_id);
+                }
+            }
+        });
+    }
+
+    /// Notifies `view` at the next multiple of `interval` on the clock the synced animations share,
+    /// so animations that started at different times still redraw in the same frame.
+    pub(crate) fn notify_on_animation_tick(&mut self, view: EntityId, interval: Duration) {
+        let elapsed = self.background_executor.now() - self.synced_animation_epoch;
+        let tick = elapsed.as_nanos() / interval.as_nanos() + 1;
+        // Whole milliseconds, so that rates which are multiples of each other meet despite rounding.
+        let due = Duration::from_millis((tick * interval.as_nanos()).div_ceil(1_000_000) as u64);
+        match self.animation_ticks.entry(due) {
+            Entry::Occupied(mut views) => {
+                views.get_mut().insert(view);
+            }
+            Entry::Vacant(views) => {
+                views.insert(FxHashSet::from_iter([view]));
+                self.spawn(async move |cx| {
+                    cx.background_executor().timer(due - elapsed).await;
+                    cx.update(|cx| {
+                        for view in cx.animation_ticks.remove(&due).into_iter().flatten() {
+                            cx.notify(view);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     /// Returns the name for this [`App`].
