@@ -201,6 +201,7 @@ async fn controls_stay_whole_and_centred_at_every_title_bar_height(cx: &mut Test
 
     for density in [UiDensity::Default, UiDensity::Compact] {
         for configured_height in std::iter::once(None).chain((24..=64).map(Some)) {
+            probe.update(cx, |_, cx| cx.notify());
             cx.update(|window, cx| {
                 SettingsStore::update_global(cx, |store, cx| {
                     store.update_user_settings(cx, |settings| {

@@ -2198,12 +2198,10 @@ async fn test_jetbrains_keymap_switches_projects_like_next_and_previous_project_
     });
 }
 
-static PICTURE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static PICTURE_TESTS: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
 
-fn lock_picture_tests() -> std::sync::MutexGuard<'static, ()> {
-    PICTURE_TESTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock_picture_tests() -> futures::lock::MutexGuard<'static, ()> {
+    futures::executor::block_on(PICTURE_TESTS.lock())
 }
 
 async fn picture_fs(cx: &mut TestAppContext) -> Arc<FakeFs> {

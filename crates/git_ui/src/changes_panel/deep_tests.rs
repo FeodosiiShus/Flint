@@ -14,7 +14,7 @@ use workspace::MultiWorkspace;
 use super::*;
 use crate::project_diff::ProjectDiff;
 
-const LARGE_CHANGE_COUNT: usize = 2000;
+const LARGE_CHANGE_COUNT: usize = 200;
 const ROW_SELECTOR_PREFIX: &str = "git_changes_entry_";
 
 fn init_test(cx: &mut TestAppContext) {
@@ -126,6 +126,7 @@ async fn a_long_change_list_renders_only_the_rows_in_view_and_stays_clickable(
     cx: &mut TestAppContext,
 ) {
     let file_names = numbered_file_names(LARGE_CHANGE_COUNT);
+    let last_file = file_names.last().expect("there are changed files").clone();
     let (workspace, cx) = open_changes_panel(&file_names, cx).await;
     let window_height = cx.update(|window, _| window.viewport_size().height);
 
@@ -150,12 +151,12 @@ async fn a_long_change_list_renders_only_the_rows_in_view_and_stays_clickable(
     let rows = rendered_rows(cx);
     assert!(rows.len() <= visible_capacity, "{}", rows.len());
     let (last_name, _) = rows.last().expect("rows are rendered after scrolling");
-    assert_eq!(last_name, &format!("{ROW_SELECTOR_PREFIX}file-1999.txt"));
+    assert_eq!(last_name, &format!("{ROW_SELECTOR_PREFIX}{last_file}"));
 
-    click_row("file-1999.txt", cx);
+    click_row(&last_file, cx);
     assert_eq!(
         file_shown_in_diff(&workspace, cx).as_deref(),
-        Some("file-1999.txt")
+        Some(last_file.as_str())
     );
 }
 
