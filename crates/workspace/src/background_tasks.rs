@@ -1,7 +1,7 @@
-use std::time::Duration;
+use std::{mem, time::Duration};
 
 use gpui::{Animation, AnimationExt, Entity, EntityId, Hsla, Subscription, WeakEntity};
-use ui::{StyledSurface as _, Tooltip, prelude::*};
+use ui::{LoadingGate, StyledSurface as _, Tooltip, prelude::*};
 
 use crate::Workspace;
 
@@ -13,6 +13,7 @@ const PILL_VERTICAL_PADDING: Pixels = px(6.);
 const PILL_HORIZONTAL_PADDING: Pixels = px(10.);
 const PILL_CONTENT_GAP: Pixels = px(10.);
 
+#[derive(Clone)]
 pub struct BackgroundTaskProgress {
     title: SharedString,
     fraction: Option<f32>,
@@ -68,10 +69,14 @@ pub(crate) struct BackgroundTasks {
 struct BackgroundTaskEntry {
     task_id: EntityId,
     indicator: Entity<BackgroundTaskIndicator>,
-    _release_subscription: Subscription,
+    visible: bool,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Workspace {
+    /// Shows a pill for `task` until its last handle is dropped. A task that ends within
+    /// [`ui::LOADING_SHOW_DELAY`] never shows one, and a pill that did show stays for
+    /// [`ui::LOADING_MIN_VISIBLE`] at least.
     pub fn show_background_task(
         &mut self,
         task: &Entity<BackgroundTaskProgress>,
@@ -88,19 +93,52 @@ impl Workspace {
         }
 
         let indicator = cx.new(|cx| BackgroundTaskIndicator::new(task, cx));
-        let release_subscription = cx.observe_release(task, move |workspace, _, cx| {
-            workspace
-                .background_tasks
-                .entries
-                .retain(|entry| entry.task_id != task_id);
-            cx.notify();
-        });
+        let subscriptions = [
+            cx.observe_release(task, {
+                let indicator = indicator.downgrade();
+                move |_, _, cx| {
+                    indicator
+                        .update(cx, |indicator, cx| {
+                            indicator.gate.set_loading(false, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            }),
+            cx.observe(&indicator, |workspace, indicator, cx| {
+                workspace.background_task_indicator_changed(&indicator, cx)
+            }),
+        ];
         self.background_tasks.entries.push(BackgroundTaskEntry {
             task_id,
             indicator,
-            _release_subscription: release_subscription,
+            visible: false,
+            _subscriptions: subscriptions,
         });
-        cx.notify();
+    }
+
+    fn background_task_indicator_changed(
+        &mut self,
+        indicator: &Entity<BackgroundTaskIndicator>,
+        cx: &mut Context<Self>,
+    ) {
+        let gate = &indicator.read(cx).gate;
+        let visible = gate.indicator_visible();
+        let finished = !visible && !gate.is_loading();
+        let entries = &mut self.background_tasks.entries;
+        let Some(index) = entries
+            .iter()
+            .position(|entry| &entry.indicator == indicator)
+        else {
+            return;
+        };
+        let was_visible = mem::replace(&mut entries[index].visible, visible);
+        if finished {
+            entries.remove(index);
+        }
+        if was_visible != visible {
+            cx.notify();
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -114,12 +152,15 @@ impl Workspace {
     }
 
     pub(crate) fn render_background_tasks(&self) -> Option<Div> {
-        let entries = &self.background_tasks.entries;
-        if entries.is_empty() {
-            return None;
-        }
-
-        let indicators = entries.iter().enumerate().map(render_background_task_entry);
+        let mut indicators = self
+            .background_tasks
+            .entries
+            .iter()
+            .filter(|entry| entry.visible)
+            .enumerate()
+            .map(render_background_task_entry)
+            .peekable();
+        indicators.peek()?;
         Some(v_flex().items_end().gap_2().children(indicators))
     }
 }
@@ -132,24 +173,31 @@ fn render_background_task_entry((index, entry): (usize, &BackgroundTaskEntry)) -
 
 struct BackgroundTaskIndicator {
     task: WeakEntity<BackgroundTaskProgress>,
+    /// What the task last reported: the pill may outlast the task.
+    progress: BackgroundTaskProgress,
+    gate: LoadingGate,
     _task_observation: Subscription,
 }
 
 impl BackgroundTaskIndicator {
     fn new(task: &Entity<BackgroundTaskProgress>, cx: &mut Context<Self>) -> Self {
+        let mut gate = LoadingGate::new();
+        gate.set_loading(true, cx);
         Self {
             task: task.downgrade(),
-            _task_observation: cx.observe(task, |_, _, cx| cx.notify()),
+            progress: task.read(cx).clone(),
+            gate,
+            _task_observation: cx.observe(task, |indicator, task, cx| {
+                indicator.progress = task.read(cx).clone();
+                cx.notify();
+            }),
         }
     }
 }
 
 impl Render for BackgroundTaskIndicator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(task) = self.task.upgrade() else {
-            return div().into_any_element();
-        };
-        let progress = task.read(cx);
+        let progress = &self.progress;
         let colors = cx.theme().colors();
         let indicator_id = cx.entity_id();
         let accent = colors.text_accent;
@@ -179,7 +227,6 @@ impl Render for BackgroundTaskIndicator {
             .when_some(progress.details().cloned(), |this, details| {
                 this.tooltip(Tooltip::text(details))
             })
-            .into_any_element()
     }
 }
 
@@ -203,7 +250,9 @@ fn indeterminate_segment(indicator_id: EntityId, accent: Hsla) -> impl IntoEleme
         .bg(accent)
         .with_animation(
             ("background_task_progress_indeterminate", indicator_id),
-            Animation::new(INDETERMINATE_CYCLE).repeat(),
+            Animation::new(INDETERMINATE_CYCLE)
+                .repeat_synced()
+                .with_max_fps(ui::SPINNER_MAX_FPS),
             |segment, delta| segment.left(relative(indeterminate_segment_offset(delta))),
         )
 }
@@ -217,6 +266,8 @@ mod tests {
     use fs::FakeFs;
     use gpui::{TestAppContext, VisualTestContext};
     use project::Project;
+
+    use ui::{LOADING_MIN_VISIBLE, LOADING_SHOW_DELAY};
 
     use super::*;
     use crate::tests::init_test;
@@ -244,6 +295,56 @@ mod tests {
         })
     }
 
+    fn wait(duration: Duration, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(duration);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_task_that_ends_at_once_never_shows_a_pill(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_window(cx).await;
+        let task = cx.new(|_| BackgroundTaskProgress::new("Checking out main…"));
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_background_task(&task, cx)
+        });
+        wait(LOADING_SHOW_DELAY / 2, cx);
+        assert_eq!(cx.debug_bounds("background_task_progress_0"), None);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.background_task_titles(cx),
+                ["Checking out main…"],
+                "the workspace knows the task before it shows it"
+            );
+        });
+
+        cx.update(|_, _| drop(task));
+        wait(LOADING_SHOW_DELAY + LOADING_MIN_VISIBLE, cx);
+        assert_eq!(cx.debug_bounds("background_task_progress_0"), None);
+        assert!(tracked_task_ids(&workspace, cx).is_empty());
+    }
+
+    #[gpui::test]
+    async fn a_pill_that_just_appeared_does_not_blink_away_with_its_task(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_window(cx).await;
+        let task = cx.new(|_| BackgroundTaskProgress::new("Checking out main…"));
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_background_task(&task, cx)
+        });
+        wait(LOADING_SHOW_DELAY, cx);
+        let pill = cx.debug_bounds("background_task_progress_0");
+        assert!(pill.is_some());
+
+        cx.update(|_, _| drop(task));
+        wait(LOADING_MIN_VISIBLE / 2, cx);
+        assert_eq!(
+            cx.debug_bounds("background_task_progress_0"),
+            pill,
+            "the pill keeps its text and its size"
+        );
+        wait(LOADING_MIN_VISIBLE / 2, cx);
+        assert_eq!(cx.debug_bounds("background_task_progress_0"), None);
+    }
+
     #[gpui::test]
     async fn test_background_task_is_shown_until_its_last_handle_is_dropped(
         cx: &mut TestAppContext,
@@ -259,7 +360,7 @@ mod tests {
         workspace.update(cx, |workspace, cx| {
             workspace.show_background_task(&task, cx)
         });
-        cx.run_until_parked();
+        wait(LOADING_SHOW_DELAY, cx);
 
         assert_eq!(tracked_task_ids(&workspace, cx), vec![task.entity_id()]);
         assert!(
@@ -276,7 +377,7 @@ mod tests {
         );
 
         cx.update(|_, _| drop(second_handle));
-        cx.run_until_parked();
+        wait(LOADING_MIN_VISIBLE, cx);
         assert!(
             tracked_task_ids(&workspace, cx).is_empty(),
             "dropping the last handle forgets the task"
@@ -339,7 +440,7 @@ mod tests {
         workspace.update(cx, |workspace, cx| {
             workspace.show_background_task(&task, cx)
         });
-        cx.run_until_parked();
+        wait(LOADING_SHOW_DELAY, cx);
 
         assert!(
             cx.debug_bounds("background_task_progress_indeterminate")
@@ -380,7 +481,7 @@ mod tests {
             workspace.show_background_task(&fetching, cx);
             workspace.show_background_task(&pushing, cx);
         });
-        cx.run_until_parked();
+        wait(LOADING_SHOW_DELAY, cx);
 
         assert_eq!(
             tracked_task_ids(&workspace, cx),
@@ -391,7 +492,7 @@ mod tests {
         assert!(cx.debug_bounds("background_task_progress_1").is_some());
 
         cx.update(|_, _| drop(pushing));
-        cx.run_until_parked();
+        wait(LOADING_MIN_VISIBLE, cx);
 
         assert_eq!(
             tracked_task_ids(&workspace, cx),

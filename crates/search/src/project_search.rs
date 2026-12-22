@@ -51,7 +51,7 @@ use std::{
 };
 use text::OffsetRangeExt;
 use ui::{
-    CommonAnimationExt, IconButtonShape, KeyBinding, Toggleable, Tooltip, prelude::*,
+    CommonAnimationExt, IconButtonShape, KeyBinding, LoadingGate, Toggleable, Tooltip, prelude::*,
     utils::SearchInputWidth,
 };
 use util::{ResultExt as _, paths::PathMatcher};
@@ -360,6 +360,7 @@ pub struct ProjectSearchView {
     regex_language: Option<Arc<Language>>,
     debounced_search: Option<Task<()>>,
     last_search_signature: Option<SearchSignature>,
+    loading: LoadingGate,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1029,6 +1030,7 @@ impl Render for ProjectSearchView {
                 SearchState::Running { .. } if model.search_state.no_results_so_far() => {
                     "No Results"
                 }
+                SearchState::Running { .. } if !self.loading.placeholder_visible() => "",
                 SearchState::Running {
                     activity: SearchActivity::WaitingForScan,
                     ..
@@ -1042,6 +1044,7 @@ impl Render for ProjectSearchView {
             };
 
             let heading_text = div()
+                .debug_selector(|| "project-search-heading".into())
                 .justify_center()
                 .child(Label::new(heading_text).size(LabelSize::Large));
 
@@ -1639,6 +1642,7 @@ impl ProjectSearchView {
             regex_language: None,
             debounced_search: None,
             last_search_signature: None,
+            loading: LoadingGate::new(),
             _subscriptions: subscriptions,
         };
 
@@ -2337,6 +2341,7 @@ impl ProjectSearchView {
         let preserve_view = phase == SearchPhase::Typing || results_stale;
         let match_ranges = model.match_ranges.clone();
         self.sync_search_results_status(cx);
+        self.loading.set_loading(search_pending, cx);
 
         if phase == SearchPhase::Typing
             && let Some(first_match) = match_ranges.first()
@@ -3095,13 +3100,16 @@ impl Render for ProjectSearchBar {
                                         this.color(Color::Disabled)
                                     }),
                             )
-                            .when(is_search_underway, |this| {
+                            .when(search.loading.indicator_visible(), |this| {
                                 this.child(
-                                    Icon::new(IconName::ArrowCircle)
-                                        .color(Color::Accent)
-                                        .size(IconSize::Small)
-                                        .with_rotate_animation(2)
-                                        .into_any_element(),
+                                    div()
+                                        .debug_selector(|| "project-search-spinner".into())
+                                        .child(
+                                            Icon::new(IconName::ArrowCircle)
+                                                .color(Color::Accent)
+                                                .size(IconSize::Small)
+                                                .with_rotate_animation(2),
+                                        ),
                                 )
                             }),
                     )
@@ -8989,6 +8997,66 @@ pub mod tests {
             vec!["file_000.txt"],
             "narrowing must prune the stale files across all foreground batches"
         );
+    }
+
+    #[gpui::test]
+    async fn only_a_slow_search_says_that_it_is_searching(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let project = Project::test(fs, [], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let search = cx.new(|cx| ProjectSearch::new(project, workspace.downgrade(), cx));
+        let (search_view, cx) = cx.add_window_view(|window, cx| {
+            ProjectSearchView::new(workspace.downgrade(), search.clone(), window, cx, None)
+        });
+        cx.run_until_parked();
+        let heading_is_blank = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("project-search-heading")
+                .expect("a search without results shows its heading")
+                .size
+                .width
+                == gpui::px(0.)
+        };
+        assert!(!heading_is_blank(cx));
+
+        search.update(cx, |search, cx| {
+            search.search_state = SearchState::Running {
+                activity: SearchActivity::Searching,
+                previous_completion: None,
+            };
+            search.pending_search = Some(cx.spawn(async |_, _| futures::future::pending().await));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(heading_is_blank(cx));
+
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        assert!(!heading_is_blank(cx));
+
+        search.update(cx, |search, cx| {
+            search.search_state = SearchState::Completed(SearchCompletion::NoResults);
+            search.pending_search = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!heading_is_blank(cx));
+        search_view.read_with(cx, |search_view, _| {
+            assert!(!search_view.loading.is_loading());
+            assert!(
+                search_view.loading.indicator_visible(),
+                "the spinner beside the match count does not blink away"
+            );
+        });
+        cx.executor().advance_clock(ui::LOADING_MIN_VISIBLE);
+        cx.run_until_parked();
+        search_view.read_with(cx, |search_view, _| {
+            assert!(!search_view.loading.indicator_visible());
+        });
     }
 
     #[gpui::test]

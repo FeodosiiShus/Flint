@@ -23,9 +23,9 @@ use project::project_settings::ProjectSettings;
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use ui::{
-    ContextMenu, DialogButton, DialogWidth, HighlightedLabel, ListItem, ListItemSpacing, Modal,
-    ModalFooter, ModalHeader, PopoverMenu, Section, ToggleButtonGroup, ToggleButtonGroupStyle,
-    ToggleButtonSimple, Tooltip, prelude::*,
+    ContextMenu, DialogButton, DialogWidth, HighlightedLabel, ListItem, ListItemSpacing,
+    LoadingGate, Modal, ModalFooter, ModalHeader, PopoverMenu, Section, ToggleButtonGroup,
+    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use util::paths::{PathExt as _, PathStyle};
@@ -961,6 +961,7 @@ pub struct NewWorktreeForm {
     prefill: Option<NewWorktreePrefill>,
     mode_chosen_while_loading: bool,
     path_status: PathStatus,
+    loading: LoadingGate,
     load_generation: usize,
     _load_refs: Task<()>,
     _check_path: Task<()>,
@@ -1081,6 +1082,7 @@ impl NewWorktreeForm {
             prefill: Some(prefill),
             mode_chosen_while_loading: false,
             path_status: PathStatus::Checking,
+            loading: LoadingGate::new(),
             load_generation: 0,
             _load_refs: Task::ready(()),
             _check_path: Task::ready(()),
@@ -1216,6 +1218,7 @@ impl NewWorktreeForm {
         self.mode_chosen_while_loading = false;
         self.repository = Some(repository.clone());
         self.refs = RefsState::Loading;
+        self.loading.set_loading(true, cx);
         self.chosen_base = None;
         self.chosen_checkout = None;
         self.location_is_custom = false;
@@ -1257,6 +1260,7 @@ impl NewWorktreeForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.loading.set_loading(false, cx);
         let refs = match loaded {
             Ok(refs) => refs,
             Err(error) => {
@@ -1848,9 +1852,10 @@ impl NewWorktreeForm {
     fn render_branch_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let status: Option<(SharedString, Color)> = match &self.refs {
-            RefsState::Loading => {
-                Some((SharedString::new_static("Loading branches…"), Color::Muted))
-            }
+            RefsState::Loading => self
+                .loading
+                .placeholder_visible()
+                .then(|| (SharedString::new_static("Loading branches…"), Color::Muted)),
             RefsState::Failed(error) => Some((
                 format!("Cannot read the branches: {error}").into(),
                 Color::Error,
@@ -1874,6 +1879,7 @@ impl NewWorktreeForm {
             .when_some(status, |this, (status, color)| {
                 this.child(
                     div()
+                        .debug_selector(|| "worktree-branches-status".into())
                         .px_2()
                         .py_1()
                         .child(Label::new(status).size(LabelSize::Small).color(color)),
@@ -6067,6 +6073,29 @@ mod tests {
             let delegate = &picker.delegate;
             assert!(delegate.visible_entries()[delegate.selected_index()].is_remote());
         });
+    }
+
+    #[gpui::test]
+    async fn only_a_slow_load_says_that_branches_are_loading(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/app", "/work/other"], cx);
+        cx.run_until_parked();
+        assert!(form.read_with(cx, |form, _| form.is_loading()));
+        assert_eq!(cx.debug_bounds("worktree-branches-status"), None);
+
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("worktree-branches-status").is_some());
+
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches("/work/app", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("worktree-branches-status"),
+            None,
+            "the branches take the place of the text as soon as they are there"
+        );
     }
 
     #[gpui::test]

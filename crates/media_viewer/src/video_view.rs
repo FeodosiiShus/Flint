@@ -10,7 +10,7 @@ use gpui::{
 };
 use path::PathStyle;
 use project::Project;
-use ui::prelude::*;
+use ui::{LoadingGate, prelude::*};
 use util::ResultExt;
 use workspace::{
     Pane, WorkspaceId,
@@ -29,6 +29,7 @@ pub struct VideoView {
     focus_handle: FocusHandle,
     player: Box<dyn VideoBackend>,
     seek_preview: Option<f32>,
+    loading: LoadingGate,
 }
 
 impl VideoView {
@@ -48,6 +49,7 @@ impl VideoView {
             focus_handle: cx.focus_handle(),
             player,
             seek_preview: None,
+            loading: LoadingGate::new(),
         }
     }
 
@@ -245,6 +247,9 @@ impl Render for VideoView {
         let thumb_color = cx.theme().colors().text;
         let status = self.player.status();
         let frame = self.player.frame();
+        // The player reports its state only when it is asked, which happens once per frame.
+        let waiting = frame.is_none() && !matches!(status, PlaybackStatus::Failed(_));
+        self.loading.set_loading(waiting, cx);
         let playing = self.player.is_playing();
         let duration = self.player.duration();
         let current_time = self.player.current_time();
@@ -295,11 +300,13 @@ impl Render for VideoView {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .child(
-                        Label::new("Loading video...")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
+                    .when(self.loading.placeholder_visible(), |this| {
+                        this.debug_selector(|| "video-loading".into()).child(
+                            Label::new("Loading video…")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    })
                     .into_any_element(),
             },
         };

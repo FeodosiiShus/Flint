@@ -481,7 +481,8 @@ impl Render for KeystrokeInput {
                 .with_animation(
                     "recording-pulse",
                     Animation::new(std::time::Duration::from_secs(2))
-                        .repeat()
+                        .repeat_synced()
+                        .with_max_fps(ui::SPINNER_MAX_FPS)
                         .with_easing(gpui::pulsating_between(0.4, 0.8)),
                     {
                         let color = color.color(cx);

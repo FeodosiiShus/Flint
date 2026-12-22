@@ -17,7 +17,7 @@ use theme_settings::ThemeSettings;
 use util::maybe;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::mem;
 use std::ops::Range;
@@ -393,7 +393,7 @@ impl AutoscrollRequest {
 }
 
 pub struct Markdown {
-    source: SharedString,
+    source: MarkdownSource,
     selection: Selection,
     pressed_link: Option<RenderedLink>,
     pressed_footnote_ref: Option<RenderedFootnoteRef>,
@@ -548,6 +548,44 @@ impl MarkdownEscaper {
     }
 }
 
+/// The text of a [`Markdown`]. Appended text is collected in a buffer, so a stream of small pieces
+/// copies the whole text only when somebody asks for it, which is once per parse.
+struct MarkdownSource {
+    shared: OnceCell<SharedString>,
+    /// The whole text once something was appended to it, empty before.
+    buffer: String,
+}
+
+impl MarkdownSource {
+    fn new(source: SharedString) -> Self {
+        Self {
+            shared: OnceCell::from(source),
+            buffer: String::new(),
+        }
+    }
+
+    fn append(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(shared) = self.shared.take()
+            && self.buffer.is_empty()
+        {
+            self.buffer.push_str(&shared);
+        }
+        self.buffer.push_str(text);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.buffer.is_empty() && self.shared.get().is_none_or(|shared| shared.is_empty())
+    }
+
+    fn shared(&self) -> &SharedString {
+        self.shared
+            .get_or_init(|| SharedString::new(self.buffer.as_str()))
+    }
+}
+
 impl Markdown {
     pub fn new(
         source: SharedString,
@@ -574,7 +612,7 @@ impl Markdown {
         let focus_handle = cx.focus_handle();
 
         let mut this = Self {
-            source,
+            source: MarkdownSource::new(source),
             selection: Selection::default(),
             pressed_link: None,
             pressed_footnote_ref: None,
@@ -692,11 +730,11 @@ impl Markdown {
     }
 
     pub fn source(&self) -> &SharedString {
-        &self.source
+        self.source.shared()
     }
 
     pub fn non_rendered_source_ranges(&self) -> Vec<Range<usize>> {
-        if self.source != self.parsed_markdown.source {
+        if *self.source() != self.parsed_markdown.source {
             return Vec::new();
         }
 
@@ -714,12 +752,12 @@ impl Markdown {
     }
 
     pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.source = SharedString::new(self.source.to_string() + text);
+        self.source.append(text);
         self.parse(cx);
     }
 
     pub fn replace(&mut self, source: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.source = source.into();
+        self.source = MarkdownSource::new(source.into());
         self.parse(cx);
     }
 
@@ -752,7 +790,7 @@ impl Markdown {
                     self.scroll_to_heading(&slug, cx);
                 } else if let Some(request) = self.pending_autoscroll.take() {
                     self.autoscroll_request = Some(request);
-                    cx.refresh_windows();
+                    cx.notify_readers();
                 }
             }
             return;
@@ -760,7 +798,7 @@ impl Markdown {
         if !self.source.is_empty() {
             self.pending_heading_scroll = None;
         }
-        self.source = source;
+        self.source = MarkdownSource::new(source);
         self.selection = Selection::default();
         self.autoscroll_request = None;
         self.pending_autoscroll = None;
@@ -803,7 +841,7 @@ impl Markdown {
         if self.selection.end <= self.selection.start {
             return None;
         }
-        self.source.get(self.selection.start..self.selection.end)
+        self.source().get(self.selection.start..self.selection.end)
     }
 
     pub fn set_search_highlights(
@@ -918,12 +956,11 @@ impl Markdown {
             self.pending_heading_scroll = None;
             self.pending_autoscroll = None;
             self.parsed_markdown = ParsedMarkdown {
-                source: self.source.clone(),
+                source: self.source().clone(),
                 ..Default::default()
             };
             self.images_by_source_offset.clear();
-            cx.notify();
-            cx.refresh_windows();
+            cx.notify_readers();
             return;
         }
 
@@ -936,7 +973,7 @@ impl Markdown {
     }
 
     fn start_background_parse(&self, cx: &Context<Self>) -> Task<()> {
-        let source = self.source.clone();
+        let source = self.source().clone();
         let should_parse_links_only = self.options.parse_links_only;
         let should_parse_html = self.options.parse_html;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
@@ -1074,8 +1111,7 @@ impl Markdown {
                 } else if let Some(request) = this.pending_autoscroll.take() {
                     this.autoscroll_request = Some(request);
                 }
-                cx.notify();
-                cx.refresh_windows();
+                cx.notify_readers();
             })
             .ok();
         })
@@ -4814,6 +4850,189 @@ mod tests {
             .borrow()
             .clone()
             .expect("markdown should be rendered in the test view")
+    }
+
+    /// Shows a markdown entity in a view of its own, the way a transcript row or a hover does.
+    struct MarkdownPanel {
+        markdown: Option<Entity<Markdown>>,
+        /// Whether the text is only shown once it is parsed.
+        hidden_while_parsing: bool,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for MarkdownPanel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let markdown = self
+                .markdown
+                .clone()
+                .filter(|markdown| !self.hidden_while_parsing || !markdown.read(cx).is_parsing());
+            div().size_full().children(
+                markdown.map(|markdown| MarkdownElement::new(markdown, MarkdownStyle::default())),
+            )
+        }
+    }
+
+    struct MarkdownWindow {
+        panels: Vec<Entity<MarkdownPanel>>,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for MarkdownWindow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full().children(self.panels.iter().map(|panel| {
+                panel
+                    .clone()
+                    .cached(StyleRefinement::default().w_full().h(px(100.)))
+            }))
+        }
+    }
+
+    /// Opens a window with one cached panel for each of `panels`, given as what it shows and
+    /// whether it hides that while parsing. Returns how often the window and then each panel was
+    /// rendered since.
+    fn open_markdown_window(
+        panels: Vec<(Option<Entity<Markdown>>, bool)>,
+        cx: &mut TestAppContext,
+    ) -> Vec<Rc<Cell<usize>>> {
+        let window_renders = Rc::new(Cell::new(0));
+        let mut renders = vec![window_renders.clone()];
+        let panels: Vec<_> = panels
+            .into_iter()
+            .map(|(markdown, hidden_while_parsing)| {
+                let panel_renders = Rc::new(Cell::new(0));
+                renders.push(panel_renders.clone());
+                cx.new(|_| MarkdownPanel {
+                    markdown,
+                    hidden_while_parsing,
+                    renders: panel_renders,
+                })
+            })
+            .collect();
+        cx.add_window(|_, _| MarkdownWindow {
+            panels,
+            renders: window_renders,
+        });
+        cx.run_until_parked();
+        take_renders(&renders);
+        renders
+    }
+
+    fn take_renders(renders: &[Rc<Cell<usize>>]) -> Vec<usize> {
+        renders.iter().map(|renders| renders.replace(0)).collect()
+    }
+
+    #[gpui::test]
+    fn a_parse_redraws_only_the_views_that_show_the_text(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("Hello".into(), None, None, cx));
+        let other = cx.new(|cx| Markdown::new("Other".into(), None, None, cx));
+        let hidden = cx.new(|cx| Markdown::new("Hidden".into(), None, None, cx));
+        cx.run_until_parked();
+
+        let renders = open_markdown_window(
+            vec![
+                (Some(markdown.clone()), false),
+                (Some(other.clone()), false),
+            ],
+            cx,
+        );
+        let editor_window = open_markdown_window(vec![(None, false)], cx);
+
+        for _ in 0..3 {
+            markdown.update(cx, |markdown, cx| markdown.append(" world", cx));
+            cx.run_until_parked();
+            assert_eq!(
+                take_renders(&renders),
+                [1, 1, 0],
+                "one frame per parse, and nothing of the views beside it"
+            );
+            assert_eq!(take_renders(&editor_window), [0, 0]);
+        }
+
+        hidden.update(cx, |markdown, cx| markdown.append(" text", cx));
+        cx.run_until_parked();
+        assert_eq!(take_renders(&renders), [0, 0, 0]);
+        assert_eq!(take_renders(&editor_window), [0, 0]);
+
+        markdown.update(cx, |markdown, cx| markdown.replace("", cx));
+        cx.run_until_parked();
+        assert_eq!(take_renders(&renders), [1, 1, 0]);
+    }
+
+    #[gpui::test]
+    fn a_parse_reaches_every_cached_view_of_the_text(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("Hello".into(), None, None, cx));
+        cx.run_until_parked();
+        let renders = open_markdown_window(
+            vec![
+                (Some(markdown.clone()), false),
+                (Some(markdown.clone()), false),
+            ],
+            cx,
+        );
+        markdown.update(cx, |markdown, cx| markdown.append(" world", cx));
+        cx.run_until_parked();
+        assert_eq!(take_renders(&renders), [1, 1, 1]);
+    }
+
+    #[gpui::test]
+    fn a_view_that_hides_unparsed_text_is_told_when_the_parse_is_done(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("Hello".into(), None, None, cx));
+        let panel_renders = Rc::new(Cell::new(0));
+        let (panel, cx) = cx.add_window_view(|_, _| MarkdownPanel {
+            markdown: None,
+            hidden_while_parsing: true,
+            renders: panel_renders.clone(),
+        });
+        cx.run_until_parked();
+        // Drawn in the middle of a parse, so the panel reads the text without showing it.
+        cx.update(|window, cx| {
+            markdown.update(cx, |markdown, cx| markdown.append(" world", cx));
+            panel.update(cx, |panel, cx| {
+                panel.markdown = Some(markdown.clone());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert!(markdown.read(cx).is_parsing());
+        });
+        panel_renders.set(0);
+        cx.run_until_parked();
+        assert_eq!(panel_renders.get(), 1);
+        assert!(!markdown.read_with(cx, |markdown, _| markdown.is_parsing()));
+    }
+
+    #[gpui::test]
+    fn appended_text_is_put_together_once_per_parse(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("a".into(), None, None, cx));
+        cx.run_until_parked();
+        markdown.update(cx, |markdown, cx| {
+            markdown.append("b", cx);
+            assert!(
+                markdown.source.shared.get().is_some(),
+                "the parse that starts takes the text"
+            );
+            for piece in ["c", "", "d", "e"] {
+                markdown.append(piece, cx);
+                assert!(
+                    markdown.source.shared.get().is_none(),
+                    "text that waits for the next parse is not copied"
+                );
+            }
+        });
+        cx.run_until_parked();
+        markdown.update(cx, |markdown, cx| {
+            assert_eq!(markdown.source().as_ref(), "abcde");
+            assert_eq!(markdown.parsed_markdown().source().as_ref(), "abcde");
+            markdown.replace("", cx);
+            assert_eq!(markdown.source().as_ref(), "");
+            markdown.append("f", cx);
+            assert_eq!(markdown.source().as_ref(), "f");
+        });
     }
 
     #[gpui::test]

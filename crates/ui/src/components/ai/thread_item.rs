@@ -396,11 +396,7 @@ impl RenderOnce for ThreadItem {
                     Icon::new(IconName::LoadCircle)
                         .size(IconSize::Small)
                         .color(Color::Muted)
-                        .with_keyed_rotate_animation_at_fps(
-                            "thread-item-spinner",
-                            2,
-                            crate::SPINNER_MAX_FPS,
-                        ),
+                        .with_keyed_rotate_animation("thread-item-spinner", 2),
                 )
                 .into_any_element()
         } else if let Some(status_icon) = status_icon {
@@ -420,7 +416,8 @@ impl RenderOnce for ThreadItem {
                 .with_animation(
                     "generating-title",
                     Animation::new(Duration::from_secs(2))
-                        .repeat()
+                        .repeat_synced()
+                        .with_max_fps(crate::SPINNER_MAX_FPS)
                         .with_easing(pulsating_between(0.4, 0.8)),
                     |label, delta| label.alpha(delta),
                 )

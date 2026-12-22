@@ -1,5 +1,5 @@
 use scheduler::Instant;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use crate::{
     AnyElement, App, Element, ElementId, Empty, GlobalElementId, InspectorElementId, IntoElement,
@@ -63,9 +63,10 @@ impl Animation {
     }
 
     /// Limit how often this animation re-renders. Instead of re-rendering on
-    /// every frame, the animation schedules its next render `1 / max_fps`
-    /// seconds after the current one. Values that are not finite and positive
-    /// are ignored.
+    /// every frame, the animation renders at each multiple of `1 / max_fps`
+    /// seconds on a clock shared by the whole [`App`], so any number of
+    /// animations with one limit cost a single redraw each time. Values that
+    /// are not finite and positive are ignored.
     pub fn with_max_fps(mut self, max_fps: f32) -> Self {
         self.max_fps = Some(max_fps);
         self
@@ -234,9 +235,6 @@ impl<E: IntoElement + 'static> IntoElement for AnimationElement<E> {
 struct AnimationState {
     start: Instant,
     animation_ix: usize,
-    /// Whether a throttled re-render (see [`Animation::with_max_fps`]) is
-    /// already scheduled, so overlapping renders don't stack extra timers.
-    delayed_frame_pending: Rc<Cell<bool>>,
 }
 
 struct SpringElementState {
@@ -402,7 +400,6 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             let mut state = state.unwrap_or_else(|| AnimationState {
                 start: Instant::now(),
                 animation_ix: 0,
-                delayed_frame_pending: Rc::new(Cell::new(false)),
             });
             let (animation_ix, delta, done) = if cx.reduce_motion() {
                 let animation_ix = self.animations.len() - 1;
@@ -449,23 +446,16 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             let mut element = (self.animator)(element, animation_ix, delta).into_any_element();
 
             if !done {
-                match self.animations[animation_ix].max_fps {
-                    Some(max_fps) if max_fps.is_finite() && max_fps > 0.0 => {
-                        if !state.delayed_frame_pending.get() {
-                            state.delayed_frame_pending.set(true);
-                            let delayed_frame_pending = state.delayed_frame_pending.clone();
-                            let view = window.current_view();
-                            let interval = Duration::from_secs_f32(1.0 / max_fps);
-                            window
-                                .spawn(cx, async move |cx| {
-                                    cx.background_executor().timer(interval).await;
-                                    delayed_frame_pending.set(false);
-                                    cx.update(move |_, cx| cx.notify(view)).ok();
-                                })
-                                .detach();
-                        }
+                let interval = self.animations[animation_ix]
+                    .max_fps
+                    .filter(|max_fps| max_fps.is_finite() && *max_fps > 0.0)
+                    .map(|max_fps| Duration::from_secs_f32(1.0 / max_fps))
+                    .filter(|interval| !interval.is_zero());
+                match interval {
+                    Some(interval) => {
+                        cx.notify_on_animation_tick(window.current_view(), interval);
                     }
-                    _ => window.request_animation_frame(),
+                    None => window.request_animation_frame(),
                 }
             }
 
@@ -843,6 +833,38 @@ mod tests {
         }
     }
 
+    type LimitedAnimation = (f32, Rc<RefCell<Vec<f32>>>);
+
+    struct ThrottledAnimationsTestView {
+        deltas: Vec<LimitedAnimation>,
+        late: Option<LimitedAnimation>,
+    }
+
+    impl Render for ThrottledAnimationsTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(
+                    self.deltas
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (max_fps, deltas))| {
+                            let deltas = deltas.clone();
+                            div().with_animation(
+                                index,
+                                Animation::new(Duration::from_secs(1))
+                                    .repeat_synced()
+                                    .with_max_fps(*max_fps),
+                                move |this, delta| {
+                                    deltas.borrow_mut().push(delta);
+                                    this
+                                },
+                            )
+                        }),
+                )
+        }
+    }
+
     impl Render for SyncedAnimationTestView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let record_deltas = |deltas: Rc<RefCell<Vec<f32>>>| {
@@ -1202,6 +1224,42 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(105));
         cx.run_until_parked();
         assert_deltas_approx_eq(&[0.0, 0.105, 0.21]);
+    }
+
+    #[gpui::test]
+    fn test_throttled_animations_started_apart_redraw_together(cx: &mut TestAppContext) {
+        let first = Rc::new(RefCell::new(Vec::new()));
+        let second = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let (first, second) = (first.clone(), second.clone());
+            move |_, _| ThrottledAnimationsTestView {
+                deltas: vec![(10., first)],
+                late: Some((30., second)),
+            }
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(45));
+        window
+            .update(cx, |view, _, cx| {
+                view.deltas.extend(view.late.take());
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        first.borrow_mut().clear();
+        second.borrow_mut().clear();
+
+        cx.executor().advance_clock(Duration::from_millis(1));
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        let redraws = second.borrow().len();
+        assert!(
+            (29..=31).contains(&redraws),
+            "the slower animation adds no redraw of its own, got {redraws}"
+        );
+        assert_eq!(first.borrow().len(), redraws, "one view, one redraw");
     }
 
     #[gpui::test]

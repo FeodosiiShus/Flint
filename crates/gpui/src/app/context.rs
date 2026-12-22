@@ -222,6 +222,12 @@ impl<'a, T: 'static> Context<'a, T> {
         self.app.notify(self.entity_state.entity_id);
     }
 
+    /// [`Self::notify`], which also redraws the cached views that read this entity without painting
+    /// it as a view of its own. See [`App::notify_readers`].
+    pub fn notify_readers(&mut self) {
+        self.app.notify_readers(self.entity_state.entity_id);
+    }
+
     /// Spawn the future returned by the given function.
     /// The function is provided a weak handle to the entity owned by this context and a context that can be held across await points.
     /// The returned task must be held or detached.

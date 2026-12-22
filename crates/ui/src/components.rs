@@ -24,6 +24,7 @@ mod keybinding;
 mod keybinding_hint;
 mod label;
 mod list;
+mod loading_gate;
 mod modal;
 mod navigable;
 mod notification;
@@ -43,7 +44,8 @@ mod toggle;
 mod tooltip;
 mod tree_view_item;
 
-pub(crate) const SPINNER_MAX_FPS: f32 = 30.;
+/// How often a spinner or another looping sign of work redraws the view around it.
+pub const SPINNER_MAX_FPS: f32 = 30.;
 
 pub use activity_indicator::*;
 pub use ai::*;
@@ -71,6 +73,7 @@ pub use keybinding::*;
 pub use keybinding_hint::*;
 pub use label::*;
 pub use list::*;
+pub use loading_gate::*;
 pub use modal::*;
 pub use navigable::*;
 pub use notification::*;
