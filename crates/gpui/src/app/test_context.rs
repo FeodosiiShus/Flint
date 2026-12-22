@@ -1424,7 +1424,16 @@ mod tests {
     fn test_activations_are_recorded_in_order(cx: &mut TestAppContext) {
         let first = open_window(true, true, WindowKind::Normal, cx);
         let second = open_window(true, true, WindowKind::Normal, cx);
-        assert_eq!(cx.take_activations(), []);
+        open_window(false, true, WindowKind::Normal, cx);
+        open_window(false, false, WindowKind::Normal, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [
+                TestActivation::Window(first),
+                TestActivation::Window(second)
+            ],
+            "only a window that is shown and focused comes to the front by itself"
+        );
 
         first
             .update(cx, |_, window, cx| {

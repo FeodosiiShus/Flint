@@ -69,8 +69,8 @@ pub(crate) struct TestPlatform {
 pub enum TestActivation {
     /// [`App::activate`](crate::App::activate) asked for the foreground.
     App,
-    /// [`Window::activate_window`](crate::Window::activate_window) asked for this window to be
-    /// in front of the app's other windows.
+    /// [`Window::activate_window`](crate::Window::activate_window), or opening the window with
+    /// both `show` and `focus`, asked for this window to be in front of the app's other windows.
     Window(AnyWindowHandle),
 }
 
@@ -368,6 +368,12 @@ impl TestPlatform {
             })
             .map_or(0, |active_index| active_index + 1);
         window_stack.insert(index, Rc::downgrade(&window.0));
+        #[cfg(any(test, feature = "test-support"))]
+        if focus {
+            self.activations
+                .borrow_mut()
+                .push(TestActivation::Window(window.0.lock().handle));
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
