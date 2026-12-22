@@ -1518,51 +1518,42 @@ async fn configured_work_tree(git: &GitBinary, common_dir: &Path) -> Option<Path
     Some(common_dir.join(work_tree))
 }
 
-pub fn parse_worktrees_from_str<T: AsRef<str>>(
-    raw_worktrees: T,
-    main_worktree_path: Option<&Path>,
-) -> Vec<Worktree> {
+fn parse_worktrees(output: &[u8], main_worktree_path: Option<&Path>) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
-    let normalized = raw_worktrees.as_ref().replace("\r\n", "\n");
-    let entries = normalized.split("\n\n");
-    for entry in entries {
+    let mut fields = output.split(|byte| *byte == 0).peekable();
+    while fields.peek().is_some() {
         let mut path = None;
         let mut sha = None;
         let mut ref_name = None;
-
         let mut is_bare = false;
 
-        for line in entry.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("worktree ") {
-                path = Some(rest.to_string());
-            } else if let Some(rest) = line.strip_prefix("HEAD ") {
-                sha = Some(rest.to_string());
-            } else if let Some(rest) = line.strip_prefix("branch ") {
-                ref_name = Some(rest.to_string());
-            } else if line == "bare" {
+        for field in fields.by_ref().take_while(|field| !field.is_empty()) {
+            if let Some(value) = field.strip_prefix(b"worktree ") {
+                #[cfg(unix)]
+                let value = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(value);
+                #[cfg(not(unix))]
+                let value = OsString::from(String::from_utf8_lossy(value).into_owned());
+                path = Some(PathBuf::from(value));
+            } else if let Some(value) = field.strip_prefix(b"HEAD ") {
+                sha = Some(String::from_utf8_lossy(value));
+            } else if let Some(value) = field.strip_prefix(b"branch ") {
+                ref_name = Some(String::from_utf8_lossy(value));
+            } else if field == b"bare" {
                 is_bare = true;
             }
-            // Ignore other lines: detached, locked, prunable, etc.
         }
 
         if let (Some(path), Some(sha)) = (path, sha) {
-            let path = PathBuf::from(path);
-            let is_main =
-                main_worktree_path.is_some_and(|main_worktree_path| path == main_worktree_path);
+            let is_main = main_worktree_path.is_some_and(|main_path| path == main_path);
             worktrees.push(Worktree {
                 path,
-                ref_name: ref_name.map(Into::into),
-                sha: sha.into(),
+                ref_name: ref_name.map(|name| name.into_owned().into()),
+                sha: sha.into_owned().into(),
                 is_main,
                 is_bare,
             });
         }
     }
-
     worktrees
 }
 
@@ -3951,21 +3942,33 @@ impl GitRepository for RealGitRepository {
         let working_directory = self.working_directory.clone();
         self.executor
             .spawn(async move {
-                let output = git
-                    .build_command(&["worktree", "list", "--porcelain"])
+                let mut output = git
+                    .build_command(&["worktree", "list", "--porcelain", "-z"])
                     .output()
                     .await?;
+                // Git versions without -z return a usage error. Keep their legacy path handling.
+                if output.status.code() == Some(129) {
+                    output = git
+                        .build_command(&["worktree", "list", "--porcelain"])
+                        .output()
+                        .await?;
+                    if output.status.success() {
+                        output.stdout = String::from_utf8_lossy(&output.stdout)
+                            .lines()
+                            .flat_map(|line| line.trim().bytes().chain([0]))
+                            .collect();
+                    }
+                }
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree list failed: {stderr}");
                 }
-                let stdout = String::from_utf8_lossy(&output.stdout);
                 if let Some(main_worktree_path) = original_repo_path_from_common_dir(&common_dir) {
                     let main_worktree_path = canonical_or_original(main_worktree_path);
-                    return Ok(parse_worktrees_from_str(&stdout, Some(&main_worktree_path)));
+                    return Ok(parse_worktrees(&output.stdout, Some(&main_worktree_path)));
                 }
 
-                let mut worktrees = parse_worktrees_from_str(&stdout, None);
+                let mut worktrees = parse_worktrees(&output.stdout, None);
                 let main_directory = if git_dir == common_dir {
                     working_directory
                 } else {
@@ -11134,14 +11137,14 @@ exit 2
     }
 
     #[test]
-    fn test_parse_worktrees_from_str() {
+    fn test_parse_worktrees() {
         // Empty input
-        let result = parse_worktrees_from_str("", None);
+        let result = parse_worktrees(b"", None);
         assert!(result.is_empty());
 
         // Single worktree (main)
-        let input = "worktree /home/user/project\nHEAD abc123def\nbranch refs/heads/main\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project\0HEAD abc123def\0branch refs/heads/main\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
         assert_eq!(result[0].sha.as_ref(), "abc123def");
@@ -11150,9 +11153,9 @@ exit 2
         assert!(!result[0].is_bare);
 
         // Multiple worktrees
-        let input = "worktree /home/user/project-wt\nHEAD def456\nbranch refs/heads/feature\n\n\
-                      worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project-wt\0HEAD def456\0branch refs/heads/feature\0\0\
+                      worktree /home/user/project\0HEAD abc123\0branch refs/heads/main\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project-wt"));
         assert_eq!(result[0].ref_name, Some("refs/heads/feature".into()));
@@ -11164,9 +11167,9 @@ exit 2
         assert!(!result[1].is_bare);
 
         // Detached HEAD entry (included with ref_name: None)
-        let input = "worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\n\
-                      worktree /home/user/detached\nHEAD def456\ndetached\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project\0HEAD abc123\0branch refs/heads/main\0\0\
+                      worktree /home/user/detached\0HEAD def456\0detached\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
         assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
@@ -11178,9 +11181,9 @@ exit 2
         assert!(!result[1].is_bare);
 
         // Bare repo entry with no main worktree.
-        let input = "worktree /home/user/bare.git\nHEAD abc123\nbare\n\n\
-                      worktree /home/user/project\nHEAD def456\nbranch refs/heads/main\n\n";
-        let result = parse_worktrees_from_str(input, None);
+        let input = b"worktree /home/user/bare.git\0HEAD abc123\0bare\0\0\
+                      worktree /home/user/project\0HEAD def456\0branch refs/heads/main\0\0";
+        let result = parse_worktrees(input, None);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path, PathBuf::from("/home/user/bare.git"));
         assert_eq!(result[0].ref_name, None);
@@ -11192,10 +11195,10 @@ exit 2
         assert!(!result[1].is_bare);
 
         // Extra porcelain lines (locked, prunable) should be ignored
-        let input = "worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\n\
-                      worktree /home/user/locked-wt\nHEAD def456\nbranch refs/heads/locked-branch\nlocked\n\n\
-                      worktree /home/user/prunable-wt\nHEAD 789aaa\nbranch refs/heads/prunable-branch\nprunable\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project\0HEAD abc123\0branch refs/heads/main\0\0\
+                      worktree /home/user/locked-wt\0HEAD def456\0branch refs/heads/locked-branch\0locked\0\0\
+                      worktree /home/user/prunable-wt\0HEAD 789aaa\0branch refs/heads/prunable-branch\0prunable\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
         assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
@@ -11209,25 +11212,6 @@ exit 2
             Some("refs/heads/prunable-branch".into())
         );
         assert!(!result[2].is_main);
-
-        // Leading/trailing whitespace on lines should be tolerated
-        let input =
-            "  worktree /home/user/project  \n  HEAD abc123  \n  branch refs/heads/main  \n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
-        assert_eq!(result[0].sha.as_ref(), "abc123");
-        assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
-        assert!(result[0].is_main);
-
-        // Windows-style line endings should be handled
-        let input = "worktree /home/user/project\r\nHEAD abc123\r\nbranch refs/heads/main\r\n\r\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
-        assert_eq!(result[0].sha.as_ref(), "abc123");
-        assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
-        assert!(result[0].is_main);
     }
 
     #[gpui::test]
