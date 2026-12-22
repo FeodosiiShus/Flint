@@ -1,12 +1,14 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     rc::Rc,
     sync::{
         Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -129,7 +131,123 @@ pub fn is_method_missing(error: &anyhow::Error) -> bool {
     })
 }
 
-type PendingResponses = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
+type ResponseSender = oneshot::Sender<Result<Value, RpcError>>;
+type PendingResponses = HashMap<u64, ResponseSender>;
+
+/// How far the events are applied, for the responses that wait for the events
+/// before them: the end of a turn must not overtake the turn's last words.
+#[derive(Default)]
+struct EventProgress {
+    sent: usize,
+    applied: usize,
+    /// Whether responses wait at all, which they do for [`EventBatches`].
+    is_ordered: bool,
+    waiting: VecDeque<(usize, ResponseSender, Result<Value, RpcError>)>,
+}
+
+impl EventProgress {
+    fn respond(&mut self, sender: ResponseSender, response: Result<Value, RpcError>) {
+        self.waiting.push_back((self.sent, sender, response));
+        self.release();
+    }
+
+    fn release(&mut self) {
+        while let Some((_, sender, response)) = self
+            .waiting
+            .pop_front_if(|(sent, ..)| !self.is_ordered || *sent <= self.applied)
+        {
+            // Nobody waits any more for a request that timed out.
+            sender.send(response).ok();
+        }
+    }
+}
+
+/// The sending end of [`AgentEvents`].
+struct EventSender {
+    events: mpsc::UnboundedSender<AgentEvent>,
+    progress: Arc<Mutex<EventProgress>>,
+}
+
+impl EventSender {
+    fn send(&self, event: AgentEvent) {
+        self.progress.lock().sent += 1;
+        // Without a receiver, as in a probe, the events are of no interest.
+        self.events.unbounded_send(event).ok();
+    }
+
+    fn respond(&self, sender: ResponseSender, response: Result<Value, RpcError>) {
+        self.progress.lock().respond(sender, response);
+    }
+}
+
+fn event_channel() -> (EventSender, AgentEvents) {
+    let (sender, events) = mpsc::unbounded();
+    let progress = Arc::new(Mutex::new(EventProgress::default()));
+    let sender = EventSender {
+        events: sender,
+        progress: progress.clone(),
+    };
+    (sender, AgentEvents { events, progress })
+}
+
+/// What the agent sends on its own, in order.
+pub struct AgentEvents {
+    events: mpsc::UnboundedReceiver<AgentEvent>,
+    progress: Arc<Mutex<EventProgress>>,
+}
+
+impl futures::Stream for AgentEvents {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> Poll<Option<AgentEvent>> {
+        self.events.poll_next_unpin(context)
+    }
+}
+
+impl AgentEvents {
+    /// Hands the events out in batches of up to `limit`. From then on a
+    /// response waits until the events before it are applied.
+    pub fn into_batches(self, limit: usize) -> EventBatches {
+        self.progress.lock().is_ordered = true;
+        EventBatches {
+            events: self,
+            limit,
+            taken: 0,
+        }
+    }
+}
+
+pub struct EventBatches {
+    events: AgentEvents,
+    limit: usize,
+    taken: usize,
+}
+
+impl EventBatches {
+    /// The events that arrived since the last batch, which counts as applied
+    /// now.
+    pub async fn next(&mut self) -> Option<Vec<AgentEvent>> {
+        {
+            let mut progress = self.events.progress.lock();
+            progress.applied += std::mem::take(&mut self.taken);
+            progress.release();
+        }
+        let batch = self.events.by_ref().ready_chunks(self.limit).next().await?;
+        self.taken = batch.len();
+        Some(batch)
+    }
+}
+
+impl Drop for EventBatches {
+    fn drop(&mut self) {
+        let mut progress = self.events.progress.lock();
+        progress.is_ordered = false;
+        progress.release();
+    }
+}
 
 /// Lines in and out of an agent, whatever carries them.
 pub struct AgentTransport {
@@ -156,8 +274,8 @@ impl AcpConnection {
     pub fn new(
         transport: AgentTransport,
         executor: &BackgroundExecutor,
-    ) -> (Rc<Self>, mpsc::UnboundedReceiver<AgentEvent>) {
-        let (events_sender, events) = mpsc::unbounded();
+    ) -> (Rc<Self>, AgentEvents) {
+        let (events_sender, events) = event_channel();
         let pending = Arc::new(Mutex::new(PendingResponses::default()));
         let reader = executor.spawn({
             let pending = pending.clone();
@@ -182,16 +300,13 @@ impl AcpConnection {
                 // made from here on fails to send instead of waiting forever.
                 outgoing.close_channel();
                 for (_, sender) in pending.lock().drain() {
-                    sender
-                        .send(Err(RpcError {
-                            code: -32000,
-                            message: reason.clone(),
-                        }))
-                        .ok();
+                    let error = RpcError {
+                        code: -32000,
+                        message: reason.clone(),
+                    };
+                    events_sender.respond(sender, Err(error));
                 }
-                events_sender
-                    .unbounded_send(AgentEvent::Closed { reason })
-                    .ok();
+                events_sender.send(AgentEvent::Closed { reason });
             }
         });
         let connection = Rc::new(Self {
@@ -330,7 +445,7 @@ fn handle_message(
     message: Value,
     pending: &Mutex<PendingResponses>,
     outgoing: &mpsc::UnboundedSender<String>,
-    events: &mpsc::UnboundedSender<AgentEvent>,
+    events: &EventSender,
 ) {
     let method = message.get("method").and_then(Value::as_str);
     let id = message.get("id").cloned().filter(|id| !id.is_null());
@@ -340,31 +455,25 @@ fn handle_message(
             if method == CLIENT_METHOD_NAMES.session_request_permission {
                 match serde_json::from_value::<RequestPermissionRequest>(params) {
                     Ok(request) => {
-                        events
-                            .unbounded_send(AgentEvent::Permission {
-                                request_id: id,
-                                request: Box::new(request),
-                            })
-                            .ok();
+                        events.send(AgentEvent::Permission {
+                            request_id: id,
+                            request: Box::new(request),
+                        });
                     }
                     Err(error) => send_error(outgoing, id, -32602, &error.to_string()),
                 }
             } else if method == CLIENT_METHOD_NAMES.elicitation_create {
                 // Read as JSON: the form's schema is drawn from what it holds.
-                events
-                    .unbounded_send(AgentEvent::Elicitation {
-                        request_id: id,
-                        params,
-                    })
-                    .ok();
+                events.send(AgentEvent::Elicitation {
+                    request_id: id,
+                    params,
+                });
             } else if method.starts_with('_') {
-                events
-                    .unbounded_send(AgentEvent::ExtensionRequest {
-                        request_id: id,
-                        method: method.to_string(),
-                        params,
-                    })
-                    .ok();
+                events.send(AgentEvent::ExtensionRequest {
+                    request_id: id,
+                    method: method.to_string(),
+                    params,
+                });
             } else {
                 send_error(outgoing, id, -32601, &format!("{method} is not supported"));
             }
@@ -374,9 +483,7 @@ fn handle_message(
             if method == CLIENT_METHOD_NAMES.session_update {
                 match serde_json::from_value::<SessionNotification>(params) {
                     Ok(notification) => {
-                        events
-                            .unbounded_send(AgentEvent::Update(Box::new(notification)))
-                            .ok();
+                        events.send(AgentEvent::Update(Box::new(notification)));
                     }
                     // A newer agent may send updates this schema does not
                     // know yet; the rest of the session still works.
@@ -384,20 +491,16 @@ fn handle_message(
                 }
             } else if method == CANCEL_REQUEST_METHOD {
                 if let Some(request_id) = params.get("requestId") {
-                    events
-                        .unbounded_send(AgentEvent::RequestCancelled {
-                            request_id: request_id.clone(),
-                        })
-                        .ok();
+                    events.send(AgentEvent::RequestCancelled {
+                        request_id: request_id.clone(),
+                    });
                 }
             } else if method.starts_with('_') || method == CLIENT_METHOD_NAMES.elicitation_complete
             {
-                events
-                    .unbounded_send(AgentEvent::Extension {
-                        method: method.to_string(),
-                        params,
-                    })
-                    .ok();
+                events.send(AgentEvent::Extension {
+                    method: method.to_string(),
+                    params,
+                });
             }
         }
         (None, Some(id)) => {
@@ -418,7 +521,7 @@ fn handle_message(
                 }),
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
             };
-            sender.send(result).ok();
+            events.respond(sender, result);
         }
         (None, None) => {}
     }

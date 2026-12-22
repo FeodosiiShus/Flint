@@ -1443,15 +1443,11 @@ impl AgentThread {
             }
             "loop" | "queue" | "schedule" => self.run_omp_schedule_command(name, arguments, cx),
             "resume" => {
-                self.entries.push(super::ThreadEntry::User {
-                    text: text.to_string().into(),
-                });
+                self.push_user_entry(text.to_string());
                 self.push_notice("Pick the session to resume from /resume's list.", false);
             }
             _ if APP_COMMANDS.iter().any(|(command, _)| *command == name) => {
-                self.entries.push(super::ThreadEntry::User {
-                    text: text.to_string().into(),
-                });
+                self.push_user_entry(text.to_string());
                 if let Some((_, notice)) = APP_COMMANDS.iter().find(|(command, _)| *command == name)
                 {
                     self.push_notice(*notice, false);
@@ -1471,9 +1467,7 @@ impl AgentThread {
     }
 
     fn lead_to_terminal(&mut self, text: &str, name: &str) {
-        self.entries.push(super::ThreadEntry::User {
-            text: text.to_string().into(),
-        });
+        self.push_user_entry(text.to_string());
         self.push_notice(
             format!(
                 "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal” in the ⋯ menu to go on there, then pick the session back up here."

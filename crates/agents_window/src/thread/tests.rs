@@ -378,7 +378,7 @@ async fn cancelling_while_starting_closes_the_thread_without_sending(cx: &mut Te
     thread.read_with(cx, |thread, _| {
         assert!(matches!(thread.status, ThreadStatus::Closed(_)));
         assert!(thread.session_id().is_none());
-        assert!(thread.queued_prompt.is_none());
+        assert!(thread.opening_prompt.is_none());
     });
 
     if let Some(session_new) = pending_session.lock().take() {
@@ -436,8 +436,24 @@ async fn messages_sent_during_a_turn_wait_for_it(cx: &mut TestAppContext) {
         .filter(|message| method(message) == Some("session/prompt"))
         .map(|message| message["params"]["prompt"][0]["text"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(prompts, [json!("first"), json!("second\n\nthird")]);
+    assert_eq!(
+        prompts,
+        [json!("first"), json!("second")],
+        "each message gets a turn of its own"
+    );
     thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first", "user: second"]);
+        assert_eq!(queued_texts(thread), ["third"]);
+    });
+
+    let second_turn = pending_turn.lock().take().expect("the second turn runs");
+    launcher
+        .agent()
+        .respond(&second_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 3);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_empty());
         assert_eq!(
             summary(thread),
             ["user: first", "user: second", "user: third"]
@@ -506,6 +522,14 @@ async fn an_agent_that_exits_closes_the_thread(cx: &mut TestAppContext) {
     });
 }
 
+pub(super) fn queued_texts(thread: &AgentThread) -> Vec<String> {
+    thread
+        .queue()
+        .iter()
+        .map(|queued| queued.message.text.to_string())
+        .collect()
+}
+
 /// Starts a turn that leaves a thought open, a subagent running, and a
 /// permission and a form waiting on the user.
 fn agent_waiting_on_everything() -> Arc<FakeLauncher> {
@@ -548,7 +572,8 @@ async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
         assert_eq!(thread.status, ThreadStatus::NeedsApproval);
         assert_eq!(thread.permissions.len(), 1);
         assert_eq!(thread.elicitations.len(), 1);
-        assert_eq!(thread.queued_prompt.as_deref(), Some("and then this"));
+        assert_eq!(queued_texts(thread), ["and then this"]);
+        assert!(!thread.queue().is_paused());
         let child = thread
             .children
             .get("child-1")
@@ -572,7 +597,8 @@ async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
         );
         assert!(thread.permissions.is_empty());
         assert!(thread.elicitations.is_empty());
-        assert_eq!(thread.queued_prompt, None);
+        assert_eq!(queued_texts(thread), ["and then this"], "it was not sent");
+        assert!(thread.queue().is_paused());
         let child = thread
             .children
             .get("child-1")
@@ -832,6 +858,7 @@ fn finished_subagents_take_their_results() {
             ],
         }})),
         failure: None,
+        readings: Default::default(),
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -1386,8 +1413,11 @@ async fn a_failing_steer_falls_back_to_waiting(cx: &mut TestAppContext) {
         .respond(&first_turn, json!({"stopReason": "end_turn"}));
     cx.run_until_parked();
     let prompts = requests(&launcher, "session/prompt");
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second\n\nthird");
+    let texts = prompts
+        .iter()
+        .map(|prompt| &prompt["params"]["prompt"][0]["text"])
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["first", "second", "third"]);
 }
 
 #[gpui::test]
@@ -1722,6 +1752,7 @@ fn subagents_say_which_model_they_ran_on() {
             ],
         }})),
         failure: None,
+        readings: Default::default(),
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -2284,6 +2315,7 @@ fn task_tool(details: Value) -> ToolEntry {
         raw_input: None,
         tool_name: Some("task".into()),
         failure: None,
+        readings: Default::default(),
     }
 }
 
@@ -2734,6 +2766,7 @@ fn tool_diffs_are_worked_out_from_diff_content() {
     assert_eq!(
         diffs
             .iter()
+            .map(|diff| ComputedDiff::computed(diff.file.clone()))
             .map(|diff| (diff.path().to_path_buf(), diff.added, diff.removed))
             .collect::<Vec<_>>(),
         [
@@ -2755,7 +2788,8 @@ fn unchanged_tool_diffs_reuse_the_lines_worked_out_before() {
         json!([{"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "c\n"}]),
     );
     let redone = diffs_of(&changed, &first);
-    assert!(!Arc::ptr_eq(&first[0].lines, &redone[0].lines));
+    assert!(!Arc::ptr_eq(&first[0].file, &redone[0].file));
+    assert_eq!(redone[0].state, DiffState::Pending);
     let moved = tool_content(
         json!([{"type": "diff", "path": "/other.rs", "oldText": "a\n", "newText": "b\n"}]),
     );
@@ -3425,35 +3459,24 @@ fn thread_ext_subagents_result_with_zero_index_overrides_progress() {
 }
 
 #[test]
-fn thread_ext_computed_diff_deferred_small_matches_new() {
-    let file = file_diff(Some("a\n"), "b\nc\n");
-    let deferred = ComputedDiff::deferred(file.clone());
-    let immediate = ComputedDiff::new(file);
-    assert_eq!(deferred.state, DiffState::Ready);
-    assert_eq!(deferred.added, immediate.added);
-    assert_eq!(deferred.removed, immediate.removed);
-    assert_eq!(deferred.lines, immediate.lines);
+fn thread_ext_computed_diff_deferred_shows_the_lines_it_replaces() {
+    let previous = ComputedDiff::new(file_diff(Some("a\n"), "b\nc\n"));
+    let deferred =
+        ComputedDiff::deferred(file_diff(Some("a\n"), "b\nd\n")).replacing(Some(&previous));
+    assert_eq!(deferred.state, DiffState::Pending);
+    assert_eq!(deferred.added, previous.added);
+    assert_eq!(deferred.removed, previous.removed);
+    assert_eq!(deferred.lines, previous.lines);
+    assert_eq!(deferred.file.new_text, "b\nd\n");
     assert_eq!(deferred.path(), Path::new("/code/a.rs"));
 }
 
 #[test]
-fn thread_ext_computed_diff_deferred_boundary_is_ready() {
+fn thread_ext_computed_diff_deferred_is_pending() {
     let file = FileDiff {
         path: PathBuf::from("/code/big.txt"),
         old_text: None,
-        new_text: "a".repeat(IMMEDIATE_DIFF_BYTES),
-    };
-    let computed = ComputedDiff::deferred(file);
-    assert_eq!(computed.state, DiffState::Ready);
-    assert!(computed.added >= 1);
-}
-
-#[test]
-fn thread_ext_computed_diff_deferred_over_boundary_is_pending() {
-    let file = FileDiff {
-        path: PathBuf::from("/code/big.txt"),
-        old_text: None,
-        new_text: "a".repeat(IMMEDIATE_DIFF_BYTES + 1),
+        new_text: "a".into(),
     };
     let computed = ComputedDiff::deferred(file);
     assert_eq!(computed.state, DiffState::Pending);
@@ -3466,8 +3489,8 @@ fn thread_ext_computed_diff_deferred_over_boundary_is_pending() {
 
 #[test]
 fn thread_ext_computed_diff_deferred_counts_old_and_new_text() {
-    let old = "a".repeat(IMMEDIATE_DIFF_BYTES / 2 + 1);
-    let new = "b".repeat(IMMEDIATE_DIFF_BYTES / 2);
+    let old = "a".repeat(MAX_DIFF_BYTES / 2);
+    let new = "b".repeat(MAX_DIFF_BYTES / 2);
     let file = FileDiff {
         path: PathBuf::from("/code/big.txt"),
         old_text: Some(old.clone()),

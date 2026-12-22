@@ -359,8 +359,7 @@ impl Inspector {
         .detach_and_log_err(cx);
     }
 
-    /// The thread notifies for every streamed chunk, so a file whose texts did not change keeps
-    /// the line counts diffed before instead of being diffed again.
+    /// A file whose lines are still the ones counted before keeps its counts.
     fn read_changes(&self, cx: &App) -> Vec<ChangedFile> {
         self.thread
             .read(cx)
@@ -371,7 +370,7 @@ impl Inspector {
                 let (added, removed) = self
                     .changes
                     .iter()
-                    .find(|previous| Arc::ptr_eq(&previous.diff, &diff) || previous.diff == diff)
+                    .find(|previous| Arc::ptr_eq(&previous.lines, &computed.lines))
                     .map(|previous| (previous.added, previous.removed))
                     .unwrap_or((computed.added, computed.removed));
                 ChangedFile {

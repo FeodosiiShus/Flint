@@ -47,7 +47,7 @@ fn default_options() -> Value {
 
 /// An agent that numbers its sessions, keeps each session's options, and
 /// leaves whatever `hook` takes to it. Prompts stay open.
-fn agent(
+pub(super) fn agent(
     hook: impl Fn(&Value, &FakeAgentHandle) -> bool + Send + Sync + 'static,
 ) -> Arc<FakeLauncher> {
     let sessions = Mutex::new(0);
@@ -115,7 +115,7 @@ fn options_for(harness: Harness, model: Option<&str>) -> StartOptions {
     }
 }
 
-fn start_with(
+pub(super) fn start_with(
     harness: Harness,
     model: Option<&str>,
     prompt: Option<&str>,
@@ -127,18 +127,18 @@ fn start_with(
     cx.new(|cx| AgentThread::start(options_for(harness, model), prompt, launcher, None, cx))
 }
 
-fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
+pub(super) fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
     let thread = start_with(Harness::ClaudeCode, None, None, launcher, cx);
     cx.run_until_parked();
     thread
 }
 
-fn send(thread: &Entity<AgentThread>, text: &str, cx: &mut TestAppContext) {
+pub(super) fn send(thread: &Entity<AgentThread>, text: &str, cx: &mut TestAppContext) {
     thread.update(cx, |thread, cx| thread.send(text.into(), cx));
     cx.run_until_parked();
 }
 
-fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
+pub(super) fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
     launcher
         .agent()
         .received
@@ -150,7 +150,7 @@ fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
 }
 
 /// The text of every prompt sent, with its session.
-fn prompts(launcher: &FakeLauncher) -> Vec<(String, String)> {
+pub(super) fn prompts(launcher: &FakeLauncher) -> Vec<(String, String)> {
     requests(launcher, "session/prompt")
         .iter()
         .map(|request| {
@@ -183,7 +183,7 @@ fn answer_prompt(launcher: &FakeLauncher, index: usize, stop_reason: &str) {
         .respond(&id, json!({"stopReason": stop_reason}));
 }
 
-fn messages(thread: &AgentThread) -> Vec<String> {
+pub(super) fn messages(thread: &AgentThread) -> Vec<String> {
     thread
         .entries
         .iter()
@@ -244,7 +244,7 @@ fn record_statuses(
     statuses
 }
 
-fn past_session(id: &str) -> PastSession {
+pub(super) fn past_session(id: &str) -> PastSession {
     PastSession {
         id: id.to_string().into(),
         cwd: PathBuf::from("/code/app"),
@@ -466,16 +466,27 @@ async fn messages_typed_while_a_new_conversation_starts_reach_it_in_order(cx: &m
         .agent()
         .respond(&id, json!({"sessionId": "session-2"}));
     cx.run_until_parked();
-    assert_eq!(
-        prompts(&launcher),
-        [("session-2".into(), "first\n\nsecond".into())]
-    );
+    let first = ("session-2".to_string(), "first".to_string());
+    let second = ("session-2".to_string(), "second".to_string());
+    assert_eq!(prompts(&launcher), [first.clone()]);
+    thread.read_with(cx, |thread, _| assert_eq!(messages(thread), ["> first"]));
+    end_turn(&launcher, cx);
+    assert_eq!(prompts(&launcher), [first, second]);
     thread.read_with(cx, |thread, _| {
         assert_eq!(messages(thread), ["> first", "> second"]);
     });
 }
 
-fn held_load(fails: bool) -> (Arc<FakeLauncher>, impl Fn(&FakeLauncher)) {
+pub(super) fn end_turn(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) {
+    let prompts = requests(launcher, "session/prompt");
+    let id = prompts.last().expect("a turn runs")["id"].clone();
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+}
+
+pub(super) fn held_load(fails: bool) -> (Arc<FakeLauncher>, impl Fn(&FakeLauncher)) {
     let held = Arc::new(Mutex::new(None));
     let launcher = agent({
         let held = held.clone();
@@ -529,10 +540,11 @@ async fn messages_typed_while_a_session_loads_come_after_its_history(cx: &mut Te
     assert!(prompts(&launcher).is_empty());
     finish(&launcher);
     cx.run_until_parked();
-    assert_eq!(
-        prompts(&launcher),
-        [("earlier".into(), "go on\n\nplease".into())]
-    );
+    let first = ("earlier".to_string(), "go on".to_string());
+    let second = ("earlier".to_string(), "please".to_string());
+    assert_eq!(prompts(&launcher), [first.clone()]);
+    end_turn(&launcher, cx);
+    assert_eq!(prompts(&launcher), [first, second]);
     thread.read_with(cx, |thread, _| {
         assert_eq!(
             messages(thread),

@@ -14,9 +14,10 @@ use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
+    AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
     TranscriptState, UNTITLED,
     elicitation::{Elicitation, ElicitationResponse},
+    message_queue::{MessageQueue, UserMessage},
     text_of,
 };
 use crate::{acp, harness::Harness};
@@ -43,8 +44,6 @@ pub(super) enum MidTurnMessages {
     Join,
     /// They wait for its end: the turn only runs one of Flint's commands.
     Wait,
-    /// They wait off the transcript, which the turn is about to empty.
-    Hold,
 }
 
 enum StopRequest {
@@ -104,6 +103,9 @@ pub(super) struct PreviousSession {
     pub credits: Option<f64>,
     pub options: Vec<ThreadOption>,
     pub transcript: TranscriptState,
+    pub queue: MessageQueue,
+    /// What it means for this session when the switch succeeds.
+    pub change: SessionChange,
 }
 
 /// A message handed to the agent, which some agents echo as an update.
@@ -189,22 +191,6 @@ impl AgentThread {
             && !self.is_agent_gone()
     }
 
-    /// Whether messages stay off the transcript for now, because it is being
-    /// replaced or replayed and they would end up in the middle of it.
-    pub(super) fn holds_messages(&self) -> bool {
-        let is_replaced = match &self.loading {
-            Some(Loading::Restored | Loading::Fork | Loading::Switch(_) | Loading::Reload(_)) => {
-                true
-            }
-            Some(Loading::First) | None => false,
-        };
-        is_replaced
-            || self
-                .turn
-                .as_ref()
-                .is_some_and(|turn| turn.messages == MidTurnMessages::Hold)
-    }
-
     /// Whether a message can join the running turn, in the agent's own way.
     pub(super) fn turn_takes_messages(&self) -> bool {
         self.is_in_turn()
@@ -215,21 +201,28 @@ impl AgentThread {
                 .is_none_or(|turn| turn.messages == MidTurnMessages::Join)
     }
 
+    /// Whether `message` can join the running turn. Kiro takes only text then.
+    pub(super) fn turn_can_take(&self, message: &UserMessage) -> bool {
+        self.turn_takes_messages()
+            && (self.supports_steering || self.kiro.is_some() && message.images.is_empty())
+    }
+
+    /// Whether a message typed now is the one a new session starts with, which
+    /// shows at once as the one given to [`Self::start`] does.
+    pub(super) fn awaits_opening_prompt(&self) -> bool {
+        matches!(self.loading, Some(Loading::First))
+            && self.opening_prompt.is_none()
+            && !self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+    }
+
     pub(super) fn show_user_message(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.entries.push(ThreadEntry::User {
-            text: text.to_string().into(),
-        });
+        self.push_user_entry(text.to_string());
         if !self.has_agent_title && self.title == UNTITLED {
             self.title = crate::harness::session_title(Some(text));
             cx.emit(ThreadEvent::TitleChanged);
-        }
-    }
-
-    /// Shows the messages kept off the transcript, and queues them.
-    pub(super) fn release_held_messages(&mut self, cx: &mut Context<Self>) {
-        for text in std::mem::take(&mut self.held_messages) {
-            self.show_user_message(&text, cx);
-            self.queue(text);
         }
     }
 
@@ -240,10 +233,13 @@ impl AgentThread {
             let command = self.omp.extension.deferred.remove(0);
             self.send(command, cx);
         }
-        if self.can_start_turn()
-            && let Some(prompt) = self.queued_prompt.take()
-        {
+        if !self.can_start_turn() {
+            return;
+        }
+        if let Some(prompt) = self.opening_prompt.take() {
             self.run_turn(prompt, cx);
+        } else if let Some(message) = self.queue.pop() {
+            self.start_turn(message, cx);
         }
     }
 
@@ -285,14 +281,12 @@ impl AgentThread {
                 .reported_message
                 .as_ref()
                 .is_some_and(|(entry, reported)| Some(*entry) == last && *reported == id);
-            match self.entries.last_mut() {
-                Some(ThreadEntry::User { text: existing }) if continues => {
-                    *existing = format!("{existing}{text}").into();
-                }
-                _ => {
-                    self.reported_message = Some((self.entries.len(), id));
-                    self.entries.push(ThreadEntry::User { text: text.into() });
-                }
+            if continues && let Some(ThreadEntry::User { text: existing }) = self.entries.last_mut()
+            {
+                *existing = format!("{existing}{text}").into();
+            } else {
+                self.reported_message = Some((self.entries.len(), id));
+                self.push_user_entry(text);
             }
         }
         self.note_kiro_user_message(chunk.meta.as_ref(), None);
@@ -301,14 +295,14 @@ impl AgentThread {
     /// Marks what still runs as cancelled: nothing will report its end. A
     /// tool the agent does report on afterwards shows what it says.
     pub(super) fn cancel_open_tools(&mut self) {
-        let own_tools = self.entries.iter_mut().filter_map(|entry| match entry {
-            ThreadEntry::Tool(tool) => Some(tool),
-            _ => None,
+        self.entries.update_each(|entry| {
+            if let ThreadEntry::Tool(tool) = entry {
+                tool.cancel_if_open()
+            } else {
+                false
+            }
         });
-        for tool in own_tools {
-            tool.cancel_if_open();
-        }
-        self.refresh_changed_files();
+        self.changed_files_are_stale = true;
     }
 
     /// Answers the permissions and forms of `asked_by` as cancelled; it gets
@@ -331,9 +325,11 @@ impl AgentThread {
             });
         self.elicitations = kept;
         for permission in permissions {
+            self.note_permission_update(&permission);
             self.cancel_permission(permission.request_id);
         }
         for elicitation in elicitations {
+            self.note_elicitation_update(&elicitation);
             self.cancel_elicitation(elicitation.request_id);
         }
     }
@@ -362,13 +358,24 @@ impl AgentThread {
     /// `$/cancel_request`: takes away the card of a request the agent no
     /// longer waits on.
     pub(super) fn withdraw_request(&mut self, request_id: &Value, cx: &mut Context<Self>) {
-        let open = self.permissions.len() + self.elicitations.len();
-        self.permissions
-            .retain(|permission| permission.request_id != *request_id);
-        self.elicitations
-            .retain(|elicitation| elicitation.request_id != *request_id);
-        if self.permissions.len() + self.elicitations.len() == open {
+        let permission = self
+            .permissions
+            .iter()
+            .position(|permission| permission.request_id == *request_id)
+            .map(|index| self.permissions.remove(index));
+        let elicitation = self
+            .elicitations
+            .iter()
+            .position(|elicitation| elicitation.request_id == *request_id)
+            .map(|index| self.elicitations.remove(index));
+        if permission.is_none() && elicitation.is_none() {
             return;
+        }
+        if let Some(permission) = permission {
+            self.note_permission_update(&permission);
+        }
+        if let Some(elicitation) = elicitation {
+            self.note_elicitation_update(&elicitation);
         }
         if let Some(connection) = &self.connection {
             connection
@@ -384,12 +391,14 @@ impl AgentThread {
 
     /// Stops the running turn, or goes back to the session before the one
     /// being opened. Once the agent has ignored that for a while, it ends the
-    /// agent.
+    /// agent. Queued messages stay until the user sends one.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.queue.pause();
         if self.harness == Harness::Omp {
             self.pause_omp_loop();
             self.omp.extension.deferred.clear();
         }
+        self.pending_images.clear();
         let has_no_other_session = match &self.loading {
             Some(Loading::First | Loading::Restored | Loading::Reload(_)) => true,
             Some(Loading::Fork | Loading::Switch(_)) | None => false,
@@ -404,9 +413,12 @@ impl AgentThread {
             self.finish_loading(LoadingEnd::Stopped, cx);
             return;
         }
-        self.release_held_messages(cx);
-        self.queued_prompt = None;
-        self.pending_images.clear();
+        self.stop_turn(cx);
+        self.publish(cx);
+    }
+
+    /// Tells the agent to end the running turn, and everything it asks.
+    pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
         if let Some(turn) = &self.turn {
             match turn.stop {
                 StopRequest::None => {}
@@ -422,6 +434,7 @@ impl AgentThread {
         else {
             return;
         };
+        self.flush_streamed_text(cx);
         self.turn_down_requests(|_, _| true);
         connection
             .notify(
@@ -430,7 +443,8 @@ impl AgentThread {
             )
             .log_err();
         self.cancel_open_tools();
-        self.children.cancel_open_tools();
+        let children = self.children.cancel_open_tools();
+        self.note_child_updates(children);
         if let Some(turn) = &mut self.turn {
             turn.stop = StopRequest::Asked {
                 _patience: cx.spawn(async move |this, cx| {
@@ -472,13 +486,19 @@ impl AgentThread {
         self.sent_messages.clear();
         self.effort_raise = None;
         self.pending_choices.clear();
+        self.flush_streamed_text(cx);
         self.end_thoughts();
         self.cancel_open_tools();
-        self.children.stop_all();
-        self.permissions.clear();
-        self.elicitations.clear();
-        self.release_held_messages(cx);
-        self.queued_prompt = None;
+        let children = self.children.stop_all();
+        self.note_child_updates(children);
+        for permission in std::mem::take(&mut self.permissions) {
+            self.note_permission_update(&permission);
+        }
+        for elicitation in std::mem::take(&mut self.elicitations) {
+            self.note_elicitation_update(&elicitation);
+        }
+        self.opening_prompt = None;
+        self.queue.pause();
         self.pending_images.clear();
         self.omp.extension.deferred.clear();
         self.omp.extension.tree_loading = false;
@@ -514,6 +534,12 @@ impl AgentThread {
         };
         self.loading_id += 1;
         let succeeded = matches!(end, LoadingEnd::Opened);
+        let change = match &loading {
+            Loading::First | Loading::Restored => Some(SessionChange::Started),
+            Loading::Fork => Some(SessionChange::Switched),
+            Loading::Switch(previous) => Some(previous.change),
+            Loading::Reload(_) => None,
+        };
         let replayed_messages = match loading {
             Loading::First => Some(0),
             Loading::Restored => Some(super::kiro::checkpoints::user_messages(&self.entries)),
@@ -543,6 +569,16 @@ impl AgentThread {
                 None
             }
         };
+        if succeeded
+            && let Some(change) = change
+            && let Some(session_id) = &self.session_id
+        {
+            cx.emit(ThreadEvent::SessionChanged {
+                session_id: session_id.0.to_string().into(),
+                change,
+            });
+        }
+        self.flush_streamed_text(cx);
         self.end_thoughts();
         match &end {
             LoadingEnd::Opened => {}
@@ -559,11 +595,6 @@ impl AgentThread {
         } else {
             self.finish_kiro_switch(succeeded, cx);
         }
-        self.release_held_messages(cx);
-        if matches!(end, LoadingEnd::Stopped) {
-            self.queued_prompt = None;
-            self.pending_images.clear();
-        }
         self.run_waiting_work(cx);
         if self.status == settled {
             cx.emit(ThreadEvent::StatusChanged);
@@ -576,8 +607,11 @@ impl AgentThread {
         self.title = previous.title;
         self.has_agent_title = previous.has_agent_title;
         self.options = previous.options;
+        self.options_have_changed = true;
         self.pending_choices.clear();
         self.restore_transcript(previous.transcript);
+        self.flush_streamed_text(cx);
+        self.queue.put_back(previous.queue);
         self.cost = previous.cost;
         self.credits = previous.credits;
         cx.emit(ThreadEvent::TitleChanged);

@@ -394,6 +394,7 @@ fn read_ranges_and_answers() {
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
         failure: None,
+        readings: Default::default(),
     };
     assert_eq!(
         tool_view(&ask).unwrap().body,
@@ -1382,6 +1383,7 @@ fn omp_tool(
         raw_input: Some(input),
         tool_name: Some(name.to_string().into()),
         failure: None,
+        readings: Default::default(),
     }
 }
 
@@ -2835,6 +2837,7 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
             ],
         }})),
         failure: None,
+        readings: Default::default(),
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -8219,7 +8222,8 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
     assert_eq!(prompt_texts(&launcher), ["work"]);
     thread.read_with(cx, |thread, _| {
         assert!(thread.status.is_running());
-        assert!(thread.entries.iter().any(|entry| matches!(
+        assert_eq!(super::super::tests::queued_texts(thread), ["later"]);
+        assert!(!thread.entries.iter().any(|entry| matches!(
             entry,
             ThreadEntry::User { text } if text == "later"
         )));

@@ -457,6 +457,7 @@ mod tests {
                         raw_input: None,
                         tool_name: None,
                         failure: None,
+                        readings: Default::default(),
                     })
                 })
                 .collect(),

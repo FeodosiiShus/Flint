@@ -542,6 +542,7 @@ impl AgentThread {
                 self.cancel_elicitation(elicitation.request_id)
             }
             Ok(elicitation) => {
+                self.note_elicitation_update(&elicitation);
                 self.elicitations.push(elicitation);
                 self.settle_status(cx);
             }
@@ -577,6 +578,7 @@ impl AgentThread {
             return;
         };
         let elicitation = self.elicitations.remove(index);
+        self.note_elicitation_update(&elicitation);
         if let Some(connection) = &self.connection {
             connection
                 .respond(elicitation.request_id, response.to_json())
@@ -591,13 +593,19 @@ impl AgentThread {
         let Some(id) = params.get("elicitationId").and_then(Value::as_str) else {
             return;
         };
-        self.elicitations.retain(|elicitation| {
-            !matches!(
-                &elicitation.kind,
-                ElicitationKind::Url { elicitation_id: Some(elicitation_id), .. }
-                    if elicitation_id.as_ref() == id
-            )
-        });
+        let (completed, waiting) = std::mem::take(&mut self.elicitations)
+            .into_iter()
+            .partition::<Vec<_>, _>(|elicitation| {
+                matches!(
+                    &elicitation.kind,
+                    ElicitationKind::Url { elicitation_id: Some(elicitation_id), .. }
+                        if elicitation_id.as_ref() == id
+                )
+            });
+        self.elicitations = waiting;
+        for elicitation in completed {
+            self.note_elicitation_update(&elicitation);
+        }
         self.settle_status(cx);
     }
 }

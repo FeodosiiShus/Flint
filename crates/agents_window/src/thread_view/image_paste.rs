@@ -2,16 +2,16 @@
 //! and Codex take one: the image goes with the next message, and
 //! `[Image #1]` marks where it was pasted.
 
-use agent_client_protocol_schema::v1 as schema;
-use base64::Engine as _;
-use gpui::{ClipboardEntry, Context, Window};
+use std::sync::Arc;
+
+use gpui::{ClipboardEntry, Context, Image, Window};
 
 use super::composer::ComposerArea;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PastedImage {
     pub(crate) number: usize,
-    pub(crate) content: schema::ImageContent,
+    pub(crate) image: Arc<Image>,
 }
 
 pub(crate) fn image_marker(number: usize) -> String {
@@ -29,10 +29,9 @@ impl ComposerArea {
             return false;
         };
         let images = item
-            .entries()
-            .iter()
+            .into_entries()
             .filter_map(|entry| match entry {
-                ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(image.clone()),
+                ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(Arc::new(image)),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -42,13 +41,7 @@ impl ComposerArea {
         let mut markers = String::new();
         for image in images {
             let number = next_image_number(&self.pasted_images);
-            self.pasted_images.push(PastedImage {
-                number,
-                content: schema::ImageContent::new(
-                    base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-                    image.format.mime_type(),
-                ),
-            });
+            self.pasted_images.push(PastedImage { number, image });
             markers.push_str(&image_marker(number));
             markers.push(' ');
         }
@@ -59,7 +52,7 @@ impl ComposerArea {
 
     /// The pasted images whose marker is still in `text`; the rest were
     /// deleted with their marker.
-    pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<schema::ImageContent> {
+    pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<Arc<Image>> {
         drain_marked_images(&mut self.pasted_images, text)
     }
 }
@@ -76,21 +69,15 @@ pub(crate) fn next_image_number(pasted: &[PastedImage]) -> usize {
 }
 
 /// The images whose marker `text` still holds, in the order they were pasted.
-pub(crate) fn images_still_marked(
-    pasted: Vec<PastedImage>,
-    text: &str,
-) -> Vec<schema::ImageContent> {
+pub(crate) fn images_still_marked(pasted: Vec<PastedImage>, text: &str) -> Vec<Arc<Image>> {
     pasted
         .into_iter()
         .filter(|image| text.contains(&image_marker(image.number)))
-        .map(|image| image.content)
+        .map(|pasted| pasted.image)
         .collect()
 }
 
-pub(crate) fn drain_marked_images(
-    pasted: &mut Vec<PastedImage>,
-    text: &str,
-) -> Vec<schema::ImageContent> {
+pub(crate) fn drain_marked_images(pasted: &mut Vec<PastedImage>, text: &str) -> Vec<Arc<Image>> {
     images_still_marked(std::mem::take(pasted), text)
 }
 
@@ -101,12 +88,18 @@ mod tests {
     fn pasted(number: usize) -> PastedImage {
         PastedImage {
             number,
-            content: schema::ImageContent::new(format!("data-{number}"), "image/png"),
+            image: Arc::new(Image::from_bytes(
+                gpui::ImageFormat::Png,
+                format!("data-{number}").into_bytes(),
+            )),
         }
     }
 
-    fn data(images: Vec<schema::ImageContent>) -> Vec<String> {
-        images.into_iter().map(|image| image.data).collect()
+    fn data(images: Vec<Arc<Image>>) -> Vec<String> {
+        images
+            .into_iter()
+            .map(|image| String::from_utf8(image.bytes.clone()).unwrap())
+            .collect()
     }
 
     #[test]
@@ -314,12 +307,13 @@ mod tests {
 
     #[test]
     fn images_still_marked_keeps_image_content_metadata() {
-        let image = PastedImage {
+        let image = Arc::new(Image::from_bytes(gpui::ImageFormat::Jpeg, b"abc".to_vec()));
+        let pasted = PastedImage {
             number: 1,
-            content: schema::ImageContent::new("abc", "image/jpeg"),
+            image: image.clone(),
         };
-        let images = images_still_marked(vec![image], "[Image #1]");
-        assert_eq!(images, [schema::ImageContent::new("abc", "image/jpeg")]);
+        let images = images_still_marked(vec![pasted], "[Image #1]");
+        assert_eq!(images, [image]);
     }
 
     #[test]

@@ -1934,9 +1934,22 @@ impl AgentsWindow {
         });
         let subscriptions = vec![
             cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
-                if let ThreadEvent::SpawnSession { prompt, title } = event {
-                    this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
-                    return;
+                match event {
+                    ThreadEvent::SpawnSession { prompt, title } => {
+                        this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
+                        return;
+                    }
+                    ThreadEvent::NewEntry
+                    | ThreadEvent::EntryUpdated(_)
+                    | ThreadEvent::EntriesRemoved(_)
+                    | ThreadEvent::EntriesReset
+                    | ThreadEvent::QueueChanged
+                    | ThreadEvent::MessageSent
+                    | ThreadEvent::SessionChanged { .. } => return,
+                    ThreadEvent::OptionsChanged => this.note_session_model(id, cx),
+                    ThreadEvent::StatusChanged
+                    | ThreadEvent::TitleChanged
+                    | ThreadEvent::TurnFinished => {}
                 }
                 let status = matches!(event, ThreadEvent::StatusChanged)
                     .then(|| thread.read(cx).status.clone());
@@ -1977,7 +1990,6 @@ impl AgentsWindow {
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 move |this, thread, cx| {
-                    this.note_session_model(id, cx);
                     this.sync_changed_session(id, cx);
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();

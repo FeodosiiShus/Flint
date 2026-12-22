@@ -19,9 +19,10 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, OptionChoice, SlashCommand, ThreadEntry, ThreadEvent,
-    ThreadOption, ToolFailure,
+    AgentThread, OptionCategory, OptionChoice, SessionChange, SlashCommand, ThreadEntry,
+    ThreadEvent, ThreadOption, ToolFailure,
     activity::{Loading, LoadingEnd},
+    message_queue::UserMessage,
 };
 
 /// Kiro's steering request: a message sent during a turn joins it. It keeps
@@ -609,6 +610,21 @@ impl KiroState {
             .iter()
             .find(|(index, _)| *index == entry_index)
             .map(|(_, id)| id)
+    }
+
+    /// Follows the removal of an entry from the transcript.
+    pub(super) fn entry_removed(&mut self, index: usize) {
+        self.message_ids.retain(|(entry, _)| *entry != index);
+        let entries = self
+            .message_ids
+            .iter_mut()
+            .map(|(entry, _)| entry)
+            .chain(self.merge.iter_mut().map(|merge| &mut merge.request_entry));
+        for entry in entries {
+            if *entry > index {
+                *entry -= 1;
+            }
+        }
     }
 
     pub fn read_initialize(&mut self, response: &schema::InitializeResponse) {
@@ -1653,11 +1669,9 @@ impl AgentThread {
         let now = cx.background_executor().now();
         self.children
             .upsert_kiro_child(&parent, id.clone(), name, task, now);
-        if !self
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::Subagent(existing) if existing == &id))
-        {
+        if self.entries.has_subagent(&id) {
+            self.note_child_update(&id);
+        } else {
             self.entries.push(ThreadEntry::Subagent(id));
         }
     }
@@ -1669,8 +1683,7 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) {
         self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
-        let now = cx.background_executor().now();
-        self.children.apply(subtask_id.as_ref(), update, now);
+        self.apply_child_update(&subtask_id, update, cx);
     }
 
     pub(super) fn apply_kiro_tool_call(
@@ -1692,12 +1705,10 @@ impl AgentThread {
         let Some(subtask_id) = tool_subtask_id(tool_call.meta.as_ref()) else {
             return false;
         };
-        self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
-        let now = cx.background_executor().now();
-        self.children.apply(
-            subtask_id.as_ref(),
+        self.apply_kiro_child_update(
+            subtask_id,
             schema::SessionUpdate::ToolCall(tool_call.clone()),
-            now,
+            cx,
         );
         true
     }
@@ -1766,28 +1777,32 @@ impl AgentThread {
         let Some(subtask_id) = meta_id else {
             return false;
         };
-        self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
-        let now = cx.background_executor().now();
-        self.children.apply(
-            subtask_id.as_ref(),
+        self.apply_kiro_child_update(
+            subtask_id,
             schema::SessionUpdate::ToolCallUpdate(update.clone()),
-            now,
+            cx,
         );
         true
     }
 
-    /// Hands a message to the running turn through `_session/steer`; one the
-    /// agent drops waits for a turn of its own.
-    pub(super) fn kiro_steer(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Hands a message, which the last entry shows, to the running turn through
+    /// `_session/steer`; one the agent drops waits for a turn of its own.
+    pub(super) fn kiro_steer(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        let joining = self.note_joining_message();
+        let message = UserMessage {
+            text: text.clone(),
+            images: Vec::new(),
+        };
         let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
-            self.queue(text);
+            self.queue_refused_message(joining, message, cx);
             return;
         };
         let response = connection.request::<_, Value>(
             STEER_METHOD,
-            json!({"sessionId": session_id.0.as_ref(), "message": text}),
+            json!({"sessionId": session_id.0.as_ref(), "message": text.as_ref()}),
         );
         self.note_sent_message(&text);
+        cx.emit(ThreadEvent::MessageSent);
         cx.spawn(async move |this, cx| {
             let response = response.await;
             this.update(cx, |this, cx| {
@@ -1798,8 +1813,10 @@ impl AgentThread {
                         false
                     }
                 };
-                if !queued {
-                    this.queue_refused_message(text, cx);
+                if queued {
+                    this.take_joining_message(joining);
+                } else {
+                    this.queue_refused_message(joining, message, cx);
                 }
             })
             .log_err();
@@ -2111,17 +2128,10 @@ impl AgentThread {
 
     /// Starts a turn with `text` even though it was typed as a command.
     fn send_to_agent(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.holds_messages() {
-            self.held_messages.push(text);
-            return;
-        }
-        self.entries.push(ThreadEntry::User {
-            text: text.clone().into(),
-        });
         if self.can_start_turn() {
-            self.run_turn(text, cx);
+            self.start_turn(text.into(), cx);
         } else {
-            self.queue(text);
+            self.queue.push(text.into());
         }
     }
 
@@ -2415,17 +2425,19 @@ impl AgentThread {
         self.fork_kiro_session(
             json!({"messageId": message_id.as_ref(), "createdReason": "rewind"}),
             self.title.clone(),
+            SessionChange::Replaced,
             "Rewind failed",
             cx,
         );
     }
 
     /// Copies the session, then shows the copy as `title`. `meta` tells Kiro
-    /// what the copy is for.
+    /// what the copy is for, `change` tells the listeners.
     pub(super) fn fork_kiro_session(
         &mut self,
         meta: Value,
         title: SharedString,
+        change: SessionChange,
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
@@ -2464,6 +2476,7 @@ impl AgentThread {
                             updated_at: None,
                         },
                         false,
+                        change,
                         cx,
                     ),
                     Err(error) => this.finish_loading(
