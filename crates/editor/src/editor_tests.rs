@@ -44093,6 +44093,58 @@ async fn test_sticky_scroll(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_sticky_scroll_keeps_only_items_spanning_rows(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    let one_row_items = "const ONE: u32 = 1; ".repeat(100);
+    cx.set_state(&format!(
+        "ˇimpl Bar {{\n    {one_row_items}\n    const TWO: u32 = 2;\n    const THREE: u32 = 3;\n}}\n"
+    ));
+    cx.update_editor(|editor, _, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .unwrap()
+            .update(cx, |buffer, cx| {
+                buffer.set_language(Some(rust_lang()), cx);
+            })
+    });
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.scroll(gpui::Point { x: 0., y: 1.5 }, window, cx);
+    });
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let item_rows = editor
+            .sticky_headers
+            .iter()
+            .flatten()
+            .map(|item| {
+                item.range.start.to_point(snapshot.buffer_snapshot()).row
+                    ..item.range.end.to_point(snapshot.buffer_snapshot()).row
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(item_rows, vec![0..4]);
+
+        let headers = EditorElement::sticky_headers(editor, &snapshot)
+            .into_iter()
+            .map(
+                |StickyHeader {
+                     start_point,
+                     offset,
+                     ..
+                 }| (start_point, offset),
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(headers, vec![(Point { row: 0, column: 0 }, 0.0)]);
+    });
+}
+
+#[gpui::test]
 async fn test_sticky_scroll_with_decoration_prefix_in_item(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;

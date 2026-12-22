@@ -27,7 +27,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseExitEvent, ParentElement, Pixels, Point, PromptLevel, Render,
     ScrollStrategy, Stateful, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
     Window, actions, anchored, deferred, div, hsla, linear_color_stop, linear_gradient, point, px,
-    size, transparent_white, uniform_list,
+    size, uniform_list,
 };
 use itertools::Itertools;
 use language::DiagnosticSeverity;
@@ -828,22 +828,16 @@ fn show_error_toast(workspace: &WeakEntity<Workspace>, message: String, cx: &mut
         .log_err();
 }
 
-fn get_item_color(is_sticky: bool, has_background_image: bool, cx: &App) -> ItemColors {
+fn get_item_color(has_background_image: bool, cx: &App) -> ItemColors {
     let colors = cx.theme().colors();
 
     ItemColors {
-        default: if is_sticky {
-            colors.panel_overlay_background
-        } else if has_background_image {
+        default: if has_background_image {
             gpui::transparent_black()
         } else {
             colors.panel_background
         },
-        hover: if is_sticky {
-            colors.panel_overlay_hover
-        } else {
-            colors.element_hover
-        },
+        hover: colors.element_hover,
         marked: colors.element_selected,
         marked_inactive: inactive_selection_color(
             colors.element_background,
@@ -6044,15 +6038,9 @@ impl ProjectPanel {
         let is_sticky = details.sticky.is_some();
         let sticky_index = details.sticky.as_ref().map(|this| this.sticky_index);
         let settings = ProjectPanelSettings::get_global(cx);
-        let rounded_selection = settings.rounded_selection;
         let metrics = TreeRowMetrics::for_density(tree_density(cx));
         let indent_step = px(settings.indent_size);
         let row_height = metrics.entry_height(settings.entry_spacing);
-        let row_border = if rounded_selection {
-            Pixels::ZERO
-        } else {
-            px(1.)
-        };
         let icon_size = IconSize::Custom(rems(
             f32::from(TREE_ICON_SIZE) / f32::from(window.rem_size()),
         ));
@@ -6086,7 +6074,7 @@ impl ProjectPanel {
         let diagnostic_count = details.diagnostic_count;
         let has_background_image =
             ui::has_background_image(ui::BackgroundImageTarget::EditorAndTools, window, cx);
-        let item_colors = get_item_color(is_sticky, has_background_image, cx);
+        let item_colors = get_item_color(has_background_image, cx);
         let icon_color = Color::Custom(cx.theme().colors().icon);
 
         let canonical_path = details.canonical_path.clone();
@@ -6095,24 +6083,12 @@ impl ProjectPanel {
 
         let depth = details.depth;
         let worktree_id = details.worktree_id;
-        let content_left = metrics.control_left(indent_step, depth) - row_border;
+        let content_left = metrics.control_left(indent_step, depth);
         let pill_left = metrics.selection_left(indent_step, depth, reserves_chevron_slot);
         let (marked_above, marked_below) = if is_marked && !is_sticky {
             self.marked_neighbours(entry_id, worktree_id)
         } else {
             (false, false)
-        };
-
-        let bg_color = if is_marked && !rounded_selection {
-            item_colors.marked
-        } else {
-            item_colors.default
-        };
-
-        let bg_hover_color = if is_marked {
-            item_colors.marked
-        } else {
-            item_colors.hover
         };
 
         let validation_color_and_message = if show_editor {
@@ -6137,20 +6113,6 @@ impl ProjectPanel {
         let focused_border_color = match validation_color_and_message {
             Some((color, _)) => color,
             None => item_colors.focused,
-        };
-
-        let border_color = if rounded_selection {
-            gpui::transparent_black()
-        } else if show_focused_border {
-            focused_border_color
-        } else {
-            bg_color
-        };
-
-        let border_hover_color = if show_focused_border {
-            focused_border_color
-        } else {
-            bg_hover_color
         };
 
         let folded_directory_drag_target = self.folded_directory_drag_target;
@@ -6181,15 +6143,13 @@ impl ProjectPanel {
             }
         };
         let is_drag_target = !is_sticky && is_highlighted && folded_directory_drag_target.is_none();
-        let selection_pill = rounded_selection.then(|| {
-            selection_pill_colors(
-                &item_colors,
-                is_marked,
-                is_drag_target,
-                panel_contains_focus,
-                show_cursor_ring.then_some(focused_border_color),
-            )
-        });
+        let selection_pill = selection_pill_colors(
+            &item_colors,
+            is_marked,
+            is_drag_target,
+            panel_contains_focus,
+            show_cursor_ring.then_some(focused_border_color),
+        );
         let knockout_behind_pill = |pill_color: Hsla| {
             if item_colors.default.is_opaque() {
                 item_colors.default.blend(pill_color)
@@ -6199,13 +6159,8 @@ impl ProjectPanel {
                 pill_color
             }
         };
-        let (knockout_color, knockout_hover_color) = match selection_pill {
-            Some(pill) => (
-                knockout_behind_pill(pill.background),
-                knockout_behind_pill(pill.hover_background),
-            ),
-            None => (bg_color, bg_hover_color),
-        };
+        let knockout_color = knockout_behind_pill(selection_pill.background);
+        let knockout_hover_color = knockout_behind_pill(selection_pill.hover_background);
         let git_indicator = settings
             .git_status_indicator
             .then(|| git_status_indicator(details.git_status))
@@ -6254,20 +6209,10 @@ impl ProjectPanel {
             .cursor_pointer()
             .rounded_none()
             .h(row_height)
-            .bg(bg_color)
-            .when(!rounded_selection, |this| {
-                this.border_1().border_r_2().border_color(border_color)
-            })
-            .when(selection_pill.is_none(), |this| {
-                this.hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
-            })
+            .bg(item_colors.default)
             .when(is_sticky, |this| this.block_mouse_except_scroll())
             .when(!is_sticky, |this| {
-                this.when(selection_pill.is_none() && is_drag_target, |this| {
-                    this.border_color(transparent_white())
-                        .bg(item_colors.drag_over)
-                })
-                .when(settings.drag_and_drop, |this| {
+                this.when(settings.drag_and_drop, |this| {
                     let path_for_external_paths = path.clone();
                     let path_for_dragged_selection = path.clone();
                     let dragged_selection = DraggedSelection {
@@ -6598,31 +6543,23 @@ impl ProjectPanel {
                     cx.stop_propagation();
                 }),
             )
-            .when(is_sticky, |this| {
-                this.child(ui::background_image_layer(
-                    ui::BackgroundImageTarget::EditorAndTools,
-                    ui::BackgroundImageArea::Window,
-                    bg_color,
-                    true,
-                    gpui::Corners::default(),
-                ))
-            })
-            .when_some(selection_pill, |this, pill| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(pill_left)
-                        .right(TREE_SELECTION_INSET)
-                        .when(!marked_above, |this| this.rounded_t(TREE_SELECTION_RADIUS))
-                        .when(!marked_below, |this| this.rounded_b(TREE_SELECTION_RADIUS))
-                        .border_1()
-                        .border_color(pill.border)
-                        .bg(pill.background)
-                        .group_hover(GROUP_NAME, |style| style.bg(pill.hover_background)),
-                )
-            })
+            .when(is_sticky, |this| this.child(ui::island_cover_layer()))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(pill_left)
+                    .right(TREE_SELECTION_INSET)
+                    .when(!marked_above, |this| this.rounded_t(TREE_SELECTION_RADIUS))
+                    .when(!marked_below, |this| this.rounded_b(TREE_SELECTION_RADIUS))
+                    .border_1()
+                    .border_color(selection_pill.border)
+                    .bg(selection_pill.background)
+                    .group_hover(GROUP_NAME, |style| {
+                        style.bg(selection_pill.hover_background)
+                    }),
+            )
             .child(
                 ListItem::new(id)
                     .height(relative(1.))
@@ -6880,9 +6817,8 @@ impl ProjectPanel {
                         .right(px(-0.5))
                         .py_1()
                         .px_2()
-                        .border_1()
+                        .popup_surface(cx)
                         .border_color(color)
-                        .bg(cx.theme().colors().background)
                         .child(
                             Label::new(message)
                                 .color(Color::from(color))
@@ -8238,8 +8174,7 @@ impl Render for DraggedProjectEntryView {
                     .items_center()
                     .py_1()
                     .px_2()
-                    .rounded_lg()
-                    .bg(cx.theme().colors().background)
+                    .popup_surface(cx)
                     .map(|this| {
                         if self.selections.len() > 1 && self.selections.contains(&self.selection) {
                             this.child(Label::new(format!("{} entries", self.selections.len())))
@@ -8266,10 +8201,6 @@ impl EventEmitter<Event> for ProjectPanel {}
 impl EventEmitter<PanelEvent> for ProjectPanel {}
 
 impl Panel for ProjectPanel {
-    fn glass_background(&self, _: &App) -> bool {
-        false
-    }
-
     fn position(&self, _: &Window, cx: &App) -> DockPosition {
         match ProjectPanelSettings::get_global(cx).dock {
             DockSide::Left => DockPosition::Left,

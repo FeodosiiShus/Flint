@@ -144,21 +144,21 @@ fn upstream_uses_last_value_assigned() {
 }
 
 #[test]
-fn toolbar_widget_layout_constants_match_intellij_metrics() {
+fn toolbar_widget_layout_constants_match_the_design_metrics() {
     assert_eq!(TOOLBAR_WIDGET_ICON_SIDE, px(16.));
     assert_eq!(TOOLBAR_WIDGET_ARROW_SIDE, px(12.));
     assert_eq!(TOOLBAR_WIDGET_FOCUS_RING_WIDTH, px(2.));
-    assert_eq!(TOOLBAR_WIDGET_PADDING_LEFT, px(10.));
+    assert_eq!(TOOLBAR_WIDGET_PADDING_LEFT, px(8.));
     assert_eq!(TOOLBAR_WIDGET_PADDING_RIGHT, px(6.));
     assert_eq!(TOOLBAR_WIDGET_ICON_TEXT_GAP, px(6.));
     assert_eq!(TOOLBAR_WIDGET_CHEVRON_GAP, px(2.));
 }
 
 #[test]
-fn focus_ring_leaves_exactly_ten_and_six_pixels_of_padding() {
+fn focus_ring_leaves_exactly_eight_and_six_pixels_of_padding() {
     assert_eq!(
         TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
-        px(8.)
+        px(6.)
     );
     assert_eq!(
         TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH,

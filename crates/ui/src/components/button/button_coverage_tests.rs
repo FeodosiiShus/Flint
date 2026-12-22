@@ -1,7 +1,9 @@
 use super::Button;
 use crate::prelude::*;
-use crate::{KeybindingPosition, LabelSize};
-use gpui::{ElementId, SharedString};
+use crate::{KeybindingPosition, LabelSize, ToolbarWidgetColors};
+use gpui::{
+    Context, ElementId, Hsla, Modifiers, Render, SharedString, TestAppContext, VisualTestContext,
+};
 
 fn button() -> Button {
     Button::new("save", "Save")
@@ -175,6 +177,61 @@ fn button_disabled_updates_base() {
     assert!(button.base.disabled);
     let button = button.disabled(false);
     assert!(!button.base.disabled);
+}
+
+struct GhostButtons;
+
+impl Render for GhostButtons {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .items_start()
+            .child(
+                div()
+                    .uncovered_surface(cx)
+                    .debug_selector(|| "ghost-on-glass".to_string())
+                    .child(Button::new("glass", "Glass")),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "ghost-on-theme".to_string())
+                    .child(Button::new("theme", "Theme")),
+            )
+    }
+}
+
+fn hover_fill(cx: &mut VisualTestContext, selector: &'static str) -> Option<Hsla> {
+    let center = cx
+        .debug_bounds(selector)
+        .expect("the button is painted")
+        .center();
+    cx.simulate_mouse_move(center, None, Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, _| {
+        let position = center.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.bounds.contains(&position))
+            .filter_map(|quad| Some((quad.order, quad.background.as_solid()?)))
+            .filter(|(_, color)| color.a > 0.)
+            .max_by_key(|(order, _)| *order)
+            .map(|(_, color)| color)
+    })
+}
+
+#[gpui::test]
+fn ghost_button_hovers_with_the_glass_fill_only_on_glass(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings_store = settings::SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| GhostButtons);
+    let glass_hover = cx.update(|_, cx| ToolbarWidgetColors::on_frame(cx).hover);
+    let theme_hover = cx.update(|_, cx| cx.theme().colors().ghost_element_hover);
+    assert_ne!(glass_hover, theme_hover);
+    assert_eq!(hover_fill(cx, "ghost-on-glass"), Some(glass_hover));
+    assert_eq!(hover_fill(cx, "ghost-on-theme"), Some(theme_hover));
 }
 
 #[test]

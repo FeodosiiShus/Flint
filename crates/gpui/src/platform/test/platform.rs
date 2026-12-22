@@ -51,8 +51,6 @@ pub(crate) struct TestPlatform {
     idle_sleep_prevention_count: Arc<AtomicUsize>,
     idle_sleep_prevention_delay: Cell<Duration>,
     idle_sleep_prevention_fails: Cell<bool>,
-    native_glass: Cell<bool>,
-    native_glass_enabled: Cell<bool>,
     reduce_transparency: Cell<bool>,
     headless_renderer_factory:
         Option<Box<dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>>>,
@@ -170,8 +168,6 @@ impl TestPlatform {
             idle_sleep_prevention_count: Arc::new(AtomicUsize::new(0)),
             idle_sleep_prevention_delay: Cell::new(Duration::ZERO),
             idle_sleep_prevention_fails: Cell::new(false),
-            native_glass: Cell::new(false),
-            native_glass_enabled: Cell::new(true),
             reduce_transparency: Cell::new(false),
             weak: weak.clone(),
             opened_url: Default::default(),
@@ -340,11 +336,6 @@ impl TestPlatform {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_idle_sleep_prevention_fails(&self, fails: bool) {
         self.idle_sleep_prevention_fails.set(fails);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_native_glass(&self, native_glass: bool) {
-        self.native_glass.set(native_glass);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -692,14 +683,6 @@ impl Platform for TestPlatform {
 
     fn should_reduce_transparency(&self) -> bool {
         self.reduce_transparency.get()
-    }
-
-    fn supports_native_glass(&self) -> bool {
-        self.native_glass.get() && self.native_glass_enabled.get()
-    }
-
-    fn set_native_glass_enabled(&self, enabled: bool) {
-        self.native_glass_enabled.set(enabled);
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {

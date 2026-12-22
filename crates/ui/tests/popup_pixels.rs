@@ -10,8 +10,8 @@ use settings::{SettingsStore, ThemeColorsContent, ThemeStyleContent};
 use std::sync::Arc;
 use theme::LoadThemes;
 use ui::{
-    ActiveTheme, ContextMenu, POPUP_MENU_METRICS, POPUP_SURFACE_METRICS, PopupRowMetrics,
-    PopupRowStyle, StyledExt, TOOLTIP_METRICS, tooltip_container,
+    ActiveTheme, ContextMenu, GLASS_TINT, POPUP_MENU_METRICS, POPUP_SURFACE_METRICS,
+    PopupRowMetrics, PopupRowStyle, StyledSurface, TOOLTIP_METRICS, tooltip_container,
 };
 
 const TRANSLUCENT_ELEVATED_SURFACE: &str = "#22272f99";
@@ -30,9 +30,9 @@ const TOOLTIP_CONTENT_WIDTH: f32 = 100.;
 const TOOLTIP_CONTENT_HEIGHT: f32 = 40.;
 const CHANNEL_TOLERANCE: u8 = 2;
 
-struct PopupOverBackdrop;
+struct OpaqueSurfaceOverBackdrop;
 
-impl Render for PopupOverBackdrop {
+impl Render for OpaqueSurfaceOverBackdrop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().bg(gpui::rgb(BACKDROP)).child(
             div()
@@ -40,7 +40,7 @@ impl Render for PopupOverBackdrop {
                 .top(px(POPUP_ORIGIN))
                 .left(px(POPUP_ORIGIN))
                 .size(px(POPUP_SIZE))
-                .elevation_2(cx),
+                .tooltip_surface(cx),
         )
     }
 }
@@ -187,7 +187,7 @@ impl Scale {
 }
 
 #[test]
-fn pixels_popup_surface_stays_opaque_when_the_theme_override_is_translucent() {
+fn pixels_an_opaque_surface_stays_opaque_when_the_theme_override_is_translucent() {
     let mut cx = headless_app_with_popup_overrides();
     let surface = cx.update(|cx| cx.theme().colors().elevated_surface_background);
     assert!(
@@ -197,7 +197,7 @@ fn pixels_popup_surface_stays_opaque_when_the_theme_override_is_translucent() {
     );
 
     let window = cx
-        .open_window(window_size(), |_, cx| cx.new(|_| PopupOverBackdrop))
+        .open_window(window_size(), |_, cx| cx.new(|_| OpaqueSurfaceOverBackdrop))
         .expect("headless window should open");
     let image = capture(&mut cx, window.into());
     let scale = Scale::of(&image);
@@ -211,7 +211,7 @@ fn pixels_popup_surface_stays_opaque_when_the_theme_override_is_translucent() {
     assert_pixel_near(
         pixel_at(&image, popup_center, popup_center),
         hex_pixel(OPAQUE_ELEVATED_SURFACE),
-        "the popup paints the override's color fully opaque instead of blending it with the red backdrop",
+        "the surface paints the override's color fully opaque instead of blending it with the red backdrop",
     );
 }
 
@@ -219,15 +219,14 @@ fn pixels_popup_surface_stays_opaque_when_the_theme_override_is_translucent() {
 fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
     let mut cx = headless_app_with_popup_overrides();
     // The menu is Liquid Glass: the surface color over the blurred red backdrop, at the
-    // configured tint.
+    // glass tint.
     let (surface, selection, separator) = cx.update(|cx| {
         let colors = cx.theme().colors();
-        let opacity = theme_settings::GlassSettings::default().tint(false);
         let surface = rgb_channels(colors.elevated_surface_background);
         let backdrop = rgb_channels(gpui::rgb(BACKDROP).into());
         (
             to_pixel(std::array::from_fn(|index| {
-                surface[index] * opacity + backdrop[index] * (1. - opacity)
+                surface[index] * GLASS_TINT + backdrop[index] * (1. - GLASS_TINT)
             })),
             opaque_pixel(colors.ghost_element_selected),
             opaque_pixel(colors.border_variant),

@@ -1124,14 +1124,6 @@ fn selection_path(panel: &ProjectPanel, selection: SelectedEntry, cx: &App) -> S
 }
 
 #[gpui::test]
-async fn project_panel_glass_background_is_never_enabled(cx: &mut TestAppContext) {
-    let (panel, _workspace, cx) = panel_workspace(cx).await;
-    panel.read_with(cx, |panel, cx| {
-        assert!(!panel.glass_background(cx));
-    });
-}
-
-#[gpui::test]
 async fn project_panel_default_position_is_left(cx: &mut TestAppContext) {
     let (panel, _workspace, cx) = panel_workspace(cx).await;
     _workspace.update_in(cx, |_workspace, window, cx| {

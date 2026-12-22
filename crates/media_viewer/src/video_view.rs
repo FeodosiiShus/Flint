@@ -240,7 +240,6 @@ impl Render for VideoView {
         }
 
         let background = cx.theme().colors().editor_background;
-        let panel_background = cx.theme().colors().panel_background;
         let border_variant = cx.theme().colors().border_variant;
         let text_accent = cx.theme().colors().text_accent;
         let thumb_color = cx.theme().colors().text;
@@ -334,7 +333,6 @@ impl Render for VideoView {
                     .items_center()
                     .border_t_1()
                     .border_color(border_variant)
-                    .bg(panel_background)
                     .child(
                         div().debug_selector(|| "video-play-pause".into()).child(
                             Button::new(

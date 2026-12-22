@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use settings_macros::{MergeFrom, with_fallible_options};
 
 use crate::{
-    CenteredPaddingSettings, CommandAliasTarget, DelayMs, DockPosition, DockSide, InactiveOpacity,
+    CenteredPaddingSettings, CommandAliasTarget, DelayMs, DockSide, InactiveOpacity,
     ShowIndentGuides, ShowScrollbar, serialize_optional_f32_with_two_decimal_places,
 };
 
@@ -117,10 +117,6 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: auto (nothing on macOS, "app quit" otherwise)
     pub on_last_window_closed: Option<OnLastWindowClosed>,
-    /// Whether to resize all the panels in a dock when resizing the dock.
-    ///
-    /// Default: ["left"]
-    pub resize_all_panels_in_dock: Option<Vec<DockPosition>>,
     /// Whether to automatically close files that have been deleted on disk.
     ///
     /// Default: false
@@ -172,7 +168,6 @@ pub struct WorkspaceSettingsContent {
     /// Whether the focused panel follows the mouse location
     /// Default: false
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
-    pub islands: Option<IslandsSettingsContent>,
     pub tool_window_bars: Option<ToolWindowBarsSettingsContent>,
     pub tool_window_headers: Option<ToolWindowHeadersSettingsContent>,
 }
@@ -332,12 +327,6 @@ pub enum ActivateOnClose {
 #[derive(Copy, Clone, PartialEq, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 #[serde(rename_all = "snake_case")]
 pub struct ActivePaneModifiers {
-    /// Size of the border surrounding the active pane.
-    /// When set to 0, the active pane doesn't have any border.
-    /// The border is drawn inset.
-    ///
-    /// Default: `0.0`
-    pub border_size: Option<crate::PixelSetting>,
     /// Opacity of inactive panels.
     /// When set to 1.0, the inactive panes have the same opacity as the active one.
     /// If set to 0, the inactive panes content will not be visible at all.
@@ -569,47 +558,13 @@ pub struct PanelChromeSettingsContent {
 
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq, Eq)]
-pub struct IslandsSettingsContent {
-    pub enabled: Option<bool>,
-    pub gap: Option<u32>,
-    pub corner_radius: Option<u32>,
-    pub dim_inactive_window: Option<bool>,
-}
-
-#[with_fallible_options]
-#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq, Eq)]
 pub struct ToolWindowBarsSettingsContent {
-    pub show: Option<bool>,
-    pub icon_size: Option<u32>,
     pub show_names: Option<bool>,
-    pub icon_style: Option<ToolWindowIconStyle>,
-}
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    Default,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    strum::VariantNames,
-    strum::VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolWindowIconStyle {
-    #[default]
-    Jetbrains,
-    Zed,
 }
 
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq, Eq)]
 pub struct ToolWindowHeadersSettingsContent {
-    pub show: Option<bool>,
     pub always_show_actions: Option<bool>,
 }
 
@@ -922,7 +877,6 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: false
     pub git_status_indicator: Option<bool>,
-    pub rounded_selection: Option<bool>,
 }
 
 /// Controls the width of the git diff hunk indicators in the gutter.

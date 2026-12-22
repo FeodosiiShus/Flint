@@ -71,7 +71,15 @@ struct MacTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
+    sized_fonts: HashMap<(FontId, u32), SizedFont>,
 }
+
+struct SizedFont(CTFont);
+
+unsafe impl Send for SizedFont {}
+unsafe impl Sync for SizedFont {}
+
+const MAX_SIZED_FONTS: usize = 256;
 
 impl MacTextSystem {
     /// Create a new MacTextSystem.
@@ -84,6 +92,7 @@ impl MacTextSystem {
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
+            sized_fonts: HashMap::default(),
         }))
     }
 }
@@ -561,12 +570,17 @@ impl MacTextSystemState {
                 } else {
                     font_size
                 };
+                if self.sized_fonts.len() >= MAX_SIZED_FONTS {
+                    self.sized_fonts.clear();
+                }
+                let sized_font = self
+                    .sized_fonts
+                    .entry((run.font_id, f32::from(font_size).to_bits()))
+                    .or_insert_with(|| {
+                        SizedFont(font.native_font().clone_with_font_size(font_size.into()))
+                    });
                 unsafe {
-                    string.set_attribute(
-                        cf_range,
-                        kCTFontAttributeName,
-                        &font.native_font().clone_with_font_size(font_size.into()),
-                    );
+                    string.set_attribute(cf_range, kCTFontAttributeName, &sized_font.0);
                 }
                 break_ligature = !break_ligature;
             }
@@ -811,6 +825,25 @@ mod tests {
         // There's no glyph for \u{feff}
         assert_eq!(layout.runs[0].glyphs[0].id, GlyphId(68u32)); // a
         assert_eq!(layout.runs[0].glyphs[1].id, GlyphId(69u32)); // b
+    }
+
+    #[test]
+    fn test_layout_line_keeps_sizes_apart_when_a_font_is_reused() {
+        let fonts = MacTextSystem::new();
+        let font_id = fonts.font_id(&font("Helvetica")).unwrap();
+        let text = "reused font";
+        let runs = [FontRun {
+            font_id,
+            len: text.len(),
+        }];
+
+        let small = fonts.layout_line(text, px(16.), &runs);
+        let large = fonts.layout_line(text, px(32.), &runs);
+        let small_again = fonts.layout_line(text, px(16.), &runs);
+
+        assert_eq!(small.width, small_again.width);
+        assert_eq!(small.runs[0].glyphs.len(), small_again.runs[0].glyphs.len());
+        assert!((f32::from(large.width) - 2. * f32::from(small.width)).abs() < 1.);
     }
 
     #[test]

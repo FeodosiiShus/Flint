@@ -3750,7 +3750,7 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn title_bar_section() -> [SettingsPageItem; 11] {
+    fn title_bar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -3994,28 +3994,6 @@ fn window_and_layout_page() -> SettingsPage {
                     },
                     write: |settings_content, value, _| {
                         settings_content.title_bar.get_or_insert_default().icon_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Project Gradient",
-                description: "Tint the main toolbar with the project color, like WebStorm's project gradient.",
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_project_gradient"),
-                    pick: |settings_content| {
-                        settings_content
-                            .title_bar
-                            .as_ref()?
-                            .show_project_gradient
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_project_gradient = value;
                     },
                 }),
                 metadata: None,
@@ -4580,178 +4558,9 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn islands_section() -> [SettingsPageItem; 5] {
-        [
-            SettingsPageItem::SectionHeader("Islands"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Islands",
-                description: "Show the docks and the editor as separate rounded islands on the window background.",
-                field: Box::new(SettingField {
-                    json_path: Some("islands.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .as_ref()?
-                            .enabled
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Gap",
-                description: "Distance between islands in pixels (0–16). Unset uses 6, or 4 in compact density, like IntelliJ.",
-                field: Box::new(SettingField {
-                    json_path: Some("islands.gap"),
-                    pick: |settings_content| {
-                        settings_content.workspace.islands.as_ref()?.gap.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .get_or_insert_default()
-                            .gap = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Corner Radius",
-                description: "Corner radius of the islands in pixels (0–24). Unset uses 10, or 8 in compact density.",
-                field: Box::new(SettingField {
-                    json_path: Some("islands.corner_radius"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .as_ref()?
-                            .corner_radius
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .get_or_insert_default()
-                            .corner_radius = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Dim Inactive Window",
-                description: "Dim the contents of the title bar and tool window bars while the window is inactive. Backgrounds are not dimmed.",
-                field: Box::new(SettingField {
-                    json_path: Some("islands.dim_inactive_window"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .as_ref()?
-                            .dim_inactive_window
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .islands
-                            .get_or_insert_default()
-                            .dim_inactive_window = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
-    fn tool_window_bars_section() -> [SettingsPageItem; 5] {
+    fn tool_window_bars_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Tool Window Bars"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Tool Window Bars",
-                description: "Show vertical bars with panel buttons at the left and right window edges. When off, no panel buttons are shown and panels open through actions and key bindings.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.show"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .show
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .show = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Icon Size",
-                description: "Size of the tool window bar icons in pixels (12–32). Unset uses 20, or 16 in compact density.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.icon_size"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .icon_size
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .icon_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Icon Style",
-                description: "Artwork of the tool window bar icons: JetBrains uses the IntelliJ Platform icons, Zed uses Flint's own icons.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.icon_style"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .icon_style
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .icon_style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Tool Window Names",
                 description: "Show the panel name under each tool window bar icon.",
@@ -4779,33 +4588,9 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn tool_window_headers_section() -> [SettingsPageItem; 3] {
+    fn tool_window_headers_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Tool Window Headers"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Headers",
-                description: "Show a header with the tool window name and its actions at the top of each docked panel.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_headers.show"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_headers
-                            .as_ref()?
-                            .show
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_headers
-                            .get_or_insert_default()
-                            .show = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Always Show Header Actions",
                 description: "Always show the tool window header actions. Otherwise they appear only while the tool window is hovered or focused.",
@@ -4918,7 +4703,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn pane_modifiers_section() -> [SettingsPageItem; 5] {
+    fn pane_modifiers_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader("Pane Modifiers"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4940,30 +4725,6 @@ fn window_and_layout_page() -> SettingsPage {
                             .active_pane_modifiers
                             .get_or_insert_default()
                             .inactive_opacity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Border Size",
-                description: "Size of the border surrounding the active pane.",
-                field: Box::new(SettingField {
-                    json_path: Some("active_pane_modifiers.border_size"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .active_pane_modifiers
-                            .as_ref()?
-                            .border_size
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .active_pane_modifiers
-                            .get_or_insert_default()
-                            .border_size = value;
                     },
                 }),
                 metadata: None,
@@ -5050,7 +4811,6 @@ fn window_and_layout_page() -> SettingsPage {
             tab_settings_section(),
             preview_tabs_section(),
             layout_section(),
-            islands_section(),
             tool_window_bars_section(),
             tool_window_headers_section(),
             window_section(),
@@ -5061,7 +4821,7 @@ fn window_and_layout_page() -> SettingsPage {
 }
 
 fn panels_page() -> SettingsPage {
-    fn project_panel_section() -> [SettingsPageItem; 32] {
+    fn project_panel_section() -> [SettingsPageItem; 31] {
         [
             SettingsPageItem::SectionHeader("Project Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5253,28 +5013,6 @@ fn panels_page() -> SettingsPage {
                             .project_panel
                             .get_or_insert_default()
                             .entry_spacing = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Rounded Selection",
-                description: "Draw the project panel selection as a rounded, inset highlight instead of a full-width row.",
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.rounded_selection"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .rounded_selection
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .rounded_selection = value;
                     },
                 }),
                 metadata: None,

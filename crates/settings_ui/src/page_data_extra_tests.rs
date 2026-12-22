@@ -364,6 +364,58 @@ page_duplicate_path_case!(
 );
 page_duplicate_path_case!(network_page_has_unique_json_paths, network_page());
 
+fn names_removed_setting(json_path: &str) -> bool {
+    json_path.starts_with("islands")
+        || json_path.starts_with("glass")
+        || matches!(
+            json_path,
+            "tool_window_bars.show"
+                | "tool_window_bars.icon_size"
+                | "tool_window_bars.icon_style"
+                | "tool_window_headers.show"
+                | "title_bar.show_project_gradient"
+                | "active_pane_modifiers.border_size"
+                | "resize_all_panels_in_dock"
+                | "project_panel.rounded_selection"
+        )
+}
+
+#[gpui::test]
+fn no_page_lists_a_removed_setting(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let app_state = workspace::AppState::test(cx);
+        workspace::AppState::set_global(app_state, cx);
+
+        let mut json_paths = Vec::new();
+        for page in settings_data(cx) {
+            collect_json_paths(&page.items, &mut json_paths);
+            for item in page.items.iter() {
+                match item {
+                    SettingsPageItem::DynamicItem(dynamic) => json_paths.extend(
+                        dynamic
+                            .fields
+                            .iter()
+                            .flatten()
+                            .filter_map(|setting| setting.field.json_path()),
+                    ),
+                    SettingsPageItem::SectionHeader(_)
+                    | SettingsPageItem::SettingItem(_)
+                    | SettingsPageItem::SubPageLink(_)
+                    | SettingsPageItem::ActionLink(_) => {}
+                }
+            }
+        }
+
+        assert!(json_paths.contains(&"tool_window_bars.show_names"));
+        assert!(json_paths.contains(&"tool_window_headers.always_show_actions"));
+        let removed_json_paths = json_paths
+            .into_iter()
+            .filter(|json_path| names_removed_setting(json_path))
+            .collect::<Vec<_>>();
+        assert_eq!(removed_json_paths, Vec::<&str>::new());
+    });
+}
+
 #[test]
 fn appearance_page_title_is_appearance() {
     assert_eq!(appearance_page().title, "Appearance");

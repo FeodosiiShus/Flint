@@ -1,7 +1,10 @@
 //! Opens every kind of floating surface the app has, in the configurations a Mac runs it in,
 //! and checks each frame against the UI standard.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use git_ui::branch_operations::{BranchContext, BranchNotice, push_dialog::PushDialog};
 use gpui::{
@@ -15,7 +18,7 @@ use ui::standard_conformance::assert_follows_the_ui_standard;
 use ui::{BALLOON_METRICS, DialogWidth, POPUP_MAX_CONTENT_WIDTH, SurfaceKind};
 use util::path;
 use workspace::notifications::{NotificationId, simple_message_notification::MessageNotification};
-use workspace::{MultiWorkspace, OpenOptions, Panel as _, Workspace, open_paths};
+use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace, open_paths};
 
 use super::tests::init_test;
 
@@ -27,17 +30,27 @@ const CONFIGURATIONS: [(f32, f32, UiDensity); 3] = [
     (20., 2., UiDensity::Compact),
 ];
 
-const LONG_BRANCH: &str = "QA-10-Zod-CP-UI-API-with-a-branch-name-long-enough-to-wrap-and-elide";
+pub(super) const LONG_BRANCH: &str =
+    "QA-10-Zod-CP-UI-API-with-a-branch-name-long-enough-to-wrap-and-elide";
+
+const PICTURE_OPACITY: f32 = 0.4;
 
 struct Notices;
 
-struct Project {
-    workspace: Entity<Workspace>,
-    cx: VisualTestContext,
+pub(super) struct Project {
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) cx: VisualTestContext,
 }
 
 async fn open_project(cx: &mut TestAppContext) -> Project {
     let app_state = init_test(cx);
+    open_project_with(cx, app_state).await
+}
+
+pub(super) async fn open_project_with(
+    cx: &mut TestAppContext,
+    app_state: Arc<AppState>,
+) -> Project {
     let root = path!("/ui-standard");
     let fs = app_state.fs.as_fake();
     fs.insert_tree(
@@ -101,7 +114,7 @@ async fn open_project(cx: &mut TestAppContext) -> Project {
     }
 }
 
-fn configure(project: &mut Project, ui_font_size: f32, scale: f32, density: UiDensity) {
+pub(super) fn configure(project: &mut Project, ui_font_size: f32, scale: f32, density: UiDensity) {
     project.cx.update(|_, cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -115,7 +128,7 @@ fn configure(project: &mut Project, ui_font_size: f32, scale: f32, density: UiDe
     project.cx.run_until_parked();
 }
 
-fn close_everything(project: &mut Project) {
+pub(super) fn close_everything(project: &mut Project) {
     project
         .workspace
         .update_in(&mut project.cx, |workspace, window, cx| {
@@ -144,64 +157,95 @@ fn test_background_image() -> std::sync::Arc<gpui::RenderImage> {
     std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
-fn expected_background_image_bounds(
-    viewport: gpui::Size<gpui::Pixels>,
-    scale: f32,
-) -> gpui::Bounds<gpui::ScaledPixels> {
-    let area = gpui::Bounds::new(gpui::point(px(0.), px(0.)), viewport);
-    let rects = ui::background_image_rects(
-        area,
-        area,
-        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
-        scale,
-        ui::BackgroundImageMode::Scale,
-        ui::BackgroundImageAlignment::Center,
-    );
-    rects[0].scale(scale)
+fn set_background_picture(project: &mut Project) {
+    project.cx.update(|window, cx| {
+        let picture = test_background_image();
+        let images = ui::WindowBackgroundImages {
+            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
+                image: picture.clone(),
+                blurred: picture,
+                opacity: PICTURE_OPACITY,
+                mode: ui::BackgroundImageMode::Scale,
+                alignment: ui::BackgroundImageAlignment::Center,
+            }),
+            empty_frame: None,
+        };
+        ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
+        window.refresh();
+    });
+    project.cx.run_until_parked();
 }
 
-fn assert_background_image_placement(
-    sprites: &[gpui::PolychromeSprite],
-    layer: &gpui::PolychromeSprite,
-    viewport: gpui::Size<gpui::Pixels>,
-    scale: f32,
-) {
-    let expected_bounds = expected_background_image_bounds(viewport, scale);
-    assert_eq!(
-        layer.bounds, expected_bounds,
-        "the bar paints the whole scaled image under its clip"
-    );
-    assert_eq!(
-        layer.tile.bounds.size,
-        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
-        "the bar samples all 4x4 opaque source pixels for Scale"
-    );
-    let full_tile = layer.tile.bounds;
-    let mut layers = 0;
-    for sprite in sprites.iter().filter(|sprite| {
-        sprite.tile.texture_id == layer.tile.texture_id && sprite.tile.tile_id == layer.tile.tile_id
-    }) {
-        layers += 1;
-        assert_eq!(
-            sprite.bounds, expected_bounds,
-            "Project, the editor and the bars paint one full Scale image rect"
-        );
-        assert_eq!(
-            sprite.tile.bounds, full_tile,
-            "Project, the editor and the bars sample the complete 4x4 source tile"
-        );
-        assert!(
-            sprite.content_mask.bounds.intersects(&expected_bounds),
-            "a background image layer stays clipped inside its element bounds"
-        );
-    }
-    assert!(
-        layers >= 2,
-        "the background image is painted by more than one layer"
-    );
+fn scaled_close(
+    left: gpui::Bounds<gpui::ScaledPixels>,
+    right: gpui::Bounds<gpui::ScaledPixels>,
+) -> bool {
+    (left.origin.x.0 - right.origin.x.0).abs() < 1.
+        && (left.origin.y.0 - right.origin.y.0).abs() < 1.
+        && (left.size.width.0 - right.size.width.0).abs() < 1.
+        && (left.size.height.0 - right.size.height.0).abs() < 1.
 }
 
-fn repository_context(project: &mut Project) -> BranchContext {
+fn pictures_clipped_to(
+    project: &mut Project,
+    bounds: gpui::Bounds<gpui::Pixels>,
+) -> Vec<gpui::PolychromeSprite> {
+    let (scale, sprites) = project
+        .cx
+        .update(|window, _| (window.scale_factor(), window.painted_polychrome_sprites()));
+    let bounds = bounds.scale(scale);
+    sprites
+        .into_iter()
+        .filter(|sprite| scaled_close(sprite.content_mask.bounds, bounds))
+        .collect()
+}
+
+fn island_quad(project: &mut Project, selector: &'static str) -> gpui::Quad {
+    let island = bounds_of(project, selector);
+    let (scale, quads) = project
+        .cx
+        .update(|window, _| (window.scale_factor(), window.painted_quads()));
+    let island = island.scale(scale);
+    quads
+        .into_iter()
+        .filter(|quad| {
+            scaled_close(quad.bounds, island)
+                && quad.background.as_solid().is_some_and(|color| color.a > 0.)
+        })
+        .min_by_key(|quad| quad.order)
+        .unwrap_or_else(|| panic!("{selector} paints its fill"))
+}
+
+fn open_tool_window<T: workspace::Panel>(project: &mut Project) -> &'static str {
+    use workspace::dock::DockPosition;
+
+    project
+        .workspace
+        .update_in(&mut project.cx, |workspace, window, cx| {
+            workspace.focus_panel::<T>(window, cx);
+        });
+    project
+        .workspace
+        .read_with(&project.cx, |workspace, cx| {
+            [
+                (DockPosition::Left, "tool_window_left"),
+                (DockPosition::Bottom, "tool_window_bottom"),
+                (DockPosition::Right, "tool_window_right"),
+            ]
+            .into_iter()
+            .find(|(position, _)| {
+                workspace
+                    .dock_at_position(*position)
+                    .read(cx)
+                    .panel::<T>()
+                    .is_some()
+            })
+            .map(|(_, selector)| selector)
+        })
+        .expect("the panel lives in one of the docks")
+}
+
+pub(super) fn repository_context(project: &mut Project) -> BranchContext {
     let repository = project
         .workspace
         .read_with(&project.cx, |workspace, cx| {
@@ -212,7 +256,10 @@ fn repository_context(project: &mut Project) -> BranchContext {
 }
 
 #[track_caller]
-fn bounds_of(project: &mut Project, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+pub(super) fn bounds_of(
+    project: &mut Project,
+    selector: &'static str,
+) -> gpui::Bounds<gpui::Pixels> {
     project
         .cx
         .debug_bounds(selector)
@@ -416,92 +463,49 @@ async fn every_surface_of_the_app_follows_the_ui_standard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn every_tool_window_but_the_project_panel_is_glass(cx: &mut TestAppContext) {
-    let project = open_project(cx).await;
-    project.workspace.read_with(&project.cx, |workspace, cx| {
-        let project_panel = workspace
-            .panel::<project_panel::ProjectPanel>(cx)
-            .expect("the Project panel is part of the window");
-        assert!(
-            !project_panel.read(cx).glass_background(cx),
-            "the Project panel keeps the background image visible instead of glass"
-        );
-
-        let glass_panels = [
-            (
-                "Terminal",
-                workspace
-                    .panel::<terminal_view::terminal_panel::TerminalPanel>(cx)
-                    .map(|panel| panel.read(cx).glass_background(cx)),
-            ),
-            (
-                "Git",
-                workspace
-                    .panel::<git_ui::git_panel::GitPanel>(cx)
-                    .map(|panel| panel.read(cx).glass_background(cx)),
-            ),
-            (
-                "Problems",
-                workspace
-                    .panel::<diagnostics::ProjectDiagnosticsPanel>(cx)
-                    .map(|panel| panel.read(cx).glass_background(cx)),
-            ),
-            (
-                "Search",
-                workspace
-                    .panel::<search_everywhere::SearchPanel>(cx)
-                    .map(|panel| panel.read(cx).glass_background(cx)),
-            ),
-            (
-                "Language Services",
-                workspace
-                    .panel::<language_tools::LanguageServicesPanel>(cx)
-                    .map(|panel| panel.read(cx).glass_background(cx)),
-            ),
-        ];
-        for (name, glass_background) in glass_panels {
+async fn every_tool_window_is_an_island_filled_like_the_editor(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut project = open_project(cx).await;
+    set_background_picture(&mut project);
+    let editor_background = project
+        .cx
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().editor_background);
+    let selectors = [
+        open_tool_window::<project_panel::ProjectPanel>,
+        open_tool_window::<git_ui::changes_panel::ChangesPanel>,
+        open_tool_window::<terminal_view::terminal_panel::TerminalPanel>,
+        open_tool_window::<git_ui::git_panel::GitPanel>,
+        open_tool_window::<diagnostics::ProjectDiagnosticsPanel>,
+        open_tool_window::<search_everywhere::SearchPanel>,
+        open_tool_window::<language_tools::LanguageServicesPanel>,
+    ];
+    for open in selectors {
+        let selector = open(&mut project);
+        project.cx.run_until_parked();
+        for island in ["center_island", selector] {
+            let fill = island_quad(&mut project, island);
             assert_eq!(
-                glass_background,
-                Some(true),
-                "the {name} tool window is part of the window and is glass"
+                fill.background.as_solid(),
+                Some(editor_background),
+                "{island} has the editor's fill"
+            );
+            let bounds = bounds_of(&mut project, island);
+            let pictures = pictures_clipped_to(&mut project, bounds);
+            assert!(
+                pictures
+                    .iter()
+                    .any(|picture| (picture.opacity - PICTURE_OPACITY).abs() < 0.01),
+                "{island} paints the picture at the user's opacity: {pictures:?}"
             );
         }
-    });
+    }
 }
 
-/// The opaque fills painted inside the island of the tool window of panel type `T` that cover a
-/// large part of it: on glass, those hide the blurred background the island is made of, which is
-/// how a placeholder written for an opaque panel flashes over the glass. The window is measured in
-/// the first frame after the tool window opens, when its content is still starting, and again
-/// once everything has loaded.
+/// The opaque fills painted over the picture of the island of the tool window of panel type `T`
+/// that cover a large part of it, measured in the first frame after the tool window opens, when
+/// its content is still starting, and again once everything has loaded.
 fn opaque_fills_covering_the_island<T: workspace::Panel>(project: &mut Project) -> Vec<String> {
-    use workspace::dock::DockPosition;
-
-    project
-        .workspace
-        .update_in(&mut project.cx, |workspace, window, cx| {
-            workspace.focus_panel::<T>(window, cx);
-        });
-    let selector = project
-        .workspace
-        .read_with(&project.cx, |workspace, cx| {
-            [
-                (DockPosition::Left, "tool_window_left"),
-                (DockPosition::Bottom, "tool_window_bottom"),
-                (DockPosition::Right, "tool_window_right"),
-            ]
-            .into_iter()
-            .find(|(position, _)| {
-                workspace
-                    .dock_at_position(*position)
-                    .read(cx)
-                    .panel::<T>()
-                    .is_some()
-            })
-            .map(|(_, selector)| selector)
-        })
-        .expect("the panel lives in one of the docks");
-
+    let selector = open_tool_window::<T>(project);
     let mut offenders = Vec::new();
     for stage in ["while starting", "once loaded"] {
         if stage == "while starting" {
@@ -510,25 +514,20 @@ fn opaque_fills_covering_the_island<T: workspace::Panel>(project: &mut Project) 
             project.cx.run_until_parked();
         }
         let island = bounds_of(project, selector);
-        let (scale, quads, backdrops) = project.cx.update(|window, _| {
-            (
-                window.scale_factor(),
-                window.painted_quads(),
-                window.painted_backdrops(),
-            )
-        });
+        let picture_order = pictures_clipped_to(project, island)
+            .iter()
+            .map(|picture| picture.order)
+            .min()
+            .unwrap_or_else(|| panic!("{selector} paints the background picture"));
+        let (scale, quads) = project
+            .cx
+            .update(|window, _| (window.scale_factor(), window.painted_quads()));
         let island = island.scale(scale);
         let island_area = island.size.width.0 * island.size.height.0;
-        let glass_order = backdrops
-            .iter()
-            .filter(|backdrop| backdrop.bounds.contains(&island.center()))
-            .map(|backdrop| backdrop.order)
-            .max()
-            .expect("the island blurs its background");
         offenders.extend(
             quads
                 .into_iter()
-                .filter(|quad| quad.order > glass_order)
+                .filter(|quad| quad.order > picture_order)
                 .filter(|quad| {
                     quad.background
                         .as_solid()
@@ -551,28 +550,22 @@ fn opaque_fills_covering_the_island<T: workspace::Panel>(project: &mut Project) 
 }
 
 #[gpui::test]
-async fn no_tool_window_covers_its_glass_with_an_opaque_fill(cx: &mut TestAppContext) {
+async fn no_tool_window_covers_its_island_picture_with_an_opaque_fill(cx: &mut TestAppContext) {
     // Opening the Terminal tool window starts a real shell, whose reader runs on its own thread.
     cx.executor().allow_parking();
     let mut project = open_project(cx).await;
     // A background image is what makes an empty pane paint the editor background over it.
-    project.cx.update(|window, cx| {
-        let images = ui::WindowBackgroundImages {
-            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                    image::RgbaImage::new(4, 4),
-                )])),
-                mode: ui::BackgroundImageMode::Scale,
-                alignment: ui::BackgroundImageAlignment::Center,
-            }),
-            empty_frame: None,
-        };
-        ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-        window.refresh();
-    });
-    project.cx.run_until_parked();
+    set_background_picture(&mut project);
     let mut offenders = Vec::new();
     for (name, fills) in [
+        (
+            "Project",
+            opaque_fills_covering_the_island::<project_panel::ProjectPanel>(&mut project),
+        ),
+        (
+            "Changes",
+            opaque_fills_covering_the_island::<git_ui::changes_panel::ChangesPanel>(&mut project),
+        ),
         (
             "Terminal",
             opaque_fills_covering_the_island::<terminal_view::terminal_panel::TerminalPanel>(
@@ -600,14 +593,15 @@ async fn no_tool_window_covers_its_glass_with_an_opaque_fill(cx: &mut TestAppCon
     }
     assert!(
         offenders.is_empty(),
-        "tool windows paint opaque fills over their glass:\n{}",
+        "tool windows paint opaque fills over their island picture:\n{}",
         offenders.join("\n")
     );
 }
 
 #[gpui::test]
-async fn the_editor_and_the_project_panel_are_never_glass(cx: &mut TestAppContext) {
+async fn neither_the_editor_nor_a_tool_window_blurs_what_is_behind_it(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
+    set_background_picture(&mut project);
     project
         .workspace
         .update_in(&mut project.cx, |workspace, window, cx| {
@@ -617,54 +611,26 @@ async fn the_editor_and_the_project_panel_are_never_glass(cx: &mut TestAppContex
     project.cx.run_until_parked();
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let project_panel = bounds_of(&mut project, "tool_window_left");
-    let editor = project
-        .workspace
-        .read_with(&project.cx, |workspace, cx| {
-            workspace
-                .active_item_as::<editor::Editor>(cx)
-                .and_then(|editor| editor.read(cx).last_bounds().copied())
-        })
-        .expect("the open editor was painted");
-    let (scale, backdrops) = project
-        .cx
-        .update(|window, _| (window.scale_factor(), window.painted_backdrops()));
-    assert!(
-        !backdrops.is_empty(),
-        "the Git tool window next to them is glass, or this test checks nothing"
-    );
-    for backdrop in backdrops {
+    for island in ["center_island", "tool_window_left", "tool_window_bottom"] {
+        let bounds = bounds_of(&mut project, island);
         assert!(
-            !backdrop.bounds.intersects(&project_panel.scale(scale)),
-            "glass over the Project panel: {:?}",
-            backdrop.bounds
-        );
-        assert!(
-            !backdrop.bounds.intersects(&editor.scale(scale)),
-            "glass over the editor: {:?}",
-            backdrop.bounds
+            !pictures_clipped_to(&mut project, bounds).is_empty(),
+            "{island} is on screen with its picture"
         );
     }
+    let backdrops = project.cx.update(|window, _| window.painted_backdrops());
+    assert!(
+        backdrops.is_empty(),
+        "no island blurs what is behind it: {backdrops:?}"
+    );
 }
 
 #[gpui::test]
-async fn the_tool_window_bars_repaint_the_frame_image_and_the_title_bar_is_solid(
+async fn the_tool_window_bars_are_static_glass_and_the_title_bar_shows_the_frame_picture(
     cx: &mut TestAppContext,
 ) {
     let mut project = open_project(cx).await;
-    project.cx.update(|window, cx| {
-        let images = ui::WindowBackgroundImages {
-            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image: test_background_image(),
-                mode: ui::BackgroundImageMode::Scale,
-                alignment: ui::BackgroundImageAlignment::Center,
-            }),
-            empty_frame: None,
-        };
-        ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-        window.refresh();
-    });
-    project.cx.run_until_parked();
+    set_background_picture(&mut project);
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let title_bar = bounds_of(
@@ -672,67 +638,63 @@ async fn the_tool_window_bars_repaint_the_frame_image_and_the_title_bar_is_solid
         title_bar::platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR,
     );
     let tool_window_bar = bounds_of(&mut project, "tool_window_bar_left");
-    let (scale, viewport, backdrops, quads, images) = project.cx.update(|window, _| {
+    let bar_pictures = pictures_clipped_to(&mut project, tool_window_bar);
+    let viewport = project.cx.update(|window, _| window.viewport_size());
+    let frame_pictures = pictures_clipped_to(
+        &mut project,
+        gpui::Bounds::new(gpui::point(px(0.), px(0.)), viewport),
+    );
+    let (scale, backdrops, quads, editor_background) = project.cx.update(|window, cx| {
         (
             window.scale_factor(),
-            window.viewport_size(),
             window.painted_backdrops(),
             window.painted_quads(),
-            window.painted_polychrome_sprites(),
+            ui::ActiveTheme::theme(cx).colors().editor_background,
         )
     });
 
-    let tool_window_bar = tool_window_bar.scale(scale);
-    let name = "left tool window bar";
     assert!(
-        !backdrops
-            .iter()
-            .any(|backdrop| backdrop.bounds.contains(&tool_window_bar.center())),
-        "the {name} is opaque, not glass"
+        backdrops.is_empty(),
+        "the bars and the title bar controls are static glass: {backdrops:?}"
     );
-    let bar_fill_order = quads
-        .iter()
-        .filter(|quad| {
-            quad.bounds == tool_window_bar
-                && quad
-                    .background
-                    .as_solid()
-                    .is_some_and(|color| color.a >= 0.9)
-        })
-        .map(|quad| quad.order)
-        .max()
-        .unwrap_or_else(|| panic!("the {name} paints an opaque theme fill"));
-    let bar_image = images
-        .iter()
-        .find(|image| image.order > bar_fill_order && image.content_mask.bounds == tool_window_bar)
-        .unwrap_or_else(|| panic!("the {name} repaints the frame image over its opaque fill"));
-    assert_background_image_placement(&images, bar_image, viewport, scale);
+    let [frame_picture] = frame_pictures.as_slice() else {
+        panic!("the frame picture is painted once over the whole window: {frame_pictures:?}");
+    };
+    let frame_opacity = ui::frame_image_opacity(PICTURE_OPACITY);
+    assert!((frame_picture.opacity - frame_opacity).abs() < 0.01);
+
+    let [bar_picture] = bar_pictures.as_slice() else {
+        panic!("the left bar paints one blurred picture: {bar_pictures:?}");
+    };
+    assert!((bar_picture.opacity - frame_opacity).abs() < 0.01);
+    assert!(
+        scaled_close(bar_picture.bounds, frame_picture.bounds),
+        "the blurred picture lines up with the frame picture: {bar_picture:?}, {frame_picture:?}"
+    );
+    let tool_window_bar = tool_window_bar.scale(scale);
+    assert!(
+        quads.iter().any(|quad| {
+            quad.order > bar_picture.order
+                && scaled_close(quad.bounds, tool_window_bar)
+                && quad.background.as_solid() == Some(editor_background.opacity(ui::GLASS_TINT))
+        }),
+        "the bar tints its blurred picture with the editor background"
+    );
 
     let title_bar = title_bar.scale(scale);
-    let fill_order = quads
-        .iter()
-        .filter(|quad| quad.bounds == title_bar)
-        .filter_map(|quad| {
-            quad.background
-                .as_solid()
-                .filter(|color| color.a == 1.)
-                .map(|_| quad.order)
-        })
-        .max()
-        .expect("the title bar fills itself with an opaque theme colour");
     assert!(
-        !backdrops
-            .iter()
-            .any(|backdrop| backdrop.bounds.contains(&title_bar.center())),
-        "the title bar is solid, not glass"
+        !quads.iter().any(|quad| {
+            scaled_close(quad.bounds, title_bar)
+                && quad.background.as_solid().is_some_and(|color| color.a > 0.)
+        }),
+        "the title bar paints no fill over the frame"
     );
     assert!(
-        images.iter().any(|image| {
-            image.order > fill_order
-                && image.bounds.intersects(&title_bar)
-                && image.content_mask.bounds.intersects(&title_bar)
-        }),
-        "the title bar repaints the frame image over its opaque fill"
+        frame_picture
+            .content_mask
+            .bounds
+            .contains(&title_bar.center()),
+        "the frame picture shows through the title bar"
     );
 }
 
@@ -741,21 +703,7 @@ async fn the_empty_breadcrumb_strip_is_solid_and_does_not_show_the_wallpaper(
     cx: &mut TestAppContext,
 ) {
     let mut project = open_project(cx).await;
-    project.cx.update(|window, cx| {
-        let images = ui::WindowBackgroundImages {
-            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                    image::RgbaImage::new(4, 4),
-                )])),
-                mode: ui::BackgroundImageMode::Scale,
-                alignment: ui::BackgroundImageAlignment::Center,
-            }),
-            empty_frame: None,
-        };
-        ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-        window.refresh();
-    });
-    project.cx.run_until_parked();
+    set_background_picture(&mut project);
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let strip = bounds_of(&mut project, "breadcrumb_strip");
@@ -809,7 +757,9 @@ fn glass_opacity_of(project: &mut Project, selector: &'static str) -> f32 {
 }
 
 #[gpui::test]
-async fn surfaces_come_in_and_leave_with_their_motion(cx: &mut TestAppContext) {
+async fn popups_come_in_and_leave_with_their_motion_and_tool_windows_open_at_once(
+    cx: &mut TestAppContext,
+) {
     let mut project = open_project(cx).await;
     project
         .cx
@@ -876,17 +826,27 @@ async fn surfaces_come_in_and_leave_with_their_motion(cx: &mut TestAppContext) {
             workspace.focus_panel::<git_ui::git_panel::GitPanel>(window, cx);
         });
     project.cx.run_until_parked();
-    let island = "tool_window_bottom";
-    let opening = glass_opacity_of(&mut project, island);
-    assert!(
-        opening < 0.5,
-        "an opened tool window slides in rather than appearing at once: {opening}"
-    );
+    redraw(&mut project);
+    let opening = island_quad(&mut project, "tool_window_bottom");
     project
         .cx
         .executor()
         .advance_clock(std::time::Duration::from_millis(400));
-    assert_eq!(glass_opacity_of(&mut project, island), 1.);
+    project.cx.run_until_parked();
+    redraw(&mut project);
+    let settled = island_quad(&mut project, "tool_window_bottom");
+    let editor_background = project
+        .cx
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().editor_background);
+    assert_eq!(
+        opening.background.as_solid(),
+        Some(editor_background),
+        "an opened tool window is there at full strength in its first frame"
+    );
+    assert_eq!(
+        opening.bounds, settled.bounds,
+        "an opened tool window is in its final place in its first frame"
+    );
 
     project.cx.update(|_, cx| cx.set_reduce_motion(true));
     project
@@ -935,8 +895,27 @@ fn within(actual: gpui::Pixels, expected: gpui::Pixels) -> bool {
     f32::from(actual - expected).abs() <= 0.5
 }
 
+fn visible_quads_with_bounds(
+    project: &mut Project,
+    bounds: gpui::Bounds<gpui::Pixels>,
+) -> Vec<gpui::Quad> {
+    let (scale, quads) = project
+        .cx
+        .update(|window, _| (window.scale_factor(), window.painted_quads()));
+    let bounds = bounds.scale(scale);
+    quads
+        .into_iter()
+        .filter(|quad| {
+            scaled_close(quad.bounds, bounds)
+                && quad.background.as_solid().is_some_and(|color| color.a > 0.)
+        })
+        .collect()
+}
+
 #[gpui::test]
-async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut TestAppContext) {
+async fn the_gutter_beside_the_project_panel_shows_its_resize_handle_only_on_hover(
+    cx: &mut TestAppContext,
+) {
     let mut project = open_project(cx).await;
     configure(&mut project, 15., 2., UiDensity::Default);
     focus_project_panel(&mut project);
@@ -964,83 +943,33 @@ async fn project_panel_and_editor_have_a_deliberate_gutter_divider(cx: &mut Test
     assert!(handle.contains(&divider.center()));
     assert!(handle.size.width > divider.size.width);
 
-    let divider_color = project
-        .cx
-        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
-    assert!(divider_color.a >= 0.9);
-    assert_ne!(divider_color, workspace::stripe_separator_color(false));
-    assert_ne!(divider_color, workspace::stripe_separator_color(true));
-    let scale = project.cx.update(|window, _| window.scale_factor());
-    let divider_quad = painted_quad_at(&mut project, divider.center());
-    assert_eq!(divider_quad.background.as_solid(), Some(divider_color));
-    assert!(divider_quad.bounds.size.width.0 >= 2. * scale - 0.5);
     assert!(
-        divider_quad.corner_radii.top_left.0 > 0.5,
-        "the gutter divider is a rounded capsule"
+        visible_quads_with_bounds(&mut project, divider).is_empty(),
+        "no divider line is drawn between the islands at rest"
     );
 
     let hover_color = project
         .cx
-        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_focused);
-    assert_ne!(hover_color, divider_color);
+        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().text_accent);
     project
         .cx
         .simulate_mouse_move(divider.center(), None, Modifiers::none());
     redraw(&mut project);
-    let hovered_quad = painted_quad_at(&mut project, divider.center());
-    assert_eq!(
-        hovered_quad.background.as_solid(),
-        Some(hover_color),
-        "hovering the gutter highlights its divider"
+    let hovered = visible_quads_with_bounds(&mut project, divider);
+    assert!(
+        hovered.iter().any(|quad| {
+            quad.background.as_solid() == Some(hover_color) && quad.corner_radii.top_left.0 > 0.5
+        }),
+        "hovering the gutter shows its rounded resize handle: {hovered:?}"
     );
     project
         .cx
         .simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::none());
     redraw(&mut project);
-
-    project.cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.islands.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    project.cx.run_until_parked();
-    redraw(&mut project);
-
-    let panel = bounds_of(&mut project, "tool_window_left");
-    let divider = bounds_of(&mut project, "dock_divider_left");
-    let handle = bounds_of(&mut project, "dock_resize_handle_left");
-    let content = bounds_of(&mut project, "tool_window_content_left");
-    assert_eq!(divider.size.width, px(2.));
-    assert!(within(divider.right(), panel.right()));
-    assert!(within(divider.left(), panel.right() - px(2.)));
-    assert!(divider.top() - panel.top() >= px(8.));
-    assert!(panel.bottom() - divider.bottom() >= px(8.));
-    assert!(content.right() <= divider.left());
-    assert_eq!(handle.size.width, px(6.));
-    assert!(handle.contains(&divider.center()));
-    let classic_divider_color = project
-        .cx
-        .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border);
-    let classic_quad = painted_quad_at(&mut project, divider.center());
-    assert_eq!(
-        classic_quad.background.as_solid(),
-        Some(classic_divider_color)
-    );
     assert!(
-        classic_quad.corner_radii.top_left.0 > 0.5,
-        "the classic divider is rounded too"
+        visible_quads_with_bounds(&mut project, divider).is_empty(),
+        "the resize handle goes away with the hover"
     );
-    let editor = project
-        .workspace
-        .read_with(&project.cx, |workspace, cx| {
-            workspace
-                .active_item_as::<editor::Editor>(cx)
-                .and_then(|editor| editor.read(cx).last_bounds().copied())
-        })
-        .expect("the open editor was painted");
-    assert!(divider.right() <= editor.left() + px(0.5));
 }
 
 #[gpui::test]
@@ -1117,17 +1046,6 @@ async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestApp
 #[gpui::test]
 async fn project_panel_tree_is_inset_below_a_header_hairline(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
-    let project_panel = project
-        .workspace
-        .read_with(&project.cx, |workspace, cx| {
-            workspace.panel::<project_panel::ProjectPanel>(cx)
-        })
-        .expect("the Project panel is part of the workspace");
-    assert!(
-        !project_panel.read_with(&project.cx, |panel, cx| panel.glass_background(cx)),
-        "the Project panel stays opaque"
-    );
-
     for (density, inset_x, inset_top, inset_bottom, row_inset) in [
         (UiDensity::Comfortable, px(6.), px(6.), px(4.), px(12.)),
         (UiDensity::Default, px(6.), px(6.), px(4.), px(12.)),
@@ -1440,23 +1358,11 @@ fn ui_test_configurations_include_non_retina_and_retina_displays() {
 }
 
 #[gpui::test]
-async fn the_tool_window_bar_has_a_rounded_divider_and_keeps_the_background_image(
+async fn the_tool_window_bars_are_rounded_surfaces_with_the_blurred_picture_and_no_divider(
     cx: &mut TestAppContext,
 ) {
     let mut project = open_project(cx).await;
-    project.cx.update(|window, cx| {
-        let images = ui::WindowBackgroundImages {
-            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image: test_background_image(),
-                mode: ui::BackgroundImageMode::Scale,
-                alignment: ui::BackgroundImageAlignment::Center,
-            }),
-            empty_frame: None,
-        };
-        ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-        window.refresh();
-    });
-    project.cx.run_until_parked();
+    set_background_picture(&mut project);
     let mut bar_widths = Vec::new();
 
     for density in [UiDensity::Default, UiDensity::Compact] {
@@ -1473,127 +1379,34 @@ async fn the_tool_window_bar_has_a_rounded_divider_and_keeps_the_background_imag
         focus_project_panel(&mut project);
         redraw(&mut project);
 
-        let scale = project.cx.update(|window, _| window.scale_factor());
         let bar = bounds_of(&mut project, "tool_window_bar_left");
         let button = bounds_of(&mut project, "tool_window_button_left_0");
-        let divider = bounds_of(&mut project, "tool_window_bar_divider_left");
         bar_widths.push(bar.size.width);
-        assert_eq!(button.left(), bar.left());
-        assert!(within(button.right(), bar.right() - px(1.)));
-        assert!(within(bar.size.width, button.size.width + px(1.)));
-        assert_eq!(divider.size.width, px(2.));
-        assert_eq!(divider.top() - bar.top(), px(12.));
-        assert_eq!(bar.bottom() - divider.bottom(), px(12.));
-        assert_eq!(divider.right(), bar.right());
-
-        let bar_physical = bar.scale(scale);
-        let divider_physical = divider.scale(scale);
-        let (viewport, quads, backdrops, images) = project.cx.update(|window, _| {
+        assert!(within(button.left(), bar.left()));
+        assert!(within(button.right(), bar.right()));
+        assert!(
+            project
+                .cx
+                .debug_bounds("tool_window_bar_divider_left")
+                .is_none(),
+            "no divider separates the bar from the islands at {density:?}"
+        );
+        let pictures = pictures_clipped_to(&mut project, bar);
+        let [picture] = pictures.as_slice() else {
+            panic!("the bar paints one blurred picture at {density:?}: {pictures:?}");
+        };
+        let (scale, corner_radius) = project.cx.update(|window, cx| {
             (
-                window.viewport_size(),
-                window.painted_quads(),
-                window.painted_backdrops(),
-                window.painted_polychrome_sprites(),
+                window.scale_factor(),
+                ui::IslandMetrics::current(cx).corner_radius,
             )
         });
-        let border_variant = project
-            .cx
-            .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
-        assert!(border_variant.a >= 0.9);
-        let divider_quad = quads
-            .iter()
-            .find(|quad| {
-                quad.bounds == divider_physical
-                    && quad.background.as_solid() == Some(border_variant)
-            })
-            .expect("the left tool window bar divider matches the project/editor divider colour");
         assert!(
-            divider_quad.corner_radii.top_left.0 > 0.5
-                && divider_quad.corner_radii.bottom_right.0 > 0.5,
-            "the left tool window bar divider is a rounded capsule"
+            (picture.content_mask.corner_radii.top_left.0 - f32::from(corner_radius) * scale).abs()
+                < 0.5,
+            "the bar has the island corner radius at {density:?}"
         );
-        let bar_fill = quads
-            .iter()
-            .filter(|quad| {
-                quad.bounds == bar_physical
-                    && quad
-                        .background
-                        .as_solid()
-                        .is_some_and(|color| color.a >= 0.9)
-            })
-            .max_by_key(|quad| quad.order)
-            .unwrap_or_else(|| panic!("the bar paints an opaque fill at {density:?}"));
-        assert!(
-            bar_fill.border_widths.left.0 == 0.
-                && bar_fill.border_widths.right.0 == 0.
-                && bar_fill.border_widths.top.0 == 0.
-                && bar_fill.border_widths.bottom.0 == 0.,
-            "the tool window bar has no full-height hairline border at {density:?}"
-        );
-        assert!(
-            !backdrops
-                .iter()
-                .any(|backdrop| backdrop.bounds.contains(&bar_physical.center())),
-            "the tool window bar is opaque, not glass at {density:?}"
-        );
-        let bar_image = images
-            .iter()
-            .find(|image| image.content_mask.bounds == bar_physical)
-            .expect("the tool window bar repaints the background image");
-        assert!(
-            bar_image.order > bar_fill.order,
-            "the tool window bar image paints over its opaque fill"
-        );
-        assert_eq!(
-            bar_image.content_mask.corner_radii.top_left, bar_fill.corner_radii.top_left,
-            "the tool window bar image is clipped to the bar's rounded bounds"
-        );
-        assert!(
-            bar_image.content_mask.corner_radii.top_left.0 > 0.5,
-            "the tool window bar image has the island corner radius"
-        );
-        assert_background_image_placement(&images, bar_image, viewport, scale);
-
-        if let Some(right_bar) = project.cx.debug_bounds("tool_window_bar_right") {
-            let right_divider = bounds_of(&mut project, "tool_window_bar_divider_right");
-            assert_eq!(right_divider.size.width, px(2.));
-            assert_eq!(right_divider.top() - right_bar.top(), px(12.));
-            assert_eq!(right_bar.bottom() - right_divider.bottom(), px(12.));
-            assert_eq!(right_divider.left(), right_bar.left());
-            let right_bar = right_bar.scale(scale);
-            let right_divider = right_divider.scale(scale);
-            let right_divider_quad = quads
-                .iter()
-                .find(|quad| {
-                    quad.bounds == right_divider
-                        && quad.background.as_solid() == Some(border_variant)
-                })
-                .expect(
-                    "the right tool window bar divider matches the project/editor divider colour",
-                );
-            assert!(
-                right_divider_quad.corner_radii.top_left.0 > 0.5
-                    && right_divider_quad.corner_radii.bottom_right.0 > 0.5,
-                "the right tool window bar divider is a rounded capsule"
-            );
-            assert!(
-                quads.iter().any(|quad| {
-                    quad.bounds == right_bar
-                        && quad
-                            .background
-                            .as_solid()
-                            .is_some_and(|color| color.a >= 0.9)
-                }),
-                "the right tool window bar paints its opaque fill"
-            );
-            let right_image = images
-                .iter()
-                .find(|image| image.content_mask.bounds == right_bar)
-                .unwrap_or_else(|| {
-                    panic!("the right tool window bar repaints the background image")
-                });
-            assert_background_image_placement(&images, right_image, viewport, scale);
-        }
+        assert!((picture.opacity - ui::frame_image_opacity(PICTURE_OPACITY)).abs() < 0.01);
     }
     assert!(
         bar_widths[0] > bar_widths[1],

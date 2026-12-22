@@ -19,11 +19,7 @@ pub enum SurfaceKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceMaterial {
     /// Liquid Glass: the content behind the surface is blurred and the theme's surface colour
-    /// lies over it, as [`GlassSettings`](theme_settings::GlassSettings) sets. macOS 26 draws
-    /// the blur with its own `NSGlassEffectView` — the window draws everything below a surface
-    /// into its layer, places the glass view, and draws the surface's content into a transparent
-    /// layer above it — and the theme colour reaches that view as its tint; elsewhere, and in
-    /// headless tests, the renderer emulates the blur.
+    /// lies over it.
     Glass,
     /// macOS 26 keeps its own tooltips off glass, and so does Flint.
     Opaque,

@@ -271,9 +271,6 @@ pub struct SettingsContent {
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
 
-    /// Liquid Glass material shared by popups and glass tool windows.
-    pub glass: Option<GlassSettingsContent>,
-
     /// Number of lines to search for modelines at the beginning and end of files.
     /// Modelines contain editor directives (e.g., vim/emacs settings) that configure
     /// the editor behavior for specific files.
@@ -301,7 +298,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, markdown_preview, helix_mode, hide_mouse,
         log, project_panel,
         node, proxy, reduce_motion, session, terminal,
-        title_bar, vim_mode, which_key, glass, modeline_lines, feature_flags,
+        title_bar, vim_mode, which_key, modeline_lines, feature_flags,
     },
     defaults: {},
 });
@@ -821,37 +818,6 @@ pub struct WhichKeySettingsContent {
     ///
     /// Default: 1000
     pub delay_ms: Option<u64>,
-}
-
-/// The Liquid Glass material that popups, dialogs and glass tool windows are drawn from.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
-pub struct GlassSettingsContent {
-    /// How much of the theme's surface colour covers the glass, in percent: 0 leaves the glass
-    /// clear, 100 hides the blurred backdrop completely behind the colour. Lower values show more
-    /// of the backdrop but also let bright code behind a popup through, so its text gets harder
-    /// to read.
-    ///
-    /// Default: 50 for the glass Flint draws, which is the same on every Mac; 30 for the system's
-    /// own glass, which `native` turns on.
-    pub tint: Option<u32>,
-    /// Whether macOS 26 and later draw the glass with the system's own Liquid Glass, which bends
-    /// and lights what lies behind it. Off, or on an older macOS, Flint draws a frosted glass of
-    /// its own that looks the same on every Mac.
-    ///
-    /// Default: true
-    pub native: Option<bool>,
-    /// How far the blurred backdrop spreads, in pixels. The system's own glass, when `native`
-    /// turns it on, blurs with its own radius, which this does not change.
-    ///
-    /// Default: 20
-    pub blur_radius: Option<f32>,
-    /// How far the rim of the glass bends what lies behind it, in pixels, like the lensing of
-    /// Liquid Glass: at the edge the blurred backdrop is shown from this far outside the surface,
-    /// and the shift fades out over a band a few times as wide. 0 draws a flat frosted pane. The
-    /// system's own glass, when `native` turns it on, bends light itself.
-    ///
-    /// Default: 0
-    pub refraction: Option<f32>,
 }
 
 // An ExtendingVec in the settings can only accumulate new values.

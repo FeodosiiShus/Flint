@@ -1,8 +1,9 @@
-use git::repository::DiffType;
+use std::ops::Range;
+
 use git::status::FileStatus;
 use gpui::{
     Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Pixels, Render, SharedString, Subscription, Task, WeakEntity, Window, actions, px,
+    Pixels, Render, SharedString, Subscription, WeakEntity, Window, actions, px, uniform_list,
 };
 use project::{
     Project,
@@ -26,29 +27,6 @@ const PANEL_KEY: &str = "GitChangesPanel";
 const PANEL_NAME: &str = "Changes";
 const DEFAULT_WIDTH: Pixels = px(380.);
 const MIN_WIDTH: Pixels = px(240.);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffLineKind {
-    FileHeader,
-    Hunk,
-    Added,
-    Removed,
-    Context,
-}
-
-fn diff_line_kind(line: &str) -> DiffLineKind {
-    if line.starts_with("diff --git ") {
-        DiffLineKind::FileHeader
-    } else if line.starts_with("@@") {
-        DiffLineKind::Hunk
-    } else if line.starts_with('+') && !line.starts_with("+++") {
-        DiffLineKind::Added
-    } else if line.starts_with('-') && !line.starts_with("---") {
-        DiffLineKind::Removed
-    } else {
-        DiffLineKind::Context
-    }
-}
 
 fn status_letter(status: FileStatus) -> &'static str {
     if status.is_conflicted() {
@@ -76,25 +54,12 @@ fn status_color(status: FileStatus) -> Color {
     }
 }
 
-fn display_diff_line(line: &str) -> String {
-    let line = line.trim_end_matches('\r');
-    if line.is_empty() {
-        " ".to_string()
-    } else {
-        line.to_string()
-    }
-}
-
 pub struct ChangesPanel {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     repository: Option<Entity<Repository>>,
     entries: Vec<StatusEntry>,
-    diff: SharedString,
-    error: Option<SharedString>,
-    loading: bool,
     focus_handle: FocusHandle,
-    diff_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,11 +109,7 @@ impl ChangesPanel {
                 workspace: workspace_handle,
                 repository: None,
                 entries: Vec::new(),
-                diff: SharedString::default(),
-                error: None,
-                loading: false,
                 focus_handle,
-                diff_task: Task::ready(()),
                 _subscriptions: vec![subscription],
             };
             this.refresh(cx);
@@ -157,9 +118,9 @@ impl ChangesPanel {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let repository = self.project.read(cx).active_repository(cx);
-        self.repository = repository.clone();
-        self.entries = repository
+        self.repository = self.project.read(cx).active_repository(cx);
+        self.entries = self
+            .repository
             .as_ref()
             .map(|repository| {
                 repository
@@ -169,38 +130,6 @@ impl ChangesPanel {
                     .collect()
             })
             .unwrap_or_default();
-        self.error = None;
-        let Some(repository) = repository else {
-            self.diff = SharedString::default();
-            self.loading = false;
-            cx.notify();
-            return;
-        };
-        self.loading = true;
-        let diff_request = repository.update(cx, |repository, cx| {
-            repository.diff(DiffType::HeadToWorktree, cx)
-        });
-        self.diff_task = cx.spawn(async move |this, cx| {
-            let result = diff_request.await;
-            this.update(cx, |this, cx| {
-                this.loading = false;
-                match result {
-                    Ok(Ok(text)) => {
-                        this.diff = text.into();
-                        this.error = None;
-                    }
-                    Ok(Err(error)) => {
-                        this.diff = SharedString::default();
-                        this.error = Some(format!("Could not read the diff: {error:#}").into());
-                    }
-                    Err(_) => {
-                        this.diff = SharedString::default();
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        });
         cx.notify();
     }
 
@@ -271,38 +200,6 @@ impl ChangesPanel {
             })
             .into_any_element()
     }
-
-    fn render_diff(&self, cx: &App) -> Vec<AnyElement> {
-        let added = cx.theme().status().created;
-        let deleted = cx.theme().status().deleted;
-        let muted = Color::Muted;
-        let mut rows = Vec::new();
-        for line in self.diff.lines() {
-            let kind = diff_line_kind(line);
-            let color = match kind {
-                DiffLineKind::Added => Color::Custom(added),
-                DiffLineKind::Removed => Color::Custom(deleted),
-                DiffLineKind::FileHeader | DiffLineKind::Hunk => Color::Muted,
-                DiffLineKind::Context => {
-                    if line.starts_with("index ")
-                        || line.starts_with("--- ")
-                        || line.starts_with("+++ ")
-                    {
-                        muted
-                    } else {
-                        Color::Default
-                    }
-                }
-            };
-            rows.push(
-                Label::new(display_diff_line(line))
-                    .size(LabelSize::XSmall)
-                    .color(color)
-                    .into_any_element(),
-            );
-        }
-        rows
-    }
 }
 
 impl Focusable for ChangesPanel {
@@ -333,7 +230,7 @@ impl Render for ChangesPanel {
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             );
-        let body = if self.entries.is_empty() && !self.loading {
+        let body = if self.entries.is_empty() {
             div()
                 .p_3()
                 .child(
@@ -343,34 +240,22 @@ impl Render for ChangesPanel {
                 )
                 .into_any_element()
         } else {
-            let entries = self
-                .entries
-                .clone()
-                .iter()
-                .map(|entry| self.render_change_row(entry, cx))
-                .collect::<Vec<_>>();
-            let diff_rows = if self.diff.is_empty() {
-                Vec::new()
-            } else {
-                self.render_diff(cx)
-            };
-            v_flex()
-                .id("git-changes-body")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_1()
-                .gap_px()
-                .children(entries)
-                .when_some(self.error.clone(), |column, error| {
-                    column.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
-                })
-                .when(!diff_rows.is_empty(), |column| {
-                    column
-                        .child(div().my_1().h(px(1.)).w_full().bg(border_color))
-                        .children(diff_rows)
-                })
-                .into_any_element()
+            uniform_list(
+                "git-changes-body",
+                self.entries.len(),
+                cx.processor(|this, range: Range<usize>, _window, cx| {
+                    this.entries
+                        .get(range)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|entry| div().pb_px().child(this.render_change_row(entry, cx)))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .p_1()
+            .into_any_element()
         };
         v_flex()
             .key_context("GitChangesPanel")
@@ -435,10 +320,6 @@ impl Panel for ChangesPanel {
     fn activation_priority(&self) -> u32 {
         3
     }
-
-    fn glass_background(&self, _cx: &App) -> bool {
-        false
-    }
 }
 
 pub fn register(workspace: &mut Workspace) {
@@ -453,22 +334,6 @@ mod deep_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unified_diff_lines_are_classified_for_colouring() {
-        assert_eq!(
-            diff_line_kind("diff --git a/a b/a"),
-            DiffLineKind::FileHeader
-        );
-        assert_eq!(diff_line_kind("@@ -1 +1 @@"), DiffLineKind::Hunk);
-        assert_eq!(diff_line_kind("+added"), DiffLineKind::Added);
-        assert_eq!(diff_line_kind("+++ b/a"), DiffLineKind::Context);
-        assert_eq!(diff_line_kind("-removed"), DiffLineKind::Removed);
-        assert_eq!(diff_line_kind("--- a/a"), DiffLineKind::Context);
-        assert_eq!(diff_line_kind(" context"), DiffLineKind::Context);
-        assert_eq!(display_diff_line("+added\r"), "+added");
-        assert_eq!(display_diff_line(""), " ");
-    }
 
     #[test]
     fn status_letters_distinguish_change_kinds() {

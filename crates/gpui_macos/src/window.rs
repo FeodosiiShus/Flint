@@ -25,14 +25,13 @@ use cocoa::{
 };
 use dispatch2::DispatchQueue;
 use gpui::{
-    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, DrawOrder,
-    ExternalDragPayload, ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource,
-    Hsla, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
-    RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
-    WindowVisibility, point, px, size,
+    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
+    ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
+    SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
 };
 use image::RgbaImage;
 
@@ -91,9 +90,6 @@ struct WindowClasses {
     panel: *const Class,
     view: *const Class,
     blurred_view: *const Class,
-    pass_through_view: *const Class,
-    /// `NSGlassEffectView` with clicks passed through, or null before macOS 26.
-    glass_view: *const Class,
     window_state_archiver_delegate: *const Class,
     window_state_unarchiver: *const Class,
 }
@@ -315,25 +311,6 @@ fn build_classes() -> WindowClasses {
             );
             decl.register()
         };
-        let pass_through_view = {
-            let mut decl = ClassDecl::new("GPUIPassThroughView", class!(NSView)).unwrap();
-            decl.add_method(
-                sel!(hitTest:),
-                pass_through_hit_test as extern "C" fn(&Object, Sel, NSPoint) -> id,
-            );
-            decl.register()
-        };
-        let glass_view = match Class::get("NSGlassEffectView") {
-            Some(glass_effect_view) => {
-                let mut decl = ClassDecl::new("GPUIGlassView", glass_effect_view).unwrap();
-                decl.add_method(
-                    sel!(hitTest:),
-                    pass_through_hit_test as extern "C" fn(&Object, Sel, NSPoint) -> id,
-                );
-                decl.register()
-            }
-            None => ptr::null(),
-        };
         let blurred_view = {
             let mut decl = ClassDecl::new("BlurredView", class!(NSVisualEffectView)).unwrap();
             decl.add_method(
@@ -371,8 +348,6 @@ fn build_classes() -> WindowClasses {
             panel,
             view,
             blurred_view,
-            pass_through_view,
-            glass_view,
             window_state_archiver_delegate,
             window_state_unarchiver,
         }
@@ -749,7 +724,6 @@ struct MacWindowState {
     native_window: id,
     native_view: NonNull<Object>,
     blurred_view: Option<id>,
-    glass_levels: Vec<GlassLevel>,
     background_appearance: WindowBackgroundAppearance,
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
@@ -801,297 +775,7 @@ struct MacWindowState {
     sheet_parent: Option<id>,
 }
 
-/// One level of native glass: the glass views of the backdrops that share a draw order, and the
-/// view above them hosting the renderer's transparent layer for what the frame draws over them.
-///
-/// Levels and their glass views are kept once built and hidden while unused. A new
-/// `NSGlassEffectView` reaches the screen before the window server has sampled what lies behind
-/// it, so rebuilding them whenever a submenu closed or another opened made the glass flash.
-struct GlassLevel {
-    glass_views: Vec<id>,
-    /// The tint last set on each glass view, so a frame only sends `setTintColor:` when it
-    /// changes.
-    tints: Vec<Hsla>,
-    overlay_view: id,
-}
-
-/// One glass view of a level: its frame in the content view's points, its corner radius, and the
-/// colour the system's glass tints itself with.
-type GlassFrame = (NSRect, f64, Hsla);
-
-impl GlassLevel {
-    /// Shows a glass view at each of `frames` and hides the rest; with no frames the level is
-    /// hidden.
-    fn show(&mut self, frames: &[GlassFrame], content_view: id, overlay_layer: id) {
-        // SAFETY: the views are live subviews of `content_view`, retained by this level, and
-        // frames are drawn on the main thread.
-        unsafe {
-            set_view_hidden(self.overlay_view, frames.is_empty());
-            if frames.is_empty() {
-                // A hidden overlay layer would keep its window-sized drawables until the
-                // level draws again; the renderer sizes it back up on that frame.
-                let drawable_size: NSSize = msg_send![overlay_layer, drawableSize];
-                if drawable_size.width > 1. || drawable_size.height > 1. {
-                    let () = msg_send![overlay_layer, setDrawableSize: NSSize::new(1., 1.)];
-                }
-            }
-            if frames.len() > self.glass_views.len() {
-                log::warn!(
-                    "a frame needs {} glass views in one level but the window created {} up front; \
-                     creating the rest now can flash",
-                    frames.len(),
-                    self.glass_views.len(),
-                );
-            }
-            self.add_views(frames.len(), content_view);
-            for (index, view) in self.glass_views.iter().enumerate() {
-                let Some((frame, corner_radius, tint)) = frames.get(index).copied() else {
-                    set_view_hidden(*view, true);
-                    continue;
-                };
-                let current: NSRect = msg_send![*view, frame];
-                if !rects_equal(current, frame) {
-                    let () = msg_send![*view, setFrame: frame];
-                }
-                let current_radius: f64 = msg_send![*view, cornerRadius];
-                if current_radius != corner_radius {
-                    let () = msg_send![*view, setCornerRadius: corner_radius];
-                }
-                if self.tints[index] != tint {
-                    let color = glass_tint_color(tint);
-                    let () = msg_send![*view, setTintColor: color];
-                    self.tints[index] = tint;
-                }
-                set_view_hidden(*view, false);
-            }
-        }
-    }
-
-    /// Adds hidden glass views until the level has `count` of them, each below the level's overlay
-    /// view.
-    ///
-    /// Views are created once and then only moved, retinted and hidden: a new `NSGlassEffectView`
-    /// reaches the screen before the window server has sampled what lies behind it, which shows as
-    /// a flash of its material, so a window creates them before anything needs them.
-    fn add_views(&mut self, count: usize, content_view: id) {
-        // SAFETY: the views are live subviews of `content_view`, retained by this level, and
-        // frames are drawn on the main thread.
-        unsafe {
-            while self.glass_views.len() < count {
-                let view: id = msg_send![window_classes().glass_view, alloc];
-                let view: id = msg_send![view, initWithFrame: NSRect::new(
-                    NSPoint::new(0., 0.),
-                    NSSize::new(0., 0.),
-                )];
-                let () = msg_send![
-                    content_view,
-                    addSubview: view
-                    positioned: NSWindowOrderingMode::NSWindowBelow
-                    relativeTo: self.overlay_view
-                ];
-                set_view_hidden(view, true);
-                self.glass_views.push(view);
-                self.tints.push(Hsla::transparent_black());
-            }
-        }
-    }
-}
-
-/// The `NSColor` a glass view tints itself with, or nil when the material has no tint.
-fn glass_tint_color(tint: Hsla) -> id {
-    if tint.a <= 0. {
-        return nil;
-    }
-    let rgba = gpui::Rgba::from(tint);
-    // SAFETY: the colour is built from plain numbers and `NSColor` is autoreleased into the
-    // caller's pool, which a draw on the main thread has.
-    unsafe {
-        NSColor::colorWithSRGBRed_green_blue_alpha_(
-            nil,
-            f64::from(rgba.r),
-            f64::from(rgba.g),
-            f64::from(rgba.b),
-            f64::from(rgba.a),
-        )
-    }
-}
-
-/// Hides or shows `view`.
-///
-/// # Safety
-///
-/// `view` must be a live `NSView`, used on the main thread.
-unsafe fn set_view_hidden(view: id, hidden: bool) {
-    // SAFETY: the caller passes a live view on the main thread.
-    unsafe {
-        let is_hidden: BOOL = msg_send![view, isHidden];
-        if (is_hidden == YES) != hidden {
-            let () = msg_send![view, setHidden: if hidden { YES } else { NO }];
-        }
-    }
-}
-
 impl MacWindowState {
-    /// Lays out a glass view per backdrop between the window's layer and the renderer's overlay
-    /// layers, one level per draw order.
-    fn update_glass_levels(&mut self, scene: &gpui::Scene, glass_orders: &[DrawOrder]) {
-        let scale_factor = f64::from(self.scale_factor());
-        // SAFETY: the content view belongs to this window, and frames are drawn on the main thread.
-        let (content_view, content_bounds) = unsafe {
-            let content_view = self.native_window.contentView();
-            (content_view, NSView::bounds(content_view))
-        };
-        let frames = glass_orders
-            .iter()
-            .map(|order| {
-                scene
-                    .backdrops
-                    .iter()
-                    .filter(|backdrop| backdrop.order == *order)
-                    .filter_map(|backdrop| {
-                        glass_frame(backdrop, scale_factor, content_bounds.size.height)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-
-        if self.glass_levels.len() < frames.len() {
-            log::warn!(
-                "a frame needs {} glass levels but the window created {} up front; creating the \
-                 rest now can flash",
-                frames.len(),
-                self.glass_levels.len(),
-            );
-            self.add_glass_levels(frames.len(), content_view, content_bounds);
-        }
-        let overlay_ptrs = self
-            .renderer
-            .overlay_layer_ptrs(self.glass_levels.len())
-            .into_iter()
-            .map(|ptr| ptr as id)
-            .collect::<Vec<_>>();
-        // No explicit transaction here: committing one while the window state is locked runs
-        // AppKit's display cycle, which calls back into the window and deadlocks. The changes
-        // go out in the run loop's transaction together with the frame, which itself
-        // presents in a transaction, so glass and content reach the screen atomically.
-        for (index, level) in self.glass_levels.iter_mut().enumerate() {
-            let level_frames = frames.get(index).map_or(&[][..], Vec::as_slice);
-            level.show(level_frames, content_view, overlay_ptrs[index]);
-        }
-    }
-
-    /// Creates every level of glass a frame may need, with its first glass views, before the
-    /// window shows anything. A level that appeared first would otherwise create its
-    /// `NSGlassEffectView` in the frame that needs it, which flashes: the new view reaches the
-    /// screen before the window server has sampled what lies behind it.
-    ///
-    /// Prewarming also sets the window's standing present mode: every layer presents in the
-    /// current Core Animation transaction from here on, so glass view changes commit with
-    /// the frame that needs them and no frame toggles the mode or waits on the GPU. The
-    /// first glass frame pays no entry cost on screen because the layers already present
-    /// this way while the window is still hidden.
-    fn prewarm_glass_levels(&mut self) {
-        if !native_glass_available() || !self.glass_levels.is_empty() {
-            return;
-        }
-        // SAFETY: the content view belongs to this window, and window creation runs on the main
-        // thread.
-        let (content_view, content_bounds) = unsafe {
-            let content_view = self.native_window.contentView();
-            (content_view, NSView::bounds(content_view))
-        };
-        // Set the standing mode before the overlay layers exist so they inherit it at
-        // creation; reassert after, in case the main layer was replaced underneath.
-        self.renderer.set_presents_with_transaction(true);
-        self.add_glass_levels(MAX_GLASS_LEVELS, content_view, content_bounds);
-        let overlay_ptrs = self
-            .renderer
-            .overlay_layer_ptrs(self.glass_levels.len())
-            .into_iter()
-            .map(|ptr| ptr as id)
-            .collect::<Vec<_>>();
-        for (index, level) in self.glass_levels.iter_mut().enumerate() {
-            level.add_views(PREWARMED_GLASS_VIEWS_PER_LEVEL, content_view);
-            level.show(&[], content_view, overlay_ptrs[index]);
-        }
-        self.renderer.set_presents_with_transaction(true);
-    }
-
-    /// Builds the window's glass levels when the `glass.native` setting turned on since the last
-    /// frame, and drops them when it turned off, so the window follows the setting without being
-    /// reopened.
-    fn follow_native_glass_setting(&mut self) {
-        if native_glass_available() {
-            self.prewarm_glass_levels();
-        } else if !self.glass_levels.is_empty() {
-            self.remove_glass_levels();
-            self.renderer.set_presents_with_transaction(false);
-        }
-    }
-
-    /// Whether the window draws through native glass layers. Once prewarmed the window keeps
-    /// its levels (hidden while unused), so the present mode stays put for the window's
-    /// lifetime instead of flapping with popups.
-    fn has_native_glass_levels(&self) -> bool {
-        native_glass_available() && !self.glass_levels.is_empty()
-    }
-
-    /// Adds levels above the existing ones until there are `count`, each with the overlay view
-    /// hosting the renderer's overlay layer of the same index.
-    fn add_glass_levels(&mut self, count: usize, content_view: id, content_bounds: NSRect) {
-        let overlay_layers = self.renderer.overlay_layer_ptrs(count);
-        let contents_scale = f64::from(self.scale_factor());
-        // SAFETY: views are created and inserted on the main thread into this window's content
-        // view; each stays retained by `glass_levels` until `remove_glass_levels`.
-        unsafe {
-            for overlay_layer in overlay_layers.into_iter().skip(self.glass_levels.len()) {
-                let below = self
-                    .glass_levels
-                    .last()
-                    .map_or(self.native_view.as_ptr(), |level| level.overlay_view);
-                let overlay_view: id = msg_send![window_classes().pass_through_view, alloc];
-                let overlay_view = NSView::initWithFrame_(overlay_view, content_bounds);
-                overlay_view.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable);
-                let overlay_layer = overlay_layer as id;
-                let () = msg_send![overlay_layer, setContentsScale: contents_scale];
-                let () = msg_send![overlay_view, setLayer: overlay_layer];
-                overlay_view.setWantsLayer(YES);
-                // AppKit leaves a hosted layer's geometry to its owner, and the layer's
-                // autoresizing only tracks the window once it starts at the view's bounds.
-                let () = msg_send![overlay_layer, setFrame: content_bounds];
-                let () = msg_send![
-                    content_view,
-                    addSubview: overlay_view
-                    positioned: NSWindowOrderingMode::NSWindowAbove
-                    relativeTo: below
-                ];
-                self.glass_levels.push(GlassLevel {
-                    glass_views: Vec::new(),
-                    tints: Vec::new(),
-                    overlay_view,
-                });
-            }
-        }
-    }
-
-    fn remove_glass_levels(&mut self) {
-        if self.glass_levels.is_empty() {
-            return;
-        }
-        for level in self.glass_levels.drain(..) {
-            // SAFETY: `glass_levels` holds the one reference each view got from `alloc`.
-            unsafe {
-                for view in level.glass_views {
-                    NSView::removeFromSuperview(view);
-                    let () = msg_send![view, release];
-                }
-                NSView::removeFromSuperview(level.overlay_view);
-                let () = msg_send![level.overlay_view, release];
-            }
-        }
-        self.renderer.overlay_layer_ptrs(0);
-    }
-
     fn move_traffic_light(&mut self) {
         if let Some(traffic_light_position) = self.traffic_light_position {
             if self.is_fullscreen() && !self.is_exiting_fullscreen {
@@ -1520,7 +1204,6 @@ impl MacWindow {
                 native_window,
                 native_view: NonNull::new_unchecked(native_view),
                 blurred_view: None,
-                glass_levels: Vec::new(),
                 background_appearance: WindowBackgroundAppearance::Opaque,
                 cursor_style: CursorStyle::Arrow,
                 cursor_visible,
@@ -1731,15 +1414,8 @@ impl MacWindow {
 
             pool.drain();
 
-            window.prewarm_glass_levels();
             window
         }
-    }
-
-    /// Creates this window's glass levels before it draws, so the first surface that needs glass
-    /// does not create a view while the user is watching.
-    fn prewarm_glass_levels(&self) {
-        self.0.lock().prewarm_glass_levels();
     }
 
     pub fn active_window() -> Option<AnyWindowHandle> {
@@ -1818,7 +1494,6 @@ impl Drop for MacWindow {
         // the adapter here so the native view, its `CAMetalLayer` and the
         // renderer's command queue are actually released with the window.
         drop(this.accesskit_adapter.take());
-        this.remove_glass_levels();
         this.renderer.destroy();
         let window = this.native_window;
         let sheet_parent = this.sheet_parent.take();
@@ -2547,29 +2222,7 @@ impl PlatformWindow for MacWindow {
 
     fn draw(&self, scene: &gpui::Scene) {
         let mut this = self.0.lock();
-        this.follow_native_glass_setting();
-        if this.has_native_glass_levels() {
-            // The window's standing present mode is transactional while it has native
-            // glass: prewarming sets the layers' flags once, and every frame below
-            // keeps them, so opening, switching or closing popups toggles no Core
-            // Animation mode on screen and blocks no steady frame on the GPU. The
-            // transaction each frame commits into already carries the glass views'
-            // changes, so they reach the screen together with the frame that needs
-            // them.
-            let glass_orders = native_glass_orders(scene);
-            this.update_glass_levels(scene, &glass_orders);
-            if glass_orders.is_empty() && !scene.backdrops.is_empty() {
-                // Too many levels for the overlay layers: this frame emulates the
-                // glass in the renderer while the hidden levels stay put for the
-                // next one. It still presents in the standing transaction, so the
-                // mode does not flap either.
-                this.renderer.draw(scene);
-            } else {
-                this.renderer.draw_with_overlays(scene, &glass_orders);
-            }
-        } else {
-            this.renderer.draw(scene);
-        }
+        this.renderer.draw(scene);
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -3601,8 +3254,7 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
 
                 let mut lock = window_state.lock();
                 lock.request_frame_callback = Some(callback);
-                let has_glass = lock.has_native_glass_levels();
-                lock.renderer.set_presents_with_transaction(has_glass);
+                lock.renderer.set_presents_with_transaction(false);
                 lock.start_display_link();
             }
         } else {
@@ -3728,8 +3380,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
 
         let mut lock = window_state.lock();
         lock.request_frame_callback = Some(callback);
-        let has_glass = lock.has_native_glass_levels();
-        lock.renderer.set_presents_with_transaction(has_glass);
+        lock.renderer.set_presents_with_transaction(false);
         lock.start_display_link();
     }
 }
@@ -4198,98 +3849,6 @@ fn display_id_for_screen(screen: id) -> Option<CGDirectDisplayID> {
     }
 }
 
-/// More glass levels than this in one frame fall back to the emulated glass for that frame,
-/// which looks different. Glass tool windows take one level, and a menu with nested submenus
-/// over them one per menu; a level only costs an overlay layer once it appears.
-const MAX_GLASS_LEVELS: usize = 6;
-
-/// The glass views every level gets before the window shows anything: the islands of three docks,
-/// or a few notification balloons, share one level. A level that needs more creates the rest when
-/// a frame asks for them, which flashes.
-const PREWARMED_GLASS_VIEWS_PER_LEVEL: usize = 4;
-
-/// Whether the app wants the system's glass where the system has it: the `glass.native` setting,
-/// which is on unless the user turned it off.
-static NATIVE_GLASS_ENABLED: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn set_native_glass_enabled(enabled: bool) {
-    NATIVE_GLASS_ENABLED.store(enabled, Ordering::Relaxed);
-}
-
-/// Whether glass surfaces use AppKit's `NSGlassEffectView` (macOS 26) rather than the
-/// renderer's own glass: the system has to have it and the app has to want it.
-pub(crate) fn native_glass_available() -> bool {
-    static SYSTEM_HAS_GLASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let system_has_glass = *SYSTEM_HAS_GLASS.get_or_init(|| !window_classes().glass_view.is_null());
-    native_glass_in_use(
-        system_has_glass,
-        NATIVE_GLASS_ENABLED.load(Ordering::Relaxed),
-    )
-}
-
-fn native_glass_in_use(system_has_glass: bool, enabled: bool) -> bool {
-    system_has_glass && enabled
-}
-
-/// The draw orders of the frame's glass levels, lowest first, or none when the frame draws its
-/// glass in the renderer.
-fn native_glass_orders(scene: &gpui::Scene) -> Vec<DrawOrder> {
-    if scene.backdrops.is_empty() || !native_glass_available() {
-        return Vec::new();
-    }
-    glass_levels(&scene.backdrops)
-}
-
-/// One level per draw order of the backdrops, which the scene keeps sorted by order.
-fn glass_levels(backdrops: &[gpui::Backdrop]) -> Vec<DrawOrder> {
-    let mut orders = backdrops
-        .iter()
-        .map(|backdrop| backdrop.order)
-        .collect::<Vec<_>>();
-    orders.dedup();
-    if orders.len() > MAX_GLASS_LEVELS {
-        return Vec::new();
-    }
-    orders
-}
-
-/// A backdrop's visible rect in the content view's points, whose origin is at the bottom left,
-/// and its corner radius.
-fn glass_frame(
-    backdrop: &gpui::Backdrop,
-    scale_factor: f64,
-    content_height: f64,
-) -> Option<GlassFrame> {
-    let bounds = backdrop.bounds.intersect(&backdrop.content_mask.bounds);
-    if bounds.size.width.0 <= 0. || bounds.size.height.0 <= 0. {
-        return None;
-    }
-    let x = f64::from(bounds.origin.x.0) / scale_factor;
-    let top = f64::from(bounds.origin.y.0) / scale_factor;
-    let width = f64::from(bounds.size.width.0) / scale_factor;
-    let height = f64::from(bounds.size.height.0) / scale_factor;
-    Some((
-        NSRect::new(
-            NSPoint::new(x, content_height - top - height),
-            NSSize::new(width, height),
-        ),
-        f64::from(backdrop.corner_radii.top_left.0) / scale_factor,
-        backdrop.tint,
-    ))
-}
-
-fn rects_equal(a: NSRect, b: NSRect) -> bool {
-    a.origin.x == b.origin.x
-        && a.origin.y == b.origin.y
-        && a.size.width == b.size.width
-        && a.size.height == b.size.height
-}
-
-/// Glass and overlay views sit above the GPUI view only to be drawn, so mouse events reach it.
-extern "C" fn pass_through_hit_test(_: &Object, _: Sel, _: NSPoint) -> id {
-    nil
-}
-
 extern "C" fn blurred_view_init_with_frame(this: &Object, _: Sel, frame: NSRect) -> id {
     unsafe {
         let view = msg_send![super(this, class!(NSVisualEffectView)), initWithFrame: frame];
@@ -4604,160 +4163,4 @@ fn capture_window_image(window_number: u32) -> anyhow::Result<RgbaImage> {
     drop(context);
     RgbaImage::from_raw(u32::try_from(width)?, u32::try_from(height)?, pixels)
         .ok_or_else(|| anyhow::anyhow!("the captured image has an unexpected size"))
-}
-
-#[cfg(test)]
-mod native_glass_tests {
-    use super::*;
-
-    #[test]
-    fn native_glass_starts_off_until_the_setting_enables_it() {
-        assert!(
-            !native_glass_in_use(true, NATIVE_GLASS_ENABLED.load(Ordering::Relaxed)),
-            "the renderer's glass is the default on macOS 26"
-        );
-    }
-
-    #[test]
-    fn the_system_glass_needs_both_macos_26_and_the_setting() {
-        assert!(native_glass_in_use(true, true));
-        assert!(
-            !native_glass_in_use(true, false),
-            "glass.native off draws Flint's own glass on macOS 26"
-        );
-        assert!(
-            !native_glass_in_use(false, true),
-            "an older macOS has no NSGlassEffectView"
-        );
-        assert!(!native_glass_in_use(false, false));
-    }
-    use gpui::{Backdrop, ContentMask, Corners, ScaledPixels, point, size};
-
-    fn backdrop(order: DrawOrder, origin: (f32, f32), extent: (f32, f32)) -> Backdrop {
-        let bounds = Bounds::new(
-            point(ScaledPixels(origin.0), ScaledPixels(origin.1)),
-            size(ScaledPixels(extent.0), ScaledPixels(extent.1)),
-        );
-        Backdrop {
-            order,
-            blur_radius: ScaledPixels(40.),
-            lens: ScaledPixels(0.),
-            bounds,
-            content_mask: ContentMask {
-                bounds,
-                corner_radii: Corners::default(),
-            },
-            corner_radii: Corners::all(ScaledPixels(24.)),
-            tint: gpui::transparent_black(),
-            opacity: 1.,
-        }
-    }
-
-    #[test]
-    fn a_glass_view_covers_its_backdrop_in_points_from_the_bottom_left() {
-        let (frame, corner_radius, _) =
-            glass_frame(&backdrop(3, (200., 100.), (400., 300.)), 2., 1000.)
-                .expect("a visible backdrop gets a glass view");
-        assert_eq!(
-            (
-                frame.origin.x,
-                frame.origin.y,
-                frame.size.width,
-                frame.size.height
-            ),
-            (100., 1000. - 50. - 150., 200., 150.)
-        );
-        assert_eq!(corner_radius, 12.);
-    }
-
-    #[test]
-    fn the_glass_takes_its_tint_and_leaves_a_transparent_one_to_the_system() {
-        assert!(
-            glass_tint_color(gpui::transparent_black()).is_null(),
-            "a material without a tint does not tint the system's glass"
-        );
-
-        // SAFETY: the colour is autoreleased, so the test releases it in its own pool.
-        objc2::rc::autoreleasepool(|_| {
-            let tint = gpui::hsla(0.6, 0.07, 0.16, 0.28);
-            let color = glass_tint_color(tint);
-            assert!(!color.is_null(), "a tinted material colours the glass");
-            let alpha: f64 = unsafe { msg_send![color, alphaComponent] };
-            assert!(
-                (alpha - 0.28).abs() < 0.001,
-                "the glass tint keeps the material's alpha, got {alpha}"
-            );
-        });
-    }
-
-    #[test]
-    fn a_backdrop_clipped_away_gets_no_glass_view() {
-        let mut hidden = backdrop(3, (200., 100.), (400., 300.));
-        hidden.content_mask.bounds.size = size(ScaledPixels(0.), ScaledPixels(0.));
-        assert!(glass_frame(&hidden, 2., 1000.).is_none());
-    }
-
-    #[test]
-    fn backdrops_of_one_draw_order_share_a_level_and_too_many_levels_fall_back() {
-        let side_by_side = [
-            backdrop(5, (0., 0.), (10., 10.)),
-            backdrop(5, (20., 0.), (10., 10.)),
-            backdrop(9, (5., 5.), (10., 10.)),
-        ];
-        assert_eq!(glass_levels(&side_by_side), vec![5, 9]);
-
-        let stacked = (0..=MAX_GLASS_LEVELS as DrawOrder)
-            .map(|order| backdrop(order, (0., 0.), (10., 10.)))
-            .collect::<Vec<_>>();
-        assert!(
-            glass_levels(&stacked).is_empty(),
-            "the renderer emulates glass when more levels than overlay layers are open"
-        );
-    }
-
-    #[test]
-    fn the_glass_of_three_docks_and_stacked_menus_needs_nothing_the_window_has_not_created() {
-        // Opening a tool window or a popup must only show glass the window made up front: the
-        // islands of the three docks share one draw order, and a menu with its submenu takes a
-        // level each over them. A view created in the frame that needs it flashes.
-        let backdrops = [
-            backdrop(2, (0., 40.), (300., 800.)),
-            backdrop(2, (320., 700.), (1200., 300.)),
-            backdrop(2, (1540., 40.), (300., 800.)),
-            backdrop(7, (40., 60.), (400., 600.)),
-            backdrop(9, (440., 120.), (300., 300.)),
-        ];
-        let orders = glass_levels(&backdrops);
-        assert_eq!(orders, vec![2, 7, 9], "every backdrop frame stays native");
-        assert!(orders.len() <= MAX_GLASS_LEVELS);
-        for order in orders {
-            let views = backdrops
-                .iter()
-                .filter(|backdrop| backdrop.order == order)
-                .count();
-            assert!(
-                views <= PREWARMED_GLASS_VIEWS_PER_LEVEL,
-                "level {order} shows {views} glass views, more than the window creates up front"
-            );
-        }
-    }
-
-    #[test]
-    fn a_frame_with_glass_stays_glass_through_empty_order_gaps() {
-        // A popup closing leaves an order with no visible backdrop while a menu above it
-        // stays open: the frame keeps its glass orders open, so the present mode and the
-        // overlay split below stay put instead of flapping with every open and close.
-        assert_eq!(glass_levels(&[backdrop(9, (5., 5.), (10., 10.))]), vec![9]);
-    }
-
-    #[test]
-    fn closing_all_glass_falls_back_to_the_renderer_without_a_special_hide_frame() {
-        // With no backdrops the frame draws plainly in the renderer, so hiding the last
-        // popup commits its glass hide with its own transactional frame rather than
-        // toggling the present mode around a separate one.
-        assert!(
-            glass_levels(&[]).is_empty(),
-            "a frame with no backdrops draws without native glass"
-        );
-    }
 }

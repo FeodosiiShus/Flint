@@ -9,12 +9,13 @@ use anyhow::{Context as _, anyhow};
 use gpui::{AnyElement, WeakEntity};
 use picker::Picker;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, PopoverMenu, Switch, ToggleState, Tooltip,
-    prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_MEDIUM, PopoverMenu, Switch,
+    ToggleState, Tooltip, prelude::*,
 };
 
 use super::{ThreadView, model_picker::ModelPickerDelegate};
 use crate::{
+    composer_card,
     harness::Harness,
     thread::{
         AgentThread, OptionCategory, ThreadOption,
@@ -203,12 +204,13 @@ impl ThreadView {
                 return None;
             };
         Some(
-            h_flex()
+            composer_card(cx)
+                .flex_row()
+                .items_center()
+                .rounded(GLASS_RADIUS_MEDIUM)
                 .gap_2()
                 .px_2()
                 .py_1()
-                .rounded_md()
-                .bg(cx.theme().colors().element_background.opacity(0.7))
                 .child(
                     Icon::new(IconName::Terminal)
                         .size(IconSize::Small)

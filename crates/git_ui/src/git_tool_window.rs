@@ -16,10 +16,9 @@ use project::{
     Project, ProjectPath,
     git_store::{GitStore, GitStoreEvent},
 };
-use settings::Settings as _;
 use ui::prelude::*;
 use util::ResultExt as _;
-use workspace::{Workspace, WorkspaceSettings};
+use workspace::Workspace;
 
 use self::console::GitConsoleView;
 use self::content_tabs::{
@@ -65,7 +64,6 @@ pub(crate) struct HeaderSnapshot {
     pub header_height: Pixels,
     pub can_open_log_tab: bool,
     pub dropdown_visible: bool,
-    pub islands: bool,
 }
 
 pub(crate) struct TabMenuState {
@@ -511,7 +509,6 @@ impl GitToolWindow {
             active: self.focus_handle.contains_focused(window, cx),
             focus_handle: self.focus_handle.clone(),
             header_height: ui::panel_header_height(cx),
-            islands: WorkspaceSettings::get_global(cx).islands.enabled,
             can_open_log_tab: self.has_repositories(cx),
             dropdown_visible: dropdown.show_history.is_some()
                 || dropdown.show_console_tab

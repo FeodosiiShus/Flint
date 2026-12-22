@@ -1949,7 +1949,7 @@ impl Element for Div {
                 |style, window, cx| {
                     window.with_text_style(style.text_style().cloned(), |window| {
                         child_layout_ids =
-                            window.with_glass_surface(style.backdrop_blur.is_some(), |window| {
+                            window.with_glass_surface(style.uncovers_surface(), |window| {
                                 self.children
                                     .iter_mut()
                                     .map(|child| child.request_layout(window, cx))
@@ -2038,19 +2038,21 @@ impl Element for Div {
                     // would be painted under.
                     window.with_element_opacity(style.opacity, |window| {
                         window.with_element_offset(scroll_offset, |window| {
-                            window.with_glass_surface(style.backdrop_blur.is_some(), |window| {
-                                if let Some(order_fn) = &self.prepaint_order_fn {
-                                    let order = order_fn(window, cx);
-                                    for idx in order {
-                                        if let Some(child) = self.children.get_mut(idx) {
+                            window.with_glass_fills(style.glass_fills.as_ref(), |window| {
+                                window.with_glass_surface(style.uncovers_surface(), |window| {
+                                    if let Some(order_fn) = &self.prepaint_order_fn {
+                                        let order = order_fn(window, cx);
+                                        for idx in order {
+                                            if let Some(child) = self.children.get_mut(idx) {
+                                                child.prepaint(window, cx);
+                                            }
+                                        }
+                                    } else {
+                                        for child in &mut self.children {
                                             child.prepaint(window, cx);
                                         }
                                     }
-                                } else {
-                                    for child in &mut self.children {
-                                        child.prepaint(window, cx);
-                                    }
-                                }
+                                });
                             });
                         });
                     });
@@ -2096,7 +2098,7 @@ impl Element for Div {
                     }
 
                     window.with_glass_fills(style.glass_fills.as_ref(), |window| {
-                        window.with_glass_surface(style.backdrop_blur.is_some(), |window| {
+                        window.with_glass_surface(style.uncovers_surface(), |window| {
                             for child in &mut self.children {
                                 child.paint(window, cx);
                             }
@@ -3686,19 +3688,21 @@ pub(crate) enum ActiveTooltip {
 
 pub(crate) fn clear_active_tooltip(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
-    window: &mut Window,
+    owner_view: EntityId,
+    cx: &mut App,
 ) {
     match active_tooltip.borrow_mut().take() {
         None => {}
         Some(ActiveTooltip::WaitingForShow { .. }) => {}
-        Some(ActiveTooltip::Visible { .. }) => window.refresh(),
-        Some(ActiveTooltip::WaitingForHide { .. }) => window.refresh(),
+        Some(ActiveTooltip::Visible { .. }) => cx.notify(owner_view),
+        Some(ActiveTooltip::WaitingForHide { .. }) => cx.notify(owner_view),
     }
 }
 
 pub(crate) fn clear_active_tooltip_if_not_hoverable(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
-    window: &mut Window,
+    owner_view: EntityId,
+    cx: &mut App,
 ) {
     let should_clear = match active_tooltip.borrow().as_ref() {
         None => false,
@@ -3708,7 +3712,7 @@ pub(crate) fn clear_active_tooltip_if_not_hoverable(
     };
     if should_clear {
         active_tooltip.borrow_mut().take();
-        window.refresh();
+        cx.notify(owner_view);
     }
 }
 
@@ -3761,9 +3765,9 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
-        move |_: &MouseDownEvent, _phase, window: &mut Window, _cx| {
+        move |_: &MouseDownEvent, _phase, window: &mut Window, cx| {
             if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
+                clear_active_tooltip_if_not_hoverable(&active_tooltip, current_view, cx);
             }
         }
     });
@@ -3784,6 +3788,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
                         &build_tooltip,
                         &check_is_hovered_during_prepaint,
                         Some(long_press_tooltip_active.clone()),
+                        current_view,
                         window,
                         cx,
                     ) {
@@ -3795,7 +3800,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
                 TouchPhase::Ended | TouchPhase::Cancelled
                     if long_press_tooltip_active.replace(false) =>
                 {
-                    clear_active_tooltip(&active_tooltip, window);
+                    clear_active_tooltip(&active_tooltip, current_view, cx);
                     cx.stop_propagation();
                 }
                 TouchPhase::Started
@@ -3808,9 +3813,9 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
-        move |_: &ScrollWheelEvent, _phase, window: &mut Window, _cx| {
+        move |_: &ScrollWheelEvent, _phase, window: &mut Window, cx| {
             if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
+                clear_active_tooltip_if_not_hoverable(&active_tooltip, current_view, cx);
             }
         }
     });
@@ -3910,6 +3915,7 @@ fn handle_tooltip_mouse_move(
                             &build_tooltip,
                             &check_is_hovered_during_prepaint,
                             None,
+                            current_view,
                             window,
                             cx,
                         );
@@ -3932,6 +3938,7 @@ fn show_tooltip(
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
+    owner_view: EntityId,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -3957,6 +3964,7 @@ fn show_tooltip(
                         tooltip_is_hoverable,
                         &check_is_hovered_during_prepaint,
                         tooltip_bounds,
+                        owner_view,
                         window,
                         cx,
                     )
@@ -3967,7 +3975,7 @@ fn show_tooltip(
     });
     let did_show = new_tooltip.is_some();
     *active_tooltip.borrow_mut() = new_tooltip;
-    window.refresh();
+    cx.notify(owner_view);
     did_show
 }
 
@@ -3979,6 +3987,7 @@ fn handle_tooltip_check_visible_and_update(
     tooltip_is_hoverable: bool,
     check_is_hovered: &Rc<dyn Fn(&Window) -> bool>,
     tooltip_bounds: Bounds<Pixels>,
+    owner_view: EntityId,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -4017,7 +4026,7 @@ fn handle_tooltip_check_visible_and_update(
 
     match action {
         Action::None => {}
-        Action::Hide => clear_active_tooltip(active_tooltip, window),
+        Action::Hide => clear_active_tooltip(active_tooltip, owner_view, cx),
         Action::ScheduleHide(tooltip) => {
             let delayed_hide_task = window.spawn(cx, {
                 let weak_active_tooltip = Rc::downgrade(active_tooltip);
@@ -4029,7 +4038,7 @@ fn handle_tooltip_check_visible_and_update(
                         return;
                     };
                     if active_tooltip.borrow_mut().take().is_some() {
-                        cx.update(|window, _cx| window.refresh()).ok();
+                        cx.update(|_window, cx| cx.notify(owner_view)).ok();
                     }
                 }
             });
@@ -4468,7 +4477,7 @@ impl ScrollHandle {
 mod tests {
     use super::*;
     use crate::{
-        AnyWindowHandle, AppContext as _, Context, GestureTuning, InputEvent, Keystroke,
+        AnyWindowHandle, AppContext as _, Context, GestureTuning, Hsla, InputEvent, Keystroke,
         MouseMoveEvent, TestAppContext, TouchEvent, TouchId, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
@@ -4926,8 +4935,133 @@ mod tests {
 
     impl Render for TestTooltipView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(20.)).h(px(20.)).child("tooltip")
+            div()
+                .debug_selector(|| "tooltip".into())
+                .w(px(20.))
+                .h(px(20.))
+                .child("tooltip")
         }
+    }
+
+    struct TooltipTargets;
+
+    impl Render for TooltipTargets {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("plain-target")
+                        .size(px(40.))
+                        .tooltip(|_, cx| cx.new(|_| TestTooltipView).into()),
+                )
+                .child(
+                    div()
+                        .id("hoverable-target")
+                        .size(px(40.))
+                        .hoverable_tooltip(|_, cx| cx.new(|_| TestTooltipView).into()),
+                )
+        }
+    }
+
+    struct RenderCounter {
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for RenderCounter {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full()
+        }
+    }
+
+    struct CachedTooltipHost {
+        targets: Entity<TooltipTargets>,
+        bystander: Entity<RenderCounter>,
+    }
+
+    impl Render for CachedTooltipHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(
+                    div().size(px(100.)).child(
+                        self.targets
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    ),
+                )
+                .child(
+                    div().size(px(100.)).child(
+                        self.bystander
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn tooltips_of_a_cached_view_come_and_go_without_redrawing_other_views(
+        cx: &mut TestAppContext,
+    ) {
+        let renders = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |_, cx| CachedTooltipHost {
+                targets: cx.new(|_| TooltipTargets),
+                bystander: cx.new(|_| RenderCounter { renders }),
+            }
+        });
+        cx.run_until_parked();
+        renders.set(0);
+
+        let over_plain_target = point(px(10.), px(10.));
+        let over_hoverable_target = point(px(10.), px(50.));
+        let outside = point(px(300.), px(300.));
+        let below_and_right = point(px(1.), px(1.));
+        let hover = |cx: &mut crate::VisualTestContext, position| {
+            cx.simulate_mouse_move(position, None, Default::default())
+        };
+        let wait = |cx: &mut crate::VisualTestContext, duration| {
+            cx.executor().advance_clock(duration);
+            cx.run_until_parked();
+        };
+        let tooltip_origin = |cx: &mut crate::VisualTestContext| {
+            cx.debug_bounds("tooltip").map(|bounds| bounds.origin)
+        };
+
+        hover(cx, over_plain_target);
+        wait(cx, DEFAULT_TOOLTIP_SHOW_DELAY);
+        assert_eq!(
+            tooltip_origin(cx),
+            Some(over_plain_target + below_and_right)
+        );
+
+        hover(cx, over_hoverable_target);
+        assert_eq!(tooltip_origin(cx), None);
+        wait(cx, DEFAULT_TOOLTIP_SHOW_DELAY);
+        assert_eq!(
+            tooltip_origin(cx),
+            Some(over_hoverable_target + below_and_right)
+        );
+
+        hover(cx, outside);
+        assert!(tooltip_origin(cx).is_some());
+        wait(cx, HOVERABLE_TOOLTIP_HIDE_DELAY);
+        assert_eq!(tooltip_origin(cx), None);
+
+        hover(cx, over_plain_target);
+        wait(cx, DEFAULT_TOOLTIP_SHOW_DELAY);
+        assert!(tooltip_origin(cx).is_some());
+        cx.simulate_event(ScrollWheelEvent {
+            position: over_plain_target,
+            ..Default::default()
+        });
+        assert_eq!(tooltip_origin(cx), None);
+
+        assert_eq!(renders.get(), 0);
     }
 
     type CapturedActiveTooltip = Rc<RefCell<Option<Weak<RefCell<Option<ActiveTooltip>>>>>>;
@@ -5840,6 +5974,68 @@ mod tests {
                     |_, _, _, _| {},
                 ))
         }
+    }
+
+    struct FilledPanel {
+        fill: Hsla,
+    }
+
+    impl Render for FilledPanel {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(self.fill)
+        }
+    }
+
+    struct FillsHost {
+        fills: Arc<[Hsla]>,
+        panel: Entity<FilledPanel>,
+    }
+
+    impl Render for FillsHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div().size(px(50.)).glass_fills(self.fills.clone()).child(
+                    self.panel
+                        .clone()
+                        .cached(StyleRefinement::default().size_full()),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_cached_view_repaints_when_the_surrounding_glass_fills_change(cx: &mut TestAppContext) {
+        let fill = crate::red();
+        let window = cx.add_window(move |_, cx| FillsHost {
+            fills: Arc::from([]),
+            panel: cx.new(|_| FilledPanel { fill }),
+        });
+        let paints_fill = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.as_solid() == Some(fill))
+            })
+            .unwrap()
+        };
+        let set_fills = |cx: &mut TestAppContext, fills: Arc<[Hsla]>| {
+            window
+                .update(cx, |host, _, cx| {
+                    host.fills = fills;
+                    cx.notify();
+                })
+                .unwrap();
+        };
+
+        assert!(paints_fill(cx));
+
+        set_fills(cx, Arc::from([fill]));
+        assert!(!paints_fill(cx));
+
+        set_fills(cx, Arc::from([]));
+        assert!(paints_fill(cx));
     }
 
     #[gpui::test]

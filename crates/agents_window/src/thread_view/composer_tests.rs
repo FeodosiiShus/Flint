@@ -2492,8 +2492,12 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
     let timeline_open = assert_bounds(cx, "thread-timeline");
     assert!(timeline_open.top() >= px(SESSION_HEADER_HEIGHT));
     let inspector = assert_bounds(cx, "agents-inspector");
-    assert!(inspector.top() >= px(SESSION_HEADER_HEIGHT));
-    assert!(timeline_open.right() <= inspector.left() + px(2.));
+    let conversation = assert_bounds(cx, "thread-island");
+    let column_gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).column_gap);
+    assert_eq!(inspector.top(), conversation.top());
+    assert_eq!(inspector.bottom(), conversation.bottom());
+    assert!((inspector.left() - conversation.right() - column_gap).abs() < px(1.));
+    assert!(assert_bounds(cx, "inspector-changes-tab").top() >= px(SESSION_HEADER_HEIGHT));
 }
 
 #[gpui::test]

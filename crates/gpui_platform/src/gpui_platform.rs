@@ -49,6 +49,25 @@ pub fn bench_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
     TEXT_SYSTEM.with(|text_system| text_system.clone())
 }
 
+#[cfg(feature = "test-support")]
+#[allow(missing_docs)]
+pub fn current_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    #[cfg(all(target_os = "macos", feature = "font-kit"))]
+    {
+        std::sync::Arc::new(gpui_macos::MacTextSystem::new())
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "font-kit")))]
+    {
+        std::sync::Arc::new(gpui::NoopTextSystem::new())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        current_platform(true).text_system()
+    }
+}
+
 /// Returns a new [`HeadlessRenderer`] for the current platform, if available.
 #[cfg(any(feature = "bench-support", feature = "test-support"))]
 pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>

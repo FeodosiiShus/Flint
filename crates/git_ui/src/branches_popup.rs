@@ -205,12 +205,7 @@ impl BranchesPopup {
         if let Some(resizing) = self.resizing {
             return resizing;
         }
-        let delegate = &self.picker.read(cx).delegate;
-        delegate
-            .user_size()
-            .map(|user_size| clamp_to_minimum(to_pixels(user_size)))
-            .or(delegate.packed_size)
-            .unwrap_or_else(|| size(px(MIN_WIDTH_PX), px(MIN_HEIGHT_PX)))
+        self.picker.read(cx).delegate.settled_popup_size()
     }
 
     pub fn move_offset(&self) -> Point<Pixels> {

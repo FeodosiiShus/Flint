@@ -43,6 +43,8 @@ mod toggle;
 mod tooltip;
 mod tree_view_item;
 
+pub(crate) const SPINNER_MAX_FPS: f32 = 30.;
+
 pub use activity_indicator::*;
 pub use ai::*;
 pub use avatar::*;

@@ -18,6 +18,8 @@ use std::{
 use theme::BufferLineHeight;
 use web_time::Instant;
 
+const MENU_WINDOW_MARGIN: Pixels = px(8.);
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SubmenuOpenTrigger {
     Pointer,
@@ -329,7 +331,6 @@ impl ContextMenu {
                     this.cancel(&menu::Cancel, window, cx)
                 },
             );
-            window.refresh();
 
             if window.is_a11y_enabled() {
                 // See the note in `ContextMenu::new_inner`: select an item when the menu
@@ -2159,7 +2160,6 @@ impl ContextMenu {
                 context_menu.cancel(&menu::Cancel, window, cx)
             },
         );
-        window.refresh();
 
         if window.is_a11y_enabled() {
             // When the menu first receives focus (i.e. when it opens), move the
@@ -2410,6 +2410,8 @@ impl Render for ContextMenu {
                         .id("context-menu")
                         .role(Role::Menu)
                         .max_h(vh(0.75, window))
+                        .max_w(window_size.width - MENU_WINDOW_MARGIN * 2.)
+                        .overflow_x_hidden()
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
                         .when_some(self.fixed_width, |this, width| {

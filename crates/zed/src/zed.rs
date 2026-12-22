@@ -1,4 +1,6 @@
 mod app_menus;
+#[cfg(test)]
+mod design_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;

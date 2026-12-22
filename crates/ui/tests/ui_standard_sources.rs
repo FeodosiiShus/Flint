@@ -165,38 +165,6 @@ fn every_close_button_is_the_standard_close_button() {
 }
 
 #[test]
-fn every_floating_surface_uses_the_standard_chrome() {
-    let mut offenders = Vec::new();
-    for source in workspace_sources() {
-        if is_standard_component_source(&source.relative) {
-            continue;
-        }
-        for helper in [
-            ".elevation_1(",
-            ".elevation_2(",
-            ".elevation_3(",
-            ".elevation_1_borderless(",
-            ".elevation_2_borderless(",
-            ".elevation_3_borderless(",
-        ] {
-            for (offset, _) in source.text.match_indices(helper) {
-                offenders.push(format!(
-                    "{}:{} uses {helper}..); use popup_surface, dialog_surface, \
-                     balloon_surface or tooltip_surface",
-                    source.relative,
-                    line_of(&source.text, offset)
-                ));
-            }
-        }
-    }
-    assert!(
-        offenders.is_empty(),
-        "floating surfaces outside the standard:\n{}",
-        offenders.join("\n")
-    );
-}
-
-#[test]
 fn every_glass_surface_uses_the_standard_glass() {
     let mut offenders = Vec::new();
     for source in workspace_sources() {
@@ -205,11 +173,11 @@ fn every_glass_surface_uses_the_standard_glass() {
         {
             continue;
         }
-        for helper in [".backdrop_blur(", ".backdrop_glass(", "glass_material("] {
+        for helper in [".backdrop_blur(", "glass_material("] {
             for (offset, _) in source.text.match_indices(helper) {
                 offenders.push(format!(
                     "{}:{} builds its own glass with {helper}..); use popup_surface, \
-                     dialog_surface, balloon_surface or tool_window_surface",
+                     dialog_surface, balloon_surface or frame_glass_layer",
                     source.relative,
                     line_of(&source.text, offset)
                 ));
@@ -348,6 +316,11 @@ const GLASS_AWARE_COMPONENT_ALLOWLIST: &[(&str, &str)] = &[
     (
         "crates/workspace/src/dock.rs",
         "a test panel records whether it was drawn on glass",
+    ),
+    (
+        "crates/editor/src/element/header.rs",
+        "sticky lines cover the text under them, with the island in a docked editor and with the \
+         editor's own fills elsewhere",
     ),
 ];
 

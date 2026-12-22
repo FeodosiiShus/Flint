@@ -199,10 +199,10 @@ impl Keymap {
         let mut pending_bindings = SmallVec::<[(BindingIndex, &KeyBinding); 1]>::new();
 
         for (ix, binding) in keymap_bindings {
-            let Some(depth) = self.binding_enabled(binding, context_stack) else {
+            let Some(pending) = binding.match_keystrokes(input) else {
                 continue;
             };
-            let Some(pending) = binding.match_keystrokes(input) else {
+            let Some(depth) = self.binding_enabled(binding, context_stack) else {
                 continue;
             };
 
@@ -1114,6 +1114,67 @@ mod tests {
         ];
         let (dispatched, _) = keymap.bindings_for_input(&typed_then_a, &[]);
         assert!(dispatched.is_empty());
+    }
+
+    #[test]
+    fn test_bindings_for_input_resolves_each_kind_of_binding_by_context_depth() {
+        let keymap = Keymap::new(vec![
+            KeyBinding::new("ctrl-a", ActionAlpha {}, Some("workspace")),
+            KeyBinding::new("ctrl-a", ActionBeta {}, Some("pane")),
+            KeyBinding::new("ctrl-a", ActionGamma {}, Some("editor")),
+            KeyBinding::new("ctrl-a", ActionDelta {}, Some("terminal")),
+            KeyBinding::new("ctrl-a ctrl-b", ActionDelta {}, Some("pane")),
+            KeyBinding::new("ctrl-c", ActionAlpha {}, Some("workspace")),
+            KeyBinding::new("ctrl-c", NoAction {}, Some("editor")),
+            KeyBinding::new("ctrl-d", ActionBeta {}, Some("workspace")),
+            KeyBinding::new(
+                "ctrl-d",
+                Unbind("test_only::ActionBeta".into()),
+                Some("pane"),
+            ),
+            KeyBinding::new("ctrl-e ctrl-f", ActionGamma {}, Some("workspace")),
+            KeyBinding::new("ctrl-e ctrl-f", NoAction {}, Some("editor")),
+        ]);
+        let contexts =
+            ["workspace", "pane", "editor"].map(|context| KeyContext::parse(context).unwrap());
+        let cases: [(usize, &str, &[&str], bool); 14] = [
+            (1, "ctrl-a", &["ActionAlpha"], false),
+            (2, "ctrl-a", &["ActionBeta", "ActionAlpha"], true),
+            (
+                3,
+                "ctrl-a",
+                &["ActionGamma", "ActionBeta", "ActionAlpha"],
+                true,
+            ),
+            (3, "ctrl-a ctrl-b", &["ActionDelta"], false),
+            (1, "ctrl-c", &["ActionAlpha"], false),
+            (2, "ctrl-c", &["ActionAlpha"], false),
+            (3, "ctrl-c", &[], false),
+            (1, "ctrl-d", &["ActionBeta"], false),
+            (2, "ctrl-d", &[], false),
+            (3, "ctrl-d", &[], false),
+            (1, "ctrl-e", &[], true),
+            (3, "ctrl-e", &[], false),
+            (3, "ctrl-e ctrl-f", &[], false),
+            (3, "ctrl-x", &[], false),
+        ];
+
+        for (depth, input, expected_actions, expected_pending) in cases {
+            let typed = input
+                .split(' ')
+                .map(|keystroke| Keystroke::parse(keystroke).unwrap())
+                .collect::<Vec<_>>();
+            let (bindings, pending) = keymap.bindings_for_input(&typed, &contexts[..depth]);
+            let actions = bindings
+                .iter()
+                .map(|binding| binding.action().name().trim_start_matches("test_only::"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                (actions.as_slice(), pending),
+                (expected_actions, expected_pending),
+                "{input} at depth {depth}"
+            );
+        }
     }
 
     fn describe_bindings(bindings: &[KeyBinding]) -> Vec<(String, &'static str)> {

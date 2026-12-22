@@ -14,7 +14,7 @@ const TITLE_BAR_BUTTON_MARGIN: Pixels = px(8.);
 #[cfg(not(target_os = "windows"))]
 const MAIN_TOOLBAR_HEIGHT: Pixels = px(40.);
 #[cfg(not(target_os = "windows"))]
-const MAIN_TOOLBAR_COMPACT_HEIGHT: Pixels = px(32.);
+const MAIN_TOOLBAR_COMPACT_HEIGHT: Pixels = px(34.);
 // IntelliJ's main toolbar combo widgets (project, VCS) take the 30 px main toolbar button
 // height (`MainToolbar.Button.size`, 26 px compact) as their minimum height.
 const TITLE_BAR_WIDGET_HEIGHT: Pixels = px(30.);

@@ -2197,3 +2197,245 @@ async fn test_jetbrains_keymap_switches_projects_like_next_and_previous_project_
         );
     });
 }
+
+static PICTURE_TESTS: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
+
+fn lock_picture_tests() -> futures::lock::MutexGuard<'static, ()> {
+    futures::executor::block_on(PICTURE_TESTS.lock())
+}
+
+async fn picture_fs(cx: &mut TestAppContext) -> Arc<FakeFs> {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root_a", json!({ "file.txt": "" })).await;
+    fs.insert_tree("/root_b", json!({ "file.txt": "" })).await;
+    fs.insert_tree(path!("/pictures"), json!({})).await;
+    for (picture, color) in [
+        (path!("/pictures/a.png"), [200, 40, 40, 255]),
+        (path!("/pictures/b.png"), [40, 40, 200, 255]),
+    ] {
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba(color)))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("the test picture encodes");
+        fs.insert_file(picture, bytes).await;
+    }
+    fs
+}
+
+fn picture_settings(picture: &str) -> String {
+    picture_settings_with_opacity(picture, 40)
+}
+
+fn picture_settings_with_opacity(picture: &str, opacity: u32) -> String {
+    json!({
+        "background_image": {
+            "editor_and_tools": { "path": picture, "opacity": opacity }
+        }
+    })
+    .to_string()
+}
+
+fn set_user_settings(settings: &str, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            assert!(store.set_user_settings(settings, cx).result().is_ok());
+        })
+    });
+}
+
+fn published_picture(cx: &mut VisualTestContext) -> Option<ui::BackgroundImagePaintLayer> {
+    cx.update(|window, cx| {
+        ui::BackgroundImageLayers::layer(
+            window.window_handle().window_id(),
+            ui::BackgroundImageTarget::EditorAndTools,
+            cx,
+        )
+        .cloned()
+    })
+}
+
+type PublishedPictures =
+    std::rc::Rc<std::cell::RefCell<Vec<Option<ui::BackgroundImagePaintLayer>>>>;
+
+fn record_published_pictures(cx: &mut VisualTestContext) -> PublishedPictures {
+    let published = PublishedPictures::default();
+    cx.update(|window, cx| {
+        let window_id = window.window_handle().window_id();
+        let published = published.clone();
+        cx.observe_global::<ui::BackgroundImageLayers>(move |cx| {
+            published.borrow_mut().push(
+                ui::BackgroundImageLayers::layer(
+                    window_id,
+                    ui::BackgroundImageTarget::EditorAndTools,
+                    cx,
+                )
+                .cloned(),
+            );
+        })
+        .detach();
+    });
+    published
+}
+
+#[gpui::test]
+async fn test_switching_projects_never_leaves_the_window_without_a_picture(
+    cx: &mut TestAppContext,
+) {
+    let _serial = lock_picture_tests();
+    init_test(cx);
+    let fs = picture_fs(cx).await;
+    let project_a = Project::test(fs.clone(), ["/root_a".as_ref()], cx).await;
+    let project_b = Project::test(fs, ["/root_b".as_ref()], cx).await;
+    set_user_settings(&picture_settings(path!("/pictures/a.png")), cx);
+    let worktree_id = project_b.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .next()
+            .expect("the project has a worktree")
+            .read(cx)
+            .id()
+    });
+    let project_settings = picture_settings(path!("/pictures/b.png"));
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_local_settings(
+                    worktree_id,
+                    settings::LocalSettingsPath::InWorktree(
+                        util::rel_path::RelPath::empty().into(),
+                    ),
+                    settings::LocalSettingsKind::Settings,
+                    Some(&project_settings),
+                    cx,
+                )
+                .expect("the project settings are valid");
+        })
+    });
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    cx.run_until_parked();
+    let picture_a = published_picture(cx).expect("the first project shows the user's picture");
+    let published = record_published_pictures(cx);
+    let workspace_a =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+    let workspace_b = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(project_b, window, cx)
+    });
+    cx.run_until_parked();
+    let picture_b = published_picture(cx).expect("the second project shows its own picture");
+    assert!(!Arc::ptr_eq(&picture_a.image, &picture_b.image));
+
+    for workspace in [workspace_a, workspace_b] {
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        *published.borrow(),
+        [Some(picture_b.clone()), Some(picture_a), Some(picture_b)],
+        "every switch replaces one picture with the next, with nothing in between"
+    );
+}
+
+#[gpui::test]
+async fn test_switching_between_projects_with_the_same_picture_publishes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _serial = lock_picture_tests();
+    init_test(cx);
+    let fs = picture_fs(cx).await;
+    let project_a = Project::test(fs.clone(), ["/root_a".as_ref()], cx).await;
+    let project_b = Project::test(fs, ["/root_b".as_ref()], cx).await;
+    set_user_settings(&picture_settings(path!("/pictures/a.png")), cx);
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    cx.run_until_parked();
+    let picture = published_picture(cx).expect("the first project shows the user's picture");
+    let published = record_published_pictures(cx);
+    let workspace_a =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(project_b, window, cx);
+    });
+    cx.run_until_parked();
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(workspace_a, None, window, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(*published.borrow(), Vec::new());
+    assert_eq!(published_picture(cx), Some(picture));
+}
+
+#[gpui::test]
+async fn test_changing_the_picture_opacity_keeps_the_decoded_picture(cx: &mut TestAppContext) {
+    let _serial = lock_picture_tests();
+    init_test(cx);
+    let fs = picture_fs(cx).await;
+    let project = Project::test(fs, ["/root_a".as_ref()], cx).await;
+    set_user_settings(&picture_settings(path!("/pictures/a.png")), cx);
+
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    cx.run_until_parked();
+    let before = published_picture(cx).expect("the project shows the user's picture");
+
+    set_user_settings(
+        &picture_settings_with_opacity(path!("/pictures/a.png"), 70),
+        cx,
+    );
+    cx.run_until_parked();
+    let after = published_picture(cx).expect("the picture stays");
+
+    assert_eq!((before.opacity, after.opacity), (0.4, 0.7));
+    assert!(Arc::ptr_eq(&before.image, &after.image));
+    assert!(Arc::ptr_eq(&before.blurred, &after.blurred));
+}
+
+#[gpui::test]
+async fn test_the_window_root_paints_the_frame_picture_once(cx: &mut TestAppContext) {
+    let _serial = lock_picture_tests();
+    init_test(cx);
+    let fs = picture_fs(cx).await;
+    let project = Project::test(fs, ["/root_a".as_ref()], cx).await;
+    set_user_settings(&picture_settings(path!("/pictures/a.png")), cx);
+
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (viewport, scale, sprites) = cx.update(|window, _| {
+        (
+            window.viewport_size(),
+            window.scale_factor(),
+            window.painted_polychrome_sprites(),
+        )
+    });
+    let gap_at_the_window_corner =
+        gpui::point(gpui::px(0.5), viewport.height - gpui::px(0.5)).scale(scale);
+    let painted_in_the_gap = sprites
+        .iter()
+        .filter(|sprite| {
+            sprite
+                .bounds
+                .intersect(&sprite.content_mask.bounds)
+                .contains(&gap_at_the_window_corner)
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(painted_in_the_gap.len(), 1);
+    assert_eq!(
+        painted_in_the_gap[0].content_mask.bounds,
+        gpui::Bounds::new(gpui::Point::default(), viewport).scale(scale)
+    );
+}

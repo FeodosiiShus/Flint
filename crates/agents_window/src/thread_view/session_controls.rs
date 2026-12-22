@@ -11,11 +11,11 @@ use gpui::{
     actions,
 };
 use picker::{Picker, PickerDelegate};
-use theme::ActiveTheme as _;
 use ui::{ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*};
 
 use super::ThreadView;
 use crate::{
+    composer_card,
     harness::Harness,
     thread::{
         AgentThread,
@@ -120,7 +120,6 @@ impl ThreadView {
         if !thread.needs_sign_in() {
             return None;
         }
-        let colors = cx.theme().colors();
         let terminal_sign_in = thread
             .features
             .auth_methods
@@ -166,13 +165,9 @@ impl ThreadView {
                 }
             });
         Some(
-            v_flex()
+            composer_card(cx)
                 .gap_2()
                 .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(colors.border_variant.opacity(0.7))
-                .bg(colors.element_background.opacity(0.7))
                 .child(
                     h_flex()
                         .gap_2()

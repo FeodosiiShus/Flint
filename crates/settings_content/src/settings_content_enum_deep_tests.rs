@@ -2173,19 +2173,6 @@ fn cli_and_default_open_behavior_reject_unknown_strings() {
     );
 }
 
-enum_variant_serde_case!(
-    tool_window_icon_jetbrains,
-    ToolWindowIconStyle,
-    ToolWindowIconStyle::Jetbrains,
-    "\"jetbrains\""
-);
-enum_variant_serde_case!(
-    tool_window_icon_zed,
-    ToolWindowIconStyle,
-    ToolWindowIconStyle::Zed,
-    "\"zed\""
-);
-
 #[test]
 fn autosave_should_save_on_close_except_off() {
     assert!(!AutosaveSetting::Off.should_save_on_close());

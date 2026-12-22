@@ -14,11 +14,11 @@ use util::rel_path::RelPath;
 
 use crate::{
     BaseKeymap, Editorconfig, EditorconfigStore, IntoGpui, KeybindSource, KeybindUpdateOperation,
-    KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult, LocalSettingsPath, Settings,
-    SettingsContent, SettingsStore, VsCodeSettings, VsCodeSettingsSource, WorktreeId,
-    default_keymap, default_semantic_token_rules, default_settings, initial_keymap_content,
-    initial_project_settings_content, initial_user_settings_content, parse_json_with_comments,
-    test_settings, visual_test_settings,
+    KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult, LocalSettingsPath, MigrationStatus,
+    ParseStatus, Settings, SettingsContent, SettingsStore, VsCodeSettings, VsCodeSettingsSource,
+    WorktreeId, default_keymap, default_semantic_token_rules, default_settings,
+    initial_keymap_content, initial_project_settings_content, initial_user_settings_content,
+    parse_json_with_comments, test_settings, visual_test_settings,
 };
 
 gpui::actions!(settings_extra_tests, [SimpleAction, OtherAction]);
@@ -3805,6 +3805,39 @@ fn settings_store_edits_for_update_preserves_unknown_keys(cx: &mut App) {
     let value: Value = serde_json::from_str(&updated).expect("updated json");
     assert_eq!(value["custom_key"], json!("keep"));
     assert_eq!(value["vim_mode"], json!(true));
+}
+
+#[gpui::test]
+fn settings_store_ignores_removed_settings(cx: &mut App) {
+    let mut store = SettingsStore::new(cx, &default_settings());
+    store
+        .set_user_settings("{}", cx)
+        .result()
+        .expect("empty user settings parse");
+    let without_removed_settings = store.merged_settings().clone();
+
+    let result = store.set_user_settings(
+        r#"{
+            "glass": { "tint": 80, "native": true, "blur_radius": 4, "refraction": 12 },
+            "islands": {
+                "enabled": false,
+                "gap": 16,
+                "corner_radius": 24,
+                "dim_inactive_window": false
+            },
+            "tool_window_bars": { "show": false, "icon_size": 32, "icon_style": "zed" },
+            "tool_window_headers": { "show": false },
+            "title_bar": { "show_project_gradient": true },
+            "active_pane_modifiers": { "border_size": 4.0 },
+            "resize_all_panels_in_dock": ["bottom"],
+            "project_panel": { "rounded_selection": false }
+        }"#,
+        cx,
+    );
+
+    assert_eq!(result.parse_status, ParseStatus::Success);
+    assert_eq!(result.migration_status, MigrationStatus::NotNeeded);
+    assert_eq!(store.merged_settings(), &without_removed_settings);
 }
 
 #[gpui::test]

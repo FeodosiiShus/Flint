@@ -3,38 +3,22 @@
 use gpui::{
     AppContext as _, Context, HeadlessAppContext, Hsla, InteractiveElement as _, IntoElement,
     NoopTextSystem, ParentElement, Pixels, Render, Rgba, ScrollHandle, Size,
-    StatefulInteractiveElement as _, Styled, Window, div, point, px, rgb, size,
+    StatefulInteractiveElement as _, Styled, Window, div, point, px, size,
 };
 use image::RgbaImage;
 use settings::SettingsStore;
 use std::sync::Arc;
 use theme::{LoadThemes, UiDensity};
 use ui::{
-    ActiveTheme, IslandTabMetrics, Tab, TabBar, TabPosition, Toggleable, project_gradient_layer,
+    ActiveTheme, IslandTabMetrics, Tab, TabBar, TabPosition, Toggleable, ToolbarWidgetColors,
 };
 
-const GRADIENT_WINDOW_WIDTH: f32 = 200.;
-const GRADIENT_WINDOW_HEIGHT: f32 = 40.;
-const GRADIENT_SURFACE: u32 = 0x406080;
-const GRADIENT_CHANNEL_TOLERANCE: u8 = 4;
-const TINT_MARGIN: i32 = 10;
 const TAB_STRIP_WIDTH: f32 = 200.;
 const TAB_LABEL_WIDTH: f32 = 48.;
 const CHANNEL_TOLERANCE: u8 = 2;
 const FADE_END_TOLERANCE: u8 = 12;
 const SCROLLED_TAB_STRIP_HEIGHT: f32 = 42.;
 const CLEAR_CHANNELS: [f32; 3] = [0.; 3];
-
-struct GradientSurface;
-
-impl Render for GradientSurface {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .bg(rgb(GRADIENT_SURFACE))
-            .child(project_gradient_layer(gpui::red()))
-    }
-}
 
 struct IslandTabStrip {
     pane_focused: bool,
@@ -165,11 +149,6 @@ fn to_pixel(channels: [f32; 3]) -> [u8; 3] {
     channels.map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8)
 }
 
-fn hex_pixel(hex: u32) -> [u8; 3] {
-    let [_, red, green, blue] = hex.to_be_bytes();
-    [red, green, blue]
-}
-
 fn pixel_at(image: &RgbaImage, column: u32, row: u32) -> [u8; 3] {
     let [red, green, blue, _] = image.get_pixel(column, row).0;
     [red, green, blue]
@@ -215,53 +194,6 @@ fn find_pill(image: &RgbaImage, bar: [u8; 3], border_rows: u32) -> PillBounds {
         top,
         right,
         bottom,
-    }
-}
-
-#[test]
-fn pixels_project_gradient_tints_the_left_edge_and_fades_into_the_surface() {
-    let mut cx = headless_app();
-    let image = render_view(
-        &mut cx,
-        size(px(GRADIENT_WINDOW_WIDTH), px(GRADIENT_WINDOW_HEIGHT)),
-        GradientSurface,
-    );
-    let surface = hex_pixel(GRADIENT_SURFACE);
-    let [surface_red, surface_green, surface_blue] = surface.map(i32::from);
-    let width = image.width();
-    let row = image.height() / 2;
-
-    for column in [0, 1] {
-        let pixel = pixel_at(&image, column, row);
-        let [red, green, blue] = pixel.map(i32::from);
-        assert!(
-            red >= surface_red + TINT_MARGIN
-                && green <= surface_green - TINT_MARGIN
-                && blue <= surface_blue - TINT_MARGIN,
-            "column {column} should be tinted towards red, got {pixel:?} over {surface:?}"
-        );
-        assert!(
-            green >= surface_green / 3 && blue >= surface_blue / 3,
-            "column {column} should stay translucent, got {pixel:?} over {surface:?}"
-        );
-    }
-
-    let reds_across_the_fade =
-        [0, width / 8, width / 4].map(|column| i32::from(pixel_at(&image, column, row)[0]));
-    assert!(
-        reds_across_the_fade
-            .windows(2)
-            .all(|pair| pair[0] > pair[1]),
-        "the tint should fade towards the right, got reds {reds_across_the_fade:?}"
-    );
-
-    for column in [width * 3 / 4, width - 1] {
-        assert_pixel_near(
-            pixel_at(&image, column, row),
-            surface,
-            GRADIENT_CHANNEL_TOLERANCE,
-            &format!("column {column} lies past the fade end and shows the bare surface"),
-        );
     }
 }
 
@@ -343,26 +275,24 @@ fn pixels_selected_island_tab_in_a_focused_pane_is_a_filled_pill_with_the_select
 }
 
 #[test]
-fn pixels_selected_island_tab_in_an_unfocused_pane_is_a_frame_filled_pill_with_the_border_color() {
+fn pixels_selected_island_tab_in_an_unfocused_pane_is_a_glass_control_with_a_hairline() {
     let mut cx = headless_app();
     let image = render_island_tab_strip(&mut cx, false);
-    let (bar_background, frame_background, border, strip_height) = cx.update(|cx| {
-        let colors = cx.theme().colors();
+    let (bar_background, on_frame, strip_height) = cx.update(|cx| {
         (
-            colors.editor_background,
-            colors.background,
-            colors.border,
+            cx.theme().colors().editor_background,
+            ToolbarWidgetColors::on_frame(cx),
             TabBar::strip_height(true, cx),
         )
     });
     let bar = composite_over(bar_background, CLEAR_CHANNELS);
-    let fill = composite_over(frame_background, bar);
-    let expected_border = to_pixel(composite_over(border, fill));
+    let fill = composite_over(on_frame.hover, bar);
+    let expected_border = to_pixel(composite_over(on_frame.hairline, fill));
     let expected_fill = to_pixel(fill);
     let expected_bar = to_pixel(bar);
     assert!(
-        !pixels_near(expected_border, expected_bar, CHANNEL_TOLERANCE),
-        "the border color {expected_border:?} should stand out from the bar {expected_bar:?}"
+        !pixels_near(expected_fill, expected_bar, CHANNEL_TOLERANCE),
+        "the fill {expected_fill:?} should stand out from the bar {expected_bar:?}"
     );
 
     let pill = find_pill(&image, expected_bar, border_rows(&image, strip_height));
@@ -371,13 +301,13 @@ fn pixels_selected_island_tab_in_an_unfocused_pane_is_a_frame_filled_pill_with_t
         pixel_at(&image, pill.center_column(), pill.top),
         expected_border,
         CHANNEL_TOLERANCE,
-        "the unfocused pill border is the theme border color",
+        "the unfocused pill is edged with the hairline of controls on glass",
     );
     assert_pixel_near(
         pixel_at(&image, pill.center_column(), pill.center_row()),
         expected_fill,
         CHANNEL_TOLERANCE,
-        "the unfocused pill is filled with the frame background",
+        "the unfocused pill is filled like a hovered control on glass",
     );
     assert_pixel_near(
         pixel_at(&image, pill.left, pill.top),

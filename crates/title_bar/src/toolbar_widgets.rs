@@ -1,25 +1,39 @@
 use std::rc::Rc;
 
 use gpui::{Action, AnyView, ClickEvent, CursorStyle, KeyDownEvent, MouseButton, Role, Toggled};
-use ui::{
-    COMPONENT_CORNER_RADII, ChromeRegion, CommonAnimationExt, KeyBinding, ToolbarWidgetColors,
-    Tooltip, prelude::*,
-};
+use ui::{ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, prelude::*};
 
 pub(crate) const TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR: &str = "title_bar_widget_icon";
 pub(crate) const TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR: &str = "title_bar_widget_chevron";
 pub(crate) const TOOLBAR_WIDGET_ICON_SIDE: Pixels = px(16.);
 const TOOLBAR_WIDGET_ARROW_SIDE: Pixels = px(12.);
 // The focus ring is a permanent `border_2` that is transparent until focused, so the padding
-// shrinks by its width to keep IntelliJ's 10 px and 6 px insets.
+// shrinks by its width to keep the 8 px and 6 px insets.
 const TOOLBAR_WIDGET_FOCUS_RING_WIDTH: Pixels = px(2.);
-const TOOLBAR_WIDGET_PADDING_LEFT: Pixels = px(10.);
+const TOOLBAR_WIDGET_PADDING_LEFT: Pixels = px(8.);
 const TOOLBAR_WIDGET_PADDING_RIGHT: Pixels = px(6.);
 const TOOLBAR_WIDGET_ICON_TEXT_GAP: Pixels = px(6.);
 const TOOLBAR_WIDGET_CHEVRON_GAP: Pixels = px(2.);
 pub const SEARCH_FIELD_DEBUG_SELECTOR: &str = "title_bar_search_field";
 const TOOLBAR_SEARCH_FIELD_WIDTH: Pixels = px(260.);
 const TOOLBAR_SEARCH_FIELD_PADDING: Pixels = px(8.);
+const TOOLBAR_SEARCH_FIELD_BORDER_WIDTH: Pixels = px(1.);
+const TOOLBAR_SPINNER_MAX_FPS: f32 = 30.;
+pub(crate) const TOOLBAR_CONTROL_GROUP: &str = "title_bar_control";
+
+fn toolbar_control_layer(border_width: Pixels, toggled: bool, cx: &App) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(-border_width)
+        .left(-border_width)
+        .right(-border_width)
+        .bottom(-border_width)
+        .child(ui::frame_control_layer(
+            SharedString::new_static(TOOLBAR_CONTROL_GROUP),
+            toggled,
+            cx,
+        ))
+}
 
 /// The colour of the widget icons and the chevron: IntelliJ recolours the `#CED0D6` stroke of
 /// the expui icons to `icon-default-stroke`, which is the theme's `icon` colour.
@@ -115,7 +129,6 @@ impl Toggleable for ToolbarWidget {
 
 impl RenderOnce for ToolbarWidget {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = ToolbarWidgetColors::current(cx);
         let toggled = self.toggled;
         let focus_color = cx.theme().colors().border_focused;
         let icon_color = toolbar_widget_icon_color(cx);
@@ -130,7 +143,11 @@ impl RenderOnce for ToolbarWidget {
                 Icon::new(IconName::LoadCircle)
                     .size(icon_size)
                     .color(Color::Muted)
-                    .with_keyed_rotate_animation((self.id.clone(), "loading"), 2)
+                    .with_keyed_rotate_animation_at_fps(
+                        (self.id.clone(), "loading"),
+                        2,
+                        TOOLBAR_SPINNER_MAX_FPS,
+                    )
                     .into_any_element(),
             )
         } else {
@@ -158,22 +175,22 @@ impl RenderOnce for ToolbarWidget {
             })
             .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
             .font_ui(cx)
-            .flex_none()
+            .relative()
+            .group(TOOLBAR_CONTROL_GROUP)
             .h(ui::utils::title_bar_widget_height(cx))
             .border_2()
             .border_color(gpui::transparent_black())
             .pl(TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
             .pr(TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
             .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded(COMPONENT_CORNER_RADII.toolbar_widget)
-            // IntelliJ's combo paints its hover colour while the popup is shown and has no
-            // pressed state (`ToolbarComboButtonUI.paintBackground`).
-            .bg(if toggled { colors.hover } else { colors.rest })
+            .rounded(ui::GLASS_RADIUS_MEDIUM)
             .cursor(self.cursor_style)
-            .when(!toggled, |this| {
-                this.hover(move |style| style.bg(colors.hover))
-            })
             .focus_visible(move |style| style.border_color(focus_color))
+            .child(toolbar_control_layer(
+                TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
+                toggled,
+                cx,
+            ))
             .when_some(self.on_click, |this, on_click| {
                 let open_on_down_key = on_click.clone();
                 this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -197,8 +214,9 @@ impl RenderOnce for ToolbarWidget {
             .when(!self.label.is_empty(), |this| {
                 this.child(
                     h_flex()
+                        .min_w_0()
                         .gap(TOOLBAR_WIDGET_CHEVRON_GAP)
-                        .child(Label::new(self.label))
+                        .child(Label::new(self.label).truncate())
                         .when_some(self.upstream, |this, upstream| {
                             this.child(upstream_tracking_icons(upstream, arrow_size))
                         })
@@ -242,7 +260,6 @@ impl ToolbarSearchField {
 
 impl RenderOnce for ToolbarSearchField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = ToolbarWidgetColors::current(cx);
         let focus_color = cx.theme().colors().border_focused;
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
         let icon_size =
@@ -259,18 +276,22 @@ impl RenderOnce for ToolbarSearchField {
             .tab_index(0)
             .font_ui(cx)
             .flex_none()
+            .relative()
+            .group(TOOLBAR_CONTROL_GROUP)
             .w(TOOLBAR_SEARCH_FIELD_WIDTH * icon_scale)
             .h(ui::utils::title_bar_widget_height(cx))
             .px(TOOLBAR_SEARCH_FIELD_PADDING)
             .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded(COMPONENT_CORNER_RADII.toolbar_widget)
+            .rounded(ui::GLASS_RADIUS_MEDIUM)
             .border_1()
-            .border_color(colors.border)
-            .bg(colors.rest)
+            .border_color(gpui::transparent_black())
             .cursor(CursorStyle::IBeam)
-            .hover(move |style| style.bg(colors.hover))
-            .active(move |style| style.bg(colors.open))
             .focus_visible(move |style| style.border_color(focus_color))
+            .child(toolbar_control_layer(
+                TOOLBAR_SEARCH_FIELD_BORDER_WIDTH,
+                false,
+                cx,
+            ))
             // Keep the keyboard focus where it is, so Search Everywhere opens for the focused
             // editor just like Double Shift does.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -304,6 +325,7 @@ impl RenderOnce for ToolbarSearchField {
 /// (`BEFORE_CHEVRON_GAP`).
 fn upstream_tracking_icons(upstream: UpstreamTracking, arrow_size: IconSize) -> impl IntoElement {
     h_flex()
+        .flex_none()
         .ml(px(4.))
         .when(upstream.incoming, |this| {
             this.child(
@@ -355,7 +377,18 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use settings::SettingsStore;
-    use std::cell::Cell;
+    use std::{cell::Cell, time::Duration};
+
+    struct LoadingWidgetView {
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for LoadingWidgetView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            ToolbarWidget::text("loading_test_widget", "main").loading(true)
+        }
+    }
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -366,19 +399,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_toolbar_widget_colours_are_opaque_theme_colours(cx: &mut TestAppContext) {
+    async fn test_loading_widget_redraws_at_most_thirty_times_a_second(cx: &mut TestAppContext) {
         init_test(cx);
-        cx.update(|cx| {
-            let colors = ToolbarWidgetColors::current(cx);
-            let theme_colors = cx.theme().colors();
-            assert_eq!(colors.rest, theme_colors.element_background);
-            assert_eq!(colors.hover, theme_colors.element_hover);
-            assert_eq!(colors.open, theme_colors.element_active);
-            assert_eq!(colors.border, theme_colors.border_variant);
-            assert_eq!(colors.rest.a, 1., "the rest fill is opaque");
-            assert_eq!(colors.hover.a, 1., "the hover fill is opaque");
-            assert_eq!(colors.open.a, 1., "the active fill is opaque");
+        let renders = Rc::new(Cell::new(0));
+        let (_view, cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |_window, _cx| LoadingWidgetView { renders }
         });
+        cx.run_until_parked();
+        let initial_renders = renders.get();
+
+        assert_eq!(
+            cx.update(|window, cx| window.simulate_next_frame(cx)),
+            0,
+            "the spinner asks for no redraw on every frame"
+        );
+        for _ in 0..100 {
+            cx.executor().advance_clock(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        let redraws = renders.get() - initial_renders;
+        assert!(
+            (1..=30).contains(&redraws),
+            "the spinner turns at 30 frames a second at most, got {redraws} redraws in a second"
+        );
     }
 
     #[test]

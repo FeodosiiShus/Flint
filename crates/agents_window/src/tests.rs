@@ -1910,8 +1910,7 @@ mod window {
     }
 
     #[gpui::test]
-    async fn the_window_paints_readable_surfaces(cx: &mut TestAppContext) {
-        use settings::Settings as _;
+    async fn the_sidebar_and_content_are_opaque_islands_on_the_frame(cx: &mut TestAppContext) {
         use theme::ActiveTheme as _;
         let app_state = init(cx);
         let (_view, mut cx) = open(
@@ -1921,117 +1920,313 @@ mod window {
             cx,
         );
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        let sidebar_bounds = cx
+        draw_agents_window(&mut cx);
+        let sidebar = cx
             .debug_bounds("agents-window-sidebar")
             .expect("the sidebar is painted");
-        let content_bounds = cx
+        let content = cx
             .debug_bounds("agents-window-content")
             .expect("the content area is painted");
-        let colors = cx.update(|_, cx| {
+        let (frame_color, island_color, viewport) = cx.update(|window, cx| {
             let colors = cx.theme().colors();
-            (colors.panel_background, colors.editor_background)
-        });
-        let sidebar = cx.update(|_, cx| sidebar_surface(cx));
-        let content = cx.update(|_, cx| content_surface(cx));
-        let (expected_sidebar, native_glass, reduce_transparency, scale) =
-            cx.update(|window, cx| {
-                let glass = theme_settings::GlassSettings::get_global(cx);
-                let native = cx.supports_native_glass();
-                let reduce_transparency = cx.should_reduce_transparency();
-                let tint = if reduce_transparency {
-                    1.0
-                } else {
-                    glass.tint(native)
-                };
-                (
-                    sidebar.opacity(tint),
-                    native,
-                    reduce_transparency,
-                    window.scale_factor(),
-                )
-            });
-        assert_eq!(sidebar, colors.0);
-        assert_eq!(content, colors.1);
-        assert!(
-            content.is_opaque(),
-            "the content area paints an opaque theme background"
-        );
-        let quads = cx.update(|window, _| window.painted_quads());
-        let backdrops = cx.update(|window, _| window.painted_backdrops());
-        let close = |left: f32, right: f32| (left - right).abs() < 1.5;
-        let content_quad = quads.iter().any(|quad| {
-            quad.background.as_solid() == Some(content)
-                && close(
-                    quad.bounds.origin.x.as_f32() / scale,
-                    content_bounds.origin.x.as_f32(),
-                )
-                && close(
-                    quad.bounds.origin.y.as_f32() / scale,
-                    content_bounds.origin.y.as_f32(),
-                )
-                && close(
-                    quad.bounds.size.width.as_f32() / scale,
-                    content_bounds.size.width.as_f32(),
-                )
-                && close(
-                    quad.bounds.size.height.as_f32() / scale,
-                    content_bounds.size.height.as_f32(),
-                )
-        });
-        assert!(content_quad, "the content paints its theme background");
-        let sidebar_quad = quads.iter().any(|quad| {
-            quad.background.as_solid() == Some(expected_sidebar)
-                && close(
-                    quad.bounds.origin.x.as_f32() / scale,
-                    sidebar_bounds.origin.x.as_f32(),
-                )
-                && close(
-                    quad.bounds.origin.y.as_f32() / scale,
-                    sidebar_bounds.origin.y.as_f32(),
-                )
-                && close(
-                    quad.bounds.size.width.as_f32() / scale,
-                    sidebar_bounds.size.width.as_f32(),
-                )
-                && close(
-                    quad.bounds.size.height.as_f32() / scale,
-                    sidebar_bounds.size.height.as_f32(),
-                )
-        });
-        let sidebar_backdrop = backdrops.iter().any(|backdrop| {
-            close(
-                backdrop.bounds.origin.x.as_f32() / scale,
-                sidebar_bounds.origin.x.as_f32(),
-            ) && close(
-                backdrop.bounds.origin.y.as_f32() / scale,
-                sidebar_bounds.origin.y.as_f32(),
-            ) && close(
-                backdrop.bounds.size.width.as_f32() / scale,
-                sidebar_bounds.size.width.as_f32(),
+            (
+                colors.background,
+                colors.editor_background,
+                gpui::Bounds::new(gpui::Point::default(), window.viewport_size()),
             )
         });
-        if native_glass || reduce_transparency {
+        assert!(island_color.is_opaque());
+        assert!(
+            paints_solid_quad(&mut cx, viewport, frame_color),
+            "the frame fills the window"
+        );
+        assert!(
+            paints_solid_quad(&mut cx, sidebar, island_color),
+            "the sidebar is an island"
+        );
+        assert!(
+            paints_solid_quad(&mut cx, content, island_color),
+            "the content is an island"
+        );
+        assert!(
+            painted_backdrop_bounds(&mut cx)
+                .iter()
+                .all(|backdrop| !backdrop.intersects(&sidebar)),
+            "the sidebar does not blur what lies behind it"
+        );
+    }
+
+    #[gpui::test]
+    async fn an_idle_session_blurs_only_under_the_header_and_the_composer(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "stay idle", &mut cx);
+        show_review_panel(&view, &mut cx);
+        cx.simulate_resize(gpui::size(px(1300.), px(760.)));
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        let header = cx
+            .debug_bounds("agents-session-header")
+            .expect("the session header shows");
+        let composer = cx
+            .debug_bounds("thread-composer")
+            .expect("the composer shows");
+        let backdrops = painted_backdrop_bounds(&mut cx);
+        assert!(!backdrops.is_empty(), "the floating surfaces blur");
+        for backdrop in backdrops {
             assert!(
-                sidebar_backdrop || sidebar_quad,
-                "the sidebar keeps its glass surface"
+                lies_within(backdrop, header) || lies_within(backdrop, composer),
+                "{backdrop:?} blurs outside the header {header:?} and the composer {composer:?}"
             );
-        } else {
-            assert!(
-                sidebar_quad,
-                "the sidebar paints the themed bar surface tint"
-            );
-            assert!(sidebar_backdrop, "the sidebar keeps its blur");
         }
-        if !reduce_transparency {
+    }
+
+    #[gpui::test]
+    async fn islands_keep_their_gaps_at_every_width_and_scale(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "verify islands", &mut cx);
+        show_review_panel(&view, &mut cx);
+        let height = px(760.);
+        for scale_factor in [1., 2.] {
+            cx.simulate_scale_factor_change(scale_factor);
+            for width in [px(900.), px(1300.), px(2200.)] {
+                cx.simulate_resize(gpui::size(width, height));
+                cx.run_until_parked();
+                draw_agents_window(&mut cx);
+                let metrics = cx.update(|_, cx| IslandMetrics::current(cx));
+                let sidebar = cx
+                    .debug_bounds("agents-window-sidebar")
+                    .expect("the sidebar is painted");
+                let conversation = cx
+                    .debug_bounds("thread-island")
+                    .expect("the conversation island is painted");
+                let inspector = cx
+                    .debug_bounds("agents-inspector")
+                    .expect("the inspector is painted");
+                let header = cx
+                    .debug_bounds("agents-session-header")
+                    .expect("the session header shows");
+                let case = format!("{width:?} at {scale_factor}x");
+
+                assert!(nearly_equal(sidebar.left(), metrics.column_gap), "{case}");
+                assert!(
+                    nearly_equal(conversation.left(), sidebar.right() + metrics.column_gap),
+                    "{case}: {sidebar:?} {conversation:?}"
+                );
+                assert!(
+                    nearly_equal(inspector.left(), conversation.right() + metrics.column_gap),
+                    "{case}: {conversation:?} {inspector:?}"
+                );
+                assert!(
+                    nearly_equal(inspector.right(), width - metrics.column_gap),
+                    "{case}: {inspector:?}"
+                );
+                for island in [sidebar, conversation, inspector] {
+                    assert!(
+                        nearly_equal(island.top(), metrics.gap),
+                        "{case}: {island:?}"
+                    );
+                    assert!(
+                        nearly_equal(island.bottom(), height - metrics.gap),
+                        "{case}: {island:?}"
+                    );
+                }
+                assert!(
+                    lies_within(header, conversation),
+                    "{case}: {header:?} {conversation:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn session_rows_inspector_tabs_and_send_work_at_every_width_and_scale(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": "fn main() {}\n"}}))
+            .await;
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        let first = add_session(&view, Harness::KiroCli, "first", &mut cx);
+        let second = add_session(&view, Harness::KiroCli, "second", &mut cx);
+        show_review_panel(&view, &mut cx);
+        let session_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        let inspector = session_view.read_with(&cx, |view, _| {
+            view.review_panel()
+                .cloned()
+                .expect("the review panel is open")
+        });
+        inspector.update_in(&mut cx, |inspector, window, cx| {
+            inspector.open_file(PathBuf::from("/code/app/src/main.rs"), window, cx)
+        });
+        cx.run_until_parked();
+
+        for scale_factor in [1., 2.] {
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.simulate_resize(gpui::size(px(720.), px(760.)));
+            cx.run_until_parked();
+            assert_review_toggles_in_place(&session_view, &mut cx);
+
+            for width in [900., 1300., 2200.] {
+                cx.simulate_resize(gpui::size(px(width), px(760.)));
+                cx.run_until_parked();
+
+                for id in [first, second] {
+                    draw_agents_window(&mut cx);
+                    let row = session_bounds(&mut cx, format!("agent-session-row-{id}"))
+                        .expect("the session row is painted");
+                    cx.simulate_click(row.center(), gpui::Modifiers::none());
+                    cx.run_until_parked();
+                    view.read_with(&cx, |this, _| {
+                        assert_eq!(this.active_session, Some(id), "{width} at {scale_factor}x")
+                    });
+                }
+
+                assert_review_toggles_in_place(&session_view, &mut cx);
+
+                draw_agents_window(&mut cx);
+                let changes_tab = cx
+                    .debug_bounds("inspector-changes-tab")
+                    .expect("the changes tab is painted");
+                cx.simulate_click(changes_tab.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                draw_agents_window(&mut cx);
+                assert!(cx.debug_bounds("inspector-changes-header").is_some());
+                assert!(cx.debug_bounds("inspector-file-header").is_none());
+                let file_tab = cx
+                    .debug_bounds("inspector-file-tab-0")
+                    .expect("the file tab is painted");
+                cx.simulate_click(file_tab.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                draw_agents_window(&mut cx);
+                assert!(cx.debug_bounds("inspector-file-header").is_some());
+
+                let message = format!("sent at {width} {scale_factor}");
+                session_view.update_in(&mut cx, |view, window, cx| {
+                    view.composer().update(cx, |editor, cx| {
+                        editor.set_text(message.clone(), window, cx)
+                    });
+                });
+                cx.run_until_parked();
+                draw_agents_window(&mut cx);
+                let send = cx
+                    .debug_bounds("ICON-ArrowUp")
+                    .expect("the send button is painted");
+                cx.simulate_click(send.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(
+                    transcript(&view, &mut cx).last(),
+                    Some(&format!("agent: echo: {message}"))
+                );
+            }
+        }
+    }
+
+    fn assert_review_toggles_in_place(
+        session_view: &Entity<ThreadView>,
+        cx: &mut VisualTestContext,
+    ) {
+        draw_agents_window(cx);
+        assert!(session_view.read_with(cx, |view, _| view.review_open));
+        let inspector = cx
+            .debug_bounds("agents-inspector")
+            .expect("the inspector is painted");
+        for selector in [
+            "toggle-review",
+            "browse-session-files",
+            "open-session-folder",
+            "CLOSE_BUTTON-close-session",
+        ] {
+            let button = cx.debug_bounds(selector).expect(selector);
             assert!(
-                !expected_sidebar.is_opaque(),
-                "the sidebar glass tint must stay translucent, not an opaque grey slab"
+                lies_within(button, inspector),
+                "{selector} {button:?} stays visible above the tabs of {inspector:?}"
             );
         }
+        let toggle = cx
+            .debug_bounds("toggle-review")
+            .expect("the review button is painted");
+        for open in [false, true] {
+            cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            draw_agents_window(cx);
+            assert_eq!(session_view.read_with(cx, |view, _| view.review_open), open);
+            assert_eq!(cx.debug_bounds("toggle-review"), Some(toggle));
+        }
+    }
+
+    fn show_review_panel(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
+        let session_view = view.read_with(cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        session_view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
+        cx.run_until_parked();
+    }
+
+    fn window_bounds(
+        bounds: gpui::Bounds<gpui::ScaledPixels>,
+        scale_factor: f32,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        gpui::Bounds::new(
+            gpui::point(
+                px(bounds.origin.x.as_f32() / scale_factor),
+                px(bounds.origin.y.as_f32() / scale_factor),
+            ),
+            gpui::size(
+                px(bounds.size.width.as_f32() / scale_factor),
+                px(bounds.size.height.as_f32() / scale_factor),
+            ),
+        )
+    }
+
+    fn nearly_equal(left: gpui::Pixels, right: gpui::Pixels) -> bool {
+        (left - right).abs() < px(1.)
+    }
+
+    fn lies_within(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
+        inner.left() >= outer.left() - px(1.)
+            && inner.top() >= outer.top() - px(1.)
+            && inner.right() <= outer.right() + px(1.)
+            && inner.bottom() <= outer.bottom() + px(1.)
+    }
+
+    fn paints_solid_quad(
+        cx: &mut VisualTestContext,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        color: gpui::Hsla,
+    ) -> bool {
+        let (quads, scale_factor) =
+            cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        quads.iter().any(|quad| {
+            let painted = window_bounds(quad.bounds, scale_factor);
+            quad.background.as_solid() == Some(color)
+                && lies_within(painted, bounds)
+                && lies_within(bounds, painted)
+        })
+    }
+
+    fn painted_backdrop_bounds(cx: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        let (backdrops, scale_factor) =
+            cx.update(|window, _| (window.painted_backdrops(), window.scale_factor()));
+        backdrops
+            .iter()
+            .map(|backdrop| window_bounds(backdrop.bounds, scale_factor))
+            .collect()
     }
 
     #[gpui::test]
@@ -2796,73 +2991,32 @@ mod window {
             timeline.top() + px(1.) >= header.bottom(),
             "timeline should clip below the header: {timeline:?} vs {header:?}"
         );
-        assert!(inspector.top() + px(1.) >= header.bottom());
-        assert!(timeline.right() <= inspector.left() + px(2.));
-        let (expected_fill, native_glass, reduce_transparency, scale) = cx.update(|window, cx| {
-            use settings::Settings as _;
+        assert!(
+            header.right() <= inspector.left(),
+            "the header floats over the timeline only: {header:?} vs {inspector:?}"
+        );
+        assert!(timeline.right() <= inspector.left());
+        let changes_tab = cx
+            .debug_bounds("inspector-changes-tab")
+            .expect("the changes tab is painted");
+        assert!(
+            changes_tab.top() >= header.bottom(),
+            "the tabs start below the header strip: {changes_tab:?} vs {header:?}"
+        );
+        let island_color = cx.update(|_, cx| {
             use theme::ActiveTheme as _;
-            let glass = theme_settings::GlassSettings::get_global(cx);
-            let native = cx.supports_native_glass();
-            let reduce = cx.should_reduce_transparency();
-            let fill = cx
-                .theme()
-                .colors()
-                .panel_background
-                .opacity(glass.tint(native));
-            (fill, native, reduce, window.scale_factor())
+            cx.theme().colors().editor_background
         });
-        if !reduce_transparency {
-            assert!(
-                !expected_fill.is_opaque(),
-                "the review island must use a translucent glass tint"
-            );
-            let close = |left: f32, right: f32| (left - right).abs() < 1.5;
-            let quads = cx.update(|window, _| window.painted_quads());
-            let inspector_quad = quads.iter().any(|quad| {
-                quad.background.as_solid() == Some(expected_fill)
-                    && close(
-                        quad.bounds.origin.x.as_f32() / scale,
-                        inspector.origin.x.as_f32(),
-                    )
-                    && close(
-                        quad.bounds.origin.y.as_f32() / scale,
-                        inspector.origin.y.as_f32(),
-                    )
-                    && close(
-                        quad.bounds.size.width.as_f32() / scale,
-                        inspector.size.width.as_f32(),
-                    )
-                    && close(
-                        quad.bounds.size.height.as_f32() / scale,
-                        inspector.size.height.as_f32(),
-                    )
-            });
-            let backdrops = cx.update(|window, _| window.painted_backdrops());
-            let blurred = backdrops.iter().any(|backdrop| {
-                close(
-                    backdrop.bounds.origin.x.as_f32() / scale,
-                    inspector.origin.x.as_f32(),
-                ) && close(
-                    backdrop.bounds.origin.y.as_f32() / scale,
-                    inspector.origin.y.as_f32(),
-                ) && close(
-                    backdrop.bounds.size.width.as_f32() / scale,
-                    inspector.size.width.as_f32(),
-                )
-            });
-            if native_glass {
-                assert!(
-                    inspector_quad || blurred,
-                    "the review island keeps its glass surface"
-                );
-            } else {
-                assert!(
-                    inspector_quad,
-                    "the review island paints its translucent glass tint, not an opaque fill"
-                );
-                assert!(blurred, "the review island keeps its backdrop blur");
-            }
-        }
+        assert!(
+            paints_solid_quad(&mut cx, inspector, island_color),
+            "the review panel is an island like the editor"
+        );
+        assert!(
+            painted_backdrop_bounds(&mut cx)
+                .iter()
+                .all(|backdrop| !backdrop.intersects(&inspector)),
+            "the review island does not blur what lies behind it"
+        );
     }
 
     #[gpui::test]

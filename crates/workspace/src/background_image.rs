@@ -1,5 +1,6 @@
 use std::{
     io::Cursor,
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Weak},
 };
@@ -11,7 +12,7 @@ use gpui::{
     App, AppContext as _, Context, PathPromptOptions, RenderImage, SharedString, SvgRenderer,
     Window, WindowId,
 };
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
 use project::DirectoryLister;
 use settings::{BackgroundImageAnchor, BackgroundImageFill, Settings as _, SettingsLocation};
 use ui::{BackgroundImageLayers, BackgroundImagePaintLayer, BackgroundImageTarget};
@@ -36,6 +37,8 @@ gpui::actions!(
 const MAX_BACKGROUND_IMAGE_SIDE: u32 = 8192;
 const MAX_DISPLAY_BACKING_SCALE_FACTOR: f32 = 2.0;
 const MIN_TILED_BACKGROUND_IMAGE_SIDE: u32 = 256;
+const BLURRED_BACKGROUND_IMAGE_DIVISOR: u32 = 4;
+const BLUR_KERNEL_REACH_IN_SIGMAS: f32 = 4.0;
 const BACKGROUND_IMAGE_TARGETS: [BackgroundImageTarget; 2] = [
     BackgroundImageTarget::EditorAndTools,
     BackgroundImageTarget::EmptyFrame,
@@ -65,19 +68,19 @@ const SUPPORTED_BACKGROUND_IMAGE_EXTENSIONS: &[&str] = &[
 ];
 
 type CoverTarget = (u32, u32);
+type PremultipliedImage = ImageBuffer<Rgba<u16>, Vec<u16>>;
 
 static DECODED_BACKGROUND_IMAGES: LazyLock<
-    futures::lock::Mutex<HashMap<BackgroundImageKey, Weak<RenderImage>>>,
+    futures::lock::Mutex<HashMap<BackgroundImageKey, CachedBackgroundImage>>,
 > = LazyLock::new(|| futures::lock::Mutex::new(HashMap::default()));
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct BackgroundImageKey {
     path: PathBuf,
     mtime: MTime,
-    opacity: u32,
+    fill: BackgroundImageFill,
     flip_horizontal: bool,
     flip_vertical: bool,
-    tile_expanded: bool,
     cover_target: Option<CoverTarget>,
 }
 
@@ -90,18 +93,49 @@ impl BackgroundImageKey {
         Self {
             path: layer.path.clone(),
             mtime,
-            opacity: layer.opacity,
+            fill: layer.fill,
             flip_horizontal: layer.flip_horizontal,
             flip_vertical: layer.flip_vertical,
-            tile_expanded: layer.fill == BackgroundImageFill::Tile,
             cover_target,
         }
     }
 }
 
+struct DecodedBackgroundImage {
+    image: Arc<RenderImage>,
+    blurred: Arc<RenderImage>,
+}
+
+impl DecodedBackgroundImage {
+    fn downgrade(&self) -> CachedBackgroundImage {
+        CachedBackgroundImage {
+            image: Arc::downgrade(&self.image),
+            blurred: Arc::downgrade(&self.blurred),
+        }
+    }
+}
+
+struct CachedBackgroundImage {
+    image: Weak<RenderImage>,
+    blurred: Weak<RenderImage>,
+}
+
+impl CachedBackgroundImage {
+    fn is_alive(&self) -> bool {
+        self.image.strong_count() > 0 && self.blurred.strong_count() > 0
+    }
+
+    fn upgrade(&self) -> Option<DecodedBackgroundImage> {
+        Some(DecodedBackgroundImage {
+            image: self.image.upgrade()?,
+            blurred: self.blurred.upgrade()?,
+        })
+    }
+}
+
 struct LoadedBackgroundImage {
     key: BackgroundImageKey,
-    image: Arc<RenderImage>,
+    decoded: DecodedBackgroundImage,
 }
 
 enum BackgroundImageLoad {
@@ -113,19 +147,30 @@ enum BackgroundImageLoad {
 struct BackgroundImageTargetState {
     layer: Option<BackgroundImageLayerSettings>,
     loaded: Option<LoadedBackgroundImage>,
-    _load_task: Option<gpui::Task<()>>,
+    load_task: Option<gpui::Task<()>>,
     notified_errors: HashSet<(PathBuf, String)>,
 }
 
 impl BackgroundImageTargetState {
-    fn paint_layer(&self) -> Option<BackgroundImagePaintLayer> {
-        let layer = self.layer.as_ref()?;
-        let loaded = self.loaded.as_ref()?;
+    fn paint_layer(
+        &self,
+        published: Option<&BackgroundImagePaintLayer>,
+    ) -> Option<BackgroundImagePaintLayer> {
+        let layer = self.layer.as_ref().filter(|layer| layer.opacity > 0)?;
+        let Some(loaded) = self.loaded.as_ref() else {
+            return published.filter(|_| self.awaits_image()).cloned();
+        };
         Some(BackgroundImagePaintLayer {
-            image: loaded.image.clone(),
+            image: loaded.decoded.image.clone(),
+            blurred: loaded.decoded.blurred.clone(),
+            opacity: layer.opacity as f32 / settings::BackgroundImageOpacity::MAX as f32,
             mode: background_image_mode(layer.fill),
             alignment: background_image_alignment(layer.anchor),
         })
+    }
+
+    fn awaits_image(&self) -> bool {
+        self.loaded.is_none() && self.load_task.is_some()
     }
 }
 
@@ -145,21 +190,32 @@ impl BackgroundImageState {
         }
     }
 
-    fn window_images(&self) -> ui::WindowBackgroundImages {
+    fn window_images(&self, published: &ui::WindowBackgroundImages) -> ui::WindowBackgroundImages {
+        if self.settings.is_none() {
+            return published.clone();
+        }
         ui::WindowBackgroundImages {
-            editor_and_tools: self.editor_and_tools.paint_layer(),
-            empty_frame: self.empty_frame.paint_layer(),
+            editor_and_tools: self
+                .editor_and_tools
+                .paint_layer(published.editor_and_tools.as_ref()),
+            empty_frame: self.empty_frame.paint_layer(published.empty_frame.as_ref()),
         }
     }
 
-    fn take_images(&mut self) -> Vec<Arc<RenderImage>> {
+    fn awaits_images(&self) -> bool {
+        self.settings.is_none()
+            || self.editor_and_tools.awaits_image()
+            || self.empty_frame.awaits_image()
+    }
+
+    fn take_images(&mut self) -> Vec<DecodedBackgroundImage> {
         [&mut self.editor_and_tools, &mut self.empty_frame]
             .into_iter()
             .filter_map(|state| {
-                state._load_task = None;
+                state.load_task = None;
                 state.loaded.take()
             })
-            .map(|loaded| loaded.image)
+            .map(|loaded| loaded.decoded)
             .collect()
     }
 }
@@ -194,28 +250,37 @@ impl Workspace {
         }
         let window_id = window.window_handle().window_id();
         self.background_image.published_window = Some(window_id);
-        let images = self.background_image.window_images();
         let published = BackgroundImageLayers::window(window_id, cx)
             .cloned()
             .unwrap_or_default();
+        let images = self.background_image.window_images(&published);
         if published == images {
             return;
         }
         BackgroundImageLayers::set_window(window_id, images, cx);
+        for image in published_background_images(published) {
+            drop_unshared_background_image(image, Some(&mut *window), cx);
+        }
         window.refresh();
     }
 
     pub(crate) fn release_background_images(&mut self, cx: &mut App) {
         let owns_window_chrome = self.owns_window_chrome();
+        let awaits_images = self.background_image.awaits_images();
         let images = self.background_image.take_images();
-        if let Some(window_id) = self.background_image.published_window.take() {
-            let holds_own_images = BackgroundImageLayers::window(window_id, cx)
-                .is_some_and(|published| holds_any_image(published, &images));
-            if owns_window_chrome && holds_own_images {
-                BackgroundImageLayers::remove_window(window_id, cx);
+        let mut removed = None;
+        if let Some(window_id) = self.background_image.published_window.take()
+            && owns_window_chrome
+        {
+            let shows_images_of_this_workspace = awaits_images
+                || BackgroundImageLayers::window(window_id, cx)
+                    .is_some_and(|published| holds_any_image(published, &images));
+            if shows_images_of_this_workspace {
+                removed = BackgroundImageLayers::remove_window(window_id, cx);
             }
         }
-        for image in images {
+        let removed = removed.into_iter().flat_map(published_background_images);
+        for image in images.into_iter().chain(removed) {
             drop_unshared_background_image(image, None, cx);
         }
     }
@@ -318,13 +383,13 @@ impl Workspace {
         layer: Option<BackgroundImageLayerSettings>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<RenderImage>> {
+    ) -> Option<DecodedBackgroundImage> {
         let fs = self.app_state.fs.clone();
         let state = self.background_image.target_mut(target);
         state.layer = layer.clone();
         let Some(layer) = layer.filter(|layer| layer.opacity > 0) else {
-            state._load_task = None;
-            return state.loaded.take().map(|loaded| loaded.image);
+            state.load_task = None;
+            return state.loaded.take().map(|loaded| loaded.decoded);
         };
         let cached_key = state.loaded.as_ref().map(|loaded| loaded.key.clone());
         let cover_target = if layer.fill == BackgroundImageFill::Scale {
@@ -339,7 +404,7 @@ impl Workspace {
             cached_key,
             cover_target,
         ));
-        state._load_task = Some(cx.spawn_in(window, async move |this, cx| {
+        state.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = load.await;
             this.update_in(cx, |this, window, cx| {
                 this.finish_background_image_load(target, layer, result, window, cx);
@@ -358,7 +423,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let state = self.background_image.target_mut(target);
-        state._load_task = None;
+        state.load_task = None;
         let (retired_image, error_message) = match result {
             Ok(BackgroundImageLoad::Unchanged) => (None, None),
             Ok(BackgroundImageLoad::Loaded(loaded)) => (state.loaded.replace(loaded), None),
@@ -374,7 +439,7 @@ impl Workspace {
         };
         self.publish_background_images(window, cx);
         if let Some(retired_image) = retired_image {
-            drop_unshared_background_image(retired_image.image, Some(window), cx);
+            drop_unshared_background_image(retired_image.decoded, Some(window), cx);
         }
         if let Some(message) = error_message {
             self.show_notification(background_image_notification_id(target), cx, |cx| {
@@ -405,20 +470,41 @@ fn background_image_notification_id(target: BackgroundImageTarget) -> Notificati
     }
 }
 
-fn holds_any_image(published: &ui::WindowBackgroundImages, images: &[Arc<RenderImage>]) -> bool {
+fn holds_any_image(
+    published: &ui::WindowBackgroundImages,
+    images: &[DecodedBackgroundImage],
+) -> bool {
     BACKGROUND_IMAGE_TARGETS
         .into_iter()
         .filter_map(|target| published.layer(target))
-        .any(|layer| images.iter().any(|image| Arc::ptr_eq(image, &layer.image)))
+        .any(|layer| {
+            images
+                .iter()
+                .any(|decoded| Arc::ptr_eq(&decoded.image, &layer.image))
+        })
+}
+
+fn published_background_images(
+    published: ui::WindowBackgroundImages,
+) -> impl Iterator<Item = DecodedBackgroundImage> {
+    [published.editor_and_tools, published.empty_frame]
+        .into_iter()
+        .flatten()
+        .map(|layer| DecodedBackgroundImage {
+            image: layer.image,
+            blurred: layer.blurred,
+        })
 }
 
 fn drop_unshared_background_image(
-    image: Arc<RenderImage>,
-    window: Option<&mut Window>,
+    decoded: DecodedBackgroundImage,
+    mut window: Option<&mut Window>,
     cx: &mut App,
 ) {
-    if Arc::strong_count(&image) == 1 {
-        cx.drop_image(image, window);
+    for image in [decoded.image, decoded.blurred] {
+        if Arc::strong_count(&image) == 1 {
+            cx.drop_image(image, window.as_deref_mut());
+        }
     }
 }
 
@@ -536,24 +622,26 @@ async fn load_background_image(
         return Ok(BackgroundImageLoad::Unchanged);
     }
     let mut decoded_images = DECODED_BACKGROUND_IMAGES.lock().await;
-    decoded_images.retain(|_, image| image.strong_count() > 0);
-    if let Some(image) = decoded_images.get(&key).and_then(Weak::upgrade) {
+    decoded_images.retain(|_, cached| cached.is_alive());
+    if let Some(decoded) = decoded_images
+        .get(&key)
+        .and_then(CachedBackgroundImage::upgrade)
+    {
         return Ok(BackgroundImageLoad::Loaded(LoadedBackgroundImage {
             key,
-            image,
+            decoded,
         }));
     }
     let bytes = fs
         .load_bytes(&layer.path)
         .await
         .with_context(|| format!("Failed to read background image {}", layer.path.display()))?;
-    let image = decode_background_image(&bytes, &layer, cover_target, &svg_renderer)
+    let decoded = decode_background_image(&bytes, &layer, cover_target, &svg_renderer)
         .with_context(|| format!("Failed to decode background image {}", layer.path.display()))?;
-    let image = Arc::new(image);
-    decoded_images.insert(key.clone(), Arc::downgrade(&image));
+    decoded_images.insert(key.clone(), decoded.downgrade());
     Ok(BackgroundImageLoad::Loaded(LoadedBackgroundImage {
         key,
-        image,
+        decoded,
     }))
 }
 
@@ -562,7 +650,7 @@ fn decode_background_image(
     layer: &BackgroundImageLayerSettings,
     cover_target: Option<CoverTarget>,
     svg_renderer: &SvgRenderer,
-) -> Result<RenderImage> {
+) -> Result<DecodedBackgroundImage> {
     let mut image = if is_svg_background_image(&layer.path) {
         rasterize_svg(bytes, svg_renderer)?
     } else {
@@ -594,13 +682,113 @@ fn decode_background_image(
     if layer.fill == BackgroundImageFill::Tile {
         buffer = expand_for_tiling(buffer);
     }
-    let opacity = layer.opacity.min(settings::BackgroundImageOpacity::MAX);
+    let blurred = blur_background_image(&buffer, layer.fill, cover_target);
+    Ok(DecodedBackgroundImage {
+        image: render_image(buffer),
+        blurred: render_image(blurred),
+    })
+}
+
+fn render_image(mut buffer: RgbaImage) -> Arc<RenderImage> {
     for pixel in buffer.chunks_exact_mut(4) {
         pixel.swap(0, 2);
-        let alpha = (u32::from(pixel[3]) * opacity + 50) / 100;
-        pixel[3] = u8::try_from(alpha).unwrap_or(u8::MAX);
     }
-    Ok(RenderImage::new(vec![image::Frame::new(buffer)]))
+    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+}
+
+fn blur_background_image(
+    source: &RgbaImage,
+    fill: BackgroundImageFill,
+    cover_target: Option<CoverTarget>,
+) -> RgbaImage {
+    let logical_sigma = f32::from(ui::GLASS_BLUR_RADIUS) / 2.0;
+    let sigma = logical_sigma
+        * image_pixels_per_logical_pixel(source.dimensions(), fill, cover_target)
+        / BLURRED_BACKGROUND_IMAGE_DIVISOR as f32;
+    let downsampled = downsample_premultiplied(source);
+    let blurred = match fill {
+        BackgroundImageFill::Tile => blur_wrapping_around(&downsampled, sigma),
+        BackgroundImageFill::Plain | BackgroundImageFill::Scale => {
+            image::imageops::blur(&downsampled, sigma)
+        }
+    };
+    unpremultiply(&blurred)
+}
+
+fn image_pixels_per_logical_pixel(
+    (width, height): (u32, u32),
+    fill: BackgroundImageFill,
+    cover_target: Option<CoverTarget>,
+) -> f32 {
+    match fill {
+        BackgroundImageFill::Plain | BackgroundImageFill::Tile => 1.0,
+        BackgroundImageFill::Scale => {
+            let cover_scale = cover_target.map_or(1.0, |(target_width, target_height)| {
+                (target_width as f32 / width as f32).max(target_height as f32 / height as f32)
+            });
+            MAX_DISPLAY_BACKING_SCALE_FACTOR / cover_scale
+        }
+    }
+}
+
+fn downsample_premultiplied(source: &RgbaImage) -> PremultipliedImage {
+    let (width, height) = source.dimensions();
+    let downsampled_width = width.div_ceil(BLURRED_BACKGROUND_IMAGE_DIVISOR);
+    let downsampled_height = height.div_ceil(BLURRED_BACKGROUND_IMAGE_DIVISOR);
+    let row_length = width as usize * 4;
+    ImageBuffer::from_fn(downsampled_width, downsampled_height, |x, y| {
+        let columns = source_span(x, downsampled_width, width);
+        let rows = source_span(y, downsampled_height, height);
+        let count = (columns.len() * rows.len()) as u64;
+        let mut sums = [0u64; 4];
+        let block_rows = &source.as_raw()[rows.start * row_length..rows.end * row_length];
+        for row in block_rows.chunks_exact(row_length) {
+            for pixel in row[columns.start * 4..columns.end * 4].chunks_exact(4) {
+                let alpha = u64::from(pixel[3]);
+                for (sum, channel) in sums.iter_mut().zip(&pixel[..3]) {
+                    *sum += u64::from(*channel) * alpha;
+                }
+                sums[3] += alpha * u64::from(u8::MAX);
+            }
+        }
+        Rgba(sums.map(|sum| u16::try_from((sum + count / 2) / count).unwrap_or(u16::MAX)))
+    })
+}
+
+fn source_span(index: u32, count: u32, length: u32) -> Range<usize> {
+    let boundary = |index: u32| (u64::from(index) * u64::from(length) / u64::from(count)) as usize;
+    boundary(index)..boundary(index + 1)
+}
+
+fn blur_wrapping_around(source: &PremultipliedImage, sigma: f32) -> PremultipliedImage {
+    let (width, height) = source.dimensions();
+    let margin = (sigma * BLUR_KERNEL_REACH_IN_SIGMAS).ceil() as u32;
+    let wrap = |position: u32, length: u32| (position + length - margin % length) % length;
+    let surrounded = ImageBuffer::from_fn(width + 2 * margin, height + 2 * margin, |x, y| {
+        *source.get_pixel(wrap(x, width), wrap(y, height))
+    });
+    let blurred = image::imageops::blur(&surrounded, sigma);
+    image::imageops::crop_imm(&blurred, margin, margin, width, height).to_image()
+}
+
+fn unpremultiply(source: &PremultipliedImage) -> RgbaImage {
+    RgbaImage::from_fn(source.width(), source.height(), |x, y| {
+        let [red, green, blue, alpha] = source.get_pixel(x, y).0.map(u32::from);
+        if alpha == 0 {
+            return Rgba([0; 4]);
+        }
+        let straight = |premultiplied: u32| {
+            let color = (premultiplied * u32::from(u8::MAX) + alpha / 2) / alpha;
+            u8::try_from(color).unwrap_or(u8::MAX)
+        };
+        let coverage = (alpha + u32::from(u8::MAX) / 2) / u32::from(u8::MAX);
+        Rgba([
+            straight(red),
+            straight(green),
+            straight(blue),
+            u8::try_from(coverage).unwrap_or(u8::MAX),
+        ])
+    })
 }
 
 fn decode_raster_image(bytes: &[u8], path: &Path) -> Result<DynamicImage> {
@@ -674,7 +862,7 @@ mod tests {
         sync::Arc,
     };
 
-    use gpui::{App, DevicePixels, Size, SvgRenderer};
+    use gpui::{App, DevicePixels, RenderImage, Size, SvgRenderer};
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use settings::{
         BackgroundImageAnchor, BackgroundImageFill, LocalSettingsKind, LocalSettingsPath,
@@ -709,6 +897,13 @@ mod tests {
 
     fn layer_path(layer: &BackgroundImageLayerSettings) -> PathBuf {
         layer.path.clone()
+    }
+
+    fn pixel(image: &RenderImage, x: usize, y: usize) -> [u8; 4] {
+        let width = image.size(0).width.0 as usize;
+        let start = (y * width + x) * 4;
+        let bytes = image.as_bytes(0).expect("the image should have one frame");
+        std::array::from_fn(|channel| bytes[start + channel])
     }
 
     fn encode_png(source: RgbaImage) -> Vec<u8> {
@@ -823,22 +1018,87 @@ mod tests {
     }
 
     #[test]
-    fn test_background_image_decode_flips_and_scales_alpha() {
+    fn test_background_image_blurred_is_a_quarter_and_spreads_edges_without_bleeding_colors() {
+        let source = RgbaImage::from_fn(80, 40, |x, _| {
+            if x < 40 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 255, 0, 0])
+            }
+        });
+        let decoded = decode_background_image(
+            &encode_png(source),
+            &layer_settings(100, BackgroundImageFill::Plain, false),
+            None,
+            &svg_renderer(),
+        )
+        .expect("the test image should decode");
+
+        assert_eq!(
+            decoded.blurred.size(0),
+            Size {
+                width: DevicePixels(20),
+                height: DevicePixels(10),
+            }
+        );
+        assert_eq!(pixel(&decoded.blurred, 0, 5), [0, 0, 255, 255]);
+        assert_eq!(pixel(&decoded.blurred, 19, 5)[3], 0);
+        let inside = pixel(&decoded.blurred, 7, 5);
+        let outside = pixel(&decoded.blurred, 12, 5);
+        assert!(
+            (160..255).contains(&inside[3]) && (1..96).contains(&outside[3]),
+            "the edge spreads to both sides, got {inside:?} and {outside:?}"
+        );
+        assert_eq!(&inside[..3], [0, 0, 255]);
+        assert_eq!(
+            &outside[..3],
+            [0, 0, 255],
+            "the colour of fully transparent pixels takes no part in the blur"
+        );
+    }
+
+    #[test]
+    fn test_background_image_tile_blur_wraps_around_the_edges() {
+        let source = RgbaImage::from_fn(320, 320, |x, _| {
+            if x < 160 {
+                Rgba([0, 0, 0, 255])
+            } else {
+                Rgba([255, 255, 255, 255])
+            }
+        });
+        let decoded = decode_background_image(
+            &encode_png(source),
+            &layer_settings(100, BackgroundImageFill::Tile, false),
+            None,
+            &svg_renderer(),
+        )
+        .expect("the test image should decode");
+
+        let first = pixel(&decoded.blurred, 0, 40)[0];
+        let last = pixel(&decoded.blurred, 79, 40)[0];
+        assert!(
+            first > 60 && last < 195 && first.abs_diff(last) < 60,
+            "opposite edges of a tile continue into each other, got {first} and {last}"
+        );
+    }
+
+    #[test]
+    fn test_background_image_decode_flips_and_keeps_alpha() {
         let mut source = RgbaImage::new(2, 1);
         source.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
         source.put_pixel(1, 0, Rgba([0, 255, 0, 200]));
-        let image = decode_background_image(
+        let decoded = decode_background_image(
             &encode_png(source),
             &layer_settings(50, BackgroundImageFill::Scale, true),
             None,
             &svg_renderer(),
         );
 
-        let bytes = image
+        let bytes = decoded
             .as_ref()
             .ok()
-            .and_then(|image| image.as_bytes(0).map(<[u8]>::to_vec));
-        assert_eq!(bytes, Some(vec![0, 255, 0, 100, 0, 0, 255, 128]));
+            .and_then(|decoded| decoded.image.as_bytes(0).map(<[u8]>::to_vec));
+        assert_eq!(bytes, Some(vec![0, 255, 0, 200, 0, 0, 255, 255]));
     }
 
     #[test]
@@ -851,8 +1111,8 @@ mod tests {
             ..layer_settings(50, BackgroundImageFill::Plain, false)
         };
 
-        let image = decode_background_image(svg, &layer, None, &svg_renderer());
-        let image = image.as_ref().ok();
+        let decoded = decode_background_image(svg, &layer, None, &svg_renderer());
+        let image = decoded.as_ref().ok().map(|decoded| &decoded.image);
         assert_eq!(
             image.map(|image| image.size(0)),
             Some(Size {
@@ -867,8 +1127,8 @@ mod tests {
             .map(<[u8]>::to_vec);
         assert_eq!(
             first_pixel,
-            Some(vec![0, 0, 255, 128]),
-            "the SVG goes through the same BGRA conversion and opacity as raster images"
+            Some(vec![0, 0, 255, 255]),
+            "the SVG goes through the same BGRA conversion as raster images"
         );
     }
 
@@ -899,7 +1159,7 @@ mod tests {
             &svg_renderer(),
         );
         assert_eq!(
-            tiled.as_ref().ok().map(|image| image.size(0)),
+            tiled.as_ref().ok().map(|decoded| decoded.image.size(0)),
             Some(Size {
                 width: DevicePixels(261),
                 height: DevicePixels(258),
@@ -913,7 +1173,7 @@ mod tests {
             &svg_renderer(),
         );
         assert_eq!(
-            scaled.as_ref().ok().map(|image| image.size(0)),
+            scaled.as_ref().ok().map(|decoded| decoded.image.size(0)),
             Some(Size {
                 width: DevicePixels(3),
                 height: DevicePixels(2),
@@ -986,7 +1246,7 @@ mod tests {
             &svg_renderer(),
         );
         assert_eq!(
-            image.as_ref().ok().map(|image| image.size(0)),
+            image.as_ref().ok().map(|decoded| decoded.image.size(0)),
             Some(Size {
                 width: DevicePixels(200),
                 height: DevicePixels(100),
@@ -1000,7 +1260,10 @@ mod tests {
             &svg_renderer(),
         );
         assert_eq!(
-            not_larger.as_ref().ok().map(|image| image.size(0)),
+            not_larger
+                .as_ref()
+                .ok()
+                .map(|decoded| decoded.image.size(0)),
             Some(Size {
                 width: DevicePixels(400),
                 height: DevicePixels(200),
@@ -1018,7 +1281,7 @@ mod tests {
             &svg_renderer(),
         );
         assert_eq!(
-            plain.as_ref().ok().map(|image| image.size(0)),
+            plain.as_ref().ok().map(|decoded| decoded.image.size(0)),
             Some(Size {
                 width: DevicePixels(400),
                 height: DevicePixels(200),
@@ -1033,7 +1296,7 @@ mod tests {
             &svg_renderer(),
         );
         assert_eq!(
-            tiled.as_ref().ok().map(|image| image.size(0)),
+            tiled.as_ref().ok().map(|decoded| decoded.image.size(0)),
             Some(Size {
                 width: DevicePixels(261),
                 height: DevicePixels(258),

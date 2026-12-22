@@ -9,57 +9,21 @@ use db::kvp::KeyValueStore;
 
 use gpui::{
     Action, AnyView, App, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Hsla, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-    Render, StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div, px,
+    IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render,
+    StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div, px,
 };
 use serde::{Deserialize, Serialize};
 use settings::{
     Settings, SettingsContent, SettingsStore, TerminalDockPosition, update_settings_file,
 };
 use std::sync::Arc;
-use ui::{
-    BackgroundImageArea, BackgroundImageTarget, ContextMenu, StyledSurface as _, SurfaceMotion,
-    background_image_layer, prelude::*, tool_window_is_glass,
-};
+use ui::{ContextMenu, IslandMetrics, StyledSurface as _, prelude::*};
 use util::ResultExt as _;
 
 pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
 const ISLAND_TOOL_WINDOW_INSET: Pixels = px(3.);
-pub(crate) const DOCK_DIVIDER_WIDTH: Pixels = px(2.);
-const DOCK_DIVIDER_HALF_WIDTH: Pixels = px(1.);
+const DOCK_DIVIDER_WIDTH: Pixels = px(2.);
 const DOCK_DIVIDER_END_INSET: Pixels = px(12.);
-
-pub(crate) fn dock_divider_color(cx: &App) -> Hsla {
-    cx.theme().colors().border
-}
-
-pub(crate) fn dock_divider_hover_color(cx: &App) -> Hsla {
-    cx.theme().colors().border_focused
-}
-
-pub(crate) fn dock_divider_active_color(cx: &App) -> Hsla {
-    cx.theme().colors().text_accent
-}
-
-fn dock_divider_edge_offset(centered_in_gutter: bool) -> Pixels {
-    if centered_in_gutter {
-        -DOCK_DIVIDER_HALF_WIDTH
-    } else {
-        px(0.)
-    }
-}
-
-fn dock_divider_handle_inset(position: DockPosition, centered_in_gutter: bool) -> Pixels {
-    match position {
-        DockPosition::Left if !centered_in_gutter => RESIZE_HANDLE_SIZE / 2. - DOCK_DIVIDER_WIDTH,
-        DockPosition::Right | DockPosition::Bottom if !centered_in_gutter => {
-            RESIZE_HANDLE_SIZE / 2.
-        }
-        DockPosition::Left | DockPosition::Right | DockPosition::Bottom => {
-            RESIZE_HANDLE_SIZE / 2. - DOCK_DIVIDER_HALF_WIDTH
-        }
-    }
-}
 
 pub enum PanelEvent {
     ZoomIn,
@@ -175,11 +139,6 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn header_content(&self, _window: &Window, _cx: &App) -> Option<AnyView> {
         None
     }
-    /// Whether the tool window's island is Liquid Glass that blurs the window background behind
-    /// it. A panel that reads like the editor, such as the Project panel, stays opaque instead.
-    fn glass_background(&self, _cx: &App) -> bool {
-        true
-    }
 }
 
 pub trait PanelHandle: Send + Sync {
@@ -214,7 +173,6 @@ pub trait PanelHandle: Send + Sync {
     fn hide_button_setting(&self, cx: &App) -> Option<HideButtonSetting>;
     fn header_actions(&self, window: &Window, cx: &App) -> Vec<PanelHeaderAction>;
     fn header_content(&self, window: &Window, cx: &App) -> Option<AnyView>;
-    fn glass_background(&self, cx: &App) -> bool;
     fn move_to_next_position(&self, window: &mut Window, cx: &mut App) {
         let current_position = self.position(window, cx);
         let next_position = [
@@ -355,10 +313,6 @@ where
     fn header_content(&self, window: &Window, cx: &App) -> Option<AnyView> {
         self.read(cx).header_content(window, cx)
     }
-
-    fn glass_background(&self, cx: &App) -> bool {
-        self.read(cx).glass_background(cx)
-    }
 }
 
 impl From<&dyn PanelHandle> for AnyView {
@@ -380,9 +334,7 @@ pub struct Dock {
     restoration: DockRestoreState,
     zoom_layer_open: bool,
     modal_layer: Entity<ModalLayer>,
-    /// How many times the user opened the dock, which tells each opening's motion from the last.
-    /// A dock that a restored workspace opens has none and shows without motion.
-    openings: usize,
+    resize_dragged: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -568,7 +520,7 @@ impl Dock {
                 restoration: DockRestoreState::Restoring { pending: None },
                 zoom_layer_open: false,
                 modal_layer,
-                openings: 0,
+                resize_dragged: false,
             }
         });
 
@@ -684,26 +636,9 @@ impl Dock {
         self.active_panel_index
     }
 
-    /// The island of the open tool window, sliding in from the dock's edge when the user just
-    /// opened it.
-    fn present_tool_window(&self, island: impl IntoElement, cx: &App) -> AnyElement {
-        if self.openings == 0 {
-            return island.into_any_element();
-        }
-        let from = match self.position {
-            DockPosition::Left => AnimationDirection::FromLeft,
-            DockPosition::Right => AnimationDirection::FromRight,
-            DockPosition::Bottom => AnimationDirection::FromBottom,
-        };
-        SurfaceMotion::tool_window(from).present(("tool-window-opening", self.openings), island, cx)
-    }
-
     pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if open != self.is_open {
             self.restoration.discard_pending();
-            if open {
-                self.openings += 1;
-            }
         }
         self.set_open_internal(open, window, cx);
     }
@@ -1081,6 +1016,7 @@ impl Dock {
         cx: &mut Context<Self>,
     ) {
         if Some(panel_ix) != self.active_panel_index {
+            self.share_active_panel_size(panel_ix, window, cx);
             if let Some(active_panel) = self.active_panel_entry() {
                 active_panel.panel.set_active(false, window, cx);
             }
@@ -1092,6 +1028,58 @@ impl Dock {
 
             cx.notify();
         }
+    }
+
+    fn share_active_panel_size(
+        &mut self,
+        panel_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.should_resize_all_panels() {
+            return;
+        }
+        let position = self.position;
+        let Some(size) = self
+            .active_panel_entry()
+            .filter(|entry| !panel_uses_flexible_width(position, entry.panel.as_ref(), window, cx))
+            .map(|entry| {
+                entry
+                    .size_state
+                    .size
+                    .unwrap_or_else(|| entry.panel.default_size(window, cx))
+            })
+        else {
+            return;
+        };
+        let Some(entry) = self.panel_entries.get_mut(panel_ix) else {
+            return;
+        };
+        if entry.size_state.size == Some(size)
+            || panel_uses_flexible_width(position, entry.panel.as_ref(), window, cx)
+        {
+            return;
+        }
+        let (panel_key, size_state) =
+            resize_panel_entry(position, entry, Some(size), None, window, cx);
+        self.persist_size_state(panel_key, size_state, cx);
+    }
+
+    fn persist_size_state(
+        &self,
+        panel_key: &'static str,
+        size_state: PanelSizeState,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.position;
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            if let Some(workspace) = workspace.upgrade() {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.persist_panel_size_state(panel_key, position, size_state, cx);
+                });
+            }
+        });
     }
 
     pub fn visible_panel(&self) -> Option<&Arc<dyn PanelHandle>> {
@@ -1235,21 +1223,12 @@ impl Dock {
         if let Some(entry) = self.active_panel_entry_mut() {
             let (panel_key, size_state) =
                 resize_panel_entry(position, entry, size, flex, window, cx);
-
-            let workspace = self.workspace.clone();
-            cx.defer(move |cx| {
-                if let Some(workspace) = workspace.upgrade() {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.persist_panel_size_state(panel_key, position, size_state, cx);
-                    });
-                }
-            });
+            self.persist_size_state(panel_key, size_state, cx);
             cx.notify();
         }
     }
 
-    /// Resizes the active panel and, when this dock is included in
-    /// `resize_all_panels_in_dock`, all panels using the same sizing mode.
+    /// Resizes the active panel and, in the left dock, all panels using the same sizing mode.
     pub fn resize_panel_sizes(
         &mut self,
         size: Option<Pixels>,
@@ -1257,17 +1236,16 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.should_resize_all_panels(cx) {
+        if self.should_resize_all_panels() {
             self.resize_all_panels(size, flex, window, cx);
         } else {
             self.resize_active_panel(size, flex, window, cx);
         }
     }
 
-    /// Resets the active panel and, when this dock is included in
-    /// `resize_all_panels_in_dock`, all panels using the same sizing mode.
+    /// Resets the active panel and, in the left dock, all panels using the same sizing mode.
     pub fn reset_panel_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.should_resize_all_panels(cx) {
+        if self.should_resize_all_panels() {
             self.reset_all_panel_sizes(window, cx);
         } else {
             self.reset_active_panel_size(window, cx);
@@ -1289,10 +1267,11 @@ impl Dock {
         self.resize_all_panels(size, None, window, cx);
     }
 
-    fn should_resize_all_panels(&self, cx: &App) -> bool {
-        WorkspaceSettings::get_global(cx)
-            .resize_all_panels_in_dock
-            .contains(&self.position)
+    fn should_resize_all_panels(&self) -> bool {
+        match self.position {
+            DockPosition::Left => true,
+            DockPosition::Bottom | DockPosition::Right => false,
+        }
     }
 
     fn resize_all_panels(
@@ -1405,67 +1384,65 @@ impl Dock {
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context();
+        self.resize_dragged &= cx.has_active_drag();
+        let resize_dragged = self.resize_dragged;
         if let Some(entry) = self.visible_entry() {
             let position = self.position;
             let pane = entry.panel.pane(cx);
             let header_tab_bar = pane
                 .as_ref()
-                .filter(|pane| pane.read(cx).shows_tab_bar_in_tool_window_header(cx))
+                .filter(|pane| pane.read(cx).shows_tab_bar_in_tool_window_header())
                 .map(|pane| {
                     pane.update(cx, |pane, cx| {
                         pane.render_tool_window_header_tab_bar(window, cx)
                     })
                 });
-            let panel_background = cx.theme().colors().panel_background;
-            let workspace_settings = WorkspaceSettings::get_global(cx);
-            let islands = workspace_settings.islands;
-            let header_settings = workspace_settings.tool_window_headers;
+            let header_settings = WorkspaceSettings::get_global(cx).tool_window_headers;
             let position_key = position.key();
             let resizable = self.resizable(cx);
-            let centered_in_gutter = islands.enabled;
-            let divider_color = if islands.enabled {
-                cx.theme().colors().border_variant
-            } else {
-                dock_divider_color(cx)
-            };
-            let divider_hover_color = dock_divider_hover_color(cx);
-            let divider_active_color = dock_divider_active_color(cx);
-            let divider_group: SharedString = format!("dock-resize-handle-{position_key}").into();
+            let island_metrics = IslandMetrics::current(cx);
+            let accent = cx.theme().colors().text_accent;
+            let divider_group = SharedString::new_static("dock-resize-handle");
 
             let create_resize_handle = || {
+                let divider_inset = (RESIZE_HANDLE_SIZE - DOCK_DIVIDER_WIDTH) / 2.;
                 let divider = div()
                     .debug_selector(move || format!("dock_divider_{position_key}"))
                     .debug_selector(move || format!("tool_window_separator_{position_key}"))
-                    .bg(divider_color)
                     .rounded_full()
-                    .id(SharedString::from(format!("dock-divider-{position_key}")))
-                    .group_hover(divider_group.clone(), move |style| {
-                        style.bg(divider_hover_color)
-                    })
-                    .group_active(divider_group.clone(), move |style| {
-                        style.bg(divider_active_color)
-                    })
+                    .id(("dock-divider", position as usize))
+                    .when(resize_dragged, |divider| divider.bg(accent))
+                    .group_hover(divider_group.clone(), move |style| style.bg(accent))
+                    .group_active(divider_group.clone(), move |style| style.bg(accent))
                     .map(|div| match position {
                         DockPosition::Left | DockPosition::Right => div
                             .absolute()
                             .top(DOCK_DIVIDER_END_INSET)
                             .bottom(DOCK_DIVIDER_END_INSET)
-                            .left(dock_divider_handle_inset(position, centered_in_gutter))
+                            .left(divider_inset)
                             .w(DOCK_DIVIDER_WIDTH),
                         DockPosition::Bottom => div
                             .absolute()
                             .left(DOCK_DIVIDER_END_INSET)
                             .right(DOCK_DIVIDER_END_INSET)
-                            .top(dock_divider_handle_inset(position, centered_in_gutter))
+                            .top(divider_inset)
                             .h(DOCK_DIVIDER_WIDTH),
                     });
                 let handle = div()
                     .id("resize-handle")
                     .debug_selector(move || format!("dock_resize_handle_{position_key}"))
                     .group(divider_group.clone())
-                    .on_drag(DraggedDock(position), |dock, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.new(|_| dock.clone())
+                    .on_drag(DraggedDock(position), {
+                        let dock = cx.weak_entity();
+                        move |dragged, _, _, cx| {
+                            cx.stop_propagation();
+                            dock.update(cx, |dock, cx| {
+                                dock.resize_dragged = true;
+                                cx.notify();
+                            })
+                            .log_err();
+                            cx.new(|_| dragged.clone())
+                        }
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1514,37 +1491,9 @@ impl Render for Dock {
                     });
                 deferred(handle)
             };
-            let create_static_divider = || {
-                let divider = div()
-                    .debug_selector(move || format!("dock_divider_{position_key}"))
-                    .debug_selector(move || format!("tool_window_separator_{position_key}"))
-                    .bg(divider_color)
-                    .rounded_full()
-                    .map(|div| match position {
-                        DockPosition::Left => div
-                            .absolute()
-                            .top(DOCK_DIVIDER_END_INSET)
-                            .bottom(DOCK_DIVIDER_END_INSET)
-                            .right(dock_divider_edge_offset(centered_in_gutter))
-                            .w(DOCK_DIVIDER_WIDTH),
-                        DockPosition::Right => div
-                            .absolute()
-                            .top(DOCK_DIVIDER_END_INSET)
-                            .bottom(DOCK_DIVIDER_END_INSET)
-                            .left(dock_divider_edge_offset(centered_in_gutter))
-                            .w(DOCK_DIVIDER_WIDTH),
-                        DockPosition::Bottom => div
-                            .absolute()
-                            .left(DOCK_DIVIDER_END_INSET)
-                            .right(DOCK_DIVIDER_END_INSET)
-                            .top(dock_divider_edge_offset(centered_in_gutter))
-                            .h(DOCK_DIVIDER_WIDTH),
-                    });
-                deferred(divider)
-            };
             // A pane that keeps its tab bar shows its tabs and their buttons where the header
             // would be.
-            let header_shown = header_settings.show && (pane.is_none() || header_tab_bar.is_some());
+            let header_shown = pane.is_none() || header_tab_bar.is_some();
             let header = header_shown.then(|| {
                 let header_content = header_tab_bar.or_else(|| {
                     entry
@@ -1576,7 +1525,18 @@ impl Render for Dock {
                         .to_any()
                         .cached(StyleRefinement::default().v_flex().size_full()),
                 );
-            let dock_panel = div()
+            let content_inset =
+                (ISLAND_TOOL_WINDOW_INSET - island_metrics.half_gap()).max(Pixels::ZERO);
+            let content = div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .p(content_inset)
+                .uncovered_surface(cx)
+                .children(header)
+                .child(panel_content);
+
+            div()
                 .id("dock-panel")
                 .key_context(dispatch_context)
                 .track_focus(&self.focus_handle(cx))
@@ -1584,89 +1544,19 @@ impl Render for Dock {
                 .relative()
                 .flex()
                 .flex_col()
-                .size_full();
-
-            if islands.enabled {
-                let content_inset =
-                    (ISLAND_TOOL_WINDOW_INSET - islands.half_gap()).max(Pixels::ZERO);
-                let glass = tool_window_is_glass(entry.panel.glass_background(cx), cx);
-                let island = div()
-                    .debug_selector(move || format!("tool_window_{position_key}"))
-                    .group(TOOL_WINDOW_GROUP)
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .rounded(islands.corner_radius)
-                    .overflow_hidden()
-                    // Glass samples what the window has already painted under the
-                    // island, which the frame's own background and image are. A fill
-                    // or image here would put flat colour under the glass and flatten
-                    // the material.
-                    .when(!glass, |this| {
-                        this.bg(panel_background).child(background_image_layer(
-                            BackgroundImageTarget::EditorAndTools,
-                            BackgroundImageArea::Window,
-                            panel_background,
-                            true,
-                            gpui::Corners::all(islands.corner_radius),
-                        ))
-                    })
-                    .child({
-                        let surface = div().flex().flex_col().size_full();
-                        let surface = if glass {
-                            surface.tool_window_surface(islands.corner_radius, cx)
-                        } else {
-                            surface.rounded(islands.corner_radius)
-                        };
-                        surface.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .size_full()
-                                .p(content_inset)
-                                .children(header)
-                                .child(panel_content),
-                        )
-                    });
-                return dock_panel
-                    .child(
-                        div()
-                            .size_full()
-                            .p(islands.half_gap())
-                            .child(self.present_tool_window(island, cx)),
-                    )
-                    .when(resizable, |this| this.child(create_resize_handle()))
-                    .when(!resizable, |this| this.child(create_static_divider()));
-            }
-
-            dock_panel
-                .debug_selector(move || format!("tool_window_{position_key}"))
-                .group(TOOL_WINDOW_GROUP)
-                .bg(panel_background)
-                .overflow_hidden()
-                .child(background_image_layer(
-                    BackgroundImageTarget::EditorAndTools,
-                    BackgroundImageArea::Window,
-                    panel_background,
-                    true,
-                    gpui::Corners::default(),
-                ))
+                .size_full()
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
                         .size_full()
-                        .map(|this| match position {
-                            DockPosition::Left => this.pr(DOCK_DIVIDER_WIDTH),
-                            DockPosition::Right => this.pl(DOCK_DIVIDER_WIDTH),
-                            DockPosition::Bottom => this.pt(DOCK_DIVIDER_WIDTH),
-                        })
-                        .children(header)
-                        .child(panel_content),
+                        .px(island_metrics.half_column_gap())
+                        .py(island_metrics.half_gap())
+                        .child(
+                            ui::island(content, cx)
+                                .debug_selector(move || format!("tool_window_{position_key}"))
+                                .group(TOOL_WINDOW_GROUP),
+                        ),
                 )
                 .when(resizable, |this| this.child(create_resize_handle()))
-                .when(!resizable, |this| this.child(create_static_divider()))
         } else {
             div()
                 .id("dock-panel")
@@ -1852,7 +1742,6 @@ pub mod test {
         pub header_actions: Vec<PanelHeaderAction>,
         pub header_content: Option<AnyView>,
         pub icon_tooltip: &'static str,
-        pub glass_background: bool,
         /// Whether the panel last rendered on a glass surface.
         pub rendered_on_glass: Option<bool>,
     }
@@ -1876,7 +1765,6 @@ pub mod test {
                 header_actions: Vec::new(),
                 header_content: None,
                 icon_tooltip: "Test Panel",
-                glass_background: true,
                 rendered_on_glass: None,
             }
         }
@@ -1943,10 +1831,6 @@ pub mod test {
     impl Panel for TestPanel {
         fn pane(&self) -> Option<Entity<Pane>> {
             self.pane.clone()
-        }
-
-        fn glass_background(&self, _: &App) -> bool {
-            self.glass_background
         }
 
         fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -2045,49 +1929,6 @@ pub mod test {
         fn focus_handle(&self, _cx: &App) -> FocusHandle {
             self.focus_handle.clone()
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dock_divider_is_a_visible_two_pixel_line() {
-        assert_eq!(DOCK_DIVIDER_WIDTH, px(2.));
-        assert_eq!(DOCK_DIVIDER_HALF_WIDTH, px(1.));
-        assert!(DOCK_DIVIDER_WIDTH >= px(2.));
-    }
-
-    #[test]
-    fn dock_divider_centers_between_islands() {
-        assert_eq!(dock_divider_edge_offset(true), px(-1.));
-        assert_eq!(dock_divider_handle_inset(DockPosition::Left, true), px(2.));
-        assert_eq!(dock_divider_handle_inset(DockPosition::Right, true), px(2.));
-        assert_eq!(
-            dock_divider_handle_inset(DockPosition::Bottom, true),
-            px(2.)
-        );
-    }
-
-    #[test]
-    fn dock_divider_stays_inside_the_dock_without_islands() {
-        assert_eq!(dock_divider_edge_offset(false), px(0.));
-        assert_eq!(dock_divider_handle_inset(DockPosition::Left, false), px(1.));
-        assert_eq!(
-            dock_divider_handle_inset(DockPosition::Right, false),
-            px(3.)
-        );
-        assert_eq!(
-            dock_divider_handle_inset(DockPosition::Bottom, false),
-            px(3.)
-        );
-    }
-
-    #[test]
-    fn the_resize_handle_is_a_larger_hit_area_than_the_visible_divider() {
-        assert_eq!(RESIZE_HANDLE_SIZE, px(6.));
-        assert!(RESIZE_HANDLE_SIZE > DOCK_DIVIDER_WIDTH);
     }
 }
 

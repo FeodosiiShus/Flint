@@ -1722,6 +1722,53 @@ async fn test_show_usages_speed_search_selects_match_and_escape_clears_query(
 }
 
 #[gpui::test]
+async fn test_show_usages_speed_search_field_hides_the_rows_under_it(cx: &mut TestAppContext) {
+    let mut cx = show_usages_context(references_capabilities(), cx).await;
+    cx.set_state(SPEED_SEARCH_SOURCE);
+    let uri = cx.buffer_lsp_url.clone();
+    handle_references(
+        &cx,
+        vec![
+            location(&uri, 5, 16, 22),
+            location(&uri, 6, 15, 21),
+            location(&uri, 7, 16, 22),
+            location(&uri, 8, 30, 36),
+        ],
+    );
+    cx.dispatch_action(ShowUsages::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("g a m m a");
+
+    let field = cx
+        .debug_bounds("show-usages-speed-search")
+        .expect("typing shows the speed search field");
+    let (scale_factor, fill_color, quads) = cx.update(|window, cx| {
+        (
+            window.scale_factor(),
+            ui::ActiveTheme::theme(cx)
+                .colors()
+                .elevated_surface_background,
+            window.painted_quads(),
+        )
+    });
+    assert_eq!(fill_color.a, 1.);
+    let field = field.scale(scale_factor);
+    let fill = quads
+        .iter()
+        .find(|quad| {
+            field.contains(&quad.bounds.center())
+                && (quad.bounds.size.width.0 - field.size.width.0).abs() < 1.
+                && (quad.bounds.size.height.0 - field.size.height.0).abs() < 1.
+        })
+        .expect("the speed search field paints its box");
+    assert_eq!(
+        fill.background.as_solid(),
+        Some(fill_color),
+        "the field covers the rows under it"
+    );
+}
+
+#[gpui::test]
 async fn test_access_classification_opens_usage_files_only_in_highlight_servers(
     cx: &mut TestAppContext,
 ) {

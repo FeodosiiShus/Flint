@@ -730,26 +730,29 @@ impl GitPanel {
         //    the checkbox's state (or flickering) which is undesirable.
         // 3. finally, if there is no info about this `entry` in the repo, we fall back to whatever status is encoded
         //    in `entry` arg.
-        repo.pending_ops_for_path(&entry.repo_path)
-            .and_then(|ops| {
-                // In case the last operation in the list of pending operations
-                // failed, we can't assume the stage status for this entry and
-                // need to fallback to the actual state in the repo.
-                if ops.last_op_errored() {
-                    return None;
-                }
-
-                if ops.staging() || ops.staged() {
-                    Some(StageStatus::Staged)
-                } else {
-                    Some(StageStatus::Unstaged)
-                }
-            })
+        Self::pending_stage_status(&entry.repo_path, repo)
             .or_else(|| {
                 repo.status_for_path(&entry.repo_path)
                     .map(|status| status.status.staging())
             })
             .unwrap_or(entry.staging)
+    }
+
+    fn pending_stage_status(path: &RepoPath, repo: &Repository) -> Option<StageStatus> {
+        repo.pending_ops_for_path(path).and_then(|ops| {
+            // In case the last operation in the list of pending operations
+            // failed, we can't assume the stage status for this entry and
+            // need to fallback to the actual state in the repo.
+            if ops.last_op_errored() {
+                return None;
+            }
+
+            if ops.staging() || ops.staged() {
+                Some(StageStatus::Staged)
+            } else {
+                Some(StageStatus::Unstaged)
+            }
+        })
     }
 
     pub fn stage_all(&mut self, _: &StageAll, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2392,12 +2395,9 @@ impl GitPanel {
 
     pub(crate) fn repository_can_unstage_all(repository: &Repository) -> bool {
         repository.cached_status().any(|entry| {
-            let entry = GitStatusEntry {
-                staging: entry.status.staging(),
-                repo_path: entry.repo_path,
-                status: entry.status,
-            };
-            Self::stage_status_for_entry(&entry, repository).has_staged()
+            Self::pending_stage_status(&entry.repo_path, repository)
+                .unwrap_or_else(|| entry.status.staging())
+                .has_staged()
         })
     }
 

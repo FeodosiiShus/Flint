@@ -1,12 +1,13 @@
 use crate::{
-    Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AsyncApp, AvailableSpace,
-    BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, DrawPhase, Drawable,
-    Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global, InputEvent, Keystroke,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Platform, PlatformTextSystem, Point, Render, Result, SharedString, Size,
-    SystemNotification, SystemNotificationResponse, Task, TestDispatcher, TestPlatform,
-    TestScreenCaptureSource, TestWindow, TextSystem, VisualContext, Window, WindowBounds,
-    WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode, window::ElementArenaScope,
+    Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, AsyncApp,
+    AvailableSpace, BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem,
+    DrawPhase, Drawable, Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global,
+    InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformHeadlessRenderer, PlatformTextSystem,
+    Point, Render, Result, SharedString, Size, SystemNotification, SystemNotificationResponse,
+    Task, TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem,
+    VisualContext, Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
+    app::GpuiMode, window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
 use futures::{Stream, StreamExt, channel::oneshot};
@@ -135,6 +136,7 @@ impl TestAppContext {
             background_executor,
             foreground_executor,
             platform,
+            Arc::new(()),
         )
     }
 
@@ -158,6 +160,35 @@ impl TestAppContext {
             background_executor,
             foreground_executor,
             platform,
+            Arc::new(()),
+        )
+    }
+
+    #[allow(missing_docs)]
+    pub fn build_with_headless_renderer(
+        dispatcher: TestDispatcher,
+        fn_name: Option<&'static str>,
+        platform_text_system: Arc<dyn PlatformTextSystem>,
+        asset_source: Arc<dyn AssetSource>,
+        renderer_factory: impl Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>
+        + 'static,
+    ) -> Self {
+        let arc_dispatcher = Arc::new(dispatcher.clone());
+        let background_executor = BackgroundExecutor::new(arc_dispatcher.clone());
+        let foreground_executor = ForegroundExecutor::new(arc_dispatcher);
+        let platform = TestPlatform::with_platform(
+            background_executor.clone(),
+            foreground_executor.clone(),
+            platform_text_system,
+            Some(Box::new(renderer_factory)),
+        );
+        Self::build_with_platform(
+            dispatcher,
+            fn_name,
+            background_executor,
+            foreground_executor,
+            platform,
+            asset_source,
         )
     }
 
@@ -167,8 +198,8 @@ impl TestAppContext {
         background_executor: BackgroundExecutor,
         foreground_executor: ForegroundExecutor,
         platform: Rc<TestPlatform>,
+        asset_source: Arc<dyn AssetSource>,
     ) -> Self {
-        let asset_source = Arc::new(());
         let http_client = http_client::FakeHttpClient::with_404_response();
         let text_system = Arc::new(TextSystem::new(platform.text_system()));
 
@@ -226,11 +257,6 @@ impl TestAppContext {
     /// Makes subsequent idle sleep prevention acquisitions fail or succeed.
     pub fn set_idle_sleep_prevention_fails(&self, fails: bool) {
         self.test_platform.set_idle_sleep_prevention_fails(fails);
-    }
-
-    /// Makes the platform draw glass natively, like macOS 26, or not.
-    pub fn set_native_glass(&self, native_glass: bool) {
-        self.test_platform.set_native_glass(native_glass);
     }
 
     /// Simulates the system's Reduce Transparency setting.

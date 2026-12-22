@@ -114,5 +114,4 @@ pub struct TitleBarSettingsContent {
     pub height: Option<u32>,
     pub icon_size: Option<u32>,
     pub show_search_button: Option<bool>,
-    pub show_project_gradient: Option<bool>,
 }

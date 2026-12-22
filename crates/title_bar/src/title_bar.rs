@@ -18,10 +18,10 @@ use crate::application_menu::{
 use git::repository::RepositoryOperation;
 use git::status::GitSummary;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EntityId, Focusable, Hsla,
+    AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EntityId, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, Styled, Subscription, Task, TaskExt as _, WeakEntity, Window, actions, anchored,
-    deferred, div, px, rgb,
+    deferred, div, px,
 };
 use project::{
     Project,
@@ -36,17 +36,18 @@ use std::path::Path;
 use title_bar_settings::TitleBarSettings;
 pub use toolbar_widgets::SEARCH_FIELD_DEBUG_SELECTOR;
 use toolbar_widgets::{
-    ToolbarSearchField, ToolbarWidget, toolbar_widget_icon_color, upstream_tracking,
+    TOOLBAR_CONTROL_GROUP, ToolbarSearchField, ToolbarWidget, toolbar_widget_icon_color,
+    upstream_tracking,
 };
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
-    ContextMenu, ContextMenuEntry, PopoverMenu, TintColor, Tooltip, prelude::*,
-    utils::platform_title_bar_height,
+    ContextMenu, ContextMenuEntry, IslandMetrics, PopoverMenu, StyledSurface as _, TintColor,
+    ToolbarWidgetColors, Tooltip, prelude::*, utils::platform_title_bar_height,
 };
 use util::{ResultExt, paths::PathExt as _};
 use workspace::{
     AccessibleMode, AgentActivity, MultiWorkspace, MultiWorkspaceEvent, ProjectTab,
-    ToggleWorktreeSecurity, Workspace, WorkspaceSettings,
+    ToggleWorktreeSecurity, Workspace,
 };
 
 // `GitBranchPresentation.DEFAULT_MAX_BRANCH_NAME_LENGTH`.
@@ -58,6 +59,12 @@ const PROJECT_TABS_DEBUG_SELECTOR: &str = "title_bar_project_tabs";
 // button sits on the left in its own slot, mirrored on the right so the title stays centered
 // and never touches it.
 const PROJECT_TABS_GAP: Pixels = px(10.);
+const VERSION_CONTROL_WIDGET_GAP: Pixels = px(8.);
+const VERSION_CONTROL_SLOT_WIDTH: Pixels = px(240.);
+const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(120.);
+const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
+const PROJECT_TABS_GROW: f32 = 1000.;
+const RESERVED_PROJECT_TABS: usize = 3;
 const PROJECT_TAB_MIN_WIDTH: Pixels = px(72.);
 const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
 const PROJECT_TAB_PADDING_X: Pixels = px(6.);
@@ -74,7 +81,6 @@ const WORKTREE_AND_BRANCH_DEBUG_SELECTOR: &str = "title_bar_worktree_and_branch"
 const VERSION_CONTROL_SETUP_DEBUG_SELECTOR: &str = "title_bar_version_control_setup";
 const DETACHED_HEAD_TOOLTIP: &str = "Git: Detached HEAD doesn't point to any branch";
 const REBASE_IN_PROGRESS_TOOLTIP: &str = "Git: Rebase in progress";
-const PROJECT_GRADIENT_COLOR: u32 = 0x955AE0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ProjectTabMetrics {
@@ -324,14 +330,12 @@ struct DraggedProjectTab {
 
 impl Render for DraggedProjectTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let corner_radius = WorkspaceSettings::get_global(cx).islands.corner_radius;
         h_flex()
             .h(ui::utils::title_bar_widget_height(cx))
             .min_w(PROJECT_TAB_MIN_WIDTH)
             .px(PROJECT_TAB_PADDING_X + PROJECT_TAB_CLOSE_SLOT + PROJECT_TAB_CLOSE_GAP)
             .justify_center()
-            .rounded(corner_radius)
-            .bg(cx.theme().colors().panel_background)
+            .popup_surface(cx)
             .font_ui(cx)
             .child(Label::new(self.title.clone()))
     }
@@ -392,10 +396,6 @@ impl Render for TitleBar {
             }
         }
 
-        // IntelliJ keeps the project gradient over a background image, so the main toolbar
-        // stays tinted instead of turning into a plain dark strip.
-        let project_gradient = (project_name.is_some() && title_bar_settings.show_project_gradient)
-            .then(Self::project_gradient_color);
         // IntelliJ keeps its VCS widget in a project without version control, as a
         // "Version Control" combo that offers to create a repository.
         let show_version_control_setup = project_name.is_some()
@@ -403,11 +403,12 @@ impl Render for TitleBar {
             && is_git_enabled
             && title_bar_settings.show_branch_name;
 
+        let end_inset = IslandMetrics::current(cx).column_gap;
+        let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
         let project_tabs = self.render_project_tabs(cx);
         let project_items = h_flex()
             .h_full()
             .flex_1()
-            // Lets the project tabs give way before the branch widget and the search field.
             .min_w_0()
             .gap_0p5()
             .map(|title_bar| {
@@ -429,23 +430,33 @@ impl Render for TitleBar {
                     .children(self.render_restricted_mode(cx))
                     .when(render_project_items, |title_bar| {
                         title_bar
-                            .when_some(
-                                repository.filter(|_| is_git_enabled),
-                                |title_bar, repository| {
-                                    title_bar.children(self.render_worktree_and_branch(
-                                        repository,
-                                        linked_worktree_name,
-                                        cx,
-                                    ))
-                                },
-                            )
-                            .when(show_version_control_setup, |title_bar| {
-                                title_bar.child(Self::render_version_control_setup())
-                            })
                             .when(title_bar_settings.show_search_button, |title_bar| {
                                 title_bar.child(Self::render_search_everywhere_field())
                             })
                             .children(project_tabs)
+                            .child(
+                                h_flex()
+                                    .flex_basis(VERSION_CONTROL_SLOT_WIDTH * icon_scale)
+                                    .flex_grow_1()
+                                    .flex_shrink(VERSION_CONTROL_SLOT_SHRINK)
+                                    .min_w(VERSION_CONTROL_SLOT_MIN_WIDTH * icon_scale)
+                                    .justify_end()
+                                    .pl(VERSION_CONTROL_WIDGET_GAP)
+                                    .pr(end_inset)
+                                    .when_some(
+                                        repository.filter(|_| is_git_enabled),
+                                        |end, repository| {
+                                            end.children(self.render_worktree_and_branch(
+                                                repository,
+                                                linked_worktree_name,
+                                                cx,
+                                            ))
+                                        },
+                                    )
+                                    .when(show_version_control_setup, |end| {
+                                        end.child(Self::render_version_control_setup())
+                                    }),
+                            )
                     })
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -454,7 +465,6 @@ impl Render for TitleBar {
         if show_menus {
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
-                this.set_project_gradient(project_gradient);
                 this.set_children(
                     self.application_menu
                         .clone()
@@ -463,47 +473,23 @@ impl Render for TitleBar {
             });
 
             let height = platform_title_bar_height(window, cx);
-            let title_bar_color = self.platform_titlebar.update(cx, |platform_titlebar, cx| {
-                platform_titlebar.title_bar_color(window, cx)
-            });
-            let content_opacity = WorkspaceSettings::get_global(cx)
-                .islands
-                .frame_content_opacity(window.is_window_active());
+            let content_opacity = ui::frame_content_opacity(window.is_window_active());
 
             v_flex()
                 .w_full()
                 .child(self.platform_titlebar.clone().into_any_element())
                 .child(
-                    h_flex()
-                        .bg(title_bar_color)
-                        .child(ui::background_image_layer(
-                            ui::BackgroundImageTarget::EditorAndTools,
-                            ui::BackgroundImageArea::Window,
-                            title_bar_color,
-                            false,
-                            gpui::Corners::default(),
-                        ))
-                        .when_some(project_gradient, |menu_row, color| {
-                            menu_row.child(platform_title_bar::project_gradient_overlay(
-                                color,
-                                content_opacity,
-                            ))
-                        })
-                        .h(height)
-                        .pl_2()
-                        .w_full()
-                        .child(
-                            h_flex()
-                                .size_full()
-                                .opacity(content_opacity)
-                                .child(project_items),
-                        ),
+                    h_flex().h(height).pl_2().w_full().child(
+                        h_flex()
+                            .size_full()
+                            .opacity(content_opacity)
+                            .child(project_items),
+                    ),
                 )
                 .into_any_element()
         } else {
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
-                this.set_project_gradient(project_gradient);
                 this.set_children([project_items]);
             });
             self.platform_titlebar.clone().into_any_element()
@@ -825,10 +811,6 @@ impl TitleBar {
         }
     }
 
-    fn project_gradient_color() -> Hsla {
-        rgb(PROJECT_GRADIENT_COLOR).into()
-    }
-
     /// IntelliJ's Islands window tabs, one per project of the window, in the main toolbar row
     /// left of the VCS widget (`WindowTabsComponent`, `IslandsUICustomization.paintProjectTab`).
     fn render_project_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -844,11 +826,8 @@ impl TitleBar {
             return None;
         }
 
-        let colors = cx.theme().colors();
-        let selected_background = colors.panel_background;
-        let hover_background = colors.ghost_element_hover;
+        let hover_background = ToolbarWidgetColors::on_frame(cx).hover;
         let separator_color = workspace::stripe_separator_color(cx.theme().appearance().is_light());
-        let corner_radius = WorkspaceSettings::get_global(cx).islands.corner_radius;
         let height = ui::utils::title_bar_widget_height(cx);
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
         let metrics = ProjectTabMetrics::scaled(icon_scale);
@@ -859,6 +838,8 @@ impl TitleBar {
         let tab_max_width = metrics.tab_max_width;
         let tab_fill_inset = metrics.tab_fill_inset;
         let tabs_gap = metrics.tabs_gap;
+        let reserved_width = tab_min_width * tabs.len().min(RESERVED_PROJECT_TABS) as f32;
+        let tabs_max_width = tab_max_width * tabs.len() as f32;
         let menu_workspace_id = self.project_tab_menu.as_ref().map(|menu| menu.workspace_id);
         let highlighted = |tab: &ProjectTab| {
             let id = tab.workspace.entity_id();
@@ -947,11 +928,31 @@ impl TitleBar {
                     .id(("project_tab", workspace_id.as_u64()))
                     .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                     .size_full()
+                    .relative()
+                    .group(TOOLBAR_CONTROL_GROUP)
                     .min_w_0()
                     .px(tab_padding_x)
                     .gap(tab_close_gap)
-                    .rounded(corner_radius)
-                    .when(is_active, |pill| pill.bg(selected_background))
+                    .rounded(ui::GLASS_RADIUS_MEDIUM)
+                    .when(is_active, |pill| {
+                        pill.child(ui::frame_control_layer(
+                            SharedString::new_static(TOOLBAR_CONTROL_GROUP),
+                            false,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .rounded(ui::GLASS_RADIUS_MEDIUM)
+                                .group_drag_over::<DraggedProjectTab>(
+                                    TOOLBAR_CONTROL_GROUP,
+                                    |style| style.bg(cx.theme().colors().drop_target_background),
+                                ),
+                        )
+                    })
                     .when(!is_active && is_hovered, |pill| pill.bg(hover_background))
                     .cursor_pointer()
                     .tooltip(Tooltip::text(tooltip))
@@ -1115,8 +1116,11 @@ impl TitleBar {
             h_flex()
                 .debug_selector(|| PROJECT_TABS_DEBUG_SELECTOR.into())
                 .h(height)
-                .flex_1()
+                .flex_basis(reserved_width)
+                .flex_grow(PROJECT_TABS_GROW)
+                .flex_shrink_1()
                 .min_w_0()
+                .max_w(tabs_max_width)
                 .ml(tabs_gap)
                 .overflow_x_hidden()
                 .children(tab_elements)
@@ -1212,8 +1216,9 @@ impl TitleBar {
     }
 
     fn render_version_control_setup() -> impl IntoElement {
-        h_flex()
+        div()
             .debug_selector(|| VERSION_CONTROL_SETUP_DEBUG_SELECTOR.into())
+            .min_w_0()
             .child(
                 PopoverMenu::new("version-control-setup-menu")
                     .menu(|window, cx| {
@@ -1228,7 +1233,7 @@ impl TitleBar {
                                 Tooltip::simple("Configure a version control for the project", cx)
                             }),
                     )
-                    .anchor(gpui::Anchor::TopLeft),
+                    .anchor(gpui::Anchor::TopRight),
             )
     }
 
@@ -1345,7 +1350,7 @@ impl TitleBar {
                         )
                     }),
                 )
-                .anchor(gpui::Anchor::TopLeft)
+                .anchor(gpui::Anchor::TopRight)
         });
 
         let branch_picker = presentation.and_then(|presentation| {
@@ -1400,7 +1405,7 @@ impl TitleBar {
                         )
                     })
                     .trigger(trigger)
-                    .anchor(gpui::Anchor::TopLeft)
+                    .anchor(gpui::Anchor::TopRight)
             })
         });
 
@@ -1413,8 +1418,9 @@ impl TitleBar {
         Some(
             h_flex()
                 .debug_selector(|| WORKTREE_AND_BRANCH_DEBUG_SELECTOR.into())
+                .min_w_0()
                 .gap_1()
-                .children(worktree_button)
+                .children(worktree_button.map(|button| div().min_w_0().child(button)))
                 .when(show_separator, |this| {
                     this.child(
                         Label::new("/")
@@ -1423,7 +1429,7 @@ impl TitleBar {
                             .alpha(0.25),
                     )
                 })
-                .children(branch_picker)
+                .children(branch_picker.map(|picker| div().min_w_0().child(picker)))
                 .into_any_element(),
         )
     }
@@ -1580,8 +1586,8 @@ mod tests {
     use super::*;
     use git::repository::{UpstreamTracking, UpstreamTrackingStatus};
     use gpui::{
-        Background, Bounds, Modifiers, Quad, ScaledPixels, TestAppContext, UpdateGlobal as _,
-        VisualTestContext, point,
+        Background, Bounds, EventEmitter, FocusHandle, Modifiers, Quad, ScaledPixels,
+        TestAppContext, UpdateGlobal as _, VisualTestContext, point, size,
     };
     use settings::{SettingsContent, SettingsStore};
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -1591,6 +1597,10 @@ mod tests {
 
     const PROJECT_ROOT: &str = "/flint";
     const DETACHED_HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const LONG_BRANCH: &str = "feature/a-long-branch-name-that-cannot-fit-beside-the-tabs";
+    const LONG_BRANCH_WIDGET: &str =
+        "TOOLBAR_WIDGET-feature/a-long-branch-name-that-cannot-fit-beside-the-tabs";
+    const BRANCH_PICKER_DEBUG_SELECTOR: &str = "title_bar_branch_picker_probe";
 
     struct TestRepository {
         branch: Option<&'static str>,
@@ -1686,12 +1696,63 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn show_project_gradient(cx: &mut VisualTestContext) {
-        update_user_settings(cx, |settings| {
-            settings
-                .title_bar
-                .get_or_insert_default()
-                .show_project_gradient = Some(true);
+    async fn add_repository_to_window(
+        workspace: &Entity<Workspace>,
+        root: &'static str,
+        branch: &str,
+        cx: &mut VisualTestContext,
+    ) -> Entity<Workspace> {
+        let fs = workspace.read_with(cx, |workspace, _| workspace.app_state().fs.clone());
+        let dot_git = Path::new(root).join(".git");
+        fs.create_dir(&dot_git)
+            .await
+            .expect("git directory should be created");
+        fs.as_fake().set_branch_name(&dot_git, Some(branch));
+        add_project_to_window(workspace, root, cx).await
+    }
+
+    fn activate_project(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let multi_workspace = multi_workspace_of(workspace, cx);
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(workspace.clone(), None, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    struct BranchPickerProbe {
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<DismissEvent> for BranchPickerProbe {}
+
+    impl Focusable for BranchPickerProbe {
+        fn focus_handle(&self, _cx: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for BranchPickerProbe {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| BRANCH_PICKER_DEBUG_SELECTOR.into())
+                .track_focus(&self.focus_handle)
+                .w(px(420.))
+                .h(px(120.))
+                .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+        }
+    }
+
+    fn install_branch_picker_probe(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            git_ui_core::set_branch_picker_builder(
+                |_, _, _, cx| {
+                    let probe = cx.new(|cx| BranchPickerProbe {
+                        focus_handle: cx.focus_handle(),
+                    });
+                    cx.new(|cx| git_ui_core::GitPickerPopover::new(probe, cx))
+                },
+                cx,
+            );
         });
     }
 
@@ -1782,22 +1843,37 @@ mod tests {
             "one tab per project, in the order the projects joined the window: {flint_tab:?}, {zed_tab:?}, {notes_tab:?}"
         );
 
-        let (selected_fill, widget_height) = cx.update(|_, cx| {
+        let (selected_fill, hover_fill, widget_height) = cx.update(|_, cx| {
             (
-                Background::from(cx.theme().colors().panel_background),
+                Background::from(
+                    cx.theme()
+                        .colors()
+                        .elevated_surface_background
+                        .opacity(ui::GLASS_TINT),
+                ),
+                Background::from(ToolbarWidgetColors::on_frame(cx).hover),
                 ui::utils::title_bar_widget_height(cx),
             )
         });
         assert!(
             fills_inside(cx, notes_tab).contains(&selected_fill),
-            "the active project's tab is filled with the island colour"
+            "the active project's tab sits on a glass control"
         );
         for tab in [flint_tab, zed_tab] {
-            assert!(
-                !fills_inside(cx, tab).contains(&selected_fill),
-                "the other tabs are not filled: {tab:?}"
+            assert_eq!(
+                fills_inside(cx, tab),
+                Vec::new(),
+                "the other tabs paint no fill at rest: {tab:?}"
             );
         }
+        cx.simulate_mouse_move(zed_tab.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            fills_inside(cx, zed_tab).contains(&hover_fill),
+            "a hovered unselected tab takes the hover fill of controls on the frame"
+        );
+        cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
+        cx.run_until_parked();
         assert_eq!(
             project_tab_bounds(cx, PROJECT_TABS_DEBUG_SELECTOR)
                 .size
@@ -2041,9 +2117,8 @@ mod tests {
         let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
         assert!(
-            branch_widget.right() <= search_field.left()
-                && search_field.right() <= flint_tab.left(),
-            "many projects keep the order: {branch_widget:?}, {search_field:?}, {flint_tab:?}"
+            search_field.right() <= flint_tab.left() && flint_tab.right() <= branch_widget.left(),
+            "many projects keep the order: {search_field:?}, {flint_tab:?}, {branch_widget:?}"
         );
         assert_visible_inside_title_bar(search_field, title_bar_height, "Search Everywhere field");
         assert!(
@@ -2300,154 +2375,22 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn project_gradient_tints_the_title_bar_from_its_left_edge(cx: &mut TestAppContext) {
+    async fn inactive_window_dims_title_bar_controls(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        assert_eq!(
-            cx.debug_bounds("project_gradient"),
-            None,
-            "the title bar stays solid and neutral by default, like IntelliJ's main toolbar"
-        );
-        show_project_gradient(cx);
-
-        let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
-        let gradient = cx
-            .debug_bounds("project_gradient")
-            .expect("a named project should tint the title bar with its gradient");
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field should be rendered in the title bar");
-        assert_eq!(
-            gradient.origin,
-            point(px(0.), px(0.)),
-            "the gradient starts at the left edge of the title bar"
-        );
-        assert_eq!(
-            gradient.size.height, title_bar_height,
-            "the gradient fills the full height of the title bar"
-        );
-        assert!(
-            gradient.right() >= search_field.right(),
-            "the gradient spans the title bar behind its widgets"
-        );
-
-        update_user_settings(cx, |settings| {
-            settings
-                .title_bar
-                .get_or_insert_default()
-                .show_project_gradient = Some(false);
-        });
-
-        assert_eq!(
-            cx.debug_bounds("project_gradient"),
-            None,
-            "turning off show_project_gradient removes the tint"
-        );
-    }
-
-    #[gpui::test]
-    async fn project_gradient_stays_while_a_background_image_is_set(cx: &mut TestAppContext) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        show_project_gradient(cx);
-        assert!(cx.debug_bounds("project_gradient").is_some());
-
-        let image = cx
-            .update(|_, cx| cx.svg_renderer())
-            .render_single_frame(
-                br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#,
-                1.,
+        let selected_fill = cx.update(|_, cx| {
+            Background::from(
+                cx.theme()
+                    .colors()
+                    .elevated_surface_background
+                    .opacity(ui::GLASS_TINT),
             )
-            .expect("a one pixel SVG should render");
-        let layer = ui::BackgroundImagePaintLayer {
-            image,
-            mode: ui::BackgroundImageMode::Scale,
-            alignment: ui::BackgroundImageAlignment::Center,
-        };
-        let publish_images = |images: ui::WindowBackgroundImages, cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                let window_id = window.window_handle().window_id();
-                ui::BackgroundImageLayers::set_window(window_id, images, cx);
-                window.refresh();
-            });
-            cx.run_until_parked();
-        };
-
-        publish_images(
-            ui::WindowBackgroundImages {
-                editor_and_tools: Some(layer.clone()),
-                empty_frame: None,
-            },
-            cx,
-        );
-        assert!(
-            cx.debug_bounds("project_gradient").is_some(),
-            "an editor image keeps the project gradient fill of the main toolbar, like IntelliJ"
-        );
-
-        publish_images(
-            ui::WindowBackgroundImages {
-                editor_and_tools: None,
-                empty_frame: Some(layer),
-            },
-            cx,
-        );
-        assert!(
-            cx.debug_bounds("project_gradient").is_some(),
-            "an empty frame image keeps the project gradient too"
-        );
-    }
-
-    #[gpui::test]
-    async fn project_gradient_is_intellij_violet_for_every_project(cx: &mut TestAppContext) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        show_project_gradient(cx);
-
-        let violet: Hsla = rgb(0x955AE0).into();
-        let painted_quads = cx.update(|window, _| window.painted_quads());
-
-        assert!(
-            painted_quads
-                .iter()
-                .any(|quad| quad.background == ui::project_gradient_background(violet)),
-            "the title bar gradient is painted with IntelliJ's violet project color whatever the project name"
-        );
-    }
-
-    #[gpui::test]
-    async fn inactive_window_dims_title_bar_content_but_not_its_background(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, title_bar, cx) = open_project_title_bar(cx, None).await;
-        show_project_gradient(cx);
-
-        let platform_titlebar =
-            title_bar.read_with(cx, |title_bar, _| title_bar.platform_titlebar.clone());
-        let title_bar_color = platform_titlebar.update_in(cx, |platform_titlebar, window, cx| {
-            platform_titlebar.title_bar_color(window, cx)
         });
-        let project_color = cx.update(|_, _| TitleBar::project_gradient_color());
-        let inactive_opacity = cx.update(|_, cx| {
-            <WorkspaceSettings as settings::Settings>::get_global(cx)
-                .islands
-                .frame_content_opacity(false)
-        });
-        let active_tab_fill =
-            cx.update(|_, cx| Background::from(cx.theme().colors().panel_background));
+        let inactive_opacity = ui::frame_content_opacity(false);
         let project_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        let project_tab_fills = |cx: &mut VisualTestContext| fills_inside(cx, project_tab);
-        assert!(
-            inactive_opacity < 1.,
-            "inactive windows dim their frame content by default"
-        );
-        let gradient = ui::project_gradient_background(project_color);
 
         assert!(cx.update(|window, _| window.is_window_active()));
-        let active_quads = cx.update(|window, _| window.painted_quads());
         assert!(
-            active_quads.iter().any(|quad| quad.background == gradient),
-            "an active window paints the gradient at full strength"
-        );
-        assert!(
-            project_tab_fills(cx).contains(&active_tab_fill),
+            fills_inside(cx, project_tab).contains(&selected_fill),
             "an active window paints the selected project tab at full strength"
         );
 
@@ -2455,44 +2398,21 @@ mod tests {
         cx.run_until_parked();
 
         assert!(!cx.update(|window, _| window.is_window_active()));
-        let inactive_quads = cx.update(|window, _| window.painted_quads());
+        let inactive_tab_fills = fills_inside(cx, project_tab);
         assert!(
-            inactive_quads
-                .iter()
-                .any(|quad| quad.background == gradient.opacity(inactive_opacity)),
-            "an inactive window dims the gradient"
-        );
-        assert!(
-            !inactive_quads
-                .iter()
-                .any(|quad| quad.background == gradient),
-            "no undimmed gradient remains in an inactive window"
-        );
-        let inactive_tab_fills = project_tab_fills(cx);
-        assert!(
-            inactive_tab_fills.contains(&active_tab_fill.opacity(inactive_opacity)),
+            inactive_tab_fills.contains(&selected_fill.opacity(inactive_opacity)),
             "an inactive window dims the selected project tab"
         );
         assert!(
-            !inactive_tab_fills.contains(&active_tab_fill),
+            !inactive_tab_fills.contains(&selected_fill),
             "no undimmed project tab remains in an inactive window"
-        );
-        // The test theme gives the islands and the frame one colour, so the selected tab's
-        // own dimmed fill is left out here.
-        let scaled_project_tab = project_tab.scale(cx.update(|window, _| window.scale_factor()));
-        assert!(
-            !inactive_quads
-                .iter()
-                .filter(|quad| !scaled_project_tab.contains(&quad.bounds.center()))
-                .any(|quad| {
-                    quad.background == Background::from(title_bar_color).opacity(inactive_opacity)
-                }),
-            "the title bar background is never dimmed"
         );
     }
 
     #[gpui::test]
-    async fn search_everywhere_field_follows_the_branch_widget(cx: &mut TestAppContext) {
+    async fn the_branch_widget_ends_the_title_bar_after_the_search_field_and_tabs(
+        cx: &mut TestAppContext,
+    ) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
         let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
         let viewport_width = cx.update(|window, _| window.viewport_size().width);
@@ -2505,16 +2425,15 @@ mod tests {
         let search_field = cx
             .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
             .expect("the Search Everywhere field is rendered in the title bar");
+        let editor_island = cx
+            .debug_bounds("center_island")
+            .expect("the editor island is rendered");
 
         assert_visible_inside_title_bar(search_field, title_bar_height, "Search Everywhere field");
         assert!(
-            branch_widget.right() <= search_field.left()
-                && search_field.right() <= project_tabs.left(),
-            "the title bar reads branch, the search field, then the project tabs: {branch_widget:?}, {search_field:?}, {project_tabs:?}"
-        );
-        assert!(
-            search_field.left() - branch_widget.right() <= px(4.),
-            "the search field sits right after the branch widget: {branch_widget:?}, {search_field:?}"
+            search_field.right() <= project_tabs.left()
+                && project_tabs.right() <= branch_widget.left(),
+            "the title bar reads the search field, the project tabs, then the branch: {search_field:?}, {project_tabs:?}, {branch_widget:?}"
         );
         assert!(
             search_field.size.width >= px(200.),
@@ -2522,12 +2441,153 @@ mod tests {
         );
         assert!(
             search_field.right() < viewport_width / 2.,
-            "nothing is pinned to the right corner of the title bar: {search_field:?}"
+            "the search field stays on the left: {search_field:?}"
+        );
+        assert!(
+            (branch_widget.right() - editor_island.right()).abs() <= px(0.5),
+            "the branch widget is level with the editor island: {branch_widget:?}, {editor_island:?}"
         );
         assert_eq!(
             search_field.size.height, project_tabs.size.height,
             "the search field is as tall as the project tabs and the branch widget"
         );
+    }
+
+    #[gpui::test]
+    async fn switching_between_short_and_long_branch_names_moves_nothing_else(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+        let zed = add_repository_to_window(&workspace, "/zed", LONG_BRANCH, cx).await;
+        let fixed_widgets = [
+            SEARCH_FIELD_DEBUG_SELECTOR,
+            "PROJECT_TAB-flint",
+            "PROJECT_TAB-zed",
+        ];
+        let mut long_branch_widths = Vec::new();
+
+        for window_width in [700., 1100., 2200.] {
+            cx.simulate_resize(size(px(window_width), px(800.)));
+            activate_project(&workspace, cx);
+            let with_short_branch = fixed_widgets.map(|selector| project_tab_bounds(cx, selector));
+            activate_project(&zed, cx);
+            let with_long_branch = fixed_widgets.map(|selector| project_tab_bounds(cx, selector));
+            assert_eq!(
+                with_short_branch, with_long_branch,
+                "the branch name moves or resizes nothing at {window_width} px"
+            );
+
+            let branch_widget = project_tab_bounds(cx, LONG_BRANCH_WIDGET);
+            let editor_island = project_tab_bounds(cx, "center_island");
+            let [_, flint_tab, zed_tab] = with_long_branch;
+            assert!(
+                (branch_widget.right() - editor_island.right()).abs() <= px(0.5),
+                "the long branch is level with the editor island at {window_width} px: {branch_widget:?}, {editor_island:?}"
+            );
+            assert!(
+                zed_tab.right() <= branch_widget.left(),
+                "the long branch does not cover the tabs at {window_width} px: {zed_tab:?}, {branch_widget:?}"
+            );
+            for tab in [flint_tab, zed_tab] {
+                assert!(
+                    tab.size.width >= PROJECT_TAB_MIN_WIDTH - PROJECT_TAB_FILL_INSET * 2. - px(1.),
+                    "the branch shrinks before the tabs do at {window_width} px: {tab:?}"
+                );
+            }
+            long_branch_widths.push(branch_widget.size.width);
+        }
+
+        assert!(
+            long_branch_widths[0] < long_branch_widths[1]
+                && long_branch_widths[1] < long_branch_widths[2],
+            "a narrower window cuts the long branch name shorter: {long_branch_widths:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn title_bar_controls_take_clicks_at_every_width_scale_and_font_size(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+        let zed = add_repository_to_window(&workspace, "/zed", LONG_BRANCH, cx).await;
+        install_branch_picker_probe(cx);
+        let search_requests = Rc::new(RefCell::new(0));
+        workspace.update_in(cx, |workspace, _, cx| {
+            let search_requests = search_requests.clone();
+            workspace.register_action(
+                move |_, _: &zed_actions::search_everywhere::Toggle, _, _| {
+                    *search_requests.borrow_mut() += 1;
+                },
+            );
+            cx.notify();
+        });
+
+        for window_width in [700., 1100., 2200.] {
+            for scale_factor in [1., 1.5, 2.] {
+                for ui_font_size in [12., 15., 20.] {
+                    let description =
+                        format!("{window_width} px, {scale_factor}x, {ui_font_size} px font");
+                    update_user_settings(cx, |settings| {
+                        settings.theme.ui_font_size = Some(ui_font_size.into());
+                    });
+                    cx.update(|window, cx| {
+                        theme_settings::setup_ui_font(window, cx);
+                    });
+                    cx.simulate_scale_factor_change(scale_factor);
+                    cx.simulate_resize(size(px(window_width), px(800.)));
+                    activate_project(&workspace, cx);
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        window.focus(&workspace.focus_handle(cx), cx);
+                    });
+                    cx.run_until_parked();
+
+                    let requests_before = *search_requests.borrow();
+                    let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
+                    cx.simulate_click(search_field.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    assert_eq!(
+                        *search_requests.borrow(),
+                        requests_before + 1,
+                        "the search field takes a click at {description}"
+                    );
+
+                    let branch_widget = project_tab_bounds(cx, "TOOLBAR_WIDGET-main");
+                    cx.simulate_click(branch_widget.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    let picker = cx
+                        .debug_bounds(BRANCH_PICKER_DEBUG_SELECTOR)
+                        .unwrap_or_else(|| panic!("the branch opens its popup at {description}"));
+                    assert!(
+                        picker.left() >= px(0.) && picker.right() <= px(window_width),
+                        "the branch popup opens inside the window at {description}: {picker:?}"
+                    );
+                    cx.simulate_click(point(px(1.), px(700.)), Modifiers::none());
+                    cx.run_until_parked();
+                    assert_eq!(
+                        cx.debug_bounds(BRANCH_PICKER_DEBUG_SELECTOR),
+                        None,
+                        "a click outside closes the branch popup at {description}"
+                    );
+
+                    let zed_tab = project_tab_bounds(cx, "PROJECT_TAB-zed");
+                    cx.simulate_click(zed_tab.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    assert_eq!(
+                        projects_of_window(&workspace, cx).1,
+                        zed,
+                        "a project tab takes a click at {description}"
+                    );
+                    let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
+                    cx.simulate_click(flint_tab.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    assert_eq!(
+                        projects_of_window(&workspace, cx).1,
+                        workspace,
+                        "a project tab switches back at {description}"
+                    );
+                }
+            }
+        }
     }
 
     #[gpui::test]
@@ -2606,12 +2666,12 @@ mod tests {
             !cx.update(|window, _| window.is_fullscreen()),
             "a new project window opens outside full screen"
         );
-        let [branch_widget, ..] = widgets(cx, "outside full screen");
+        let [_, search_field, _] = widgets(cx, "outside full screen");
         assert!(
-            branch_widget.left() >= traffic_light_padding,
-            "outside full screen the branch widget starts after the macOS window buttons, got {branch_widget:?}"
+            search_field.left() >= traffic_light_padding,
+            "outside full screen the search field starts after the macOS window buttons, got {search_field:?}"
         );
-        let windowed_branch_widget_left = branch_widget.left();
+        let windowed_search_field_left = search_field.left();
 
         cx.update(|window, _| {
             window.toggle_fullscreen();
@@ -2625,17 +2685,17 @@ mod tests {
         );
         let [branch_widget, search_field, project_tabs] = widgets(cx, "in full screen");
         assert!(
-            branch_widget.left() < traffic_light_padding,
-            "in full screen the branch widget moves into the space of the hidden macOS window buttons, got {branch_widget:?}"
+            search_field.left() < traffic_light_padding,
+            "in full screen the search field moves into the space of the hidden macOS window buttons, got {search_field:?}"
         );
         assert!(
-            branch_widget.left() < windowed_branch_widget_left,
-            "in full screen the branch widget shifts left compared to windowed mode, got {branch_widget:?} (windowed {windowed_branch_widget_left:?})"
+            search_field.left() < windowed_search_field_left,
+            "in full screen the search field shifts left compared to windowed mode, got {search_field:?} (windowed {windowed_search_field_left:?})"
         );
         assert!(
-            branch_widget.right() <= search_field.left()
-                && search_field.right() <= project_tabs.left(),
-            "in full screen the widgets keep their order: {branch_widget:?}, {search_field:?}, {project_tabs:?}"
+            search_field.right() <= project_tabs.left()
+                && project_tabs.right() <= branch_widget.left(),
+            "in full screen the widgets keep their order: {search_field:?}, {project_tabs:?}, {branch_widget:?}"
         );
 
         cx.update(|window, _| {
@@ -2648,10 +2708,10 @@ mod tests {
             !cx.update(|window, _| window.is_fullscreen()),
             "toggling full screen again returns the window to windowed mode"
         );
-        let [branch_widget, ..] = widgets(cx, "after leaving full screen");
+        let [_, search_field, _] = widgets(cx, "after leaving full screen");
         assert!(
-            branch_widget.left() >= traffic_light_padding,
-            "after leaving full screen the branch widget starts after the macOS window buttons again, got {branch_widget:?}"
+            search_field.left() >= traffic_light_padding,
+            "after leaving full screen the search field starts after the macOS window buttons again, got {search_field:?}"
         );
     }
 
@@ -2738,6 +2798,21 @@ mod tests {
             assert!(
                 (f32::from(side) - expected).abs() < 0.01,
                 "the {label} is {bounds:?}, expected {expected} px square"
+            );
+        }
+    }
+
+    #[track_caller]
+    fn assert_covers(fill: Bounds<ScaledPixels>, control: Bounds<ScaledPixels>) {
+        for (fill_edge, control_edge) in [
+            (fill.left(), control.left()),
+            (fill.top(), control.top()),
+            (fill.right(), control.right()),
+            (fill.bottom(), control.bottom()),
+        ] {
+            assert!(
+                (fill_edge.0 - control_edge.0).abs() <= 1.,
+                "the fill covers the whole control: {fill:?} in {control:?}"
             );
         }
     }
@@ -2896,29 +2971,42 @@ mod tests {
     async fn title_bar_height_never_cuts_off_the_toolbar_widgets(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
 
-        update_user_settings(cx, |settings| {
-            settings.title_bar.get_or_insert_default().height = Some(24);
-        });
+        for density in [settings::UiDensity::Default, settings::UiDensity::Compact] {
+            for configured_height in 24..=64 {
+                update_user_settings(cx, |settings| {
+                    settings.theme.ui_density = Some(density);
+                    settings.title_bar.get_or_insert_default().height = Some(configured_height);
+                });
 
-        let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
-        assert_eq!(
-            title_bar_height,
-            px(30.),
-            "a 24 px title_bar.height is raised to the 30 px widget pills"
-        );
-        for selector in [
-            PROJECT_TABS_DEBUG_SELECTOR,
-            WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-        ] {
-            let widget = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
-            assert_visible_inside_title_bar(widget, title_bar_height, selector);
+                let title_bar_height =
+                    cx.update(|window, cx| platform_title_bar_height(window, cx));
+                let widget_height = cx.update(|_, cx| ui::utils::title_bar_widget_height(cx));
+                assert_eq!(
+                    title_bar_height,
+                    px(configured_height as f32).max(widget_height),
+                    "a title_bar.height below the controls is raised to them"
+                );
+                for selector in [
+                    SEARCH_FIELD_DEBUG_SELECTOR,
+                    PROJECT_TABS_DEBUG_SELECTOR,
+                    WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
+                ] {
+                    let widget = cx
+                        .debug_bounds(selector)
+                        .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
+                    assert_eq!(widget.size.height, widget_height);
+                    assert_visible_inside_title_bar(
+                        widget,
+                        title_bar_height,
+                        &format!("{selector} at {configured_height} px in {density:?} density"),
+                    );
+                }
+            }
         }
     }
 
     #[gpui::test]
-    async fn toolbar_widgets_are_intellij_combo_pills_in_every_density(cx: &mut TestAppContext) {
+    async fn toolbar_widgets_are_combo_controls_on_glass_in_every_density(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
 
         for (density, expected_height) in [
@@ -2945,31 +3033,31 @@ mod tests {
             let branch_widgets = cx
                 .debug_bounds(WORKTREE_AND_BRANCH_DEBUG_SELECTOR)
                 .expect("the worktree and branch widgets are rendered in the title bar");
-            let worktree_widget = point(branch_widgets.left() + px(12.), branch_widgets.center().y);
-            cx.simulate_mouse_move(worktree_widget, None, Modifiers::none());
+            cx.simulate_mouse_move(branch_widgets.center(), None, Modifiers::none());
             cx.run_until_parked();
             let (hover, scale_factor) = cx.update(|window, cx| {
                 (
-                    ToolbarWidgetColors::current(cx).hover,
+                    ToolbarWidgetColors::on_frame(cx).hover,
                     window.scale_factor(),
                 )
             });
-            let hovered_pill = quads_inside(cx, branch_widgets)
+            let hovered_control = quads_inside(cx, branch_widgets)
                 .into_iter()
                 .find(|quad| quad.background == Background::from(hover))
                 .expect("a hovered widget paints its fill");
             assert_eq!(
-                hovered_pill.corner_radii.top_left,
-                ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor),
-                "the widget uses the standard toolbar corner radius in {density:?} density"
+                hovered_control.corner_radii.top_left,
+                ScaledPixels(f32::from(ui::GLASS_RADIUS_MEDIUM) * scale_factor),
+                "the widget uses the glass control radius in {density:?} density"
             );
+            assert_covers(hovered_control.bounds, branch_widgets.scale(scale_factor));
             cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
             cx.run_until_parked();
         }
     }
 
     #[gpui::test]
-    async fn an_open_widget_popup_paints_the_hover_colour_and_no_pressed_fill(
+    async fn an_open_widget_popup_paints_the_hover_fill_and_no_pressed_fill(
         cx: &mut TestAppContext,
     ) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
@@ -2987,52 +3075,53 @@ mod tests {
         cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
         cx.run_until_parked();
 
-        let colors = cx.update(|_, cx| ToolbarWidgetColors::current(cx));
-        let fills = quads_inside(cx, widget)
-            .into_iter()
-            .map(|quad| quad.background)
-            .collect::<Vec<_>>();
+        let colors = cx.update(|_, cx| ToolbarWidgetColors::on_frame(cx));
+        let fills = fills_inside(cx, widget);
         assert!(
             fills.contains(&Background::from(colors.hover)),
-            "while its popup is shown the widget keeps IntelliJ's hover colour"
+            "while its popup is shown the widget keeps the hover fill"
         );
         assert!(
             !fills.contains(&Background::from(colors.open)),
-            "ToolbarComboButtonUI has no pressed or open colour"
+            "an open widget is not drawn pressed"
         );
     }
 
     #[gpui::test]
-    async fn search_field_is_filled_and_brightens_on_hover_and_active(cx: &mut TestAppContext) {
+    async fn search_field_is_glass_and_brightens_on_hover_and_press(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let colors = cx.update(|_, cx| ToolbarWidgetColors::current(cx));
+        let (glass_fill, colors) = cx.update(|_, cx| {
+            (
+                Background::from(
+                    cx.theme()
+                        .colors()
+                        .elevated_surface_background
+                        .opacity(ui::GLASS_TINT),
+                ),
+                ToolbarWidgetColors::on_frame(cx),
+            )
+        });
         let search_field = cx
             .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
             .expect("the Search Everywhere field is rendered in the title bar");
-        let fills = |cx: &mut VisualTestContext| {
-            quads_inside(cx, search_field)
-                .into_iter()
-                .map(|quad| quad.background)
-                .collect::<Vec<_>>()
-        };
 
         assert!(
-            fills(cx).contains(&Background::from(colors.rest)),
-            "at rest the search field is filled with the theme's element background"
+            fills_inside(cx, search_field).contains(&glass_fill),
+            "at rest the search field sits on a glass control"
         );
 
         cx.simulate_mouse_move(search_field.center(), None, Modifiers::none());
         cx.run_until_parked();
         assert!(
-            fills(cx).contains(&Background::from(colors.hover)),
-            "hovering the search field brightens its fill"
+            fills_inside(cx, search_field).contains(&Background::from(colors.hover)),
+            "hovering the search field brightens it"
         );
 
         cx.simulate_mouse_down(search_field.center(), MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         assert!(
-            fills(cx).contains(&Background::from(colors.open)),
-            "pressing the search field paints the theme's active element colour"
+            fills_inside(cx, search_field).contains(&Background::from(colors.open)),
+            "pressing the search field paints the pressed fill"
         );
         cx.simulate_mouse_up(
             point(px(1.), px(300.)),
@@ -3044,47 +3133,26 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn version_control_and_search_field_are_solid_theme_controls(cx: &mut TestAppContext) {
+    async fn version_control_and_search_field_are_glass_controls_without_live_blur(
+        cx: &mut TestAppContext,
+    ) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
         let controls = [
             "TOOLBAR_WIDGET-Version Control",
             SEARCH_FIELD_DEBUG_SELECTOR,
         ];
-        let colors = cx.update(|_, cx| ToolbarWidgetColors::current(cx));
-        let theme_colors = cx.update(|_, cx| {
-            let colors = cx.theme().colors();
+        let (glass_fill, hairline, scale_factor) = cx.update(|window, cx| {
             (
-                colors.element_background,
-                colors.element_hover,
-                colors.element_active,
-                colors.border_variant,
+                Background::from(
+                    cx.theme()
+                        .colors()
+                        .elevated_surface_background
+                        .opacity(ui::GLASS_TINT),
+                ),
+                ToolbarWidgetColors::on_frame(cx).hairline,
+                window.scale_factor(),
             )
         });
-        assert_eq!(
-            colors.rest, theme_colors.0,
-            "the rest fill is the theme's element background"
-        );
-        assert_eq!(
-            colors.hover, theme_colors.1,
-            "the hover fill is the theme's element hover"
-        );
-        assert_eq!(
-            colors.open, theme_colors.2,
-            "the active fill is the theme's element active"
-        );
-        assert_eq!(
-            colors.border, theme_colors.3,
-            "the search field border is the theme's border variant"
-        );
-        for color in [colors.rest, colors.hover, colors.open] {
-            assert_eq!(
-                color.a, 1.,
-                "the toolbar controls use opaque theme colours, got {color:?}"
-            );
-        }
-        let scale_factor = cx.update(|window, _| window.scale_factor());
-        let expected_radius =
-            ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor);
         for selector in controls {
             let bounds = cx
                 .debug_bounds(selector)
@@ -3092,74 +3160,83 @@ mod tests {
             let quads = quads_inside(cx, bounds);
             let fill_quad = quads
                 .iter()
-                .find(|quad| quad.background == Background::from(colors.rest))
-                .unwrap_or_else(|| panic!("{selector} paints its opaque rest fill"));
+                .find(|quad| quad.background == glass_fill)
+                .unwrap_or_else(|| panic!("{selector} paints its glass fill"));
             assert_eq!(
-                fill_quad.corner_radii.top_left, expected_radius,
-                "{selector} uses the standard toolbar corner radius, not a capsule"
+                fill_quad.corner_radii.top_left,
+                ScaledPixels(f32::from(ui::GLASS_RADIUS_MEDIUM) * scale_factor),
+                "{selector} is a rounded rectangle, not a capsule"
             );
-            if selector == SEARCH_FIELD_DEBUG_SELECTOR {
-                assert!(
-                    quads.iter().any(|quad| quad.border_color == colors.border
-                        && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
-                    "{selector} draws its standard theme border"
-                );
-            }
-            let scaled_bounds = bounds.scale(scale_factor);
-            let (shadows, backdrops) =
-                cx.update(|window, _| (window.painted_shadows(), window.painted_backdrops()));
+            assert_covers(fill_quad.bounds, bounds.scale(scale_factor));
             assert!(
-                !shadows
-                    .iter()
-                    .any(|shadow| shadow.inset == 1 && shadow.element_bounds == scaled_bounds),
-                "{selector} draws no inset hairline or rim shadow"
+                quads.iter().any(|quad| quad.border_color == hairline
+                    && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
+                "{selector} draws its hairline edge"
             );
+            let backdrops = cx.update(|window, _| window.painted_backdrops());
             assert!(
-                !backdrops
-                    .iter()
-                    .any(|backdrop| backdrop.bounds.contains(&scaled_bounds.center())),
-                "{selector} sits on the solid title bar, not on glass"
+                !backdrops.iter().any(|backdrop| backdrop
+                    .bounds
+                    .contains(&bounds.scale(scale_factor).center())),
+                "{selector} uses no live blur"
             );
         }
     }
 
     #[gpui::test]
-    async fn title_bar_paints_the_solid_title_bar_colour_without_glass(cx: &mut TestAppContext) {
-        let (_workspace, title_bar, cx) = open_project_title_bar(cx, None).await;
-        let platform_titlebar =
-            title_bar.read_with(cx, |title_bar, _| title_bar.platform_titlebar.clone());
-        let title_bar_color = platform_titlebar.update_in(cx, |platform_titlebar, window, cx| {
-            platform_titlebar.title_bar_color(window, cx)
-        });
+    async fn with_reduce_transparency_the_controls_take_opaque_theme_colours(
+        cx: &mut TestAppContext,
+    ) {
+        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+        cx.set_reduce_transparency(true);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (colors, scale_factor) =
+            cx.update(|window, cx| (ToolbarWidgetColors::current(cx), window.scale_factor()));
+
+        for selector in [
+            "TOOLBAR_WIDGET-Version Control",
+            SEARCH_FIELD_DEBUG_SELECTOR,
+        ] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
+            let quads = quads_inside(cx, bounds);
+            let fill_quad = quads
+                .iter()
+                .find(|quad| quad.background == Background::from(colors.rest))
+                .unwrap_or_else(|| panic!("{selector} paints an opaque fill"));
+            assert!(
+                quads.iter().any(|quad| quad.border_color == colors.border
+                    && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
+                "{selector} draws its theme border"
+            );
+            assert_eq!(
+                fill_quad.corner_radii.top_left,
+                ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor)
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn title_bar_paints_no_fill_picture_or_blur_of_its_own(cx: &mut TestAppContext) {
+        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
         let bounds = cx
             .debug_bounds(platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR)
             .expect("the platform title bar is rendered");
         let scale_factor = cx.update(|window, _| window.scale_factor());
         let scaled_bounds = bounds.scale(scale_factor);
-        let (quads, backdrops, shadows) = cx.update(|window, _| {
-            (
-                window.painted_quads(),
-                window.painted_backdrops(),
-                window.painted_shadows(),
-            )
-        });
-        assert_eq!(title_bar_color.a, 1., "the title bar colour is opaque");
+        let (quads, backdrops) =
+            cx.update(|window, _| (window.painted_quads(), window.painted_backdrops()));
         assert!(
-            quads.iter().any(|quad| quad.bounds == scaled_bounds
-                && quad.background == Background::from(title_bar_color)),
-            "the title bar paints its solid theme colour"
+            !quads.iter().any(|quad| quad.bounds == scaled_bounds),
+            "the frame shows through the title bar"
         );
         assert!(
             !backdrops
                 .iter()
                 .any(|backdrop| backdrop.bounds.contains(&scaled_bounds.center())),
-            "the title bar is solid, not glass"
-        );
-        assert!(
-            !shadows
-                .iter()
-                .any(|shadow| shadow.inset == 1 && shadow.element_bounds == scaled_bounds),
-            "the title bar draws no glass hairline"
+            "the title bar has no live blur"
         );
     }
 
@@ -3224,8 +3301,8 @@ mod tests {
             "the widget reads Version Control"
         );
         assert!(
-            version_control.right() <= project_tabs.left(),
-            "the VCS widget leads the row and the project tabs come after Search Everywhere"
+            project_tabs.right() <= version_control.left(),
+            "the VCS widget ends the row after the project tabs"
         );
 
         cx.simulate_click(version_control.center(), Modifiers::none());

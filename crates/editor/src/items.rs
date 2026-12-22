@@ -1129,7 +1129,9 @@ impl Item for Editor {
                 workspace_entity,
                 |editor, _, event: &workspace::Event, cx| {
                     if let workspace::Event::ModalOpened = event {
-                        editor.mouse_context_menu.take();
+                        if editor.mouse_context_menu.take().is_some() {
+                            cx.notify();
+                        }
                         editor.hide_blame_popover(true, cx);
                     }
                 },
