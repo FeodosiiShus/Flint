@@ -33,10 +33,7 @@ fn launch(
         .expect("sh starts")
 }
 
-fn connect_to_script(
-    script: &str,
-    cx: &TestAppContext,
-) -> (Rc<AcpConnection>, mpsc::UnboundedReceiver<AgentEvent>) {
+fn connect_to_script(script: &str, cx: &TestAppContext) -> (Rc<AcpConnection>, AgentEvents) {
     let transport = launch(
         &shell(script, &[]),
         Path::new("/"),

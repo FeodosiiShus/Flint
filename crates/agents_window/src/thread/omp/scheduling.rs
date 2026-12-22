@@ -14,7 +14,7 @@ use chrono::{DateTime, Local, Utc};
 use futures::{AsyncRead, AsyncReadExt as _, FutureExt, future::FusedFuture as _};
 use gpui::{AppContext as _, Context, Task};
 
-use super::super::{AgentThread, ThreadEntry, ThreadStatus};
+use super::super::{AgentThread, ThreadStatus, message_queue::UserMessage};
 
 /// How long the terminal waits after an answer before sending the loop's
 /// prompt again, so that Esc can stop it in between.
@@ -1067,20 +1067,19 @@ impl AgentThread {
         if text.is_empty() {
             return;
         }
-        if !self.is_in_turn() || self.holds_messages() {
+        if !self.is_in_turn() {
             self.send(text, cx);
             return;
         }
-        self.entries.push(ThreadEntry::User {
-            text: text.clone().into(),
-        });
+        let message = UserMessage::from(text);
         if self.harness == crate::harness::Harness::Omp
             && self.supports_steering
             && self.turn_takes_messages()
         {
-            self.steer_as(text, Some("followUp"), cx);
+            self.show_user_message(&message.text, cx);
+            self.steer(message, "followUp", cx);
         } else {
-            self.queue(text);
+            self.queue.push(message);
         }
         cx.notify();
     }

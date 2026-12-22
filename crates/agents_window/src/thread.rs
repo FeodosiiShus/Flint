@@ -1,5 +1,8 @@
 use std::{
-    collections::HashMap,
+    any::{Any, TypeId},
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -14,8 +17,9 @@ use agent_client_protocol_schema::v1::{
     ToolCallStatus, ToolKind,
 };
 use anyhow::{Context as _, Result};
-use futures::{StreamExt as _, future::LocalBoxFuture};
-use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
+use base64::Engine as _;
+use futures::future::LocalBoxFuture;
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
 use language::LanguageRegistry;
 use markdown::Markdown;
 use serde_json::Value;
@@ -33,13 +37,19 @@ pub mod elicitation;
 pub mod keywords;
 pub mod kiro;
 pub mod mentions;
+pub mod message_queue;
 pub mod omp;
 pub mod sessions;
+mod streaming_text;
+mod transcript;
 
 use activity::{Loading, MidTurnMessages, RunningTurn, SentMessage};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
+use message_queue::{MessageQueue, UserMessage};
 use sessions::{AgentFeatures, PastSession};
+use streaming_text::StreamingText;
+use transcript::Transcript;
 
 /// A request that sets an option, answered with the agent's options after it.
 type OptionRequest = LocalBoxFuture<'static, Result<Option<Vec<SessionConfigOption>>>>;
@@ -134,6 +144,32 @@ pub struct ToolEntry {
     pub tool_name: Option<SharedString>,
     /// Why a failed tool did not do its work, when it did not simply go wrong.
     pub failure: Option<ToolFailure>,
+    pub readings: ToolReadings,
+}
+
+/// What was read out of a tool's raw data, kept until the tool changes. A
+/// transcript draws its tools far more often than they change.
+#[derive(Default)]
+pub struct ToolReadings(RefCell<Vec<(TypeId, Rc<dyn Any>)>>);
+
+impl std::fmt::Debug for ToolReadings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ToolReadings")
+    }
+}
+
+/// A copy may be changed right away, so it reads its data again.
+impl Clone for ToolReadings {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// They only follow from the rest of the tool.
+impl PartialEq for ToolReadings {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Why a tool with [`ToolCallStatus::Failed`], which is all the protocol has
@@ -147,6 +183,31 @@ pub enum ToolFailure {
 }
 
 impl ToolEntry {
+    /// What `read` makes of the tool, worked out once until the tool changes.
+    pub fn reading<Reading: 'static, Read: Fn(&Self) -> Reading + 'static>(
+        &self,
+        read: Read,
+    ) -> Rc<Reading> {
+        let key = TypeId::of::<Read>();
+        let known = self
+            .readings
+            .0
+            .borrow()
+            .iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, reading)| reading.clone());
+        if let Some(reading) = known.and_then(|reading| reading.downcast::<Reading>().ok()) {
+            return reading;
+        }
+        let reading = Rc::new(read(self));
+        self.readings.0.borrow_mut().push((key, reading.clone()));
+        reading
+    }
+
+    fn forget_readings(&mut self) {
+        self.readings = ToolReadings::default();
+    }
+
     pub fn subagents(&self) -> Vec<Subagent> {
         let mut subagents = self
             .raw_output
@@ -166,14 +227,17 @@ impl ToolEntry {
         subagents
     }
 
-    fn cancel_if_open(&mut self) {
-        if matches!(
+    /// Returns whether the tool was open.
+    fn cancel_if_open(&mut self) -> bool {
+        let is_open = matches!(
             self.status,
             ToolCallStatus::Pending | ToolCallStatus::InProgress
-        ) {
+        );
+        if is_open {
             self.status = ToolCallStatus::Failed;
             self.failure = Some(ToolFailure::Cancelled);
         }
+        is_open
     }
 }
 
@@ -395,6 +459,10 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
+    fn size(&self) -> usize {
+        self.old_text.as_ref().map_or(0, String::len) + self.new_text.len()
+    }
+
     /// The unified diff, one entry per line, with a header before each hunk.
     pub fn lines(&self) -> Vec<DiffLine> {
         let old_text = self.old_text.as_deref().unwrap_or("");
@@ -435,17 +503,17 @@ fn count_lines(lines: &[DiffLine]) -> (usize, usize) {
         })
 }
 
-/// Texts up to this size are diffed when they arrive. Larger ones are diffed
-/// in the background: diffing a big file takes long enough to stall the
-/// window.
-const IMMEDIATE_DIFF_BYTES: usize = 64 * 1024;
+/// Texts up to this size are diffed one after the other in the background.
+/// Each larger one gets a task of its own, so the others need not wait for it.
+const SMALL_DIFF_BYTES: usize = 64 * 1024;
 /// Texts above this size are not diffed line by line at all.
 pub(crate) const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffState {
     Ready,
-    /// Being diffed in the background; its lines only say so until then.
+    /// Being diffed in the background. Until then its lines are those of the
+    /// diff it replaces, or only say so.
     Pending,
     /// Larger than [`MAX_DIFF_BYTES`]; its lines only say so.
     TooLarge,
@@ -480,11 +548,12 @@ impl ComputedDiff {
         }
     }
 
-    /// Diffs small texts now. Larger ones are left [`DiffState::Pending`] for
-    /// the thread to diff in the background, and the largest are never diffed.
+    /// Leaves the texts [`DiffState::Pending`] for the thread to diff in the
+    /// background: diffing takes long enough to stall the window. The largest
+    /// are never diffed.
     pub(crate) fn deferred(file: FileDiff) -> Self {
-        let size = file.old_text.as_ref().map_or(0, String::len) + file.new_text.len();
-        if size <= IMMEDIATE_DIFF_BYTES {
+        let size = file.size();
+        if size == 0 {
             return Self::new(file);
         }
         let (state, note) = if size > MAX_DIFF_BYTES {
@@ -505,6 +574,18 @@ impl ComputedDiff {
             removed: 0,
             state,
         }
+    }
+
+    /// Shows the lines of the diff this one replaces until it has its own.
+    fn replacing(mut self, previous: Option<&Self>) -> Self {
+        if self.state == DiffState::Pending
+            && let Some(previous) = previous
+        {
+            self.lines = previous.lines.clone();
+            self.added = previous.added;
+            self.removed = previous.removed;
+        }
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -648,7 +729,32 @@ impl SlashCommand {
     }
 }
 
+/// What changed in a thread. The changes of what the transcript shows are only
+/// told here; `cx.notify` tells of everything else, such as the status.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ThreadEvent {
+    /// An entry was added at the end of [`AgentThread::entries`]; told once for
+    /// each. All changes of one batch are made by then, so a listener counts
+    /// the entries it was told of instead of asking for their number.
+    NewEntry,
+    /// The entry at this index changed, or what the thread shows with it: its
+    /// tool's permission, its subagent. An answer's markdown tells itself when
+    /// it shows more of the entry's text.
+    EntryUpdated(usize),
+    EntriesRemoved(Range<usize>),
+    /// The transcript is another one: any entry may have changed.
+    EntriesReset,
+    /// [`AgentThread::queue`] changed.
+    QueueChanged,
+    /// [`AgentThread::options`] changed.
+    OptionsChanged,
+    /// A message went to the agent.
+    MessageSent,
+    /// The thread goes on in the session `session_id`.
+    SessionChanged {
+        session_id: SharedString,
+        change: SessionChange,
+    },
     StatusChanged,
     TitleChanged,
     TurnFinished,
@@ -657,6 +763,17 @@ pub enum ThreadEvent {
         prompt: String,
         title: Option<SharedString>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionChange {
+    /// The thread's first session is open.
+    Started,
+    /// Another conversation took the place of the last one, which stays to be
+    /// resumed.
+    Switched,
+    /// A copy took the place of the last session, which nobody needs any more.
+    Replaced,
 }
 
 pub struct StartOptions {
@@ -747,16 +864,35 @@ pub(in crate::thread) struct TranscriptState {
     elicitations: Vec<elicitation::Elicitation>,
     children: ChildSessions,
     changed_files: Vec<ComputedDiff>,
+    changed_file_sources: Vec<ChangedFileSource>,
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
-    tool_indices: HashMap<SharedString, usize>,
     thoughts_may_be_open: bool,
-    unrendered_text: Option<(Entity<Markdown>, String)>,
+    streaming_text: Option<StreamingText>,
     assistant_message_id: Option<String>,
     reported_message: Option<(usize, Option<String>)>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
+}
+
+/// The first and the latest diff of a changed file, which its own goes across.
+struct ChangedFileSource {
+    first: Arc<FileDiff>,
+    latest: Arc<FileDiff>,
+}
+
+/// A message on its way into the running turn, which shows already.
+struct JoiningMessage {
+    id: usize,
+    entry: usize,
+}
+
+/// Diffs a background task works on.
+struct DiffJob {
+    id: usize,
+    files: Vec<Arc<FileDiff>>,
+    _task: Task<()>,
 }
 
 /// A change of an option the agent has not answered yet.
@@ -790,7 +926,7 @@ pub struct AgentThread {
     loading_id: usize,
     streamed_output_chars: u64,
     pub status: ThreadStatus,
-    pub entries: Vec<ThreadEntry>,
+    pub entries: Transcript,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
     /// The commands the agent offers, its own and those it lists through an
@@ -831,23 +967,25 @@ pub struct AgentThread {
     /// Whether a message sent during a turn can join it.
     pub supports_steering: bool,
     changed_files: Vec<ComputedDiff>,
-    /// Diffs left [`DiffState::Pending`] that no background task works on yet.
-    unscheduled_diffs: Vec<Arc<FileDiff>>,
-    diff_tasks: Vec<(Arc<FileDiff>, Task<()>)>,
-    /// Where each tool's entry was last seen, checked before use: the
-    /// transcript is replaced wholesale when a session is resumed.
-    tool_indices: HashMap<SharedString, usize>,
+    /// What each of the changed files was worked out from.
+    changed_file_sources: Vec<ChangedFileSource>,
+    /// Whether a tool changed so that the changed files may be others now.
+    changed_files_are_stale: bool,
+    #[cfg(test)]
+    changed_file_refreshes: usize,
+    diff_jobs: Vec<DiffJob>,
+    next_diff_job: usize,
     /// Whether a thought was opened since the open ones were last closed.
     thoughts_may_be_open: bool,
-    /// Streamed text already in the transcript's entry but not yet in its
-    /// markdown, which is appended once per batch of events.
-    unrendered_text: Option<(Entity<Markdown>, String)>,
-    queued_prompt: Option<String>,
-    /// Messages sent while the transcript is being replaced, which show and
-    /// go out once it is there.
-    held_messages: Vec<String>,
-    /// Images pasted for the next turn, sent after its text.
-    pending_images: Vec<schema::ImageContent>,
+    streaming_text: Option<StreamingText>,
+    /// The message a new session starts with, which shows while the session is
+    /// being opened.
+    opening_prompt: Option<UserMessage>,
+    queue: MessageQueue,
+    joining_messages: Vec<JoiningMessage>,
+    next_joining_message: usize,
+    /// Images pasted for the next message, sent after its text.
+    pending_images: Vec<Arc<Image>>,
     /// Subagents that run as child sessions, of this session or of each
     /// other.
     pub children: ChildSessions,
@@ -856,6 +994,8 @@ pub struct AgentThread {
     /// Changes of options the agent has yet to answer, oldest first.
     pending_choices: Vec<PendingChoice>,
     option_changes: u64,
+    /// Whether the options changed since the listeners were last told.
+    options_have_changed: bool,
     kiro: Option<kiro::KiroState>,
     connection: Option<Rc<AcpConnection>>,
     session_id: Option<schema::SessionId>,
@@ -942,7 +1082,7 @@ impl AgentThread {
             loading_id: 0,
             streamed_output_chars: 0,
             status: ThreadStatus::Starting,
-            entries: Vec::new(),
+            entries: Transcript::default(),
             plan: Vec::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -976,19 +1116,25 @@ impl AgentThread {
             accepts_embedded_context: false,
             supports_steering: false,
             changed_files: Vec::new(),
-            unscheduled_diffs: Vec::new(),
-            diff_tasks: Vec::new(),
-            tool_indices: HashMap::default(),
+            changed_file_sources: Vec::new(),
+            changed_files_are_stale: false,
+            #[cfg(test)]
+            changed_file_refreshes: 0,
+            diff_jobs: Vec::new(),
+            next_diff_job: 0,
             thoughts_may_be_open: false,
-            unrendered_text: None,
-            queued_prompt: None,
-            held_messages: Vec::new(),
+            streaming_text: None,
+            opening_prompt: None,
+            queue: MessageQueue::default(),
+            joining_messages: Vec::new(),
+            next_joining_message: 0,
             pending_images: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
             effort_raise: None,
             pending_choices: Vec::new(),
             option_changes: 0,
+            options_have_changed: false,
             kiro: (harness == Harness::KiroCli).then(|| {
                 kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
                     &command,
@@ -1006,11 +1152,12 @@ impl AgentThread {
             _quota_timer: Task::ready(()),
         };
         if let Some(prompt) = prompt {
-            this.entries.push(ThreadEntry::User {
-                text: prompt.clone().into(),
-            });
-            this.queued_prompt = Some(prompt);
+            this.push_user_entry(prompt.clone());
+            this.opening_prompt = Some(prompt.into());
         }
+        // Most changes are followed by a notification, which so tells of the
+        // entries as well.
+        cx.observe_self(Self::publish).detach();
 
         let executor = cx.background_executor().clone();
         let transport = launcher.launch(&command, &directory, &executor);
@@ -1023,9 +1170,10 @@ impl AgentThread {
             }
         };
         let (connection, events) = AcpConnection::new(transport, &executor);
+        let events = events.into_batches(EVENT_BATCH_SIZE);
         this.connection = Some(connection.clone());
         this._events = cx.spawn(async move |this, cx| {
-            let mut batches = events.ready_chunks(EVENT_BATCH_SIZE);
+            let mut batches = events;
             while let Some(batch) = batches.next().await {
                 if this
                     .update(cx, |this, cx| this.handle_events(batch, cx))
@@ -1033,6 +1181,9 @@ impl AgentThread {
                 {
                     break;
                 }
+                // A long session replays faster than it is applied, and the
+                // window has to draw and take input meanwhile.
+                smol::future::yield_now().await;
             }
         });
         let client_meta = client_meta_for(harness, &launcher.home_directory());
@@ -1081,9 +1232,9 @@ impl AgentThread {
         this
     }
 
-    /// Adds images to the next turn the agent runs, as a pasted screenshot
-    /// goes with the message in the terminal.
-    pub fn attach_images(&mut self, images: Vec<schema::ImageContent>) {
+    /// Adds images to the next message, as a pasted screenshot goes with the
+    /// message in the terminal.
+    pub fn attach_images(&mut self, images: Vec<Arc<Image>>) {
         if self.accepts_images {
             self.pending_images.extend(images);
         }
@@ -1105,58 +1256,69 @@ impl AgentThread {
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
         }
-        if self.holds_messages() {
-            self.held_messages.push(text);
-            cx.notify();
-            return;
-        }
-        self.show_user_message(&text, cx);
+        let message = UserMessage {
+            text: text.into(),
+            images: std::mem::take(&mut self.pending_images),
+        };
+        // A message says that the user goes on, after a Stop too.
+        self.queue.resume();
         if self.can_start_turn() {
-            self.run_turn(text, cx);
-        } else if self.turn_takes_messages() && self.supports_steering {
-            self.steer(text, cx);
-        } else if self.turn_takes_messages() && self.kiro.is_some() {
-            self.kiro_steer(text, cx);
+            self.start_turn(message, cx);
+        } else if self.turn_can_take(&message) {
+            self.join_turn(message, cx);
+        } else if self.awaits_opening_prompt() {
+            self.show_user_message(&message.text, cx);
+            self.opening_prompt = Some(message);
         } else {
-            self.queue(text);
+            self.queue.push(message);
         }
         cx.notify();
     }
 
-    fn queue(&mut self, text: String) {
-        self.queued_prompt = Some(match self.queued_prompt.take() {
-            Some(queued) => format!("{queued}\n\n{text}"),
-            None => text,
-        });
+    fn push_user_entry(&mut self, text: impl Into<SharedString>) {
+        self.entries.push(ThreadEntry::User { text: text.into() });
+    }
+
+    /// Shows a message and starts a turn with it.
+    fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        self.show_user_message(&message.text, cx);
+        self.run_turn(message, cx);
+    }
+
+    /// Shows a message and hands it to the running turn, for which
+    /// [`Self::turn_can_take`] says whether it can.
+    fn join_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        self.show_user_message(&message.text, cx);
+        if self.supports_steering {
+            self.steer(message, "promptRequired", cx);
+        } else {
+            self.kiro_steer(message.text, cx);
+        }
     }
 
     fn mention_delivery(&self) -> MentionDelivery {
         mentions::delivery(self.harness, self.accepts_embedded_context)
     }
 
-    /// Hands a message to the running turn. When the turn has already ended,
-    /// or the agent turns the message down, it waits for a turn of its own.
-    fn steer(&mut self, text: String, cx: &mut Context<Self>) {
-        self.steer_as(text, Some("promptRequired"), cx);
-    }
-
-    fn steer_as(&mut self, text: String, idle_behavior: Option<&str>, cx: &mut Context<Self>) {
-        let idle_behavior = idle_behavior.unwrap_or("promptRequired").to_string();
+    /// Hands a message, which the last entry shows, to the running turn. When
+    /// the turn has already ended, or the agent turns the message down, it
+    /// waits for a turn of its own.
+    fn steer(&mut self, message: UserMessage, idle_behavior: &'static str, cx: &mut Context<Self>) {
+        let joining = self.note_joining_message();
         let (Some(connection), Some(session_id)) = (
             self.connection.as_ref().map(Rc::downgrade),
             self.session_id.clone(),
         ) else {
-            self.queue(text);
+            self.queue_refused_message(joining, message, cx);
             return;
         };
-        self.note_sent_message(&text);
-        let delivery = self.mention_delivery();
-        let directory = self.directory.clone();
-        let fs = self.fs.clone();
+        self.note_sent_message(&message.text);
+        cx.emit(ThreadEvent::MessageSent);
+        let prompt = self.prompt_blocks(&message, cx);
         // Detached, so it holds the connection only while sending: an agent
         // that never answers must not stay running after its thread is gone.
         cx.spawn(async move |this, cx| {
-            let prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
+            let prompt = prompt.await;
             let Some(connection) = connection.upgrade() else {
                 return;
             };
@@ -1181,8 +1343,10 @@ impl AgentThread {
                         None
                     }
                 };
-                if !matches!(outcome, Some("injected" | "startedNewTurn")) {
-                    this.queue_refused_message(text, cx);
+                if matches!(outcome, Some("injected" | "startedNewTurn")) {
+                    this.take_joining_message(joining);
+                } else {
+                    this.queue_refused_message(joining, message, cx);
                 }
             })
             .ok();
@@ -1190,34 +1354,100 @@ impl AgentThread {
         .detach();
     }
 
-    /// Queues a message the running turn did not take, unless the user
-    /// stopped that turn meanwhile.
-    fn queue_refused_message(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.is_stopping() {
+    /// Notes that the message the last entry shows is on its way into the
+    /// running turn. The id it returns tells the message when the agent took
+    /// it or not.
+    fn note_joining_message(&mut self) -> usize {
+        self.next_joining_message += 1;
+        self.joining_messages.push(JoiningMessage {
+            id: self.next_joining_message,
+            entry: self.entries.len().saturating_sub(1),
+        });
+        self.next_joining_message
+    }
+
+    /// The entry of a message that was on its way into a turn. `None` when the
+    /// thread has left the session meanwhile.
+    fn take_joining_message(&mut self, id: usize) -> Option<usize> {
+        let index = self
+            .joining_messages
+            .iter()
+            .position(|joining| joining.id == id)?;
+        Some(self.joining_messages.remove(index).entry)
+    }
+
+    /// Queues a message the running turn did not take, and shows it again only
+    /// when it is sent.
+    fn queue_refused_message(
+        &mut self,
+        joining: usize,
+        message: UserMessage,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.take_joining_message(joining) else {
             return;
-        }
-        self.queue(text);
+        };
+        self.remove_entry(entry);
+        self.queue.push(message);
         self.run_waiting_work(cx);
         cx.notify();
     }
 
-    fn run_turn(&mut self, text: String, cx: &mut Context<Self>) {
+    fn remove_entry(&mut self, index: usize) {
+        self.entries.remove(index);
+        let shifted = |entry: usize| if entry > index { entry - 1 } else { entry };
+        for joining in &mut self.joining_messages {
+            joining.entry = shifted(joining.entry);
+        }
+        self.sent_messages.retain(|sent| sent.entry != Some(index));
+        for sent in &mut self.sent_messages {
+            sent.entry = sent.entry.map(shifted);
+        }
+        self.reported_message = self
+            .reported_message
+            .take()
+            .filter(|(entry, _)| *entry != index)
+            .map(|(entry, id)| (shifted(entry), id));
+        if let Some(kiro) = &mut self.kiro {
+            kiro.entry_removed(index);
+        }
+    }
+
+    /// What is sent for a message: its text with what it mentions, then its
+    /// images.
+    fn prompt_blocks(&self, message: &UserMessage, cx: &App) -> Task<Vec<ContentBlock>> {
+        let text = message.text.clone();
+        let images = message.images.clone();
+        let delivery = self.mention_delivery();
+        let directory = self.directory.clone();
+        let fs = self.fs.clone();
+        cx.background_spawn(async move {
+            let mut blocks = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
+            blocks.extend(images.iter().map(|image| {
+                ContentBlock::Image(schema::ImageContent::new(
+                    base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+                    image.format.mime_type(),
+                ))
+            }));
+            blocks
+        })
+    }
+
+    /// Starts a turn with a message the transcript already shows.
+    fn run_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         let (Some(connection), Some(session_id)) =
             (self.connection.clone(), self.session_id.clone())
         else {
-            self.queue(text);
             return;
         };
         self.turn = Some(RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join));
         self.streamed_output_chars = 0;
         self.turn_credits = None;
-        self.note_sent_message(&text);
+        self.note_sent_message(&message.text);
+        cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
-        let delivery = self.mention_delivery();
-        let directory = self.directory.clone();
-        let fs = self.fs.clone();
-        let effort_request = self.raise_effort_for(&text);
-        let images = std::mem::take(&mut self.pending_images);
+        let effort_request = self.raise_effort_for(&message.text);
+        let prompt = self.prompt_blocks(&message, cx);
         self._turn = cx.spawn(async move |this, cx| {
             if let Some((change, effort_request)) = effort_request {
                 let result = effort_request
@@ -1230,8 +1460,7 @@ impl AgentThread {
                 })
                 .ok();
             }
-            let mut prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
-            prompt.extend(images.into_iter().map(ContentBlock::Image));
+            let prompt = prompt.await;
             // A cancel sent before the prompt stops nothing, so a prompt the
             // user stopped by now is not sent at all.
             let is_stopped = this
@@ -1275,6 +1504,7 @@ impl AgentThread {
         };
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.sent_messages.clear();
+        self.flush_streamed_text(cx);
         self.end_thoughts();
         self.restore_effort(cx);
         let was_cancelled = matches!(
@@ -1289,8 +1519,10 @@ impl AgentThread {
             self.cancel_open_tools();
         }
         if was_cancelled {
-            self.children.cancel_open_tools();
-            self.children.cancel_running(cx.background_executor().now());
+            let children = self.children.cancel_open_tools();
+            self.note_child_updates(children);
+            let children = self.children.cancel_running(cx.background_executor().now());
+            self.note_child_updates(children);
         }
         // A subagent in the background goes on without the turn, and so does
         // its question.
@@ -1332,6 +1564,11 @@ impl AgentThread {
                 }
             }
             Err(error) => {
+                // The next message would most likely fail the same way. A turn
+                // ended for the sake of a queued message still makes way for it.
+                if !turn.is_stopping() {
+                    self.queue.pause();
+                }
                 // Kiro already showed why the turn failed; its prompt error
                 // only repeats it as "Internal error".
                 if !self.take_kiro_turn_error() {
@@ -1466,6 +1703,7 @@ impl AgentThread {
             return;
         };
         let permission = self.permissions.remove(index);
+        self.note_permission_update(&permission);
         let outcome = match option_id {
             Some(option_id) => schema::RequestPermissionOutcome::Selected(
                 schema::SelectedPermissionOutcome::new(option_id).meta(meta.clone()),
@@ -1560,6 +1798,9 @@ impl AgentThread {
             .options
             .iter_mut()
             .find(|option| option.id == option_id)?;
+        if option.current != value {
+            self.options_have_changed = true;
+        }
         Some(std::mem::replace(&mut option.current, value))
     }
 
@@ -1728,7 +1969,8 @@ impl AgentThread {
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
-            self.queued_prompt = None;
+            self.opening_prompt = None;
+            self.queue.pause();
         }
         self.loading = None;
         self.status = ThreadStatus::Failed(message.into());
@@ -1750,16 +1992,67 @@ impl AgentThread {
         }
     }
 
-    /// Applies everything the agent sent since the last batch, then redraws
-    /// once: a streamed answer arrives in many small chunks, and each redraw
-    /// notifies every view of the thread.
+    /// Applies what the agent sent, then tells of it once: a streamed answer
+    /// arrives in many small chunks.
     fn handle_events(&mut self, events: Vec<AgentEvent>, cx: &mut Context<Self>) {
         for event in events {
             self.handle_event(event, cx);
         }
-        self.render_streamed_text(cx);
-        self.schedule_diffs(cx);
-        cx.notify();
+        self.publish(cx);
+    }
+
+    /// Works out what follows from the changes made since the last call, and
+    /// tells the listeners of them. Runs after each notification as well.
+    pub(in crate::thread) fn publish(&mut self, cx: &mut Context<Self>) {
+        self.settle_streamed_text(cx);
+        if std::mem::take(&mut self.changed_files_are_stale) {
+            self.refresh_changed_files(cx);
+        }
+        for event in self.entries.take_events() {
+            cx.emit(event);
+        }
+        if std::mem::take(&mut self.options_have_changed) {
+            cx.emit(ThreadEvent::OptionsChanged);
+        }
+        if self.queue.take_change() {
+            cx.emit(ThreadEvent::QueueChanged);
+        }
+    }
+
+    /// Notes that the tool a permission is asked for shows something else.
+    fn note_permission_update(&mut self, permission: &PendingPermission) {
+        match &permission.child_session {
+            Some(child) => self.note_child_update(child),
+            None => self.entries.note_tool_update(&permission.tool_call_id),
+        }
+    }
+
+    fn note_elicitation_update(&mut self, elicitation: &elicitation::Elicitation) {
+        if let Some(session) = &elicitation.session_id {
+            self.note_child_update(session);
+        }
+        if let Some(tool) = &elicitation.tool_call_id {
+            self.entries.note_tool_update(tool);
+        }
+    }
+
+    fn note_child_updates(&mut self, children: impl IntoIterator<Item = SharedString>) {
+        for child in children {
+            self.note_child_update(&child);
+        }
+    }
+
+    /// Notes that the subagent `id` changed, which shows in its own entry or in
+    /// the one of the subagent that started it.
+    fn note_child_update(&mut self, id: &str) {
+        let shown = self
+            .children
+            .with_ancestors(id)
+            .find(|child| self.entries.has_subagent(child))
+            .map(ToOwned::to_owned);
+        if let Some(shown) = shown {
+            self.entries.note_subagent_update(&shown);
+        }
     }
 
     fn handle_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
@@ -1767,10 +2060,7 @@ impl AgentThread {
             AgentEvent::Update(notification) => {
                 let session = notification.session_id.0.as_ref();
                 if self.children.contains(session) {
-                    let now = cx.background_executor().now();
-                    if self.children.apply(session, notification.update, now) {
-                        self.refresh_changed_files();
-                    }
+                    self.apply_child_update(session, notification.update, cx);
                 } else if self.is_shown(session) {
                     self.apply_update(notification.update, cx);
                 } else {
@@ -1822,6 +2112,7 @@ impl AgentThread {
                 match &child_session {
                     Some(child) => {
                         self.children.apply_tool_update(child, &request.tool_call);
+                        self.changed_files_are_stale = true;
                     }
                     None => self.apply_tool_update(&request.tool_call),
                 }
@@ -1829,14 +2120,16 @@ impl AgentThread {
                     .kiro
                     .as_ref()
                     .and_then(|_| kiro::Consent::from_request_meta(request.meta.as_ref()));
-                self.permissions.push(PendingPermission {
+                let permission = PendingPermission {
                     request_id,
                     title: title.into(),
                     options: request.options,
                     tool_call_id,
                     child_session,
                     consent,
-                });
+                };
+                self.note_permission_update(&permission);
+                self.permissions.push(permission);
                 self.kiro_auto_approve(cx);
                 self.settle_status(cx);
             }
@@ -1852,6 +2145,7 @@ impl AgentThread {
                 if !self.apply_kiro_notification(&method, &params, cx) {
                     self.apply_extension(&method, &params);
                 }
+                cx.notify();
             }
             AgentEvent::ExtensionRequest {
                 request_id,
@@ -1924,20 +2218,22 @@ impl AgentThread {
                     self.streamed_output_chars = self
                         .streamed_output_chars
                         .saturating_add(text.chars().count() as u64);
-                    match self.entries.last_mut() {
-                        Some(ThreadEntry::Thought {
-                            text: thought,
+                    let continues = matches!(
+                        self.entries.last(),
+                        Some(ThreadEntry::Thought { duration: None, .. })
+                    );
+                    if continues
+                        && let Some(ThreadEntry::Thought { text: thought, .. }) =
+                            self.entries.last_mut()
+                    {
+                        thought.push_str(&text);
+                    } else {
+                        self.entries.push(ThreadEntry::Thought {
+                            text,
+                            started: Instant::now(),
                             duration: None,
-                            ..
-                        }) => thought.push_str(&text),
-                        _ => {
-                            self.entries.push(ThreadEntry::Thought {
-                                text,
-                                started: Instant::now(),
-                                duration: None,
-                            });
-                            self.thoughts_may_be_open = true;
-                        }
+                        });
+                        self.thoughts_may_be_open = true;
                     }
                 }
             }
@@ -1947,12 +2243,16 @@ impl AgentThread {
                 if !self.apply_kiro_tool_call(&tool_call, cx) {
                     let id = tool_call.tool_call_id.0.to_string();
                     let entry = tool_from_call(tool_call, self.tool(&id));
-                    match self.tool_mut(&entry.id) {
-                        Some(existing) => *existing = entry,
-                        None => self.push_tool(entry),
-                    }
+                    let changes_files = !entry.diffs.is_empty();
+                    let changed_files = match self.entries.tool_mut(&id) {
+                        Some(existing) => !std::mem::replace(existing, entry).diffs.is_empty(),
+                        None => {
+                            self.entries.push(ThreadEntry::Tool(entry));
+                            false
+                        }
+                    };
+                    self.changed_files_are_stale |= changes_files || changed_files;
                 }
-                self.refresh_changed_files();
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 self.end_open_thoughts();
@@ -1960,7 +2260,6 @@ impl AgentThread {
                     self.apply_tool_update(&update);
                     self.note_kiro_tool(&update.tool_call_id.0, cx);
                 }
-                self.refresh_changed_files();
             }
             SessionUpdate::Plan(plan) => {
                 self.plan = plan
@@ -1971,8 +2270,12 @@ impl AgentThread {
                         status: entry.status,
                     })
                     .collect();
+                cx.notify();
             }
-            SessionUpdate::PlanRemoved(_) => self.plan.clear(),
+            SessionUpdate::PlanRemoved(_) => {
+                self.plan.clear();
+                cx.notify();
+            }
             SessionUpdate::SubagentUpdate(update) => {
                 self.end_open_thoughts();
                 let own = self
@@ -1986,6 +2289,8 @@ impl AgentThread {
                     .announce(&own, update, cx.background_executor().now())
                 {
                     self.entries.push(ThreadEntry::Subagent(child));
+                } else {
+                    self.note_child_update(&child);
                 }
             }
             SessionUpdate::SessionMessage(message) => {
@@ -1994,9 +2299,10 @@ impl AgentThread {
                     .as_ref()
                     .map(|id| id.0.to_string())
                     .unwrap_or_default();
-                if !self.children.message(&own, &message)
-                    && let agent_client_protocol_schema::MaybeUndefined::Value(content) =
-                        message.content
+                if self.children.message(&own, &message) {
+                    self.note_child_updates(child_sessions::ends_of(&message));
+                } else if let agent_client_protocol_schema::MaybeUndefined::Value(content) =
+                    message.content
                 {
                     let text = content.iter().filter_map(text_of).collect::<Vec<_>>();
                     if !text.is_empty() {
@@ -2021,6 +2327,7 @@ impl AgentThread {
                     .collect();
                 self.note_kiro_prompts();
                 self.merge_commands();
+                cx.notify();
             }
             SessionUpdate::CurrentModeUpdate(update) => {
                 let mode = SharedString::from(update.current_mode_id.0.to_string());
@@ -2031,11 +2338,14 @@ impl AgentThread {
                         || option.category == OptionCategory::Mode
                             && option.choices.iter().any(|choice| choice.value == mode)
                 }) {
+                    self.options_have_changed |= option.current != mode;
                     option.current = mode;
+                    cx.notify();
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
                 self.replace_config_options(&update.config_options);
+                cx.notify();
             }
             SessionUpdate::SessionInfoUpdate(update) => {
                 self.apply_kiro_session_info(update.meta.as_ref(), cx);
@@ -2045,6 +2355,7 @@ impl AgentThread {
                     self.title = title.into();
                     self.has_agent_title = true;
                     cx.emit(ThreadEvent::TitleChanged);
+                    cx.notify();
                 }
             }
             SessionUpdate::UsageUpdate(update) => {
@@ -2058,6 +2369,7 @@ impl AgentThread {
                         currency: cost.currency.into(),
                     });
                 }
+                cx.notify();
             }
             SessionUpdate::Notice(notice) => {
                 let text = match notice.description {
@@ -2183,34 +2495,22 @@ impl AgentThread {
         for (option_id, value) in newer_choices {
             self.choose(&option_id, value);
         }
+        self.options_have_changed = true;
     }
 
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(ThreadEntry::Assistant {
+        if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
+            self.push_assistant_text(text, cx);
+            return;
+        }
+        if let Some(ThreadEntry::Assistant {
             text: existing,
             markdown,
         }) = self.entries.last_mut()
-        else {
-            self.push_assistant_text(text, cx);
-            return;
-        };
-        existing.push_str(text);
-        let markdown = markdown.clone();
-        if let Some((unrendered_markdown, unrendered)) = &mut self.unrendered_text
-            && *unrendered_markdown == markdown
         {
-            unrendered.push_str(text);
-            return;
-        }
-        self.render_streamed_text(cx);
-        self.unrendered_text = Some((markdown, text.to_string()));
-    }
-
-    /// Markdown copies its whole text for each append, so a batch's chunks
-    /// go in together.
-    fn render_streamed_text(&mut self, cx: &mut Context<Self>) {
-        if let Some((markdown, text)) = self.unrendered_text.take() {
-            markdown.update(cx, |markdown, cx| markdown.append(&text, cx));
+            existing.push_str(text);
+            let markdown = markdown.clone();
+            self.stream_text(markdown, text, cx);
         }
     }
 
@@ -2234,70 +2534,52 @@ impl AgentThread {
 
     fn end_thoughts(&mut self) {
         self.thoughts_may_be_open = false;
-        for entry in &mut self.entries {
-            if let ThreadEntry::Thought {
+        self.entries.update_each(|entry| {
+            let ThreadEntry::Thought {
                 started,
                 duration: duration @ None,
                 ..
             } = entry
-            {
-                *duration = Some(started.elapsed());
-            }
-        }
+            else {
+                return false;
+            };
+            *duration = Some(started.elapsed());
+            true
+        });
     }
 
     fn apply_tool_update(&mut self, update: &schema::ToolCallUpdate) {
         let id = update.tool_call_id.0.to_string();
         if self.tool(&id).is_none() {
-            self.push_tool(new_tool(update));
+            self.entries.push(ThreadEntry::Tool(new_tool(update)));
         }
-        if let Some(tool) = self.tool_mut(&id) {
+        if let Some(tool) = self.entries.tool_mut(&id) {
+            let changed_files = !tool.diffs.is_empty();
             update_tool(tool, update);
+            self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
         }
     }
 
-    fn push_tool(&mut self, tool: ToolEntry) {
-        self.tool_indices
-            .insert(tool.id.clone(), self.entries.len());
-        self.entries.push(ThreadEntry::Tool(tool));
+    /// Applies an update of a subagent the thread knows.
+    fn apply_child_update(&mut self, session: &str, update: SessionUpdate, cx: &mut Context<Self>) {
+        let mut changed = vec![SharedString::from(session.to_string())];
+        match &update {
+            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => {
+                self.changed_files_are_stale = true;
+            }
+            SessionUpdate::SessionMessage(message) => {
+                changed.extend(child_sessions::ends_of(message));
+            }
+            _ => {}
+        }
+        let now = cx.background_executor().now();
+        if self.children.apply(session, update, now) {
+            self.note_child_updates(changed);
+        }
     }
 
     pub fn tool(&self, id: &str) -> Option<&ToolEntry> {
-        if let Some(tool) = self
-            .tool_indices
-            .get(id)
-            .and_then(|index| tool_at(&self.entries, *index, id))
-        {
-            return Some(tool);
-        }
-        self.entries.iter().find_map(|entry| match entry {
-            ThreadEntry::Tool(tool) if tool.id == id => Some(tool),
-            _ => None,
-        })
-    }
-
-    fn tool_mut(&mut self, id: &str) -> Option<&mut ToolEntry> {
-        let indexed = self
-            .tool_indices
-            .get(id)
-            .copied()
-            .filter(|index| tool_at(&self.entries, *index, id).is_some());
-        let index = match indexed {
-            Some(index) => index,
-            None => {
-                let index = self
-                    .entries
-                    .iter()
-                    .position(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.id == id))?;
-                self.tool_indices
-                    .insert(SharedString::from(id.to_string()), index);
-                index
-            }
-        };
-        match self.entries.get_mut(index) {
-            Some(ThreadEntry::Tool(tool)) => Some(tool),
-            _ => None,
-        }
+        self.entries.tool(id)
     }
 
     /// Every file the agent changed in this thread, with its latest text.
@@ -2319,117 +2601,158 @@ impl AgentThread {
         self.changed_files.len()
     }
 
-    /// Runs when a tool call changes, so that drawing the thread never diffs.
-    /// A file one tool changed keeps that tool's diff, and a file changed
-    /// again only gets a new diff when one of its texts did.
-    fn refresh_changed_files(&mut self) {
-        let mut files: Vec<(&ComputedDiff, &ComputedDiff)> = Vec::new();
+    /// A file one tool changed keeps that tool's diff, and a file changed again
+    /// only gets a new diff when one of its texts did.
+    fn refresh_changed_files(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.changed_file_refreshes += 1;
+        }
         let own_tools = self.entries.iter().filter_map(|entry| match entry {
             ThreadEntry::Tool(tool) => Some(tool),
             _ => None,
         });
         let child_tools = self.children.iter().flat_map(|child| child.tools());
+        let mut files: Vec<(&ComputedDiff, &ComputedDiff)> = Vec::new();
+        let mut indices: HashMap<&Path, usize> = HashMap::new();
+        let mut pending: Vec<Arc<FileDiff>> = Vec::new();
         for tool in own_tools.chain(child_tools) {
-            if tool.status == ToolCallStatus::Failed {
-                continue;
-            }
             for diff in &tool.diffs {
-                match files
-                    .iter_mut()
-                    .find(|(first, _)| first.path() == diff.path())
+                if diff.state == DiffState::Pending {
+                    pending.push(diff.file.clone());
+                }
+                if tool.status == ToolCallStatus::Failed {
+                    continue;
+                }
+                match indices
+                    .get(diff.path())
+                    .and_then(|index| files.get_mut(*index))
                 {
                     Some((_, latest)) => *latest = diff,
-                    None => files.push((diff, diff)),
+                    None => {
+                        indices.insert(diff.path(), files.len());
+                        files.push((diff, diff));
+                    }
                 }
             }
         }
-        let changed_files = files
+        let known = self
+            .changed_files
+            .iter()
+            .zip(&self.changed_file_sources)
+            .map(|(diff, source)| (diff.path(), (diff, source)))
+            .collect::<HashMap<_, _>>();
+        let (changed_files, sources): (Vec<_>, Vec<_>) = files
             .into_iter()
             .map(|(first, latest)| {
+                let source = ChangedFileSource {
+                    first: first.file.clone(),
+                    latest: latest.file.clone(),
+                };
                 if Arc::ptr_eq(&first.file, &latest.file) {
-                    return first.clone();
+                    return (first.clone(), source);
                 }
-                let old_text = first.file.old_text.as_deref();
-                let new_text = latest.file.new_text.as_str();
-                self.changed_files
-                    .iter()
-                    .find(|previous| {
-                        previous.path() == first.path() && previous.has_texts(old_text, new_text)
+                let known = known.get(first.path());
+                let unchanged = known.filter(|(_, known)| {
+                    Arc::ptr_eq(&known.first, &source.first)
+                        && Arc::ptr_eq(&known.latest, &source.latest)
+                });
+                let diff = match unchanged {
+                    Some((diff, _)) => ComputedDiff::clone(diff),
+                    None => ComputedDiff::deferred(FileDiff {
+                        path: first.file.path.clone(),
+                        old_text: first.file.old_text.clone(),
+                        new_text: latest.file.new_text.clone(),
                     })
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        ComputedDiff::deferred(FileDiff {
-                            path: first.file.path.clone(),
-                            old_text: first.file.old_text.clone(),
-                            new_text: latest.file.new_text.clone(),
-                        })
-                    })
+                    .replacing(known.map(|(diff, _)| *diff)),
+                };
+                if diff.state == DiffState::Pending {
+                    pending.push(diff.file.clone());
+                }
+                (diff, source)
             })
-            .collect();
-        self.changed_files = changed_files;
-        self.note_pending_diffs();
-    }
-
-    /// Queues the diffs a tool update left pending, for
-    /// [`Self::schedule_diffs`] to work out in the background.
-    fn note_pending_diffs(&mut self) {
-        let own_tools = self.entries.iter().filter_map(|entry| match entry {
-            ThreadEntry::Tool(tool) => Some(tool),
-            _ => None,
-        });
-        let child_tools = self.children.iter().flat_map(|child| child.tools());
-        let pending = own_tools
-            .chain(child_tools)
-            .flat_map(|tool| tool.diffs.iter())
-            .chain(self.changed_files.iter())
-            .filter(|diff| diff.state == DiffState::Pending);
-        for diff in pending {
-            let known = self
-                .unscheduled_diffs
-                .iter()
-                .chain(self.diff_tasks.iter().map(|(file, _)| file))
-                .any(|file| Arc::ptr_eq(file, &diff.file));
-            if !known {
-                self.unscheduled_diffs.push(diff.file.clone());
-            }
+            .unzip();
+        if self.changed_files != changed_files {
+            self.changed_files = changed_files;
+            cx.notify();
         }
+        self.changed_file_sources = sources;
+        self.schedule_diffs(pending, cx);
     }
 
-    fn schedule_diffs(&mut self, cx: &mut Context<Self>) {
-        for file in std::mem::take(&mut self.unscheduled_diffs) {
+    /// Works `files` out in the background, except for those that already are.
+    fn schedule_diffs(&mut self, files: Vec<Arc<FileDiff>>, cx: &mut Context<Self>) {
+        let mut scheduled = self
+            .diff_jobs
+            .iter()
+            .flat_map(|job| job.files.iter().map(Arc::as_ptr))
+            .collect::<HashSet<_>>();
+        let (small, large): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .filter(|file| scheduled.insert(Arc::as_ptr(file)))
+            .partition(|file| file.size() <= SMALL_DIFF_BYTES);
+        let jobs = std::iter::once(small)
+            .filter(|files| !files.is_empty())
+            .chain(large.into_iter().map(|file| vec![file]));
+        for files in jobs {
+            let id = self.next_diff_job;
+            self.next_diff_job += 1;
             let computed = cx.background_spawn({
-                let file = file.clone();
-                futures::future::lazy(move |_| ComputedDiff::computed(file))
+                let files = files.clone();
+                async move {
+                    files
+                        .into_iter()
+                        .map(ComputedDiff::computed)
+                        .collect::<Vec<_>>()
+                }
             });
             let task = cx.spawn(async move |this, cx| {
                 let computed = computed.await;
                 this.update(cx, |this, cx| {
-                    this.apply_computed_diff(computed);
+                    this.diff_jobs.retain(|job| job.id != id);
+                    this.apply_computed_diffs(computed);
                     cx.notify();
                 })
                 .ok();
             });
-            self.diff_tasks.push((file, task));
+            self.diff_jobs.push(DiffJob {
+                id,
+                files,
+                _task: task,
+            });
         }
     }
 
-    /// Gives a diff worked out in the background to every tool and changed
-    /// file that waits on it.
-    fn apply_computed_diff(&mut self, computed: ComputedDiff) {
-        self.diff_tasks
-            .retain(|(file, _)| !Arc::ptr_eq(file, &computed.file));
-        let own_tools = self.entries.iter_mut().filter_map(|entry| match entry {
-            ThreadEntry::Tool(tool) => Some(tool),
-            _ => None,
+    /// Gives diffs worked out in the background to every tool and changed file
+    /// that waits on them.
+    fn apply_computed_diffs(&mut self, computed: Vec<ComputedDiff>) {
+        let computed = computed
+            .into_iter()
+            .map(|diff| (Arc::as_ptr(&diff.file), diff))
+            .collect::<HashMap<_, _>>();
+        let apply = |diff: &mut ComputedDiff| match computed.get(&Arc::as_ptr(&diff.file)) {
+            Some(computed) => {
+                *diff = computed.clone();
+                true
+            }
+            None => false,
+        };
+        let apply_to_tool = |tool: &mut ToolEntry| {
+            tool.diffs
+                .iter_mut()
+                .fold(false, |changed, diff| apply(diff) || changed)
+        };
+        self.entries.update_each(|entry| {
+            if let ThreadEntry::Tool(tool) = entry {
+                apply_to_tool(tool)
+            } else {
+                false
+            }
         });
-        let child_tools = self.children.tools_mut();
-        let waiting = own_tools
-            .chain(child_tools)
-            .flat_map(|tool| tool.diffs.iter_mut())
-            .chain(self.changed_files.iter_mut())
-            .filter(|diff| Arc::ptr_eq(&diff.file, &computed.file));
-        for diff in waiting {
-            *diff = computed.clone();
+        let children = self.children.update_tools(apply_to_tool);
+        self.note_child_updates(children);
+        for diff in &mut self.changed_files {
+            apply(diff);
         }
     }
 
@@ -2496,13 +2819,6 @@ fn live_token_rate(elapsed: Duration, streamed_chars: u64) -> Option<f64> {
     (seconds > 0.0).then(|| (streamed_chars as f64 / 4.0) / seconds)
 }
 
-fn tool_at<'a>(entries: &'a [ThreadEntry], index: usize, id: &str) -> Option<&'a ToolEntry> {
-    match entries.get(index) {
-        Some(ThreadEntry::Tool(tool)) if tool.id == id => Some(tool),
-        _ => None,
-    }
-}
-
 fn text_of(content: &ContentBlock) -> Option<String> {
     match content {
         ContentBlock::Text(text) => Some(text.text.clone()),
@@ -2559,6 +2875,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         raw_input: tool_call.raw_input,
         tool_name,
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
+        readings: ToolReadings::default(),
     }
 }
 
@@ -2577,6 +2894,7 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        readings: ToolReadings::default(),
     }
 }
 
@@ -2624,12 +2942,12 @@ fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<Compu
         })
         .map(|diff| {
             let path = filesystem_path(diff.path.clone());
-            previous
+            let mut same_files = previous
                 .iter()
-                .find(|previous| {
-                    previous.path() == path.as_path()
-                        && previous.has_texts(diff.old_text.as_deref(), &diff.new_text)
-                })
+                .filter(|previous| previous.path() == path.as_path());
+            let same_file = same_files.clone().next();
+            same_files
+                .find(|previous| previous.has_texts(diff.old_text.as_deref(), &diff.new_text))
                 .cloned()
                 .unwrap_or_else(|| {
                     ComputedDiff::deferred(FileDiff {
@@ -2637,6 +2955,7 @@ fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<Compu
                         old_text: diff.old_text.clone(),
                         new_text: diff.new_text.clone(),
                     })
+                    .replacing(same_file)
                 })
         })
         .collect()
@@ -2800,6 +3119,8 @@ fn legacy_models(session: &Value) -> Option<ThreadOption> {
 
 #[cfg(test)]
 mod claude_codex_tests;
+#[cfg(test)]
+mod events_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

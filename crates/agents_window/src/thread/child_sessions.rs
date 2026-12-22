@@ -118,10 +118,12 @@ impl ChildSession {
     }
 
     fn tool_mut(&mut self, id: &str) -> Option<&mut ToolEntry> {
-        self.entries.iter_mut().find_map(|entry| match entry {
+        let tool = self.entries.iter_mut().find_map(|entry| match entry {
             ChildEntry::Tool(tool) if tool.id == id => Some(tool),
             _ => None,
-        })
+        })?;
+        tool.forget_readings();
+        Some(tool)
     }
 
     fn apply_state(&mut self, state: &schema::StateUpdate, now: Instant) {
@@ -192,14 +194,35 @@ impl ChildSessions {
         self.sessions.iter()
     }
 
-    pub(super) fn tools_mut(&mut self) -> impl Iterator<Item = &mut ToolEntry> {
-        self.sessions
-            .iter_mut()
-            .flat_map(|session| session.entries.iter_mut())
-            .filter_map(|entry| match entry {
-                ChildEntry::Tool(tool) => Some(tool),
-                _ => None,
-            })
+    /// Lets `update` change each tool, and say whether it did. Returns the
+    /// sessions whose tools changed.
+    pub(super) fn update_tools(
+        &mut self,
+        mut update: impl FnMut(&mut ToolEntry) -> bool,
+    ) -> Vec<SharedString> {
+        let mut changed = Vec::new();
+        for session in &mut self.sessions {
+            let mut has_changed = false;
+            for entry in &mut session.entries {
+                if let ChildEntry::Tool(tool) = entry
+                    && update(tool)
+                {
+                    tool.forget_readings();
+                    has_changed = true;
+                }
+            }
+            if has_changed {
+                changed.push(session.id.clone());
+            }
+        }
+        changed
+    }
+
+    /// The session `id`, the one that started it, and so on.
+    pub(super) fn with_ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+        // An agent may name sessions as each other's parents.
+        std::iter::successors(Some(id), |id| Some(self.get(id)?.parent.as_ref()))
+            .take(self.sessions.len() + 1)
     }
 
     #[cfg(test)]
@@ -449,7 +472,7 @@ impl ChildSessions {
             }
             SessionUpdate::ToolCall(tool_call) => {
                 let id = tool_call.tool_call_id.0.to_string();
-                let entry = tool_from_call(tool_call, child.tool_mut(&id).map(|tool| &*tool));
+                let entry = tool_from_call(tool_call, child.tools().find(|tool| tool.id == id));
                 match child.tool_mut(&id) {
                     Some(existing) => *existing = entry,
                     None => child.entries.push(ChildEntry::Tool(entry)),
@@ -477,36 +500,52 @@ impl ChildSessions {
         true
     }
 
-    pub(super) fn cancel_open_tools(&mut self) {
-        for tool in self.tools_mut() {
-            tool.cancel_if_open();
-        }
+    /// Returns the sessions this changed.
+    pub(super) fn cancel_open_tools(&mut self) -> Vec<SharedString> {
+        self.update_tools(ToolEntry::cancel_if_open)
     }
 
     /// Ends the subagents of a turn the user stopped. Agents say so
     /// themselves, except for those they lost track of; one that goes on in
-    /// the background is running again with its next word.
-    pub(super) fn cancel_running(&mut self, now: Instant) {
+    /// the background is running again with its next word. Returns the sessions
+    /// this changed.
+    pub(super) fn cancel_running(&mut self, now: Instant) -> Vec<SharedString> {
+        let mut changed = Vec::new();
         for child in &mut self.sessions {
             if child.is_running() {
+                changed.push(child.id.clone());
                 child.state = ChildState::Idle;
                 child.stop_reason = Some("cancelled".into());
                 child.duration = Some(now.saturating_duration_since(child.started));
                 self.presumed_cancelled.insert(child.id.clone());
             }
         }
+        changed
     }
 
     /// Ends what still runs when the agent stops: nothing will report it.
-    pub fn stop_all(&mut self) {
-        self.cancel_open_tools();
+    /// Returns the sessions this changed.
+    pub fn stop_all(&mut self) -> Vec<SharedString> {
+        let mut changed = self.cancel_open_tools();
         for child in &mut self.sessions {
             if child.is_running() {
                 child.state = ChildState::Unknown;
                 child.can_cancel = false;
+                changed.push(child.id.clone());
             }
         }
+        changed
     }
+}
+
+/// The sessions a message goes between, as far as it names them.
+pub(super) fn ends_of(message: &schema::SessionMessage) -> impl Iterator<Item = SharedString> {
+    [&message.sender_session_id, &message.recipient_session_id]
+        .into_iter()
+        .filter_map(|id| match id {
+            MaybeUndefined::Value(id) => Some(SharedString::from(id.0.to_string())),
+            _ => None,
+        })
 }
 
 fn set_or_receive(child: &mut ChildSession, text: String) {
@@ -1433,14 +1472,16 @@ mod tests {
     }
 
     #[test]
-    fn child_ext_tools_mut_reaches_every_child() {
+    fn child_ext_update_tools_reaches_every_child() {
         let mut children = with_child("one");
         children.announce("parent", subagent(json!({"sessionId": "two"})), start());
         children.apply("one", update(json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "A", "status": "in_progress"})), start());
         children.apply("two", update(json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "B", "status": "in_progress"})), start());
-        for tool in children.tools_mut() {
+        let changed = children.update_tools(|tool| {
             tool.status = schema::ToolCallStatus::Completed;
-        }
+            true
+        });
+        assert_eq!(changed, ["one", "two"]);
         for child in children.iter() {
             assert!(
                 child
@@ -1909,8 +1950,9 @@ mod tests {
         assert_eq!(tool.paths, [std::path::PathBuf::from("/code/app/a.rs")]);
         assert_eq!(tool.diffs.len(), 1);
         assert_eq!(tool.diffs[0].path(), std::path::Path::new("/code/app/a.rs"));
-        assert_eq!(tool.diffs[0].added, 2);
-        assert_eq!(tool.diffs[0].removed, 1);
+        assert_eq!(tool.diffs[0].state, crate::thread::DiffState::Pending);
+        let diff = crate::thread::ComputedDiff::computed(tool.diffs[0].file.clone());
+        assert_eq!((diff.added, diff.removed), (2, 1));
     }
 
     #[test]

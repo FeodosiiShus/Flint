@@ -1,0 +1,276 @@
+//! The entries of a thread, and what changed in them since the thread last
+//! told its listeners.
+//!
+//! Entries change from many places, some of which cannot emit events, so every
+//! change goes through [`Transcript`], which notes it, and
+//! [`AgentThread::publish`] tells of all of them at once.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::{Deref, Range},
+};
+
+use gpui::SharedString;
+
+use super::{ThreadEntry, ThreadEvent, ToolEntry};
+
+#[derive(Default)]
+pub struct Transcript {
+    entries: Vec<ThreadEntry>,
+    tools: HashMap<SharedString, usize>,
+    subagents: HashMap<SharedString, usize>,
+    /// How many of the entries, from the first on, the listeners know.
+    published: usize,
+    updated: BTreeSet<usize>,
+    removed: Vec<Range<usize>>,
+    was_replaced: bool,
+}
+
+impl Deref for Transcript {
+    type Target = [ThreadEntry];
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl<'a> IntoIterator for &'a Transcript {
+    type Item = &'a ThreadEntry;
+    type IntoIter = std::slice::Iter<'a, ThreadEntry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
+impl Extend<ThreadEntry> for Transcript {
+    fn extend<Entries: IntoIterator<Item = ThreadEntry>>(&mut self, entries: Entries) {
+        for entry in entries {
+            self.push(entry);
+        }
+    }
+}
+
+impl Transcript {
+    pub fn push(&mut self, entry: ThreadEntry) {
+        self.index(self.entries.len(), &entry);
+        self.entries.push(entry);
+    }
+
+    fn index(&mut self, index: usize, entry: &ThreadEntry) {
+        let (indices, id) = match entry {
+            ThreadEntry::Tool(tool) => (&mut self.tools, &tool.id),
+            ThreadEntry::Subagent(id) => (&mut self.subagents, id),
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_) => return,
+        };
+        indices.entry(id.clone()).or_insert(index);
+    }
+
+    fn index_all(&mut self) {
+        self.tools.clear();
+        self.subagents.clear();
+        let entries = std::mem::take(&mut self.entries);
+        for (index, entry) in entries.iter().enumerate() {
+            self.index(index, entry);
+        }
+        self.entries = entries;
+    }
+
+    /// The last entry to change, which counts as updated.
+    pub fn last_mut(&mut self) -> Option<&mut ThreadEntry> {
+        self.note_update(self.entries.len().checked_sub(1)?);
+        self.entries.last_mut()
+    }
+
+    pub fn tool(&self, id: &str) -> Option<&ToolEntry> {
+        match self.entries.get(*self.tools.get(id)?) {
+            Some(ThreadEntry::Tool(tool)) => Some(tool),
+            _ => None,
+        }
+    }
+
+    /// A tool to change, which counts as updated.
+    pub fn tool_mut(&mut self, id: &str) -> Option<&mut ToolEntry> {
+        let index = *self.tools.get(id)?;
+        self.note_update(index);
+        match self.entries.get_mut(index) {
+            Some(ThreadEntry::Tool(tool)) => {
+                tool.forget_readings();
+                Some(tool)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the subagent `id` has an entry of its own.
+    pub fn has_subagent(&self, id: &str) -> bool {
+        self.subagents.contains_key(id)
+    }
+
+    /// Notes a change of what the entry of a tool shows besides the tool.
+    pub fn note_tool_update(&mut self, id: &str) {
+        if let Some(index) = self.tools.get(id) {
+            self.note_update(*index);
+        }
+    }
+
+    pub fn note_subagent_update(&mut self, id: &str) {
+        if let Some(index) = self.subagents.get(id) {
+            self.note_update(*index);
+        }
+    }
+
+    fn note_update(&mut self, index: usize) {
+        // The listeners still have to read an entry they do not know yet.
+        if index < self.published {
+            self.updated.insert(index);
+        }
+    }
+
+    /// Lets `update` change each entry, and say whether it did.
+    pub fn update_each(&mut self, mut update: impl FnMut(&mut ThreadEntry) -> bool) {
+        for index in 0..self.entries.len() {
+            if let Some(entry) = self.entries.get_mut(index)
+                && update(entry)
+            {
+                if let ThreadEntry::Tool(tool) = entry {
+                    tool.forget_readings();
+                }
+                self.note_update(index);
+            }
+        }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.entries.len() {
+            return;
+        }
+        self.entries.remove(index);
+        self.index_all();
+        if index < self.published {
+            self.published -= 1;
+            self.removed.push(index..index + 1);
+            self.updated = std::mem::take(&mut self.updated)
+                .into_iter()
+                .filter(|updated| *updated != index)
+                .map(|updated| {
+                    if updated > index {
+                        updated - 1
+                    } else {
+                        updated
+                    }
+                })
+                .collect();
+        }
+    }
+
+    /// Empties the transcript, returning what it held.
+    pub fn take(&mut self) -> Vec<ThreadEntry> {
+        self.replace(Vec::new())
+    }
+
+    pub fn replace(&mut self, entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
+        let previous = std::mem::replace(&mut self.entries, entries);
+        self.index_all();
+        self.was_replaced |= self.published > 0;
+        self.published = 0;
+        self.updated.clear();
+        self.removed.clear();
+        previous
+    }
+
+    /// The events that tell of what changed since the last call, in the order
+    /// that lets a listener follow them one by one.
+    pub fn take_events(&mut self) -> Vec<ThreadEvent> {
+        let known = std::mem::replace(&mut self.published, self.entries.len());
+        if std::mem::take(&mut self.was_replaced) {
+            return vec![ThreadEvent::EntriesReset];
+        }
+        let removed = self.removed.drain(..).map(ThreadEvent::EntriesRemoved);
+        let updated = std::mem::take(&mut self.updated)
+            .into_iter()
+            .map(ThreadEvent::EntryUpdated);
+        let added = (known..self.entries.len()).map(|_| ThreadEvent::NewEntry);
+        removed.chain(updated).chain(added).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(text: &str) -> ThreadEntry {
+        ThreadEntry::Notice {
+            text: text.to_string().into(),
+            is_error: false,
+        }
+    }
+
+    fn described(transcript: &mut Transcript) -> Vec<String> {
+        transcript
+            .take_events()
+            .into_iter()
+            .map(|event| format!("{event:?}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_change_is_told_once() {
+        let mut transcript = Transcript::default();
+        assert!(transcript.take_events().is_empty());
+        transcript.extend([notice("a"), notice("b")]);
+        transcript.last_mut().unwrap();
+        assert_eq!(described(&mut transcript), ["NewEntry", "NewEntry"]);
+        transcript.last_mut().unwrap();
+        transcript.last_mut().unwrap();
+        assert_eq!(described(&mut transcript), ["EntryUpdated(1)"]);
+        assert!(described(&mut transcript).is_empty());
+    }
+
+    #[test]
+    fn a_removal_moves_the_updates_behind_it() {
+        let mut transcript = Transcript::default();
+        transcript.extend([notice("a"), notice("b"), notice("c")]);
+        transcript.take_events();
+        transcript.last_mut().unwrap();
+        transcript.remove(1);
+        transcript.push(notice("d"));
+        assert_eq!(
+            described(&mut transcript),
+            ["EntriesRemoved(1..2)", "EntryUpdated(1)", "NewEntry"]
+        );
+    }
+
+    #[test]
+    fn an_entry_removed_before_it_was_told_of_leaves_no_trace() {
+        let mut transcript = Transcript::default();
+        transcript.push(notice("a"));
+        transcript.take_events();
+        transcript.push(notice("b"));
+        transcript.remove(1);
+        transcript.remove(7);
+        assert!(described(&mut transcript).is_empty());
+    }
+
+    #[test]
+    fn a_replaced_transcript_is_told_of_as_a_whole() {
+        let mut transcript = Transcript::default();
+        transcript.push(notice("a"));
+        assert_eq!(transcript.take().len(), 1);
+        assert!(
+            described(&mut transcript).is_empty(),
+            "nobody knew the entry"
+        );
+        transcript.push(notice("b"));
+        transcript.take_events();
+        transcript.take();
+        transcript.push(notice("c"));
+        assert_eq!(described(&mut transcript), ["EntriesReset"]);
+        transcript.push(notice("d"));
+        assert_eq!(described(&mut transcript), ["NewEntry"]);
+    }
+}

@@ -1206,6 +1206,7 @@ fn tool_entry(
         raw_input,
         tool_name: tool_name.map(|name| name.to_string().into()),
         failure: None,
+        readings: Default::default(),
     }
 }
 

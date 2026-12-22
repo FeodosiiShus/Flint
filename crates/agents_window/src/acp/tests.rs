@@ -127,10 +127,7 @@ pub(crate) fn method(message: &Value) -> Option<&str> {
     message.get("method").and_then(Value::as_str)
 }
 
-fn connect(
-    launcher: &FakeLauncher,
-    cx: &mut TestAppContext,
-) -> (Rc<AcpConnection>, mpsc::UnboundedReceiver<AgentEvent>) {
+fn connect(launcher: &FakeLauncher, cx: &mut TestAppContext) -> (Rc<AcpConnection>, AgentEvents) {
     let command = AgentCommand {
         program: PathBuf::from("agent"),
         arguments: Vec::new(),
@@ -464,14 +461,14 @@ struct Routing {
     pending: Mutex<PendingResponses>,
     outgoing: mpsc::UnboundedSender<String>,
     sent: mpsc::UnboundedReceiver<String>,
-    events_sender: mpsc::UnboundedSender<AgentEvent>,
-    events: mpsc::UnboundedReceiver<AgentEvent>,
+    events_sender: EventSender,
+    events: AgentEvents,
 }
 
 impl Routing {
     fn new() -> Self {
         let (outgoing, sent) = mpsc::unbounded();
-        let (events_sender, events) = mpsc::unbounded();
+        let (events_sender, events) = event_channel();
         Self {
             pending: Mutex::new(PendingResponses::default()),
             outgoing,
@@ -501,7 +498,7 @@ impl Routing {
 
     fn events(&mut self) -> Vec<AgentEvent> {
         let mut events = Vec::new();
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(event) = self.events.events.try_recv() {
             events.push(event);
         }
         events
@@ -691,7 +688,7 @@ fn notifications_reach_the_window_or_are_skipped() {
 #[test]
 fn a_closed_window_does_not_stop_routing() {
     let mut routing = Routing::new();
-    routing.events.close();
+    routing.events.events.close();
     routing.handle(json!({"id": 1, "method": "elicitation/create", "params": {}}));
     routing.handle(json!({"method": "_omp/x", "params": {}}));
     let mut waiting = routing.wait_for(2);
@@ -1332,4 +1329,43 @@ async fn acp_ext_notify_and_respond_serialize_jsonrpc(cx: &mut TestAppContext) {
         json!({"code": -32602, "message": "invalid"})
     );
     assert!(received.iter().all(|message| message["jsonrpc"] == "2.0"));
+}
+
+#[test]
+fn a_response_waits_until_the_events_before_it_are_applied() {
+    let mut routing = Routing::new();
+    let notice =
+        |text: &str| json!({"jsonrpc": "2.0", "method": "_test/notice", "params": {"text": text}});
+    let mut early = routing.wait_for(1);
+    routing.handle(notice("a"));
+    routing.handle(json!({"id": 1, "result": "early"}));
+    assert_eq!(
+        early.try_recv().unwrap(),
+        Some(Ok(json!("early"))),
+        "nobody applies the events"
+    );
+
+    let (_, unused) = event_channel();
+    let mut batches = std::mem::replace(&mut routing.events, unused).into_batches(2);
+    let mut late = routing.wait_for(2);
+    routing.handle(notice("b"));
+    routing.handle(notice("c"));
+    routing.handle(json!({"id": 2, "result": "late"}));
+    let mut last = routing.wait_for(3);
+    routing.handle(notice("d"));
+    routing.handle(json!({"id": 3, "result": "last"}));
+    let mut next = || futures::executor::block_on(batches.next()).unwrap().len();
+    assert_eq!(next(), 2, "a and b");
+    assert_eq!(next(), 2, "c and d");
+    assert_eq!(late.try_recv().unwrap(), None, "c is not applied yet");
+    routing.handle(notice("e"));
+    assert_eq!(next(), 1, "e");
+    assert_eq!(late.try_recv().unwrap(), Some(Ok(json!("late"))));
+    assert_eq!(last.try_recv().unwrap(), Some(Ok(json!("last"))));
+
+    let mut never = routing.wait_for(4);
+    routing.handle(json!({"id": 4, "result": "never"}));
+    assert_eq!(never.try_recv().unwrap(), None);
+    drop(batches);
+    assert_eq!(never.try_recv().unwrap(), Some(Ok(json!("never"))));
 }

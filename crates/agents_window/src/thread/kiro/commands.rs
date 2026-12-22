@@ -23,7 +23,9 @@ use util::ResultExt as _;
 use super::{KiroTab, text};
 use crate::{
     acp::AgentCommand,
-    thread::{AgentThread, OptionCategory, ThreadEntry, ThreadEvent, sessions::PastSession},
+    thread::{
+        AgentThread, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, sessions::PastSession,
+    },
 };
 
 /// What Kiro's terminal names the agent that writes workflow recipes.
@@ -1060,8 +1062,8 @@ impl AgentThread {
             self.push_notice(notice, false);
         }
         if let Some((display, prompt)) = follow_up.prompt {
-            self.entries.push(ThreadEntry::User { text: display });
-            self.run_turn(prompt, cx);
+            self.push_user_entry(display);
+            self.run_turn(prompt.into(), cx);
         }
         cx.notify();
     }
@@ -1400,6 +1402,7 @@ impl AgentThread {
         self.fork_kiro_session(
             json!({"createdReason": "tangent", "title": name}),
             name.into(),
+            SessionChange::Switched,
             "Failed to create tangent",
             cx,
         );
@@ -1508,10 +1511,8 @@ impl AgentThread {
                 branch,
             });
         }
-        self.entries.push(ThreadEntry::User {
-            text: display.into(),
-        });
-        self.run_turn(prompt, cx);
+        self.push_user_entry(display);
+        self.run_turn(prompt.into(), cx);
     }
 
     /// What Kiro's terminal does once a turn ends: keep its checkpoint and

@@ -20,9 +20,12 @@ use serde_json::{Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, SlashCommand, ThreadEntry, ThreadEvent, ThreadStatus, UNTITLED,
+    AgentThread, OptionCategory, SessionChange, SlashCommand, ThreadEntry, ThreadEvent,
+    ThreadStatus, UNTITLED,
     activity::{Loading, LoadingEnd, PreviousSession},
-    legacy_models, thread_options,
+    legacy_models,
+    message_queue::MessageQueue,
+    thread_options,
 };
 use crate::{acp::AcpConnection, harness::Harness};
 
@@ -439,7 +442,7 @@ impl AgentThread {
         if self.status.is_running() || !self.can_resume() {
             return;
         }
-        self.load_session(session, picking_up_terminal, cx);
+        self.load_session(session, picking_up_terminal, SessionChange::Switched, cx);
     }
 
     /// Shows a stored session, whatever the thread is busy with.
@@ -447,6 +450,7 @@ impl AgentThread {
         &mut self,
         session: PastSession,
         picking_up_terminal: bool,
+        change: SessionChange,
         cx: &mut Context<Self>,
     ) {
         let Some(connection) = &self.connection else {
@@ -456,7 +460,10 @@ impl AgentThread {
         let request = request_stored_session(connection, &self.features, &session);
         let kept = self.choices_to_keep(SessionOrigin::Stored);
         let is_same = self.session_id.as_ref() == Some(&session_id);
-        let previous = Box::new(self.leave_session());
+        // The queue goes along to a copy of the conversation, which a fork
+        // made, but not to another one.
+        let keeps_queue = is_same || matches!(self.loading, Some(Loading::Fork));
+        let previous = Box::new(self.leave_session(keeps_queue, change));
         let loading = if is_same {
             Loading::Reload(previous)
         } else {
@@ -499,7 +506,7 @@ impl AgentThread {
         let request =
             request_new_session(connection, &self.directory, self.kiro_new_session_meta());
         let kept = self.choices_to_keep(SessionOrigin::New);
-        let previous = Box::new(self.leave_session());
+        let previous = Box::new(self.leave_session(false, SessionChange::Switched));
         self.title = UNTITLED.into();
         self.has_agent_title = false;
         cx.emit(ThreadEvent::TitleChanged);
@@ -514,8 +521,14 @@ impl AgentThread {
     }
 
     /// Empties the thread for another session.
-    fn leave_session(&mut self) -> PreviousSession {
+    fn leave_session(&mut self, keeps_queue: bool, change: SessionChange) -> PreviousSession {
         PreviousSession {
+            queue: if keeps_queue {
+                MessageQueue::default()
+            } else {
+                self.queue.take()
+            },
+            change,
             title: self.title.clone(),
             has_agent_title: self.has_agent_title,
             cost: self.cost.take(),
@@ -841,6 +854,7 @@ impl AgentThread {
             self.options.push(models);
         }
         self.decorate_kiro_options(config_options.unwrap_or_default());
+        self.options_have_changed = true;
     }
 
     pub(super) fn close_session(&self, session_id: schema::SessionId, cx: &mut Context<Self>) {
@@ -865,8 +879,9 @@ impl AgentThread {
     pub(in crate::thread) fn reset_transcript(&mut self) -> super::TranscriptState {
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
+        self.joining_messages.clear();
         super::TranscriptState {
-            entries: std::mem::take(&mut self.entries),
+            entries: self.entries.take(),
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
@@ -875,9 +890,9 @@ impl AgentThread {
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
-            tool_indices: std::mem::take(&mut self.tool_indices),
+            changed_file_sources: std::mem::take(&mut self.changed_file_sources),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
-            unrendered_text: self.unrendered_text.take(),
+            streaming_text: self.streaming_text.take(),
             assistant_message_id: self.assistant_message_id.take(),
             reported_message: self.reported_message.take(),
             turn_credits: self.turn_credits.take(),
@@ -886,7 +901,7 @@ impl AgentThread {
     }
 
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
-        self.entries = state.entries;
+        self.entries.replace(state.entries);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;
@@ -895,9 +910,9 @@ impl AgentThread {
         self.context = state.context;
         self.context_percent = state.context_percent;
         self.last_turn = state.last_turn;
-        self.tool_indices = state.tool_indices;
+        self.changed_file_sources = state.changed_file_sources;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
-        self.unrendered_text = state.unrendered_text;
+        self.streaming_text = state.streaming_text;
         self.assistant_message_id = state.assistant_message_id;
         self.reported_message = state.reported_message;
         self.turn_credits = state.turn_credits;

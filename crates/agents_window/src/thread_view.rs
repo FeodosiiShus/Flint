@@ -210,7 +210,29 @@ impl ThreadView {
                 }
                 cx.notify();
             }),
-            cx.subscribe(&thread, |_, _, _: &ThreadEvent, cx| cx.notify()),
+            cx.subscribe(&thread, |this, _, event: &ThreadEvent, cx| {
+                match event {
+                    ThreadEvent::EntriesReset => {
+                        this.forget_expanded_rows();
+                        this.timeline.reset(0);
+                    }
+                    ThreadEvent::EntriesRemoved(range) => {
+                        this.timeline.splice(range.clone(), 0);
+                    }
+                    ThreadEvent::NewEntry
+                    | ThreadEvent::EntryUpdated(_)
+                    | ThreadEvent::QueueChanged
+                    | ThreadEvent::OptionsChanged
+                    | ThreadEvent::MessageSent
+                    | ThreadEvent::SessionChanged { .. }
+                    | ThreadEvent::StatusChanged
+                    | ThreadEvent::TitleChanged
+                    | ThreadEvent::TurnFinished
+                    | ThreadEvent::SpawnSession { .. } => {}
+                }
+                this.sync_timeline(cx);
+                cx.notify();
+            }),
             cx.observe(&composer, |_, _, cx| cx.notify()),
             cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| match event {
                 EditorEvent::BufferEdited => {
@@ -268,15 +290,19 @@ impl ThreadView {
         let previous_row_count = self.timeline.item_count();
         if row_count < previous_row_count {
             // A cleared or resumed session: rows are other entries now.
-            self.expanded_entries.clear();
-            self.collapsed_thoughts.clear();
-            self.expanded_subagents.clear();
+            self.forget_expanded_rows();
             self.timeline.reset(row_count);
         } else if row_count > previous_row_count {
             let end_row = previous_row_count.saturating_sub(1);
             self.timeline
                 .splice(end_row..end_row, row_count - previous_row_count);
         }
+    }
+
+    fn forget_expanded_rows(&mut self) {
+        self.expanded_entries.clear();
+        self.collapsed_thoughts.clear();
+        self.expanded_subagents.clear();
     }
 
     pub fn send_message(&mut self, _: &SendMessage, window: &mut Window, cx: &mut Context<Self>) {
@@ -896,15 +922,14 @@ impl ThreadView {
         let failed = tool.status == ToolCallStatus::Failed;
         let harness = self.thread.read(cx).harness;
         let (added, removed) = total_counts(&tool.diffs);
-        let omp_view = (harness == Harness::Omp)
-            .then(|| crate::thread::omp::tool_view(tool))
-            .flatten();
+        let omp_view =
+            (harness == Harness::Omp).then(|| tool.reading(crate::thread::omp::tool_view));
+        let omp_view = omp_view.as_deref().and_then(Option::as_ref);
         let omp_body = omp_view
             .as_ref()
             .and_then(|view| omp_tools::render_body(&view.body, cx));
-        let kiro_view = (harness == Harness::KiroCli)
-            .then(|| kiro_tool_view(tool))
-            .flatten();
+        let kiro_view = (harness == Harness::KiroCli).then(|| tool.reading(kiro_tool_view));
+        let kiro_view = kiro_view.as_deref().and_then(Option::as_ref);
         let kiro_details = kiro_view
             .as_ref()
             .is_some_and(|view| kiro_tool_has_details(view, tool));
@@ -954,7 +979,7 @@ impl ThreadView {
         if expandable {
             line = hoverable(line, cx);
         }
-        let subagents = tool.subagents();
+        let subagents = tool.reading(ToolEntry::subagents);
         let details = (expanded && expandable && subagents.is_empty()).then(|| {
             let body = if let Some(body) = omp_body {
                 v_flex().pl_6().pb_2().min_w_0().child(body)
@@ -986,8 +1011,8 @@ impl ThreadView {
         let subagent_cards = (!subagents.is_empty()).then(|| {
             v_flex().pl_6().pb_2().gap_1().min_w_0().children(
                 subagents
-                    .into_iter()
-                    .map(|subagent| self.render_subagent(index, subagent, cx)),
+                    .iter()
+                    .map(|subagent| self.render_subagent(index, subagent.clone(), cx)),
             )
         });
         v_flex()
@@ -4227,6 +4252,7 @@ mod tests {
             raw_input: None,
             tool_name: None,
             failure: None,
+            readings: Default::default(),
         }
     }
 
@@ -4453,6 +4479,7 @@ mod tests {
             raw_input: None,
             tool_name: None,
             failure: None,
+            readings: Default::default(),
         }
     }
 
