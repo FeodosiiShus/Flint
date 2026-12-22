@@ -1,0 +1,25 @@
+name: Probe macOS runners
+
+on:
+  push:
+    branches:
+      - claude/laughing-ride-6qi3ln
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15, macos-26, macos-latest, xcode-27, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - run: |
+          sw_vers
+          sysctl -n hw.ncpu hw.memsize
+          ls -d /Applications/Xcode*.app
+          xcode-select -p
