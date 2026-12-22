@@ -56,8 +56,9 @@ else
   commit="$(git -C "${script_directory}" rev-parse --verify "refs/tags/${tag}^{commit}")"
 fi
 
-publish_worktree="${FLINT_PUBLISH_WORKTREE:-${main_checkout}-publish}"
+publish_worktree="${FLINT_PUBLISH_WORKTREE:-/Users/Shared/Flint-publish}"
 [[ "${publish_worktree}" == /* ]] || publish_worktree="${PWD}/${publish_worktree}"
+[[ "${publish_worktree}/" != "${HOME}/"* ]] || fail "FLINT_PUBLISH_WORKTREE must be outside your home directory, because the app records the path it is built in"
 
 is_linked_worktree_of_this_repository() {
   local physical_path
