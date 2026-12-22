@@ -70,6 +70,12 @@ impl EditorElement {
         let mut rows = Vec::<StickyHeader>::new();
 
         for item in editor.sticky_headers.iter().flatten() {
+            let item_start_row = item.range.start.to_point(snapshot.buffer_snapshot()).row;
+            let end_point = item.range.end.to_point(snapshot.buffer_snapshot());
+            if item_start_row == end_point.row {
+                continue;
+            }
+
             let selection_start = item
                 .selection_range
                 .start
@@ -84,7 +90,6 @@ impl EditorElement {
                 0
             };
             let start_point = Point::new(selection_start.row, start_column);
-            let end_point = item.range.end.to_point(snapshot.buffer_snapshot());
 
             let sticky_row = snapshot
                 .display_snapshot
@@ -165,6 +170,7 @@ impl EditorElement {
         let selected = selected_buffer_ids.contains(&excerpt.buffer_id());
 
         let available_width = hitbox.bounds.size.width - right_margin;
+        let covers_text_with_island = window.on_glass_surface();
 
         let mut header = v_flex()
             .w_full()
@@ -173,13 +179,19 @@ impl EditorElement {
                 div()
                     .w(available_width)
                     .h(FILE_HEADER_HEIGHT as f32 * line_height)
-                    .bg(linear_gradient(
-                        0.,
-                        linear_color_stop(editor_bg_color.opacity(0.), 0.),
-                        linear_color_stop(editor_bg_color, 0.6),
-                    ))
                     .absolute()
-                    .top_0(),
+                    .top_0()
+                    .map(|backdrop| {
+                        if covers_text_with_island {
+                            backdrop.child(ui::island_cover_layer())
+                        } else {
+                            backdrop.bg(linear_gradient(
+                                0.,
+                                linear_color_stop(editor_bg_color.opacity(0.), 0.),
+                                linear_color_stop(editor_bg_color, 0.6),
+                            ))
+                        }
+                    }),
             )
             .child(
                 render_buffer_header(
@@ -440,32 +452,36 @@ impl StickyHeaders {
                 size(line.available_text_width, line_height),
             );
 
-            window.paint_layer(layer_bounds, |window| {
-                window.paint_quad(fill(gutter_bounds, self.gutter_background));
-                window.paint_quad(fill(text_bounds, self.content_background));
-            });
+            if window.on_glass_surface() {
+                ui::paint_island_cover(layer_bounds, window, cx);
+            } else {
+                window.paint_layer(layer_bounds, |window| {
+                    window.paint_quad(fill(gutter_bounds, self.gutter_background));
+                    window.paint_quad(fill(text_bounds, self.content_background));
+                });
 
-            let image_area = ui::window_background_image_area(window);
-            ui::paint_background_image(
-                gutter_bounds,
-                image_area,
-                ui::BackgroundImageTarget::EditorAndTools,
-                self.gutter_background,
-                true,
-                gpui::Corners::default(),
-                window,
-                cx,
-            );
-            ui::paint_background_image(
-                text_bounds,
-                image_area,
-                ui::BackgroundImageTarget::EditorAndTools,
-                self.content_background,
-                true,
-                gpui::Corners::default(),
-                window,
-                cx,
-            );
+                let image_area = ui::window_background_image_area(window);
+                ui::paint_background_image(
+                    gutter_bounds,
+                    image_area,
+                    ui::BackgroundImageTarget::EditorAndTools,
+                    self.gutter_background,
+                    true,
+                    gpui::Corners::default(),
+                    window,
+                    cx,
+                );
+                ui::paint_background_image(
+                    text_bounds,
+                    image_area,
+                    ui::BackgroundImageTarget::EditorAndTools,
+                    self.content_background,
+                    true,
+                    gpui::Corners::default(),
+                    window,
+                    cx,
+                );
+            }
 
             window.paint_layer(layer_bounds, |window| {
                 if line.hitbox.is_hovered(window) {

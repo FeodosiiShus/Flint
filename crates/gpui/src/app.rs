@@ -1820,22 +1820,6 @@ impl App {
         self.platform.should_reduce_motion()
     }
 
-    /// Whether windows draw glass surfaces with the system's own material instead of the
-    /// renderer's emulation.
-    pub fn supports_native_glass(&self) -> bool {
-        self.platform.supports_native_glass()
-    }
-
-    /// Asks windows to draw glass with the system's own material where the platform has it, or
-    /// with the renderer's emulation everywhere, and redraws them when that changes.
-    pub fn set_native_glass_enabled(&mut self, enabled: bool) {
-        let was_native = self.supports_native_glass();
-        self.platform.set_native_glass_enabled(enabled);
-        if self.supports_native_glass() != was_native {
-            self.refresh_windows();
-        }
-    }
-
     /// Restarts the application.
     pub fn restart(&mut self) {
         self.restart_observers

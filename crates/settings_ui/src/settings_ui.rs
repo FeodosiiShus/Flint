@@ -650,7 +650,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::StatusStyle>(render_dropdown)
         .add_basic_renderer::<settings::GitPanelSortBy>(render_dropdown)
         .add_basic_renderer::<settings::GitPanelGroupBy>(render_dropdown)
-        .add_basic_renderer::<settings::ToolWindowIconStyle>(render_dropdown)
         .add_basic_renderer::<settings::PaneSplitDirectionHorizontal>(render_dropdown)
         .add_basic_renderer::<settings::PaneSplitDirectionVertical>(render_dropdown)
         .add_basic_renderer::<settings::PaneSplitDirectionVertical>(render_dropdown)
@@ -4033,6 +4032,7 @@ impl Render for SettingsWindow {
 
         client_side_decorations(
             v_flex()
+                .bg(cx.theme().colors().background)
                 .text_color(cx.theme().colors().text)
                 .size_full()
                 .children(self.title_bar.clone())

@@ -1,6 +1,6 @@
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
-    Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
+    Element, ElementId, Entity, EntityId, GlobalElementId, Hsla, InspectorElementId, IntoElement,
     LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, Size, Style,
     StyleRefinement, TextStyle, WeakEntity,
 };
@@ -13,6 +13,7 @@ use std::{
     any::{TypeId, type_name},
     fmt,
     ops::Range,
+    sync::Arc,
 };
 
 /// A dynamically-typed view handle that can be downcast to a specific `Entity<V>`.
@@ -304,6 +305,7 @@ struct ViewElementCacheKey {
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
     on_glass_surface: bool,
+    glass_fills: Arc<[Hsla]>,
     /// The opacity the view was painted under: a surface fading in or out repaints it, or its
     /// cached primitives would keep the opacity of the frame they were recorded in.
     opacity: f32,
@@ -492,6 +494,8 @@ fn prepaint_view(
                     && element_state.cache_key.content_mask == content_mask
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.on_glass_surface == on_glass_surface
+                    && (Arc::ptr_eq(&element_state.cache_key.glass_fills, &window.glass_fills)
+                        || element_state.cache_key.glass_fills == window.glass_fills)
                     && element_state.cache_key.opacity == opacity
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
@@ -506,6 +510,7 @@ fn prepaint_view(
                     return (None, element_state);
                 }
 
+                let glass_fills = window.glass_fills.clone();
                 let refreshing = mem::replace(&mut window.refreshing, true);
                 let prepaint_start = window.prepaint_index();
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
@@ -529,6 +534,7 @@ fn prepaint_view(
                             content_mask,
                             text_style,
                             on_glass_surface,
+                            glass_fills,
                             opacity,
                         },
                     },

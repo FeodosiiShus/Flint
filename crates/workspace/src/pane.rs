@@ -49,9 +49,8 @@ use theme_settings::ThemeSettings;
 use ui::{
     BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize, ContextMenu,
     DecoratedIcon, Divider, DividerColor, IconButtonShape, IconDecoration, IconDecorationKind,
-    Indicator, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip,
-    background_image_layer, has_any_background_image, has_background_image, prelude::*,
-    right_click_menu,
+    PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip, background_image_layer,
+    has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -867,10 +866,8 @@ impl Pane {
     }
 
     /// A zoomed panel shows no tool window header, so its pane keeps its own tab bar then.
-    pub(crate) fn shows_tab_bar_in_tool_window_header(&self, cx: &App) -> bool {
-        self.tab_bar_in_tool_window_header
-            && !self.zoomed
-            && WorkspaceSettings::get_global(cx).tool_window_headers.show
+    pub(crate) fn shows_tab_bar_in_tool_window_header(&self) -> bool {
+        self.tab_bar_in_tool_window_header && !self.zoomed
     }
 
     pub(crate) fn render_tool_window_header_tab_bar(
@@ -2873,16 +2870,10 @@ impl Pane {
         };
 
         let colors = cx.theme().colors();
-        let knockout_item_color = if WorkspaceSettings::get_global(cx).islands.enabled {
-            if is_active {
-                ui::island_tab_pill_colors(self.has_focus(window, cx), colors).background
-            } else {
-                colors.editor_background
-            }
-        } else if is_active {
-            colors.tab_active_background
+        let knockout_item_color = if is_active {
+            ui::island_tab_pill_colors(self.has_focus(window, cx), colors).background
         } else {
-            colors.tab_bar_background
+            colors.editor_background
         };
 
         let (icon_decoration, icon_color) = if matches!(diagnostic, &DiagnosticSeverity::ERROR) {
@@ -2923,7 +2914,6 @@ impl Pane {
             .unwrap_or(false);
 
         let pane_focused = self.has_focus(window, cx);
-        let islands = WorkspaceSettings::get_global(cx).islands.enabled;
         let (unhovered_label_color, hovered_label_color) = {
             let colors = cx.theme().colors();
             let appearance = cx.theme().appearance();
@@ -2944,22 +2934,20 @@ impl Pane {
                 )),
             )
         };
-        let label_size = islands.then(|| island_tab_label_size(window, cx));
+        let label_size = island_tab_label_size(window, cx);
         let file_color = island_tab_file_color(item, cx);
 
-        let tab_icon_size =
-            if islands && ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).is_none() {
-                IconSize::Custom(gpui::rems(
-                    ISLAND_TAB_ICON_SIZE / f32::from(window.rem_size()),
-                ))
-            } else {
-                ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx)
-            };
+        let tab_icon_size = if ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).is_none() {
+            IconSize::Custom(gpui::rems(
+                ISLAND_TAB_ICON_SIZE / f32::from(window.rem_size()),
+            ))
+        } else {
+            ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx)
+        };
 
         let settings = ItemSettings::get_global(cx);
         let close_side = &settings.close_position;
         let show_close_button = &settings.show_close_button;
-        let indicator = render_item_indicator(item.boxed_clone(), cx);
         let tab_tooltip_content = item.tab_tooltip_content(cx);
         let item_id = item.item_id();
         let is_first_item = ix == 0;
@@ -3007,31 +2995,21 @@ impl Pane {
                     deemphasized: !pane_focused,
                     max_title_len: is_pinned.then_some(12),
                     truncate_title_middle: false,
-                    label_color: islands.then_some(if hovered {
+                    label_color: Some(if hovered {
                         hovered_label_color
                     } else {
                         unhovered_label_color
                     }),
-                    label_size,
+                    label_size: Some(label_size),
                 },
                 window,
                 cx,
             );
             let icon_opacity = ui::island_tab_icon_opacity(is_active, hovered);
             h_flex()
-                .map(|this| {
-                    if islands {
-                        this.gap(ISLAND_TAB_ICON_LABEL_GAP)
-                    } else {
-                        this.gap_1()
-                    }
-                })
+                .gap(ISLAND_TAB_ICON_LABEL_GAP)
                 .children(if let Some(icon) = icon {
-                    Some(if islands {
-                        div().opacity(icon_opacity).child(icon).into_any_element()
-                    } else {
-                        icon
-                    })
+                    Some(div().opacity(icon_opacity).child(icon).into_any_element())
                 } else if !capability.editable() {
                     Some(read_only_toggle(capability == Capability::Read).into_any_element())
                 } else {
@@ -3046,9 +3024,9 @@ impl Pane {
 
         let indicator_color = item_indicator_color(item, cx);
         let dirty_dot_color = indicator_color.map(|color| color.color(cx));
-        let close_button_reveals_on_hover = (islands && indicator_color.is_some())
-            || (matches!(show_close_button, ShowCloseButton::Hover) && !(islands && is_active));
-        let close_reveal_group = if islands && indicator_color.is_some() {
+        let close_button_reveals_on_hover = indicator_color.is_some()
+            || (matches!(show_close_button, ShowCloseButton::Hover) && !is_active);
+        let close_reveal_group = if indicator_color.is_some() {
             ISLAND_TAB_CLOSE_SLOT_GROUP
         } else {
             ""
@@ -3099,17 +3077,11 @@ impl Pane {
                     .shape(IconButtonShape::Square)
                     .size(ButtonSize::None)
                     .chrome_region(ui::ChromeRegion::TabBar)
-                    .map(|this| {
-                        if islands {
-                            this.icon_size(island_close_icon_size)
-                                .box_size(island_close_box_size)
-                                .corner_radius(island_close_box_size / 2.)
-                                .hover_background(island_close_hover_background)
-                                .active_background(island_close_hover_background)
-                        } else {
-                            this.icon_color(Color::Muted).icon_size(IconSize::Small)
-                        }
-                    })
+                    .icon_size(island_close_icon_size)
+                    .box_size(island_close_box_size)
+                    .corner_radius(island_close_box_size / 2.)
+                    .hover_background(island_close_hover_background)
+                    .active_background(island_close_hover_background)
                     .tooltip(tooltip)
                     .into_any_element(),
             )
@@ -3134,54 +3106,50 @@ impl Pane {
                 }
             }
         };
-        let tab_end_slot: Option<AnyElement> = if islands {
-            let dirty_dot = dirty_dot_color.filter(|_| !is_pinned).map(|color| {
+        let dirty_dot = dirty_dot_color.filter(|_| !is_pinned).map(|color| {
+            div()
+                .size(px(ISLAND_TAB_DIRTY_DOT_BOX_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(ISLAND_TAB_DIRTY_DOT_DIAMETER))
+                        .rounded_full()
+                        .bg(color),
+                )
+        });
+        let tab_end_slot: Option<AnyElement> = match (end_slot_button, dirty_dot) {
+            (Some(button), Some(dot)) => Some(
                 div()
-                    .size(px(ISLAND_TAB_DIRTY_DOT_BOX_SIZE))
+                    .relative()
+                    .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .group(ISLAND_TAB_CLOSE_SLOT_GROUP)
+                    .child(button)
                     .child(
                         div()
-                            .size(px(ISLAND_TAB_DIRTY_DOT_DIAMETER))
-                            .rounded_full()
-                            .bg(color),
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover(ISLAND_TAB_CLOSE_SLOT_GROUP, |style| style.invisible())
+                            .child(dot),
                     )
-            });
-            match (end_slot_button, dirty_dot) {
-                (Some(button), Some(dot)) => Some(
-                    div()
-                        .relative()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .group(ISLAND_TAB_CLOSE_SLOT_GROUP)
-                        .child(button)
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .group_hover(ISLAND_TAB_CLOSE_SLOT_GROUP, |style| style.invisible())
-                                .child(dot),
-                        )
-                        .into_any_element(),
-                ),
-                (Some(button), None) => Some(button),
-                (None, Some(dot)) => Some(dot.into_any_element()),
-                (None, None) => None,
-            }
-        } else {
-            end_slot_button
+                    .into_any_element(),
+            ),
+            (Some(button), None) => Some(button),
+            (None, Some(dot)) => Some(dot.into_any_element()),
+            (None, None) => None,
         };
 
         let pane_tab_content = h_flex()
             .id(("pane-tab-content", ix))
             .map(|this| {
-                if islands && !is_active {
+                if !is_active {
                     this.relative()
                         .child(
                             div()
@@ -3234,7 +3202,7 @@ impl Pane {
             })
             .toggle_state(is_active)
             .focused(pane_focused)
-            .islands(islands)
+            .islands(true)
             .file_color(file_color)
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
@@ -3314,7 +3282,6 @@ impl Pane {
                 this.drag_split_direction = None;
                 this.handle_external_paths_drop(paths, window, cx)
             }))
-            .start_slot::<Indicator>(if islands { None } else { indicator })
             .end_slot::<AnyElement>(tab_end_slot)
             .child(pane_tab_content);
 
@@ -3419,7 +3386,7 @@ impl Pane {
 
         let tab_bar_settings = TabBarSettings::get_global(cx);
         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row
-            && !self.shows_tab_bar_in_tool_window_header(cx);
+            && !self.shows_tab_bar_in_tool_window_header();
 
         if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
             self.render_two_row_tab_bar(
@@ -3455,8 +3422,8 @@ impl Pane {
         cx: &mut Context<Pane>,
     ) -> TabBar {
         tab_bar
-            .islands(WorkspaceSettings::get_global(cx).islands.enabled)
-            .in_header(self.shows_tab_bar_in_tool_window_header(cx))
+            .islands(true)
+            .in_header(self.shows_tab_bar_in_tool_window_header())
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
                 |tab_bar| {
@@ -3579,7 +3546,7 @@ impl Pane {
             .child(pinned_tab_bar)
             .child(
                 TabBar::new("unpinned_tab_bar")
-                    .islands(WorkspaceSettings::get_global(cx).islands.enabled)
+                    .islands(true)
                     .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx))
                     .fade_cut_tabs(&self.tab_bar_scroll_handle, self.unpinned_tab_count()),
             )
@@ -3717,10 +3684,7 @@ impl Pane {
         div()
             .id("tab_bar_drop_target")
             .min_w_6()
-            .h(TabBar::strip_height(
-                WorkspaceSettings::get_global(cx).islands.enabled,
-                cx,
-            ))
+            .h(TabBar::strip_height(true, cx))
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -3764,10 +3728,7 @@ impl Pane {
             .id("pinned_tabs_border")
             .debug_selector(|| "pinned_tabs_border".into())
             .min_w_6()
-            .h(TabBar::strip_height(
-                WorkspaceSettings::get_global(cx).islands.enabled,
-                cx,
-            ))
+            .h(TabBar::strip_height(true, cx))
             .flex_grow_1()
             .border_l_1()
             .border_color(cx.theme().colors().border)
@@ -4431,7 +4392,7 @@ impl Render for Pane {
 
         let should_display_tab_bar = self.should_display_tab_bar.clone();
         let display_tab_bar =
-            should_display_tab_bar(window, cx) && !self.shows_tab_bar_in_tool_window_header(cx);
+            should_display_tab_bar(window, cx) && !self.shows_tab_bar_in_tool_window_header();
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };
@@ -5081,10 +5042,6 @@ pub fn item_indicator_color(item: &dyn ItemHandle, cx: &App) -> Option<Color> {
     }
 }
 
-pub fn render_item_indicator(item: Box<dyn ItemHandle>, cx: &App) -> Option<Indicator> {
-    item_indicator_color(item.as_ref(), cx).map(|color| Indicator::dot().color(color))
-}
-
 const TEST_FILE_NAME_MARKERS: [&str; 2] = ["spec", "test"];
 const TEST_DIRECTORY_NAME: &str = "__tests__";
 
@@ -5118,16 +5075,13 @@ fn island_tab_label_size(window: &Window, cx: &App) -> LabelSize {
 impl Render for DraggedTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = ThemeSettings::get_global(cx).ui_font.clone();
-        let islands = WorkspaceSettings::get_global(cx).islands.enabled;
-        let label_color = islands.then(|| {
-            Color::Custom(ui::island_tab_label_color(
-                self.is_active,
-                true,
-                false,
-                cx.theme().colors(),
-                cx.theme().appearance(),
-            ))
-        });
+        let label_color = Some(Color::Custom(ui::island_tab_label_color(
+            self.is_active,
+            true,
+            false,
+            cx.theme().colors(),
+            cx.theme().appearance(),
+        )));
         let label = self.item.tab_content(
             TabContentParams {
                 detail: Some(self.detail),
@@ -5137,7 +5091,7 @@ impl Render for DraggedTab {
                 max_title_len: None,
                 truncate_title_middle: false,
                 label_color,
-                label_size: islands.then(|| island_tab_label_size(window, cx)),
+                label_size: Some(island_tab_label_size(window, cx)),
             },
             window,
             cx,
@@ -5153,7 +5107,7 @@ impl Render for DraggedTab {
         Tab::new("")
             .toggle_state(self.is_active)
             .focused(true)
-            .islands(islands)
+            .islands(true)
             .file_color(island_tab_file_color(self.item.as_ref(), cx))
             .child(
                 h_flex()
@@ -6082,10 +6036,14 @@ mod tests {
         };
         let fills_without_image = count_editor_fills(cx);
 
-        let editor_image = ui::BackgroundImagePaintLayer {
-            image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        let editor_image_data =
+            std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
                 image::RgbaImage::new(1, 1),
-            )])),
+            )]));
+        let editor_image = ui::BackgroundImagePaintLayer {
+            image: editor_image_data.clone(),
+            blurred: editor_image_data,
+            opacity: 1.,
             mode: ui::BackgroundImageMode::Scale,
             alignment: ui::BackgroundImageAlignment::Center,
         };
@@ -6109,15 +6067,14 @@ mod tests {
 
     struct PaneHost {
         pane: Entity<Pane>,
-        on_glass: bool,
+        in_docked_island: bool,
     }
 
     impl Render for PaneHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let host = div().size_full();
-            if self.on_glass {
-                host.tool_window_surface(px(8.), cx)
-                    .child(self.pane.clone())
+            if self.in_docked_island {
+                host.uncovered_surface(cx).child(self.pane.clone())
             } else {
                 host.child(self.pane.clone())
             }
@@ -6125,7 +6082,9 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_empty_pane_on_glass_leaves_the_glass_uncovered(cx: &mut TestAppContext) {
+    async fn test_empty_pane_in_a_docked_island_leaves_the_island_uncovered(
+        cx: &mut TestAppContext,
+    ) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, None, cx).await;
@@ -6135,7 +6094,7 @@ mod tests {
             cx.update(|_, cx| gpui::Background::from(cx.theme().colors().editor_background));
 
         let mut editor_fills = Vec::new();
-        for on_glass in [false, true] {
+        for in_docked_island in [false, true] {
             let pane = workspace.update_in(cx, |workspace, window, cx| {
                 cx.new(|cx| {
                     Pane::new(
@@ -6150,13 +6109,19 @@ mod tests {
                     )
                 })
             });
-            let (_host, host_cx) = cx.add_window_view(|_, _| PaneHost { pane, on_glass });
+            let (_host, host_cx) = cx.add_window_view(|_, _| PaneHost {
+                pane,
+                in_docked_island,
+            });
             host_cx.update(|window, cx| {
+                let image = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(1, 1),
+                )]));
                 let images = ui::WindowBackgroundImages {
                     editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                        image: std::sync::Arc::new(gpui::RenderImage::new(vec![
-                            image::Frame::new(image::RgbaImage::new(1, 1)),
-                        ])),
+                        image: image.clone(),
+                        blurred: image,
+                        opacity: 1.,
                         mode: ui::BackgroundImageMode::Scale,
                         alignment: ui::BackgroundImageAlignment::Center,
                     }),
@@ -6182,8 +6147,8 @@ mod tests {
         assert_eq!(
             editor_fills,
             [1, 0],
-            "an empty pane covers the editor image with the editor background, except on glass, \
-             where an opaque placeholder would flash over a tool window until its first item"
+            "an empty pane covers the editor image with the editor background, except in a docked \
+             island, where an opaque placeholder would flash over it until its first item"
         );
     }
 
@@ -6196,10 +6161,14 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
         cx.run_until_parked();
 
-        let empty_frame_image = ui::BackgroundImagePaintLayer {
-            image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        let empty_frame_data =
+            std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
                 image::RgbaImage::new(600, 600),
-            )])),
+            )]));
+        let empty_frame_image = ui::BackgroundImagePaintLayer {
+            image: empty_frame_data.clone(),
+            blurred: empty_frame_data,
+            opacity: 1.,
             mode: ui::BackgroundImageMode::Plain,
             alignment: ui::BackgroundImageAlignment::TopLeft,
         };

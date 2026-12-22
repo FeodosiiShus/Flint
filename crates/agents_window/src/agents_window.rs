@@ -24,19 +24,20 @@ use git_ui_core::worktree_dialog::{
 };
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, AnyView, AnyWindowHandle, App,
-    AppContext as _, AsyncApp, BorrowAppContext as _, BoxShadow, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Global, Hsla, KeyContext, PathPromptOptions, PromptLevel, Render,
+    AppContext as _, AsyncApp, BorrowAppContext as _, Context, Corners, Entity, EventEmitter,
+    FocusHandle, Focusable, Global, KeyContext, PathPromptOptions, Pixels, PromptLevel, Render,
     SharedString, StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
-    actions, ease_out_quint, point, px, size,
+    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions, ease_out_quint, point,
+    px, size,
 };
 use picker::Picker;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, CloseButton, CloseButtonSize, ContextMenu,
-    GLASS_MOTION_LONG, GLASS_RADIUS_MEDIUM, KeyBinding, PopoverMenu, PopoverMenuHandle,
-    ToolbarWidgetColors, Tooltip, glass_motion_duration, prelude::*,
+    GLASS_MOTION_LONG, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, IslandMetrics, KeyBinding,
+    PopoverMenu, PopoverMenuHandle, ToolbarWidgetColors, Tooltip, glass_motion_duration,
+    prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{AgentActivity, AgentActivityId, AppState, MultiWorkspace, OpenOptions, Workspace};
@@ -84,6 +85,7 @@ const SIDEBAR_WIDTH: f32 = 260.;
 const TITLEBAR_HEIGHT: f32 = 38.;
 /// The session's title bar, which floats over the top of its timeline.
 const SESSION_HEADER_HEIGHT: f32 = TITLEBAR_HEIGHT + 10.;
+const ISLAND_EDGE_WIDTH: Pixels = px(1.);
 const SESSION_ROW_HEIGHT: f32 = 32.;
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
@@ -195,7 +197,6 @@ pub fn open_agents_window(
             show: true,
             is_movable: true,
             app_owns_titlebar_drag: true,
-            window_background: WindowBackgroundAppearance::Blurred,
             window_min_size: Some(size(px(720.), px(440.))),
             app_id: Some(
                 release_channel::ReleaseChannel::global(cx)
@@ -1748,21 +1749,9 @@ impl AgentsWindow {
             }
             rows.push(self.render_session_row(session, cx));
         }
-        let island = v_flex()
-            .debug_selector(|| "agents-sidebar".into())
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
-            .h_full()
-            .debug_selector(|| "agents-window-sidebar".into());
-        let island = island.sidebar_glass_surface(sidebar_surface(cx), cx);
-        let island = if ui::bar_is_glass(cx) {
-            island.glass_fills(sidebar_glass_fills(cx))
-        } else {
-            island
-        };
-        let island = island
-            .border_r_1()
-            .border_color(cx.theme().colors().border_variant.opacity(0.35))
+        let content = v_flex()
+            .size_full()
+            .uncovered_surface(cx)
             .child(div().h(px(TITLEBAR_HEIGHT)).flex_none())
             .child(
                 h_flex()
@@ -1802,11 +1791,16 @@ impl AgentsWindow {
                     })
                     .children(rows),
             );
-        island
+        div()
+            .debug_selector(|| "agents-window-sidebar".into())
+            .w(px(SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .child(ui::island(content, cx))
     }
 
     fn render_session_row(&self, session: &AgentSession, cx: &mut Context<Self>) -> AnyElement {
-        let fills = ToolbarWidgetColors::current(cx);
+        let fills = ToolbarWidgetColors::on_frame(cx);
         let focus_color = cx.theme().colors().border_focused;
         let id = session.id;
         let activity_id = session.activity_id;
@@ -1824,15 +1818,15 @@ impl AgentsWindow {
             .gap_2()
             .rounded(GLASS_RADIUS_MEDIUM)
             .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .map(|row| {
-                let style = session_row_style(selected, fills);
-                row.when_some(style.fill, |row, fill| row.bg(fill))
-                    .shadow(style.shadows)
+            .border_color(if selected {
+                fills.hairline
+            } else {
+                gpui::transparent_black()
             })
+            .cursor_pointer()
+            .when(selected, |row| row.bg(fills.open))
             .when(!selected, |row| {
-                row.hover(move |style| style.bg(fills.rest))
+                row.hover(move |style| style.bg(fills.hover))
             })
             .active(move |style| style.bg(fills.open))
             .focus_visible(move |style| style.border_color(focus_color))
@@ -1865,7 +1859,7 @@ impl AgentsWindow {
     }
 
     fn render_harness_pill(&self, harness: Harness, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
+        let fills = ToolbarWidgetColors::on_frame(cx);
         let selected = harness == self.selected_harness;
         let installed = self.is_installed(harness);
         let color = if selected {
@@ -1879,18 +1873,18 @@ impl AgentsWindow {
             .h(px(26.))
             .px_2p5()
             .gap_1p5()
-            .rounded_full()
+            .rounded(GLASS_RADIUS_SMALL)
             .border_1()
             .cursor_pointer()
             .border_color(if selected {
-                colors.border_focused.opacity(0.55)
+                fills.hairline
             } else {
                 gpui::transparent_black()
             })
-            .when(selected, |this| {
-                this.bg(colors.element_selected.opacity(0.55))
+            .when(selected, |this| this.bg(fills.open))
+            .when(!selected, |this| {
+                this.hover(move |style| style.bg(fills.hover))
             })
-            .hover(|style| style.bg(colors.element_hover.opacity(0.55)))
             .when(!installed, |this| {
                 this.opacity(0.45).tooltip(Tooltip::text(format!(
                     "{} is not installed. Install it with: {}",
@@ -2255,13 +2249,110 @@ impl AgentsWindow {
             )
     }
 
-    fn render_session(&self, session: &AgentSession, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
+    fn render_session(
+        &self,
+        session: &AgentSession,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let editor_background = cx.theme().colors().editor_background;
         let thread = session.thread.read(cx);
         let subtitle = session_subtitle(session);
         let changed_files = thread.changed_file_count();
-        let review_open = session.view.read(cx).review_open;
-        let hairline = ToolbarWidgetColors::current(cx).hairline;
+        let view = session.view.read(cx);
+        let review_open = view.review_open;
+        let metrics = IslandMetrics::current(cx);
+        let review_width = view
+            .review_panel()
+            .is_some()
+            .then(|| inspector::panel_width(window.viewport_size().width) + metrics.column_gap);
+        let hairline = ToolbarWidgetColors::on_frame(cx).hairline;
+        let buttons = h_flex()
+            .flex_none()
+            .gap_1()
+            .child(
+                div().debug_selector(|| "toggle-review".into()).child(
+                    Button::new(
+                        "toggle-review",
+                        if changed_files == 0 {
+                            "Review".to_string()
+                        } else {
+                            format!("Review · {changed_files}")
+                        },
+                    )
+                    .style(ButtonStyle::Subtle)
+                    .label_size(LabelSize::Small)
+                    .toggle_state(review_open)
+                    .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
+                    .tooltip(Tooltip::for_action_title("Review Changes", &ToggleReview))
+                    .on_click({
+                        let view = session.view.downgrade();
+                        move |_, window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.toggle_review(&ToggleReview, window, cx)
+                            })
+                            .ok();
+                        }
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "browse-session-files".into())
+                    .child(
+                        IconButton::new("browse-session-files", IconName::FolderOpen)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Browse Files"))
+                            .on_click({
+                                let view = session.view.downgrade();
+                                move |_, window, cx| {
+                                    view.update(cx, |view, cx| view.browse_files(window, cx))
+                                        .ok();
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                div().debug_selector(|| "open-session-folder".into()).child(
+                    IconButton::new("open-session-folder", IconName::ArrowUpRight)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::for_action_title(
+                            "Open Folder in Flint",
+                            &OpenSessionFolder,
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_session_folder(&OpenSessionFolder, window, cx)
+                        })),
+                ),
+            )
+            .child(
+                CloseButton::new("close-session", CloseButtonSize::Header)
+                    .aria_label("Stop and close session")
+                    .tooltip(Tooltip::for_action_title(
+                        "Stop and Close Session",
+                        &CloseSession,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_session(&CloseSession, window, cx)
+                    })),
+            );
+        let (header_buttons, inspector_strip) = match review_width {
+            Some(width) => (
+                None,
+                Some(
+                    h_flex()
+                        .flex_none()
+                        .w(width)
+                        .justify_end()
+                        .pr_2()
+                        .pt_1()
+                        .border_b_1()
+                        .border_color(gpui::transparent_black())
+                        .child(buttons),
+                ),
+            ),
+            None => (Some(buttons), None),
+        };
 
         div()
             .relative()
@@ -2273,110 +2364,42 @@ impl AgentsWindow {
                 AnyView::from(session.view.clone()).cached(StyleRefinement::default().size_full()),
             ))
             .child(
-                h_flex()
-                    .debug_selector(|| "agents-session-header".into())
+                div()
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(SESSION_HEADER_HEIGHT))
-                    .pl_4()
-                    .pr_2()
-                    .pt_1()
-                    .gap_3()
-                    .justify_between()
-                    .bar_surface(colors.editor_background, cx)
-                    .border_b_1()
-                    .border_color(hairline)
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(Label::new(thread.title.clone()).truncate())
-                            .child(
-                                Label::new(subtitle)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                    )
+                    .top(ISLAND_EDGE_WIDTH)
+                    .left(ISLAND_EDGE_WIDTH)
+                    .right(ISLAND_EDGE_WIDTH)
+                    .h(px(SESSION_HEADER_HEIGHT) - ISLAND_EDGE_WIDTH)
+                    .flex()
                     .child(
                         h_flex()
-                            .gap_1()
+                            .debug_selector(|| "agents-session-header".into())
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .pl_4()
+                            .pr_2()
+                            .pt_1()
+                            .gap_3()
+                            .rounded_t(metrics.corner_radius - ISLAND_EDGE_WIDTH)
+                            .bar_surface(editor_background, cx)
+                            .border_b_1()
+                            .border_color(hairline)
                             .child(
-                                div().debug_selector(|| "toggle-review".into()).child(
-                                    Button::new(
-                                        "toggle-review",
-                                        if changed_files == 0 {
-                                            "Review".to_string()
-                                        } else {
-                                            format!("Review · {changed_files}")
-                                        },
-                                    )
-                                    .style(ButtonStyle::Subtle)
-                                    .label_size(LabelSize::Small)
-                                    .toggle_state(review_open)
-                                    .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
-                                    .tooltip(Tooltip::for_action_title(
-                                        "Review Changes",
-                                        &ToggleReview,
-                                    ))
-                                    .on_click({
-                                        let view = session.view.downgrade();
-                                        move |_, window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.toggle_review(&ToggleReview, window, cx)
-                                            })
-                                            .ok();
-                                        }
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "browse-session-files".into())
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(thread.title.clone()).truncate())
                                     .child(
-                                        IconButton::new(
-                                            "browse-session-files",
-                                            IconName::FolderOpen,
-                                        )
-                                        .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::text("Browse Files"))
-                                        .on_click({
-                                            let view = session.view.downgrade();
-                                            move |_, window, cx| {
-                                                view.update(cx, |view, cx| {
-                                                    view.browse_files(window, cx)
-                                                })
-                                                .ok();
-                                            }
-                                        }),
+                                        Label::new(subtitle)
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted)
+                                            .truncate(),
                                     ),
                             )
-                            .child(
-                                div().debug_selector(|| "open-session-folder".into()).child(
-                                    IconButton::new("open-session-folder", IconName::ArrowUpRight)
-                                        .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::for_action_title(
-                                            "Open Folder in Flint",
-                                            &OpenSessionFolder,
-                                        ))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_session_folder(&OpenSessionFolder, window, cx)
-                                        })),
-                                ),
-                            )
-                            .child(
-                                CloseButton::new("close-session", CloseButtonSize::Header)
-                                    .aria_label("Stop and close session")
-                                    .tooltip(Tooltip::for_action_title(
-                                        "Stop and Close Session",
-                                        &CloseSession,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_session(&CloseSession, window, cx)
-                                    })),
-                            ),
-                    ),
+                            .children(header_buttons),
+                    )
+                    .children(inspector_strip),
             )
     }
 }
@@ -2520,11 +2543,15 @@ async fn resolve_checkout(
 }
 
 impl Render for AgentsWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match self.active_session() {
-            Some(session) => self.render_session(session, cx).into_any_element(),
-            None => self.render_composer(cx).into_any_element(),
+            Some(session) => self.render_session(session, window, cx).into_any_element(),
+            None => {
+                let composer = self.render_composer(cx).into_any_element();
+                ui::island(composer, cx).into_any_element()
+            }
         };
+        let metrics = IslandMetrics::current(cx);
         let sidebar = self.render_sidebar(cx).into_any_element();
         let drag_area = self.render_titlebar_drag_area(cx).into_any_element();
         let colors = cx.theme().colors();
@@ -2553,12 +2580,17 @@ impl Render for AgentsWindow {
             }))
             .relative()
             .size_full()
+            .px(metrics.column_gap)
+            .py(metrics.gap)
+            .gap(metrics.column_gap)
+            .bg(colors.background)
             .text_color(colors.text)
             .font(
                 theme_settings::ThemeSettings::get_global(cx)
                     .ui_font
                     .clone(),
             )
+            .child(ui::frame_image_layer(Corners::default()))
             // Painted first so the header's buttons sit above it and get the
             // clicks.
             .child(drag_area)
@@ -2569,7 +2601,6 @@ impl Render for AgentsWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .bg(content_surface(cx))
                     .child(content),
             )
     }
@@ -2659,58 +2690,10 @@ fn render_status(
         })
 }
 
-fn sidebar_surface(cx: &App) -> gpui::Hsla {
-    cx.theme().colors().panel_background
-}
-
-fn sidebar_glass_fills(cx: &App) -> Arc<[Hsla]> {
-    let colors = cx.theme().colors();
-    Arc::from([
-        colors.background,
-        colors.surface_background,
-        colors.elevated_surface_background,
-        colors.panel_background,
-        colors.editor_background,
-        colors.editor_gutter_background,
-        colors.editor_subheader_background,
-        colors.tab_bar_background,
-        colors.toolbar_background,
-        colors.terminal_background,
-        colors.terminal_ansi_background,
-        colors.title_bar_background,
-        colors.status_bar_background,
-    ])
-}
-
-fn content_surface(cx: &App) -> gpui::Hsla {
-    cx.theme().colors().editor_background
-}
-
 /// The glass card both composers are drawn on — the new session page's and a session's — and
 /// the other cards that float with them.
 pub(crate) fn composer_card(cx: &App) -> Div {
     v_flex().w_full().composer_surface(cx)
-}
-
-/// How a session row in the sidebar is filled and lit. The selected row is raised like a glass
-/// control, with the capsule's hairline and specular rim; the others are flat until hovered.
-struct SessionRowStyle {
-    fill: Option<Hsla>,
-    shadows: Vec<BoxShadow>,
-}
-
-fn session_row_style(selected: bool, fills: ToolbarWidgetColors) -> SessionRowStyle {
-    if selected {
-        SessionRowStyle {
-            fill: Some(fills.hover),
-            shadows: fills.capsule_shadows(),
-        }
-    } else {
-        SessionRowStyle {
-            fill: None,
-            shadows: Vec::new(),
-        }
-    }
 }
 
 /// The message a failed session starts again with: its first one, as long as the agent never

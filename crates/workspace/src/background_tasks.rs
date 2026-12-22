@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui::{Animation, AnimationExt, Entity, EntityId, Hsla, Subscription, WeakEntity};
-use ui::{Tooltip, prelude::*};
+use ui::{StyledSurface as _, Tooltip, prelude::*};
 
 use crate::Workspace;
 
@@ -9,7 +9,6 @@ const PROGRESS_BAR_WIDTH: Pixels = px(104.);
 const PROGRESS_BAR_HEIGHT: Pixels = px(4.);
 const INDETERMINATE_SEGMENT_FRACTION: f32 = 0.3;
 const INDETERMINATE_CYCLE: Duration = Duration::from_millis(1200);
-const PILL_CORNER_RADIUS: Pixels = px(6.);
 const PILL_VERTICAL_PADDING: Pixels = px(6.);
 const PILL_HORIZONTAL_PADDING: Pixels = px(10.);
 const PILL_CONTENT_GAP: Pixels = px(10.);
@@ -174,11 +173,7 @@ impl Render for BackgroundTaskIndicator {
             .gap(PILL_CONTENT_GAP)
             .py(PILL_VERTICAL_PADDING)
             .px(PILL_HORIZONTAL_PADDING)
-            .rounded(PILL_CORNER_RADIUS)
-            .border_1()
-            .border_color(colors.border_variant)
-            .bg(colors.elevated_surface_background)
-            .shadow_sm()
+            .popup_surface(cx)
             .child(Label::new(progress.title().clone()).size(LabelSize::Small))
             .child(progress_bar)
             .when_some(progress.details().cloned(), |this, details| {

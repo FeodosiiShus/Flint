@@ -42,6 +42,8 @@ pub enum BackgroundImageArea {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundImagePaintLayer {
     pub image: Arc<RenderImage>,
+    pub blurred: Arc<RenderImage>,
+    pub opacity: f32,
     pub mode: BackgroundImageMode,
     pub alignment: BackgroundImageAlignment,
 }
@@ -243,6 +245,26 @@ pub fn paint_background_image(
     let Some(layer) = BackgroundImageLayers::layer(window_id, target, cx) else {
         return;
     };
+    paint_layer_picture(
+        layer,
+        &layer.image,
+        layer.opacity,
+        bounds,
+        area,
+        corner_radii,
+        window,
+    );
+}
+
+pub(crate) fn paint_layer_picture(
+    layer: &BackgroundImagePaintLayer,
+    picture: &Arc<RenderImage>,
+    opacity: f32,
+    bounds: Bounds<Pixels>,
+    area: Bounds<Pixels>,
+    corner_radii: Corners<Pixels>,
+    window: &mut Window,
+) {
     let rects = background_image_rects(
         area,
         bounds,
@@ -257,24 +279,56 @@ pub fn paint_background_image(
     };
     window.with_content_mask(Some(surface_mask), |window| {
         for rect in rects {
-            let image = layer.image.clone();
             let (painted_bounds, image_bounds) = if layer.mode == BackgroundImageMode::Scale {
                 (rect, rect)
             } else {
                 (bounds, rect)
             };
             window
-                .paint_image(
+                .paint_image_with_opacity(
                     painted_bounds,
                     image_bounds,
                     Corners::default(),
-                    image,
+                    picture.clone(),
                     0,
                     false,
+                    opacity,
                 )
                 .log_err();
         }
     });
+}
+
+pub fn frame_image_opacity(opacity: f32) -> f32 {
+    1. - (1. - opacity).powi(3)
+}
+
+pub fn frame_image_layer(corner_radii: Corners<Pixels>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let window_id = window.window_handle().window_id();
+            let Some(layer) =
+                BackgroundImageLayers::layer(window_id, BackgroundImageTarget::EditorAndTools, cx)
+            else {
+                return;
+            };
+            let area = window_background_image_area(window);
+            paint_layer_picture(
+                layer,
+                &layer.image,
+                frame_image_opacity(layer.opacity),
+                bounds,
+                area,
+                corner_radii,
+                window,
+            );
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 pub fn background_image_layer(
@@ -503,10 +557,13 @@ mod tests {
     #[gpui::test]
     fn any_background_image_counts_both_images_of_the_window(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();
+        let picture = Arc::new(RenderImage::new(vec![::image::Frame::new(
+            ::image::RgbaImage::new(1, 1),
+        )]));
         let layer = BackgroundImagePaintLayer {
-            image: Arc::new(RenderImage::new(vec![::image::Frame::new(
-                ::image::RgbaImage::new(1, 1),
-            )])),
+            image: picture.clone(),
+            blurred: picture,
+            opacity: 1.,
             mode: BackgroundImageMode::Scale,
             alignment: BackgroundImageAlignment::Center,
         };

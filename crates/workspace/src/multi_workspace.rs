@@ -2247,11 +2247,7 @@ impl Render for MultiWorkspace {
             gpui::Decorations::Server => None,
             gpui::Decorations::Client { tiling } => Some(tiling),
         };
-        let frame_image = ui::background_image_layer(
-            ui::BackgroundImageTarget::EditorAndTools,
-            ui::BackgroundImageArea::Window,
-            frame_background,
-            false,
+        let frame_image = ui::frame_image_layer(
             client_tiling
                 .map(theme::client_decoration_corner_radii)
                 .unwrap_or_default(),

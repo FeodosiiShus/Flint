@@ -29,10 +29,9 @@ use serde_json::Value;
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
-    ContextMenu, DropdownMenu, DropdownStyle, GLASS_ISLAND_INSET, GLASS_LINE_HEIGHT,
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
-    GLASS_TEXT_SIZE, HighlightedLabel, ListItem, ListItemSpacing, PopoverMenu, Tooltip,
-    capsule_radius, prelude::*,
+    ContextMenu, DropdownMenu, DropdownStyle, GLASS_LINE_HEIGHT, GLASS_RADIUS_LARGE,
+    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE,
+    HighlightedLabel, IslandMetrics, ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -1296,7 +1295,6 @@ impl ThreadView {
         if thread.permissions.is_empty() {
             return None;
         }
-        let colors = cx.theme().colors();
         let cards = thread
             .permissions
             .iter()
@@ -1339,13 +1337,11 @@ impl ThreadView {
                                 },
                             ))
                         });
-                v_flex()
+                composer_card(cx)
                     .gap_2()
                     .p_3()
-                    .rounded_lg()
                     .border_1()
                     .border_color(cx.theme().status().warning_border)
-                    .bg(colors.element_background.opacity(0.7))
                     .child(
                         h_flex()
                             .gap_2()
@@ -1412,18 +1408,13 @@ impl ThreadView {
             done as f32 / total as f32
         };
         Some(
-            v_flex()
+            composer_card(cx)
                 .debug_selector(|| "thread-plan".into())
-                .w_full()
                 .min_w_0()
                 .overflow_hidden()
                 .gap_2()
                 .px_3()
                 .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(colors.border_variant.opacity(0.7))
-                .bg(colors.element_background.opacity(0.5))
                 .child(
                     h_flex()
                         .debug_selector(|| "thread-plan-header".into())
@@ -2004,7 +1995,7 @@ impl ThreadView {
                 .child(
                     composer_card(cx)
                         .w_auto()
-                        .rounded(capsule_radius(px(JUMP_TO_LATEST_HEIGHT)))
+                        .rounded(GLASS_RADIUS_MEDIUM)
                         .h(px(JUMP_TO_LATEST_HEIGHT))
                         .justify_center()
                         .px_1()
@@ -2080,6 +2071,10 @@ impl ThreadView {
         }
     }
 
+    pub(crate) fn review_panel(&self) -> Option<&Entity<Inspector>> {
+        self.inspector.as_ref().filter(|_| self.review_open)
+    }
+
     pub fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.read(cx).open_terminal(cx);
@@ -2108,8 +2103,75 @@ impl Render for ThreadView {
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(cx);
         let jump_to_latest = self.render_jump_to_latest(cx);
-        let review = self.inspector.clone().filter(|_| self.review_open);
+        let review = self.review_panel().cloned();
         let content_background = cx.theme().colors().editor_background;
+        let metrics = IslandMetrics::current(cx);
+        let conversation = div()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("thread-timeline")
+                    .debug_selector(|| "thread-timeline".into())
+                    .absolute()
+                    .top(px(SESSION_HEADER_HEIGHT))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        list(
+                            self.timeline.clone(),
+                            cx.processor(|this, index, window, cx| {
+                                this.render_timeline_row(index, window, cx)
+                            }),
+                        )
+                        .size_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .pb(self.composer_height.get()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .min_w_0()
+                    .items_stretch()
+                    .block_mouse_except_scroll()
+                    .bg(scroll_edge(content_background))
+                    .child(height_probe(self.composer_height.clone(), cx.entity_id()))
+                    .child(
+                        v_flex()
+                            .mx_auto()
+                            .w_full()
+                            .min_w_0()
+                            .max_w(px(TIMELINE_WIDTH))
+                            .px_6()
+                            .pt_2()
+                            .pb_3()
+                            .gap_2()
+                            .debug_selector(|| "thread-composer-column".into())
+                            .children(jump_to_latest)
+                            .children(sign_in)
+                            .children(permissions)
+                            .children(elicitations)
+                            .children(plan)
+                            .children(kiro_status)
+                            .children(kiro_panel)
+                            .children(omp_status)
+                            .children(omp_panel)
+                            .children(suggestions)
+                            .child(composer)
+                            .child(footer),
+                    ),
+            );
 
         h_flex()
             .track_focus(&self.focus_handle)
@@ -2120,95 +2182,17 @@ impl Render for ThreadView {
             .min_h_0()
             .items_stretch()
             .overflow_hidden()
+            .gap(metrics.column_gap)
             .child(
                 div()
-                    .relative()
+                    .debug_selector(|| "thread-island".into())
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .h_full()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id("thread-timeline")
-                            .debug_selector(|| "thread-timeline".into())
-                            .absolute()
-                            .top(px(SESSION_HEADER_HEIGHT))
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(
-                                list(
-                                    self.timeline.clone(),
-                                    cx.processor(|this, index, window, cx| {
-                                        this.render_timeline_row(index, window, cx)
-                                    }),
-                                )
-                                .size_full()
-                                .min_w_0()
-                                .min_h_0()
-                                .pb(self.composer_height.get()),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .min_w_0()
-                            .items_stretch()
-                            .block_mouse_except_scroll()
-                            .bg(scroll_edge(content_background))
-                            .child(height_probe(self.composer_height.clone(), cx.entity_id()))
-                            .child(
-                                v_flex()
-                                    .mx_auto()
-                                    .w_full()
-                                    .min_w_0()
-                                    .max_w(px(TIMELINE_WIDTH))
-                                    .px_6()
-                                    .pt_2()
-                                    .pb_3()
-                                    .gap_2()
-                                    .debug_selector(|| "thread-composer-column".into())
-                                    .children(jump_to_latest)
-                                    .children(sign_in)
-                                    .children(permissions)
-                                    .children(elicitations)
-                                    .children(plan)
-                                    .children(kiro_status)
-                                    .children(kiro_panel)
-                                    .children(omp_status)
-                                    .children(omp_panel)
-                                    .children(suggestions)
-                                    .child(composer)
-                                    .child(footer),
-                            ),
-                    ),
+                    .child(ui::island(conversation, cx)),
             )
-            .children(review.map(|inspector| {
-                div()
-                    .min_h_0()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .pt(px(SESSION_HEADER_HEIGHT))
-                    .pr(GLASS_ISLAND_INSET)
-                    .pb(GLASS_ISLAND_INSET)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(inspector),
-                    )
-            }))
+            .children(review)
     }
 }
 

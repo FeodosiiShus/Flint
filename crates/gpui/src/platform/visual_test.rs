@@ -226,14 +226,6 @@ impl Platform for VisualTestPlatform {
         self.platform.should_reduce_motion()
     }
 
-    fn supports_native_glass(&self) -> bool {
-        self.platform.supports_native_glass()
-    }
-
-    fn set_native_glass_enabled(&self, enabled: bool) {
-        self.platform.set_native_glass_enabled(enabled);
-    }
-
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         self.clipboard.lock().clone()
     }

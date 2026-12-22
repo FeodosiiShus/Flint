@@ -1832,6 +1832,10 @@ impl Editor {
                     Some(syntax.as_ref()),
                 )
                 .into_iter()
+                .filter(|outline_item| {
+                    outline_item.range.start.to_point(&buffer).row
+                        != outline_item.range.end.to_point(&buffer).row
+                })
                 .filter_map(|outline_item| {
                     Some(OutlineItem {
                         depth: outline_item.depth,
@@ -2577,6 +2581,7 @@ impl Editor {
             window,
             cx,
         ));
+        cx.notify();
     }
 
     pub fn mouse_menu_is_focused(&self, window: &Window, cx: &App) -> bool {
@@ -3440,7 +3445,10 @@ impl Editor {
         dismissed |= hide_hover(self, cx);
         dismissed |= self.hide_signature_help(cx, SignatureHelpHiddenBy::Escape);
         dismissed |= self.hide_context_menu(window, cx).is_some();
-        dismissed |= self.mouse_context_menu.take().is_some();
+        if self.mouse_context_menu.take().is_some() {
+            cx.notify();
+            dismissed = true;
+        }
         dismissed |= self.snippet_stack.pop().is_some();
 
         if self.mode.is_full() && self.has_active_diagnostic_group() {

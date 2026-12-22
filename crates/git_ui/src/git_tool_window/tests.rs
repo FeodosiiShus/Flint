@@ -310,30 +310,36 @@ fn tab_strip_drops_non_selected_tabs_from_the_edges_and_squeezes_the_last_one() 
 }
 
 #[test]
-fn tab_metrics_follow_content_label_and_islands_painter() {
+fn tab_metrics_follow_content_label() {
     assert_eq!(tab_width(px(40.), false), px(64.));
     assert_eq!(tab_width(px(40.), true), px(83.));
     assert_eq!(tab_width(px(1000.), false), px(400.));
     assert_eq!(pill_vertical_geometry(px(40.)), (px(6.), px(28.)));
     assert_eq!(pill_vertical_geometry(px(32.)), (px(4.), px(24.)));
+}
 
-    let colors = theme::ThemeColors::dark();
-    let focused_pill = ui::island_tab_pill_colors(true, &colors);
-    let active = tab_decoration(true, true, true, &colors);
-    assert_eq!(active.fill, Some(focused_pill.background));
-    assert_eq!(active.border, Some(focused_pill.border));
-    assert_eq!(active.hover_fill, None);
-    let inactive = tab_decoration(true, false, true, &colors);
-    assert_eq!(
-        inactive.fill,
-        Some(ui::island_tab_pill_colors(false, &colors).background)
-    );
-    assert!(inactive.hover_fill.is_some());
-    let unselected = tab_decoration(false, true, true, &colors);
-    assert_eq!(unselected.fill, None);
-    assert_eq!(unselected.hover_fill, Some(colors.ghost_element_hover));
-    let classic = tab_decoration(true, false, false, &colors);
-    assert_eq!(classic.underline, Some(colors.border));
+#[gpui::test]
+fn header_tabs_paint_their_states_with_the_glass_colours(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        let glass = ui::ToolbarWidgetColors::on_frame(cx);
+        let focused_border =
+            ui::island_tab_pill_colors(true, ui::ActiveTheme::theme(cx).colors()).border;
+
+        let focused = tab_decoration(true, true, cx);
+        assert!(focused.fill.is_some());
+        assert_eq!(focused.border, Some(focused_border));
+        assert_eq!(focused.hover_fill, None);
+
+        let unfocused = tab_decoration(true, false, cx);
+        assert_eq!(unfocused.fill, Some(glass.hover));
+        assert_eq!(unfocused.border, Some(glass.hairline));
+
+        let unselected = tab_decoration(false, true, cx);
+        assert_eq!(unselected.fill, None);
+        assert_eq!(unselected.border, None);
+        assert_eq!(unselected.hover_fill, Some(glass.hover));
+    });
 }
 
 #[test]

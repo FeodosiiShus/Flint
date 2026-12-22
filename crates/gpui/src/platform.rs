@@ -540,16 +540,6 @@ pub trait Platform: 'static {
         false
     }
 
-    /// Whether windows draw glass surfaces with the system's own material (macOS 26 Liquid
-    /// Glass) instead of the renderer's emulation, so a surface can leave its material to it.
-    fn supports_native_glass(&self) -> bool {
-        false
-    }
-
-    /// Whether the application wants the system's own glass where the platform has it; without
-    /// it windows draw the renderer's emulation.
-    fn set_native_glass_enabled(&self, _enabled: bool) {}
-
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
 
@@ -1374,8 +1364,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
 
     /// Captures the window as the system compositor shows it, including what is drawn outside
-    /// the renderer, such as native glass. An app may capture its own windows without the
-    /// Screen Recording permission.
+    /// the renderer. An app may capture its own windows without the Screen Recording
+    /// permission.
     fn capture_composited_image(&self) -> Result<RgbaImage> {
         anyhow::bail!("capturing a composited window is not supported on this platform")
     }

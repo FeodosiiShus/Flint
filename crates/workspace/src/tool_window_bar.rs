@@ -1,8 +1,5 @@
 use crate::WorkspaceSettings;
-use crate::dock::{
-    DOCK_DIVIDER_WIDTH, Dock, PanelHandle, add_show_tool_window_names_entry, dock_divider_color,
-    panel_context_menu,
-};
+use crate::dock::{Dock, PanelHandle, add_show_tool_window_names_entry, panel_context_menu};
 use crate::tool_window_header::tool_window_title;
 use crate::workspace_settings::ToolWindowBarsSettings;
 use gpui::{
@@ -11,50 +8,30 @@ use gpui::{
     Render, Role, SharedString, Stateful, Styled, Subscription, Toggled, Window, anchored,
     deferred, div, hsla, px, rems, transparent_black,
 };
-use settings::{Settings, SettingsStore, ToolWindowIconStyle};
+use settings::{Settings, SettingsStore};
 use std::sync::Arc;
 use std::time::Duration;
 use theme::ThemeColors;
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, ContextMenu, CountBadge, PopoverMenu, Tooltip,
-    background_image_layer, prelude::*, right_click_menu,
+    ContextMenu, CountBadge, IslandMetrics, PopoverMenu, ToolbarWidgetColors, Tooltip,
+    bar_is_glass, prelude::*, right_click_menu,
 };
 
-pub(crate) const ISLANDS_EMPTY_GAP: Pixels = px(4.);
-const BAR_BORDER_WIDTH: Pixels = px(1.);
-const BAR_DIVIDER_END_INSET: Pixels = px(12.);
-const BAR_TOP_PADDING: Pixels = px(1.);
 const BUTTON_GAP: Pixels = px(0.);
+const BADGE_INSET: Pixels = px(2.);
 const LIGHT_BACKGROUND_LUMINANCE: f32 = 0.55;
 
-// IntelliJ New UI stripe metrics (Islands `StripeToolbar.Button` and `Button.ToolWindow.arc`):
-// the button box is `StripeToolbar.Button.size`, "37,40" normal and "32,32" compact; the fill
-// pill is the box minus the icon padding, `leftStripeIcon.padding` "5,5,5,2" and
-// `rightStripeIcon.padding` "5,2,5,5" (compact "4,5,4,3" and "4,3,4,5": 5 px to the window
-// edge, 2 px, 3 px compact, to the side facing the editor); the corner radius is half the arc
-// of 12, or 8 compact.
-const FILL_ICON_PADDING: Pixels = px(10.);
-const FILL_ICON_PADDING_COMPACT: Pixels = px(8.);
-const FILL_OUTER_INSET: Pixels = px(5.);
-const FILL_INNER_INSET: Pixels = px(2.);
-const FILL_OUTER_INSET_COMPACT: Pixels = px(5.);
-const FILL_INNER_INSET_COMPACT: Pixels = px(3.);
-const FILL_VERTICAL_INSET: Pixels = px(5.);
-const FILL_VERTICAL_INSET_COMPACT: Pixels = px(4.);
+const FILL_INSET: Pixels = px(4.);
+const FOCUSED_FILL_OPACITY: f32 = 0.22;
 const BUTTON_RADIUS: Pixels = px(6.);
 const BUTTON_RADIUS_COMPACT: Pixels = px(4.);
 // `StripeButtonSeparator`: a 11 px slot holding a 24x1 line.
 const SEPARATOR_HEIGHT: Pixels = px(11.);
 const SEPARATOR_LINE_WIDTH: Pixels = px(24.);
-const NAMES_BAR_WIDTH: Pixels = px(59.);
+const NAMES_BAR_WIDTH: Pixels = px(60.);
 const NAMES_ICON_LABEL_GAP: Pixels = px(3.);
 const NAMES_LABEL_HEIGHT: Pixels = px(13.);
 const NAMES_LABEL_FONT_SIZE: Pixels = px(11.);
-const NAMES_FILL_VERTICAL_INSET: Pixels = px(4.);
-const NAMES_FILL_VERTICAL_INSET_COMPACT: Pixels = px(3.);
-const NAMES_FILL_OUTER_INSET: Pixels = px(6.);
-const NAMES_FILL_OUTER_INSET_COMPACT: Pixels = px(4.);
-const NAMES_FILL_INNER_INSET: Pixels = px(2.);
 // UIBundle `tool.window.new.stripe.more.title`.
 const MORE_TOOL_WINDOWS_TOOLTIP: &str = "More tool windows";
 
@@ -93,67 +70,28 @@ pub struct ToolWindowButtonMetrics {
 }
 
 impl ToolWindowButtonMetrics {
-    pub fn new(side: ToolWindowBarSide, settings: &ToolWindowBarsSettings) -> Self {
-        let compact = settings.uses_compact_icons();
-        let (icon_padding, outer_inset, inner_inset, vertical_inset, radius) = if compact {
-            (
-                FILL_ICON_PADDING_COMPACT,
-                FILL_OUTER_INSET_COMPACT,
-                FILL_INNER_INSET_COMPACT,
-                FILL_VERTICAL_INSET_COMPACT,
-                BUTTON_RADIUS_COMPACT,
-            )
-        } else {
-            (
-                FILL_ICON_PADDING,
-                FILL_OUTER_INSET,
-                FILL_INNER_INSET,
-                FILL_VERTICAL_INSET,
-                BUTTON_RADIUS,
-            )
-        };
-        let icon_box_height = settings.icon_size + icon_padding + vertical_inset * 2.;
-        let (vertical_inset, outer_inset, inner_inset) = match (settings.show_names, compact) {
-            (false, _) => (vertical_inset, outer_inset, inner_inset),
-            (true, false) => (
-                NAMES_FILL_VERTICAL_INSET,
-                NAMES_FILL_OUTER_INSET,
-                NAMES_FILL_INNER_INSET,
-            ),
-            (true, true) => (
-                NAMES_FILL_VERTICAL_INSET_COMPACT,
-                NAMES_FILL_OUTER_INSET_COMPACT,
-                NAMES_FILL_INNER_INSET,
-            ),
-        };
-        let (left_inset, right_inset) = match side {
-            ToolWindowBarSide::Left => (outer_inset, inner_inset),
-            ToolWindowBarSide::Right => (inner_inset, outer_inset),
-        };
+    pub fn new(settings: &ToolWindowBarsSettings) -> Self {
+        let icon_box_side = settings.bar_width();
         let (box_width, box_height) = if settings.show_names {
             (
-                NAMES_BAR_WIDTH - BAR_BORDER_WIDTH,
-                icon_box_height + NAMES_ICON_LABEL_GAP + NAMES_LABEL_HEIGHT,
+                NAMES_BAR_WIDTH,
+                icon_box_side + NAMES_ICON_LABEL_GAP + NAMES_LABEL_HEIGHT,
             )
         } else {
-            (
-                settings.icon_size + icon_padding + left_inset + right_inset,
-                icon_box_height,
-            )
+            (icon_box_side, icon_box_side)
         };
 
         Self {
             box_width,
             box_height,
-            fill_width: box_width - left_inset - right_inset,
-            fill_height: box_height - vertical_inset * 2.,
-            fill_insets: Edges {
-                top: vertical_inset,
-                bottom: vertical_inset,
-                left: left_inset,
-                right: right_inset,
+            fill_width: box_width - FILL_INSET * 2.,
+            fill_height: box_height - FILL_INSET * 2.,
+            fill_insets: Edges::all(FILL_INSET),
+            radius: if settings.uses_compact_icons() {
+                BUTTON_RADIUS_COMPACT
+            } else {
+                BUTTON_RADIUS
             },
-            radius,
         }
     }
 
@@ -208,6 +146,7 @@ pub struct ToolWindowButtonColors {
 
 pub fn tool_window_button_colors(
     state: ToolWindowButtonState,
+    glass: Option<ToolbarWidgetColors>,
     colors: &ThemeColors,
 ) -> ToolWindowButtonColors {
     match state {
@@ -216,8 +155,12 @@ pub fn tool_window_button_colors(
             icon: colors.icon,
         },
         ToolWindowButtonState::Open => ToolWindowButtonColors {
-            background: Some(colors.ghost_element_active),
+            background: Some(glass.map_or(colors.ghost_element_active, |glass| glass.open)),
             icon: colors.icon,
+        },
+        ToolWindowButtonState::Focused if glass.is_some() => ToolWindowButtonColors {
+            background: Some(colors.text_accent.opacity(FOCUSED_FILL_OPACITY)),
+            icon: colors.text_accent,
         },
         ToolWindowButtonState::Focused => ToolWindowButtonColors {
             background: Some(colors.text_accent),
@@ -240,13 +183,27 @@ struct ToolWindowButton {
     panel: Arc<dyn PanelHandle>,
     dock: Entity<Dock>,
     dock_focus_handle: FocusHandle,
-    selector: String,
+    position_key: &'static str,
+    index: usize,
     icon: IconName,
     name: &'static str,
     state: ToolWindowButtonState,
-    click_action: Box<dyn Action>,
-    toggle_action: Box<dyn Action>,
     badge: Option<usize>,
+}
+
+fn stripe_click_action(
+    panel: &dyn PanelHandle,
+    dock: &Entity<Dock>,
+    state: ToolWindowButtonState,
+    window: &Window,
+    cx: &App,
+) -> Box<dyn Action> {
+    match state {
+        ToolWindowButtonState::Closed => panel.toggle_action(window, cx),
+        ToolWindowButtonState::Open | ToolWindowButtonState::Focused => {
+            dock.read(cx).toggle_action()
+        }
+    }
 }
 
 pub struct ToolWindowBar {
@@ -256,6 +213,30 @@ pub struct ToolWindowBar {
     right_dock: Entity<Dock>,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StripeFills {
+    hover: Hsla,
+    pressed: Hsla,
+}
+
+impl StripeFills {
+    fn current(cx: &App) -> Self {
+        if bar_is_glass(cx) {
+            let glass = ToolbarWidgetColors::on_frame(cx);
+            Self {
+                hover: glass.hover,
+                pressed: glass.open,
+            }
+        } else {
+            let colors = cx.theme().colors();
+            Self {
+                hover: colors.ghost_element_hover,
+                pressed: colors.ghost_element_active,
+            }
+        }
+    }
 }
 
 fn stripe_fill(
@@ -302,6 +283,7 @@ impl MoreToolWindowsTrigger {
         metrics: ToolWindowButtonMetrics,
         icon: IconName,
         icon_size: IconSize,
+        fills: StripeFills,
         colors: &ThemeColors,
     ) -> Self {
         Self {
@@ -310,8 +292,8 @@ impl MoreToolWindowsTrigger {
             icon_size,
             icon_color: colors.icon,
             disabled_icon_color: colors.icon_disabled,
-            hover_background: colors.ghost_element_hover,
-            pressed_background: colors.ghost_element_active,
+            hover_background: fills.hover,
+            pressed_background: fills.pressed,
             disabled: false,
             toggled: false,
             cursor_style: CursorStyle::PointingHand,
@@ -505,12 +487,6 @@ impl ToolWindowBar {
                 let panel_visible = dock_open && active_index == Some(index);
                 let panel_focused =
                     panel_visible && panel.panel_focus_handle(cx).contains_focused(window, cx);
-                let toggle_action = panel.toggle_action(window, cx);
-                let click_action = if panel_visible {
-                    dock_state.toggle_action()
-                } else {
-                    toggle_action.boxed_clone()
-                };
                 let badge = panel
                     .icon_label(window, cx)
                     .filter(|_| !panel_visible)
@@ -519,12 +495,11 @@ impl ToolWindowBar {
                     panel: panel.clone(),
                     dock: dock.clone(),
                     dock_focus_handle: dock_focus_handle.clone(),
-                    selector: format!("tool_window_button_{position_key}_{index}"),
+                    position_key,
+                    index,
                     icon,
                     name,
                     state: ToolWindowButtonState::new(panel_visible, panel_focused),
-                    click_action,
-                    toggle_action,
                     badge,
                 })
             })
@@ -539,9 +514,12 @@ impl ToolWindowBar {
         cx: &App,
     ) -> AnyElement {
         let colors = cx.theme().colors();
-        let button_colors = tool_window_button_colors(button.state, colors);
-        let hover_background = colors.ghost_element_hover;
-        let pressed_background = colors.ghost_element_active;
+        let StripeFills {
+            hover: hover_background,
+            pressed: pressed_background,
+        } = StripeFills::current(cx);
+        let glass = bar_is_glass(cx).then(|| ToolbarWidgetColors::on_frame(cx));
+        let button_colors = tool_window_button_colors(button.state, glass, colors);
         let label_color = if button.state == ToolWindowButtonState::Focused {
             Color::Custom(button_colors.icon)
         } else {
@@ -554,27 +532,27 @@ impl ToolWindowBar {
         } else {
             Vec::new()
         };
-        let metrics =
-            ToolWindowButtonMetrics::new(self.side, settings).with_label_lines(label_lines.len());
+        let metrics = ToolWindowButtonMetrics::new(settings).with_label_lines(label_lines.len());
         let icon_size = IconSize::Custom(rems(
             f32::from(settings.icon_size) / f32::from(window.rem_size()),
         ));
         let label_size = LabelSize::Custom(rems(
             f32::from(NAMES_LABEL_FONT_SIZE) / f32::from(window.rem_size()),
         ));
-        let icon_selector = format!("{}_icon", button.selector);
-        let label_selector = format!("{}_label", button.selector);
-        let selector = button.selector;
+        let position_key = button.position_key;
+        let index = button.index;
+        let state = button.state;
         let panel_id = button.panel.panel_id().as_u64();
-        let toggle_action = button.toggle_action;
-        let click_action = button.click_action;
         let dock_focus_handle = button.dock_focus_handle;
         let (menu_anchor, menu_attach) = self.side.menu_placement();
         let panel = button.panel;
         let dock = button.dock;
         let badge = button.badge;
+        let click_panel = panel.clone();
+        let click_dock = dock.clone();
+        let tooltip_panel = panel.clone();
         let icon = tool_window_icon(button.icon, settings);
-        let fill_group: SharedString = format!("tool-window-button-fill-{panel_id}").into();
+        let fill_group = SharedString::new_static("tool-window-button-fill");
         let fill = stripe_fill(
             ("tool-window-button-fill", panel_id),
             &metrics,
@@ -586,7 +564,7 @@ impl ToolWindowBar {
 
         let trigger = div()
             .id(("tool-window-button", panel_id))
-            .debug_selector(move || selector)
+            .debug_selector(move || format!("tool_window_button_{position_key}_{index}"))
             .role(Role::Button)
             .aria_label(name)
             .flex()
@@ -606,16 +584,22 @@ impl ToolWindowBar {
             .group(fill_group)
             .child(fill)
             .child(
-                div().debug_selector(move || icon_selector).child(
-                    Icon::new(icon)
-                        .size(icon_size)
-                        .color(Color::Custom(button_colors.icon)),
-                ),
+                div()
+                    .debug_selector(move || {
+                        format!("tool_window_button_{position_key}_{index}_icon")
+                    })
+                    .child(
+                        Icon::new(icon)
+                            .size(icon_size)
+                            .color(Color::Custom(button_colors.icon)),
+                    ),
             )
             .when(show_names, |this| {
                 this.child(
                     v_flex()
-                        .debug_selector(move || label_selector)
+                        .debug_selector(move || {
+                            format!("tool_window_button_{position_key}_{index}_label")
+                        })
                         .w_full()
                         .h(NAMES_LABEL_HEIGHT * label_lines.len() as f32)
                         .children(label_lines.into_iter().map(|line| {
@@ -636,10 +620,15 @@ impl ToolWindowBar {
             })
             .on_click(move |_, window, cx| {
                 window.focus(&dock_focus_handle, cx);
-                window.dispatch_action(click_action.boxed_clone(), cx);
+                let action =
+                    stripe_click_action(click_panel.as_ref(), &click_dock, state, window, cx);
+                window.dispatch_action(action, cx);
             })
             .tooltip_show_delay(Duration::ZERO)
-            .tooltip(move |_window, cx| Tooltip::for_action(name, &*toggle_action, cx));
+            .tooltip(move |window, cx| {
+                let action = tooltip_panel.toggle_action(window, cx);
+                Tooltip::for_action(name, &*action, cx)
+            });
 
         right_click_menu(("tool-window-menu", panel_id))
             .menu(move |window, cx| {
@@ -651,7 +640,15 @@ impl ToolWindowBar {
                 div()
                     .relative()
                     .child(trigger)
-                    .when_some(badge, |this, count| this.child(CountBadge::new(count)))
+                    .when_some(badge, |this, count| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right(BADGE_INSET)
+                                .child(CountBadge::new(count)),
+                        )
+                    })
             })
             .into_any_element()
     }
@@ -670,13 +667,18 @@ impl ToolWindowBar {
         let icon_size = IconSize::Custom(rems(
             f32::from(settings.icon_size) / f32::from(window.rem_size()),
         ));
-        let metrics = ToolWindowButtonMetrics::new(self.side, settings);
+        let metrics = ToolWindowButtonMetrics::new(settings);
         let (menu_anchor, menu_attach) = self.side.menu_placement();
         let has_panels = docks.iter().any(|dock| dock.read(cx).panels_len() > 0);
         let more_icon = tool_window_icon(IconName::Ellipsis, settings);
-        let trigger =
-            MoreToolWindowsTrigger::new(metrics, more_icon, icon_size, cx.theme().colors())
-                .disabled(!has_panels);
+        let trigger = MoreToolWindowsTrigger::new(
+            metrics,
+            more_icon,
+            icon_size,
+            StripeFills::current(cx),
+            cx.theme().colors(),
+        )
+        .disabled(!has_panels);
 
         div()
             .debug_selector(|| "tool_window_more_button".into())
@@ -746,21 +748,9 @@ fn more_tool_windows_menu(
 
 impl Render for ToolWindowBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace_settings = WorkspaceSettings::get_global(cx);
-        let settings = workspace_settings.tool_window_bars;
-        let islands = workspace_settings.islands;
-        let content_opacity = islands.frame_content_opacity(window.is_window_active());
-        let background = cx.theme().colors().background;
-        let background_corners = if islands.enabled {
-            gpui::Corners::all(islands.corner_radius)
-        } else {
-            gpui::Corners::default()
-        };
-        let divider_color = if islands.enabled {
-            cx.theme().colors().border_variant
-        } else {
-            dock_divider_color(cx)
-        };
+        let settings = WorkspaceSettings::get_global(cx).tool_window_bars;
+        let island_metrics = IslandMetrics::current(cx);
+        let content_opacity = ui::frame_content_opacity(window.is_window_active());
         let side = self.side;
 
         let top_buttons = Self::dock_buttons(self.top_dock(), window, cx)
@@ -778,16 +768,12 @@ impl Render for ToolWindowBar {
         let more_button = (side == ToolWindowBarSide::Left)
             .then(|| self.render_more_button(&settings, window, cx));
         if top_buttons.is_empty() && bottom_buttons.is_empty() && more_button.is_none() {
-            return div()
-                .when(islands.enabled, |this| {
-                    this.flex_none().w(ISLANDS_EMPTY_GAP)
-                })
-                .into_any_element();
+            return gpui::Empty.into_any_element();
         }
-        let metrics = ToolWindowButtonMetrics::new(side, &settings);
+        let metrics = ToolWindowButtonMetrics::new(&settings);
         let separator_color = stripe_separator_color(cx.theme().appearance().is_light());
 
-        v_flex()
+        let bar = v_flex()
             .id(("tool-window-bar", side as usize))
             .debug_selector(move || format!("tool_window_bar_{}", side.key()))
             .role(Role::Toolbar)
@@ -798,25 +784,15 @@ impl Render for ToolWindowBar {
             .relative()
             .flex_none()
             .h_full()
-            .w(metrics.box_width + BAR_BORDER_WIDTH)
-            .when(islands.enabled, |this| this.rounded(islands.corner_radius))
-            .bg(background)
-            .child(background_image_layer(
-                BackgroundImageTarget::EditorAndTools,
-                BackgroundImageArea::Window,
-                background,
-                true,
-                background_corners,
+            .w(metrics.box_width)
+            .child(ui::frame_glass_layer(
+                cx.theme().colors().editor_background,
+                island_metrics.corner_radius,
             ))
             .child(
                 v_flex()
                     .flex_1()
                     .w_full()
-                    .pt(BAR_TOP_PADDING)
-                    .map(|this| match side {
-                        ToolWindowBarSide::Left => this.pr(BAR_BORDER_WIDTH),
-                        ToolWindowBarSide::Right => this.pl(BAR_BORDER_WIDTH),
-                    })
                     .gap(BUTTON_GAP)
                     .items_center()
                     .opacity(content_opacity)
@@ -860,20 +836,7 @@ impl Render for ToolWindowBar {
                     )
                     .children(bottom_buttons),
             )
-            .child(
-                div()
-                    .debug_selector(move || format!("tool_window_bar_divider_{}", side.key()))
-                    .absolute()
-                    .top(BAR_DIVIDER_END_INSET)
-                    .bottom(BAR_DIVIDER_END_INSET)
-                    .w(DOCK_DIVIDER_WIDTH)
-                    .rounded_full()
-                    .map(|this| match side {
-                        ToolWindowBarSide::Left => this.right(px(0.)),
-                        ToolWindowBarSide::Right => this.left(px(0.)),
-                    })
-                    .bg(divider_color),
-            )
+            .child(ui::island_edge(island_metrics.corner_radius, cx))
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()
@@ -882,15 +845,18 @@ impl Render for ToolWindowBar {
                         .child(menu.clone()),
                 )
                 .with_priority(1)
-            }))
+            }));
+        div()
+            .flex_none()
+            .h_full()
+            .px(island_metrics.half_column_gap())
+            .py(island_metrics.half_gap())
+            .child(bar)
             .into_any_element()
     }
 }
 
 fn tool_window_icon(icon: IconName, settings: &ToolWindowBarsSettings) -> IconName {
-    if settings.icon_style == ToolWindowIconStyle::Zed {
-        return icon;
-    }
     let compact = settings.uses_compact_icons();
     match (icon, compact) {
         (IconName::FileTree, false) => IconName::ToolWindowProject,
@@ -939,9 +905,9 @@ mod tests {
     #[test]
     fn button_colors_distinguish_closed_open_and_focused() {
         for colors in [ThemeColors::dark(), ThemeColors::light()] {
-            let closed = tool_window_button_colors(ToolWindowButtonState::Closed, &colors);
-            let open = tool_window_button_colors(ToolWindowButtonState::Open, &colors);
-            let focused = tool_window_button_colors(ToolWindowButtonState::Focused, &colors);
+            let closed = tool_window_button_colors(ToolWindowButtonState::Closed, None, &colors);
+            let open = tool_window_button_colors(ToolWindowButtonState::Open, None, &colors);
+            let focused = tool_window_button_colors(ToolWindowButtonState::Focused, None, &colors);
 
             assert_eq!(closed.background, None);
             assert_eq!(closed.icon, colors.icon);
@@ -968,18 +934,16 @@ mod tests {
         );
     }
 
-    fn bars_settings(icon_size: f32, icon_style: ToolWindowIconStyle) -> ToolWindowBarsSettings {
+    fn bars_settings(icon_size: f32) -> ToolWindowBarsSettings {
         ToolWindowBarsSettings {
-            show: true,
             icon_size: px(icon_size),
             show_names: false,
-            icon_style,
         }
     }
 
     #[test]
     fn tool_window_icon_maps_zed_icons_to_standard_artwork_at_default_size() {
-        let settings = bars_settings(20., ToolWindowIconStyle::Jetbrains);
+        let settings = bars_settings(20.);
         for (zed_icon, expected) in [
             (IconName::FileTree, IconName::ToolWindowProject),
             (IconName::GitBranch, IconName::ToolWindowVcs),
@@ -998,219 +962,93 @@ mod tests {
     }
 
     #[test]
-    fn tool_window_icon_switches_to_compact_artwork_below_the_size_limit() {
-        let standard_and_compact = [
-            (
-                IconName::FileTree,
-                IconName::ToolWindowProject,
-                IconName::ToolWindowProjectCompact,
-            ),
-            (
-                IconName::GitBranch,
-                IconName::ToolWindowVcs,
-                IconName::ToolWindowVcsCompact,
-            ),
-            (
-                IconName::TerminalAlt,
-                IconName::ToolWindowTerminal,
-                IconName::ToolWindowTerminalCompact,
-            ),
-            (
-                IconName::MagnifyingGlass,
-                IconName::ToolWindowSearch,
-                IconName::ToolWindowSearchCompact,
-            ),
-            (
-                IconName::Warning,
-                IconName::ToolWindowProblems,
-                IconName::ToolWindowProblemsCompact,
-            ),
-            (
-                IconName::BoltOutlined,
-                IconName::ToolWindowServices,
-                IconName::ToolWindowServicesCompact,
-            ),
-            (
-                IconName::Ellipsis,
-                IconName::ToolWindowMore,
-                IconName::ToolWindowMoreCompact,
-            ),
-        ];
-        for (zed_icon, standard, compact) in standard_and_compact {
-            for icon_size in [16., 17.] {
-                let settings = bars_settings(icon_size, ToolWindowIconStyle::Jetbrains);
-                assert_eq!(
-                    tool_window_icon(zed_icon, &settings),
-                    compact,
-                    "{zed_icon:?} at {icon_size}px maps to its compact artwork"
-                );
-            }
-            for icon_size in [18., 20., 32.] {
-                let settings = bars_settings(icon_size, ToolWindowIconStyle::Jetbrains);
-                assert_eq!(
-                    tool_window_icon(zed_icon, &settings),
-                    standard,
-                    "{zed_icon:?} at {icon_size}px maps to its standard artwork"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn tool_window_icon_keeps_zed_icons_in_zed_style() {
-        for icon_size in [12., 16., 18., 20., 32.] {
-            let settings = bars_settings(icon_size, ToolWindowIconStyle::Zed);
-            for zed_icon in [
-                IconName::FileTree,
-                IconName::GitBranch,
-                IconName::TerminalAlt,
-                IconName::Ellipsis,
-                IconName::Plus,
-            ] {
-                assert_eq!(
-                    tool_window_icon(zed_icon, &settings),
-                    zed_icon,
-                    "{zed_icon:?} at {icon_size}px stays unchanged in zed style"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn tool_window_icon_keeps_icons_outside_the_mapping_in_jetbrains_style() {
-        for icon_size in [16., 20.] {
-            let settings = bars_settings(icon_size, ToolWindowIconStyle::Jetbrains);
+    fn tool_window_icon_uses_compact_artwork_in_compact_density() {
+        let settings = bars_settings(16.);
+        for (zed_icon, expected) in [
+            (IconName::FileTree, IconName::ToolWindowProjectCompact),
+            (IconName::GitBranch, IconName::ToolWindowVcsCompact),
+            (IconName::TerminalAlt, IconName::ToolWindowTerminalCompact),
+            (IconName::MagnifyingGlass, IconName::ToolWindowSearchCompact),
+            (IconName::Warning, IconName::ToolWindowProblemsCompact),
+            (IconName::BoltOutlined, IconName::ToolWindowServicesCompact),
+            (IconName::Ellipsis, IconName::ToolWindowMoreCompact),
+        ] {
             assert_eq!(
-                tool_window_icon(IconName::Plus, &settings),
-                IconName::Plus,
-                "an unmapped icon at {icon_size}px stays unchanged in jetbrains style"
+                tool_window_icon(zed_icon, &settings),
+                expected,
+                "{zed_icon:?} at 16px maps to its compact artwork"
             );
         }
     }
 
     #[test]
-    fn tool_window_button_metrics_match_intellij_at_the_default_size() {
-        let settings = bars_settings(20., ToolWindowIconStyle::Jetbrains);
+    fn tool_window_icon_keeps_icons_outside_the_mapping() {
+        for icon_size in [16., 20.] {
+            assert_eq!(
+                tool_window_icon(IconName::Plus, &bars_settings(icon_size)),
+                IconName::Plus,
+                "an unmapped icon at {icon_size}px stays unchanged"
+            );
+        }
+    }
 
-        let left = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &settings);
-        assert_eq!(left.box_width, px(37.));
-        assert_eq!(left.box_height, px(40.));
-        assert_eq!(left.fill_width, px(30.));
-        assert_eq!(left.fill_height, px(30.));
+    #[test]
+    fn tool_window_button_metrics_fill_a_square_box_at_the_default_size() {
+        let settings = bars_settings(20.);
+        let metrics = ToolWindowButtonMetrics::new(&settings);
+        assert_eq!(metrics.box_width, px(38.));
+        assert_eq!(metrics.box_height, px(38.));
+        assert_eq!(metrics.fill_width, px(30.));
+        assert_eq!(metrics.fill_height, px(30.));
+        assert_eq!(metrics.fill_insets, Edges::all(px(4.)));
+        assert_eq!(metrics.radius, px(6.));
         assert_eq!(
-            left.fill_insets,
-            Edges {
-                top: px(5.),
-                bottom: px(5.),
-                left: px(5.),
-                right: px(2.),
-            }
-        );
-        assert_eq!(left.radius, px(6.));
-        assert_eq!(
-            left.box_width,
+            metrics.box_width,
             settings.bar_width(),
-            "the button is as wide as the setting's bar_width, the bar adds its 1 px border"
-        );
-
-        let right = ToolWindowButtonMetrics::new(ToolWindowBarSide::Right, &settings);
-        assert_eq!(
-            right.fill_insets,
-            Edges {
-                top: px(5.),
-                bottom: px(5.),
-                left: px(2.),
-                right: px(5.),
-            },
-            "the right bar mirrors the 2 px inset towards the editor"
+            "the button is as wide as the bar"
         );
     }
 
     #[test]
     fn tool_window_button_metrics_use_the_compact_geometry_below_the_size_limit() {
-        let settings = bars_settings(16., ToolWindowIconStyle::Jetbrains);
-
-        let left = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &settings);
-        assert_eq!(left.box_width, px(32.));
-        assert_eq!(left.box_height, px(32.));
-        assert_eq!(left.fill_width, px(24.));
-        assert_eq!(left.fill_height, px(24.));
-        assert_eq!(
-            left.fill_insets,
-            Edges {
-                top: px(4.),
-                bottom: px(4.),
-                left: px(5.),
-                right: px(3.),
-            }
-        );
-        assert_eq!(left.radius, px(4.));
-        assert_eq!(
-            left.box_width,
-            settings.bar_width(),
-            "the compact button is as wide as the setting's bar_width, the bar adds its 1 px border"
-        );
+        let settings = bars_settings(16.);
+        let metrics = ToolWindowButtonMetrics::new(&settings);
+        assert_eq!(metrics.box_width, px(32.));
+        assert_eq!(metrics.box_height, px(32.));
+        assert_eq!(metrics.fill_width, px(24.));
+        assert_eq!(metrics.fill_height, px(24.));
+        assert_eq!(metrics.fill_insets, Edges::all(px(4.)));
+        assert_eq!(metrics.radius, px(4.));
+        assert_eq!(metrics.box_width, settings.bar_width());
     }
 
     fn names_settings(icon_size: f32) -> ToolWindowBarsSettings {
         ToolWindowBarsSettings {
             show_names: true,
-            ..bars_settings(icon_size, ToolWindowIconStyle::Jetbrains)
+            ..bars_settings(icon_size)
         }
     }
 
     #[test]
-    fn tool_window_button_metrics_with_names_match_intellij() {
-        let default = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &names_settings(20.));
-        assert_eq!(
-            default.box_width,
-            px(58.),
-            "the 59 px named stripe minus its 1 px border"
-        );
+    fn tool_window_button_metrics_with_names_add_the_label_under_the_icon() {
+        let default = ToolWindowButtonMetrics::new(&names_settings(20.));
+        assert_eq!(default.box_width, px(60.));
         assert_eq!(
             default.box_height,
-            px(56.),
-            "the 40 px box plus a 3 px gap and a 13 px label"
+            px(54.),
+            "the 38 px box plus a 3 px gap and a 13 px label"
         );
-        assert_eq!(default.fill_width, px(50.));
-        assert_eq!(default.fill_height, px(48.));
-        assert_eq!(
-            default.fill_insets,
-            Edges {
-                top: px(4.),
-                bottom: px(4.),
-                left: px(6.),
-                right: px(2.),
-            }
-        );
+        assert_eq!(default.fill_width, px(52.));
+        assert_eq!(default.fill_height, px(46.));
+        assert_eq!(default.fill_insets, Edges::all(px(4.)));
         assert_eq!(default.radius, px(6.));
 
-        let right = ToolWindowButtonMetrics::new(ToolWindowBarSide::Right, &names_settings(20.));
-        assert_eq!(
-            right.fill_insets,
-            Edges {
-                top: px(4.),
-                bottom: px(4.),
-                left: px(2.),
-                right: px(6.),
-            },
-            "the right bar mirrors the named insets"
-        );
-
-        let compact = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &names_settings(16.));
-        assert_eq!(compact.box_width, px(58.));
+        let compact = ToolWindowButtonMetrics::new(&names_settings(16.));
+        assert_eq!(compact.box_width, px(60.));
         assert_eq!(compact.box_height, px(48.));
         assert_eq!(compact.fill_width, px(52.));
-        assert_eq!(compact.fill_height, px(42.));
-        assert_eq!(
-            compact.fill_insets,
-            Edges {
-                top: px(3.),
-                bottom: px(3.),
-                left: px(4.),
-                right: px(2.),
-            }
-        );
+        assert_eq!(compact.fill_height, px(40.));
+        assert_eq!(compact.fill_insets, Edges::all(px(4.)));
         assert_eq!(compact.radius, px(4.));
     }
 
@@ -1245,8 +1083,7 @@ mod tests {
     #[test]
     fn tool_window_button_metrics_grow_by_one_label_height_per_extra_line() {
         for icon_size in [20., 16.] {
-            let one_line =
-                ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &names_settings(icon_size));
+            let one_line = ToolWindowButtonMetrics::new(&names_settings(icon_size));
             assert_eq!(
                 one_line.with_label_lines(1),
                 one_line,
@@ -1259,11 +1096,11 @@ mod tests {
             assert_eq!(two_lines.fill_width, one_line.fill_width);
             assert_eq!(two_lines.fill_insets, one_line.fill_insets);
         }
-        let default = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &names_settings(20.));
+        let default = ToolWindowButtonMetrics::new(&names_settings(20.));
         assert_eq!(
             default.with_label_lines(2).box_height,
-            px(69.),
-            "the 40 px box plus a 3 px gap and two 13 px label lines"
+            px(67.),
+            "the 38 px box plus a 3 px gap and two 13 px label lines"
         );
     }
 

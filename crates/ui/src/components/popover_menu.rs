@@ -1,11 +1,12 @@
 use std::{
     cell::{Cell, RefCell},
+    mem,
     rc::Rc,
 };
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Bounds, DismissEvent, DispatchPhase, Element, ElementId,
-    Entity, EntityId, Focusable as _, GlobalElementId, HitboxBehavior, HitboxId,
+    Anchor, AnyElement, AnyView, App, Axis, Bounds, DismissEvent, DispatchPhase, Element,
+    ElementId, Entity, EntityId, Focusable as _, GlobalElementId, HitboxBehavior, HitboxId,
     InteractiveElement, IntoElement, LayoutId, Length, ManagedView, MouseDownEvent, ParentElement,
     Pixels, Point, Style, Window, anchored, deferred, div, point, prelude::FluentBuilder, px, size,
 };
@@ -146,6 +147,7 @@ pub struct PopoverMenu<M: ManagedView> {
     anchor: Anchor,
     attach: Option<Anchor>,
     offset: Option<Point<Pixels>>,
+    left_side_distance: Option<Pixels>,
     trigger_handle: Option<PopoverMenuHandle<M>>,
     on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     full_width: bool,
@@ -161,6 +163,7 @@ impl<M: ManagedView> PopoverMenu<M> {
             anchor: Anchor::TopLeft,
             attach: None,
             offset: None,
+            left_side_distance: None,
             trigger_handle: None,
             on_open: None,
             full_width: false,
@@ -242,6 +245,11 @@ impl<M: ManagedView> PopoverMenu<M> {
         self
     }
 
+    pub fn left_side_when_cramped(mut self, distance: Pixels) -> Self {
+        self.left_side_distance = Some(distance);
+        self
+    }
+
     /// Attaches something upon opening the menu.
     pub fn on_open(mut self, on_open: Rc<dyn Fn(&mut Window, &mut App)>) -> Self {
         self.on_open = Some(on_open);
@@ -277,7 +285,103 @@ impl<M: ManagedView> PopoverMenu<M> {
     }
 }
 
-fn invalidate_owner(owner: &Cell<Option<EntityId>>, window: &mut Window, cx: &mut App) {
+struct CrampedSideMenu {
+    anchored: gpui::Anchored,
+    preferred_anchor: Anchor,
+    attach_point: Point<Pixels>,
+    offset: Point<Pixels>,
+    left_side_distance: Pixels,
+}
+
+impl CrampedSideMenu {
+    fn placement(&self, menu_width: Pixels, viewport_width: Pixels) -> (Anchor, Point<Pixels>) {
+        let right_side_start = self.attach_point.x + self.offset.x * 2.;
+        let room_on_the_right = viewport_width - right_side_start;
+        let room_on_the_left = right_side_start - self.left_side_distance;
+        if menu_width <= room_on_the_right || room_on_the_left <= room_on_the_right {
+            return (self.preferred_anchor, self.attach_point);
+        }
+        (
+            self.preferred_anchor.other_side_along(Axis::Horizontal),
+            point(
+                self.attach_point.x - self.left_side_distance,
+                self.attach_point.y,
+            ),
+        )
+    }
+}
+
+impl Element for CrampedSideMenu {
+    type RequestLayoutState = <gpui::Anchored as Element>::RequestLayoutState;
+    type PrepaintState = <gpui::Anchored as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.anchored
+            .request_layout(global_id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let (anchor, position) = self.placement(bounds.size.width, window.viewport_size().width);
+        self.anchored = mem::replace(&mut self.anchored, anchored())
+            .anchor(anchor)
+            .position(position + self.offset);
+        self.anchored
+            .prepaint(global_id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.anchored.paint(
+            global_id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        )
+    }
+}
+
+impl IntoElement for CrampedSideMenu {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+pub(crate) fn invalidate_owner(owner: &Cell<Option<EntityId>>, window: &mut Window, cx: &mut App) {
     if let Some(entity_id) = owner.get() {
         cx.notify(entity_id);
     } else {
@@ -397,13 +501,25 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                         .snap_to_window_with_margin(px(8.))
                         .anchor(self.anchor)
                         .offset(offset);
-                    if let Some(child_bounds) = element_state.child_bounds {
-                        anchored =
-                            anchored.position(child_bounds.corner(self.resolved_attach()) + offset);
+                    let attach_point = element_state
+                        .child_bounds
+                        .map(|child_bounds| child_bounds.corner(self.resolved_attach()));
+                    if let Some(attach_point) = attach_point {
+                        anchored = anchored.position(attach_point + offset);
                     }
-                    let mut element = deferred(anchored.child(div().occlude().child(menu.clone())))
-                        .with_priority(1)
-                        .into_any();
+                    let anchored = anchored.child(div().occlude().child(menu.clone()));
+                    let positioned = match self.left_side_distance.zip(attach_point) {
+                        Some((left_side_distance, attach_point)) => CrampedSideMenu {
+                            anchored,
+                            preferred_anchor: self.anchor,
+                            attach_point,
+                            offset,
+                            left_side_distance,
+                        }
+                        .into_any_element(),
+                        None => anchored.into_any_element(),
+                    };
+                    let mut element = deferred(positioned).with_priority(1).into_any();
 
                     menu_layout_id = Some(element.request_layout(window, cx));
                     element

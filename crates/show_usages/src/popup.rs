@@ -1506,6 +1506,7 @@ impl ShowUsagesPopup {
             cx.theme().status().error
         };
         h_flex()
+            .debug_selector(|| "show-usages-speed-search".into())
             .absolute()
             .top(SPEED_SEARCH_OFFSET)
             .left(ROW_INSET)
@@ -1515,6 +1516,7 @@ impl ShowUsagesPopup {
             .border_1()
             .border_color(border_color)
             .bg(colors.elevated_surface_background)
+            .keep_glass_fill()
             .child(
                 Icon::new(IconName::MagnifyingGlass)
                     .size(IconSize::XSmall)

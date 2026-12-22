@@ -193,7 +193,6 @@ impl VsCodeSettings {
             file_finder: None,
             git: self.git_settings_content(),
             git_panel: self.git_panel_settings_content(),
-            glass: None,
             global_lsp_settings: skip_default(GlobalLspSettingsContent {
                 semantic_token_rules: self.semantic_token_rules(),
                 ..GlobalLspSettingsContent::default()
@@ -761,7 +760,6 @@ impl VsCodeSettings {
             auto_open: None,
             diagnostic_badges: None,
             git_status_indicator: None,
-            rounded_selection: None,
         };
 
         if let (Some(false), Some(false)) = (
@@ -948,7 +946,6 @@ impl VsCodeSettings {
             on_last_window_closed: None,
             pane_split_direction_horizontal: None,
             pane_split_direction_vertical: None,
-            resize_all_panels_in_dock: None,
             restore_on_file_reopen: self.read_bool("workbench.editor.restoreViewState"),
             reveal_if_open: self.read_bool("workbench.editor.revealIfOpen"),
             restore_on_startup: None,
@@ -974,7 +971,6 @@ impl VsCodeSettings {
             }),
             zoomed_padding: None,
             focus_follows_mouse: None,
-            islands: None,
             tool_window_bars: None,
             tool_window_headers: None,
         }
@@ -985,7 +981,6 @@ impl VsCodeSettings {
             && let Some(opacity) = self.read_f32("accessibility.dimUnfocused.opacity")
         {
             Some(ActivePaneModifiers {
-                border_size: None,
                 inactive_opacity: Some(InactiveOpacity(opacity)),
             })
         } else {

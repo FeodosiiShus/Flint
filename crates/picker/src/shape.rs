@@ -288,8 +288,8 @@ impl SizeBounds {
         window: &Window,
     ) -> Pixels {
         width
-            .min(self.max_width.as_pixels(window))
             .max(self.min_width(layout, window))
+            .min(self.max_width.as_pixels(window))
     }
 
     /// Clamps a height in pixels to the configured min/max height.
@@ -300,8 +300,8 @@ impl SizeBounds {
         window: &Window,
     ) -> Pixels {
         height
-            .min(self.max_height.as_pixels(window))
             .max(self.min_height(layout, window))
+            .min(self.max_height.as_pixels(window))
     }
 
     /// Clamps the picker's width by moving its left edge back into bounds.

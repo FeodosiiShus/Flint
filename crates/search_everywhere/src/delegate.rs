@@ -24,7 +24,7 @@ use settings::Settings;
 use ui::{
     Checkbox, CloseButton, CloseButtonSize, Divider, HighlightedLabel, IslandTabMetrics,
     KeyBinding, LabelLike, ListItem, ListItemSpacing, PopupRowMetrics, PopupRowStyle, Tooltip,
-    island_tab_pill_colors, prelude::*, ui_density,
+    island_tab_colors, prelude::*, ui_density,
 };
 use util::{ResultExt, paths::PathMatcher, post_inc};
 use workspace::{
@@ -773,10 +773,9 @@ impl SearchEverywhereDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> impl IntoElement {
         let metrics = IslandTabMetrics::for_density(ui_density(cx));
-        let colors = cx.theme().colors();
-        let selected_pill = island_tab_pill_colors(true, colors);
-        let unselected_border = colors.border_transparent;
-        let hover_background = colors.ghost_element_hover;
+        let unselected_border = cx.theme().colors().border_transparent;
+        let (selected_pill, selected_fills) = island_tab_colors(true, true, None, cx);
+        let (_, unselected_fills) = island_tab_colors(false, true, None, cx);
         let tabs = TABS
             .into_iter()
             .enumerate()
@@ -798,11 +797,17 @@ impl SearchEverywhereDelegate {
                     .cursor_pointer()
                     .map(|this| {
                         if selected {
-                            this.bg(selected_pill.background)
-                                .border_color(selected_pill.border)
+                            this.border_color(selected_pill.border)
+                                .when_some(selected_fills.pill, |this, pill_background| {
+                                    this.bg(pill_background)
+                                })
                         } else {
-                            this.border_color(unselected_border)
-                                .hover(move |style| style.bg(hover_background))
+                            this.border_color(unselected_border).when_some(
+                                unselected_fills.hover,
+                                |this, hover_background| {
+                                    this.hover(move |style| style.bg(hover_background))
+                                },
+                            )
                         }
                     })
                     .child(Label::new(label))

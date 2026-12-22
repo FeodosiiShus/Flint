@@ -7,7 +7,8 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::{
-    ButtonMetrics, COMPONENT_CORNER_RADII, DynamicSpacing, ElevationIndex, prelude::*, ui_density,
+    ButtonMetrics, COMPONENT_CORNER_RADII, ChromeRegion, DynamicSpacing, ElevationIndex,
+    ToolbarWidgetColors, prelude::*, ui_density,
 };
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
@@ -209,7 +210,26 @@ fn element_bg_from_elevation(elevation: Option<ElevationIndex>, cx: &mut App) ->
     }
 }
 
+pub(super) fn glass_control_colors(
+    chrome_region: Option<ChromeRegion>,
+    window: &Window,
+    cx: &App,
+) -> Option<ToolbarWidgetColors> {
+    let lies_on_glass = window.on_glass_surface() || chrome_region == Some(ChromeRegion::TitleBar);
+    (lies_on_glass && crate::bar_is_glass(cx)).then(|| ToolbarWidgetColors::on_frame(cx))
+}
+
 impl ButtonStyle {
+    fn takes_glass_fills(self) -> bool {
+        match self {
+            ButtonStyle::Subtle
+            | ButtonStyle::Outlined
+            | ButtonStyle::OutlinedGhost
+            | ButtonStyle::OutlinedCustom(_) => true,
+            ButtonStyle::Filled | ButtonStyle::Tinted(_) | ButtonStyle::Transparent => false,
+        }
+    }
+
     pub(crate) fn enabled(
         self,
         elevation: Option<ElevationIndex>,
@@ -776,11 +796,13 @@ impl ParentElement for ButtonLike {
 }
 
 impl RenderOnce for ButtonLike {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = self
             .selected_style
             .filter(|_| self.selected)
             .unwrap_or(self.style);
+        let glass = glass_control_colors(self.chrome_region, window, cx)
+            .filter(|_| style.takes_glass_fills());
 
         let is_outlined = matches!(
             self.style,
@@ -792,6 +814,7 @@ impl RenderOnce for ButtonLike {
 
         let active_background = self
             .active_background
+            .or(glass.map(|glass| glass.open))
             .unwrap_or_else(|| style.active(cx).background);
 
         let metrics = ButtonMetrics::for_size(self.size, ui_density(cx));
@@ -888,7 +911,9 @@ impl RenderOnce for ButtonLike {
                 let hover_background = if selected_fill_pressed {
                     active_background
                 } else {
-                    self.hover_background.unwrap_or(hovered_style.background)
+                    self.hover_background
+                        .or(glass.map(|glass| glass.hover))
+                        .unwrap_or(hovered_style.background)
                 };
                 let focus_color = |refinement: StyleRefinement| refinement.bg(hover_background);
                 this.cursor(self.cursor_style)

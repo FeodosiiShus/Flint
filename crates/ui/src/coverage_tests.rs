@@ -13,15 +13,14 @@ use crate::{
     BackgroundImageMode, BalloonLayoutMetrics, ButtonMetrics, ButtonSize, ButtonStyle,
     CLOSE_BUTTON_HOVER_ALPHA, COMPONENT_CORNER_RADII, CloseButtonSize, Color, ComponentCornerRadii,
     DialogWidth, ElevationIndex, GLASS_BLUR_RADIUS, GLASS_COMPOSER_BLUR_RADIUS,
-    GLASS_HIGHLIGHT_OPACITY, GLASS_ISLAND_INSET, GLASS_ISLAND_RADIUS, GLASS_LINE_HEIGHT,
-    GLASS_MOTION_LONG, GLASS_MOTION_SHORT, GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM,
-    GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE, GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE, HeadlineSize,
-    IconName, IconSize, PlatformStyle, PopupRowMetrics, PopupRowStyle, SurfaceKind,
-    SurfaceMaterial, TOOLBAR_ICON_SIDE, TextSize, TintColor, ToggleState, ToolbarWidgetColors,
-    background_image_rects, capsule_radius, composer_blur_radius, concentric_radius,
-    exact_icon_size, git_hosting_provider_icon, glass_floating_shadow, glass_highlight,
-    glass_motion_duration, icon_button_icon_side, icon_button_icon_size, icon_button_side,
-    rems_from_px,
+    GLASS_HIGHLIGHT_OPACITY, GLASS_LINE_HEIGHT, GLASS_MOTION_LONG, GLASS_MOTION_SHORT,
+    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE,
+    GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE, HeadlineSize, IconName, IconSize, IslandMetrics,
+    PlatformStyle, PopupRowMetrics, PopupRowStyle, SurfaceKind, SurfaceMaterial, TOOLBAR_ICON_SIDE,
+    TextSize, TintColor, ToggleState, ToolbarWidgetColors, background_image_rects,
+    concentric_radius, exact_icon_size, frame_content_opacity, frame_image_opacity,
+    git_hosting_provider_icon, glass_floating_shadow, glass_highlight, glass_motion_duration,
+    icon_button_icon_side, icon_button_icon_size, icon_button_side, rems_from_px,
 };
 
 fn hex(hex: u32) -> Hsla {
@@ -1768,20 +1767,47 @@ fn component_corner_radii_differ_only_in_compact() {
     );
 }
 
-macro_rules! capsule_radius_case {
-    ($name:ident, $height:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(capsule_radius(px($height)), px($expected));
-        }
-    };
+#[test]
+fn islands_sit_closer_with_tighter_corners_in_compact_density() {
+    let compact = IslandMetrics::for_density(UiDensity::Compact);
+    assert_eq!(
+        (compact.gap, compact.column_gap, compact.corner_radius),
+        (px(4.), px(2.), px(8.))
+    );
+    assert_eq!(
+        (compact.half_gap(), compact.half_column_gap()),
+        (px(2.), px(1.))
+    );
+    for density in [UiDensity::Default, UiDensity::Comfortable] {
+        let regular = IslandMetrics::for_density(density);
+        assert_eq!(
+            (regular.gap, regular.column_gap, regular.corner_radius),
+            (px(6.), px(4.), px(10.))
+        );
+        assert_eq!(
+            (regular.half_gap(), regular.half_column_gap()),
+            (px(3.), px(2.))
+        );
+    }
 }
 
-capsule_radius_case!(capsule_zero, 0., 0.);
-capsule_radius_case!(capsule_18, 18., 9.);
-capsule_radius_case!(capsule_22, 22., 11.);
-capsule_radius_case!(capsule_26, 26., 13.);
-capsule_radius_case!(capsule_32, 32., 16.);
+#[test]
+fn only_an_inactive_window_dims_its_frame_content() {
+    assert_eq!(frame_content_opacity(true), 1.);
+    assert!(frame_content_opacity(false) < 1.);
+    assert!(frame_content_opacity(false) > 0.);
+}
+
+#[test]
+fn the_frame_picture_is_as_strong_as_three_layers_of_the_users_picture() {
+    for opacity in [0., 0.1, 0.25, 0.5, 0.9, 1.] {
+        let three_layers = (0..3).fold(0., |covered, _| covered + opacity * (1. - covered));
+        assert!(
+            (frame_image_opacity(opacity) - three_layers).abs() < 1e-6,
+            "at {opacity}"
+        );
+    }
+}
 
 #[test]
 fn glass_motion_duration_respects_reduce_motion() {
@@ -1810,8 +1836,6 @@ fn glass_tokens_have_expected_metrics() {
     assert_eq!(GLASS_RADIUS_MEDIUM, px(8.));
     assert_eq!(GLASS_RADIUS_LARGE, px(12.));
     assert_eq!(GLASS_RADIUS_XLARGE, px(16.));
-    assert_eq!(GLASS_ISLAND_INSET, px(8.));
-    assert_eq!(GLASS_ISLAND_RADIUS, px(16.));
     assert_eq!(GLASS_BLUR_RADIUS, px(20.));
     assert_eq!(GLASS_COMPOSER_BLUR_RADIUS, px(24.));
     assert_eq!(GLASS_HIGHLIGHT_OPACITY, 0.08);
@@ -1819,14 +1843,6 @@ fn glass_tokens_have_expected_metrics() {
     assert_eq!(GLASS_LINE_HEIGHT, 1.5);
     assert_eq!(GLASS_MOTION_SHORT, std::time::Duration::from_millis(120));
     assert_eq!(GLASS_MOTION_LONG, std::time::Duration::from_millis(220));
-}
-
-#[test]
-fn composer_blur_radius_adds_four_pixels_to_configured_blur() {
-    assert_eq!(composer_blur_radius(GLASS_BLUR_RADIUS), px(24.));
-    assert_eq!(composer_blur_radius(px(0.)), px(4.));
-    assert_eq!(composer_blur_radius(px(8.)), px(12.));
-    assert_eq!(composer_blur_radius(px(60.)), px(64.));
 }
 
 #[test]
@@ -1860,7 +1876,6 @@ fn toolbar_widget_colors_dark_glass_uses_white_fills() {
     assert_eq!(colors.open, white(0.14));
     assert_eq!(colors.hairline, white(0.12));
     assert_eq!(colors.border, white(0.12));
-    assert_eq!(colors.rim, Some(white(0.08)));
 }
 
 #[test]
@@ -1871,25 +1886,6 @@ fn toolbar_widget_colors_light_glass_uses_white_fills_and_black_hairline() {
     assert_eq!(colors.hover, white(0.75));
     assert_eq!(colors.open, white(0.9));
     assert_eq!(colors.hairline, hsla(0., 0., 0., 0.1));
-    assert_eq!(colors.rim, Some(hsla(0., 0., 1., 0.08)));
-}
-
-#[test]
-fn toolbar_widget_capsule_shadows_include_hairline_and_rim() {
-    let shadows = ToolbarWidgetColors::glass(false).capsule_shadows();
-    assert_eq!(shadows.len(), 2);
-    assert!(shadows.iter().all(|shadow| shadow.inset));
-    assert_eq!(shadows[0].spread_radius, px(1.));
-    assert_eq!(shadows[1].offset, point(px(0.), px(1.)));
-}
-
-#[test]
-fn toolbar_widget_capsule_shadows_without_rim_only_has_hairline() {
-    let mut colors = ToolbarWidgetColors::glass(true);
-    colors.rim = None;
-    let shadows = colors.capsule_shadows();
-    assert_eq!(shadows.len(), 1);
-    assert!(shadows[0].inset);
 }
 
 fn image_size(width: i32, height: i32) -> Size<DevicePixels> {

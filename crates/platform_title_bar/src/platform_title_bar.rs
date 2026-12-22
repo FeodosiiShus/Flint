@@ -1,18 +1,18 @@
 mod system_window_tabs;
 
 use gpui::{
-    Action, AnyElement, App, Context, Decorations, Entity, Hsla, InteractiveElement, IntoElement,
+    Action, AnyElement, App, Context, Decorations, Entity, InteractiveElement, IntoElement,
     MouseButton, ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window,
     WindowButtonLayout, WindowControlArea, div, px,
 };
-use settings::Settings;
 use smallvec::SmallVec;
 use std::mem;
 use ui::{
+    IslandMetrics,
     prelude::*,
-    utils::{TRAFFIC_LIGHT_PADDING, platform_title_bar_height},
+    utils::{TRAFFIC_LIGHT_PADDING, platform_title_bar_height, title_bar_widget_height},
 };
-use workspace::{MultiWorkspace, SidebarRenderState, SidebarSide, WorkspaceSettings};
+use workspace::{MultiWorkspace, SidebarRenderState, SidebarSide};
 
 use crate::system_window_tabs::SystemWindowTabs;
 
@@ -27,37 +27,11 @@ pub const PLATFORM_TITLE_BAR_DEBUG_SELECTOR: &str = "platform_title_bar";
 #[cfg(target_os = "macos")]
 const DEFAULT_TITLE_BAR_HEIGHT: Pixels = px(34.);
 
-/// With client-side decorations, the title bar is pulled over the window frame's
-/// border to avoid a transparent gap in the rounded corners, and a border in the
-/// title bar's own color insets its content back by the same amount. Headers that
-/// render window controls in place of the title bar use this to apply the same
-/// insets as padding, so the controls stay on the same pixel.
-///
-/// `pad_bottom` should be false when the header already has a bottom border of
-/// its own occupying that space.
-pub fn apply_title_bar_insets<E: Styled + FluentBuilder>(
-    header: E,
-    left_window_controls: bool,
-    right_window_controls: bool,
-    pad_bottom: bool,
-) -> E {
-    let inset = theme::CLIENT_SIDE_DECORATION_BORDER;
-    header
-        .mt(-inset)
-        .pt(inset)
-        .when(pad_bottom, |header| header.pb(inset))
-        .when(left_window_controls, |header| header.pl(inset))
-        .when(right_window_controls, |header| header.pr(inset))
-}
-
-pub fn project_gradient_overlay(color: Hsla, content_opacity: f32) -> impl IntoElement {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .opacity(content_opacity)
-        .child(ui::project_gradient_layer(color))
+fn title_bar_top_inset(height: Pixels, cx: &App) -> Pixels {
+    IslandMetrics::current(cx)
+        .half_gap()
+        .min(height - title_bar_widget_height(cx))
+        .max(Pixels::ZERO)
 }
 
 pub struct PlatformTitleBar {
@@ -68,7 +42,6 @@ pub struct PlatformTitleBar {
     system_window_tabs: Entity<SystemWindowTabs>,
     button_layout: Option<WindowButtonLayout>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
-    project_gradient: Option<Hsla>,
     #[cfg(target_os = "macos")]
     traffic_light_y: Option<Pixels>,
 }
@@ -86,7 +59,6 @@ impl PlatformTitleBar {
             system_window_tabs,
             button_layout: None,
             multi_workspace: None,
-            project_gradient: None,
             #[cfg(target_os = "macos")]
             traffic_light_y: None,
         }
@@ -101,20 +73,6 @@ impl PlatformTitleBar {
         self.multi_workspace = Some(multi_workspace);
     }
 
-    pub fn title_bar_color(&self, window: &mut Window, cx: &mut Context<Self>) -> Hsla {
-        if WorkspaceSettings::get_global(cx).islands.enabled {
-            cx.theme().colors().background
-        } else if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            if window.is_window_active() && !self.should_move {
-                cx.theme().colors().title_bar_background
-            } else {
-                cx.theme().colors().title_bar_inactive_background
-            }
-        } else {
-            cx.theme().colors().title_bar_background
-        }
-    }
-
     pub fn set_children<T>(&mut self, children: T)
     where
         T: IntoIterator<Item = AnyElement>,
@@ -124,10 +82,6 @@ impl PlatformTitleBar {
 
     pub fn set_button_layout(&mut self, button_layout: Option<WindowButtonLayout>) {
         self.button_layout = button_layout;
-    }
-
-    pub fn set_project_gradient(&mut self, color: Option<Hsla>) {
-        self.project_gradient = color;
     }
 
     fn effective_button_layout(
@@ -189,22 +143,21 @@ impl Render for PlatformTitleBar {
         let supported_controls = window.window_controls();
         let decorations = window.window_decorations();
         let height = platform_title_bar_height(window, cx);
+        let top_inset = title_bar_top_inset(height, cx);
         #[cfg(target_os = "macos")]
-        self.update_traffic_light_position(height, window);
-        let titlebar_color = self.title_bar_color(window, cx);
+        self.update_traffic_light_position(height + top_inset, window);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);
 
         let button_layout = self.effective_button_layout(&decorations, cx);
         let sidebar = self.sidebar_render_state(cx);
-        let content_opacity = WorkspaceSettings::get_global(cx)
-            .islands
-            .frame_content_opacity(window.is_window_active());
+        let content_opacity = ui::frame_content_opacity(window.is_window_active());
 
         let title_bar = h_flex()
             .window_control_area(WindowControlArea::Drag)
             .w_full()
             .h(height)
+            .pt(top_inset)
             .map(|this| {
                 this.on_mouse_down_out(cx.listener(move |this, _ev, _window, _cx| {
                     this.should_move = false;
@@ -251,16 +204,6 @@ impl Render for PlatformTitleBar {
                         },
                     )
             })
-            .child(ui::background_image_layer(
-                ui::BackgroundImageTarget::EditorAndTools,
-                ui::BackgroundImageArea::Window,
-                titlebar_color,
-                false,
-                gpui::Corners::default(),
-            ))
-            .when_some(self.project_gradient, |this, color| {
-                this.child(project_gradient_overlay(color, content_opacity))
-            })
             .map(|this| {
                 let show_left_controls = !(sidebar.open && sidebar.side == SidebarSide::Left);
 
@@ -283,26 +226,6 @@ impl Render for PlatformTitleBar {
                     this.pl_2()
                 }
             })
-            .map(|el| match decorations {
-                Decorations::Server => el,
-                Decorations::Client { tiling, .. } => el
-                    .when(
-                        !(tiling.top || tiling.right)
-                            && !(sidebar.open && sidebar.side == SidebarSide::Right),
-                        |el| el.rounded_tr(theme::CLIENT_SIDE_DECORATION_ROUNDING),
-                    )
-                    .when(
-                        !(tiling.top || tiling.left)
-                            && !(sidebar.open && sidebar.side == SidebarSide::Left),
-                        |el| el.rounded_tl(theme::CLIENT_SIDE_DECORATION_ROUNDING),
-                    )
-                    // Keep in sync with `apply_title_bar_insets`.
-                    .mt(-theme::CLIENT_SIDE_DECORATION_BORDER)
-                    .mb(-theme::CLIENT_SIDE_DECORATION_BORDER)
-                    .border(theme::CLIENT_SIDE_DECORATION_BORDER)
-                    .border_color(titlebar_color),
-            })
-            .bg(titlebar_color)
             .debug_selector(|| PLATFORM_TITLE_BAR_DEBUG_SELECTOR.into())
             .content_stretch()
             .child(

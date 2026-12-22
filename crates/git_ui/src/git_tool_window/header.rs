@@ -2,15 +2,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, Anchor, AnyElement, Context, DismissEvent, Entity, Focusable, Hsla, MouseButton,
+    Action, Anchor, AnyElement, App, Context, DismissEvent, Entity, Focusable, Hsla, MouseButton,
     MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window,
     anchored, canvas, deferred, px,
 };
-use theme::ThemeColors;
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, IconButton, IconButtonShape,
-    PopoverMenu, TextSize, Tooltip, island_tab_hover_background, island_tab_metrics,
-    island_tab_pill_colors, prelude::*,
+    PopoverMenu, TextSize, Tooltip, island_tab_colors, island_tab_metrics, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -30,8 +28,6 @@ const MAX_TAB_WIDTH: Pixels = px(400.);
 const PILL_HORIZONTAL_OFFSET: Pixels = px(4.);
 const PILL_FULL_HEIGHT: f32 = 28.;
 const PILL_MIN_VERTICAL_OFFSET: f32 = 8.;
-const UNDERLINE_HEIGHT: Pixels = px(3.);
-const UNDERLINE_RADIUS: Pixels = px(2.);
 const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
 const CLOSE_TAB_TOOLTIP: &str = "Close tab";
 const OPEN_LOG_TAB_TEXT: &str = "Open New Git Log Tab";
@@ -46,42 +42,15 @@ pub(crate) struct TabDecoration {
     pub fill: Option<Hsla>,
     pub border: Option<Hsla>,
     pub hover_fill: Option<Hsla>,
-    pub underline: Option<Hsla>,
 }
 
 /// The git tool window's content tabs share the island tab pill of the editor and terminal tabs.
-pub(crate) fn tab_decoration(
-    selected: bool,
-    active: bool,
-    islands: bool,
-    colors: &ThemeColors,
-) -> TabDecoration {
-    let hover_fill = island_tab_hover_background(selected, active, colors);
-    if !islands {
-        return TabDecoration {
-            underline: selected.then(|| {
-                if active {
-                    colors.border_selected
-                } else {
-                    colors.border
-                }
-            }),
-            hover_fill: (!selected).then_some(colors.ghost_element_hover),
-            ..TabDecoration::default()
-        };
-    }
-    if !selected {
-        return TabDecoration {
-            hover_fill,
-            ..TabDecoration::default()
-        };
-    }
-    let pill = island_tab_pill_colors(active, colors);
+pub(crate) fn tab_decoration(selected: bool, active: bool, cx: &App) -> TabDecoration {
+    let (pill, fills) = island_tab_colors(selected, active, None, cx);
     TabDecoration {
-        fill: Some(pill.background),
-        border: Some(pill.border),
-        hover_fill,
-        underline: None,
+        fill: fills.pill,
+        border: selected.then_some(pill.border),
+        hover_fill: fills.hover,
     }
 }
 
@@ -328,9 +297,7 @@ impl GitToolWindowHeader {
         snapshot: &HeaderSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let islands = snapshot.islands;
-        let decoration =
-            tab_decoration(tab.selected, snapshot.active, islands, cx.theme().colors());
+        let decoration = tab_decoration(tab.selected, snapshot.active, cx);
         let (pill_top, pill_height) = pill_vertical_geometry(snapshot.header_height);
         let group_name = SharedString::from(format!("git-tool-window-tab-{index}"));
         let key = tab.key.clone();
@@ -338,14 +305,10 @@ impl GitToolWindowHeader {
         let mut pill = div()
             .absolute()
             .left(PILL_HORIZONTAL_OFFSET)
-            .right(PILL_HORIZONTAL_OFFSET);
-        pill = if islands {
-            pill.top(pill_top)
-                .h(pill_height)
-                .rounded(island_tab_metrics(cx).pill_radius)
-        } else {
-            pill.top_0().bottom_0()
-        };
+            .right(PILL_HORIZONTAL_OFFSET)
+            .top(pill_top)
+            .h(pill_height)
+            .rounded(island_tab_metrics(cx).pill_radius);
         if let Some(fill) = decoration.fill {
             pill = pill.bg(fill);
         }
@@ -403,18 +366,6 @@ impl GitToolWindowHeader {
             .w(width)
             .overflow_hidden()
             .child(pill)
-            .when_some(decoration.underline, |this, underline| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(UNDERLINE_HEIGHT)
-                        .rounded(UNDERLINE_RADIUS)
-                        .bg(underline),
-                )
-            })
             .child(
                 h_flex()
                     .relative()

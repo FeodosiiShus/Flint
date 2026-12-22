@@ -2,10 +2,51 @@ use super::*;
 use gpui::{
     AnyElement, Context, Decorations, ElementId, Entity, IntoElement, ParentElement, Render,
     TestAppContext, Tiling, UpdateGlobal as _, VisualTestContext, Window, WindowButton,
-    WindowButtonLayout, div, point, px, size,
+    WindowButtonLayout, div, point, px,
 };
-use settings::SettingsStore;
-use ui::{PlatformStyle, utils::platform_title_bar_height};
+use settings::{SettingsStore, UiDensity};
+use ui::{
+    IslandMetrics, PlatformStyle,
+    utils::{platform_title_bar_height, title_bar_widget_height},
+};
+
+const CONTROL_PROBE_DEBUG_SELECTOR: &str = "title_bar_control_probe";
+
+struct ControlProbe {
+    title_bar: Entity<PlatformTitleBar>,
+}
+
+impl Render for ControlProbe {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = title_bar_widget_height(cx);
+        self.title_bar.update(cx, |title_bar, _| {
+            title_bar.set_children([div()
+                .debug_selector(|| CONTROL_PROBE_DEBUG_SELECTOR.into())
+                .w(px(40.))
+                .h(height)
+                .into_any_element()]);
+        });
+        div().w_full().child(self.title_bar.clone())
+    }
+}
+
+fn assert_paints_nothing(cx: &mut VisualTestContext) {
+    let (quads, backdrops, shadows, sprites) = cx.update(|window, _| {
+        (
+            window.painted_quads(),
+            window.painted_backdrops(),
+            window.painted_shadows(),
+            window.painted_polychrome_sprites(),
+        )
+    });
+    assert!(
+        quads.is_empty(),
+        "the title bar paints no fill and no gradient: {quads:?}"
+    );
+    assert!(backdrops.is_empty(), "the title bar has no live blur");
+    assert!(shadows.is_empty(), "the title bar paints no edge");
+    assert!(sprites.is_empty(), "the title bar paints no picture");
+}
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -53,7 +94,6 @@ async fn new_title_bar_has_no_overrides(cx: &mut TestAppContext) {
     bar.read_with(cx, |bar, _| {
         assert!(bar.button_layout.is_none());
         assert!(bar.multi_workspace.is_none());
-        assert!(bar.project_gradient.is_none());
     });
 }
 
@@ -94,19 +134,6 @@ async fn set_button_layout_stores_and_clears_layout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn set_project_gradient_stores_and_clears_color(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (bar, cx) = add_title_bar(cx);
-    let color = gpui::hsla(0.75, 0.6, 0.5, 1.);
-    bar.update_in(cx, |bar, _window, _cx| {
-        bar.set_project_gradient(Some(color));
-        assert_eq!(bar.project_gradient, Some(color));
-        bar.set_project_gradient(None);
-        assert_eq!(bar.project_gradient, None);
-    });
-}
-
-#[gpui::test]
 async fn sidebar_render_state_defaults_when_no_multi_workspace(cx: &mut TestAppContext) {
     init_test(cx);
     let (bar, cx) = add_title_bar(cx);
@@ -117,30 +144,114 @@ async fn sidebar_render_state_defaults_when_no_multi_workspace(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn title_bar_color_with_islands_uses_the_window_background(cx: &mut TestAppContext) {
+async fn the_frame_shows_through_the_title_bar_of_an_active_and_an_inactive_window(
+    cx: &mut TestAppContext,
+) {
     init_test(cx);
-    let (bar, cx) = add_title_bar(cx);
-    let color = bar.update_in(cx, |bar, window, cx| bar.title_bar_color(window, cx));
-    let expected = cx.update(|_, cx| cx.theme().colors().background);
-    let _ = expected;
-    assert_eq!(color, expected);
+    let (_bar, cx) = add_title_bar(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_paints_nothing(cx);
+
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_paints_nothing(cx);
 }
 
 #[gpui::test]
-async fn title_bar_color_without_islands_uses_the_title_bar_background(cx: &mut TestAppContext) {
+async fn the_title_bar_never_paints_the_background_picture_itself(cx: &mut TestAppContext) {
     init_test(cx);
-    cx.update(|cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.islands.get_or_insert_default().enabled = Some(false);
-            });
-        });
+    let (_bar, cx) = add_title_bar(cx);
+    let image = cx
+        .update(|_, cx| cx.svg_renderer())
+        .render_single_frame(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#,
+            1.,
+        )
+        .expect("a one pixel SVG renders");
+    let layer = ui::BackgroundImagePaintLayer {
+        image: image.clone(),
+        blurred: image,
+        opacity: 1.,
+        mode: ui::BackgroundImageMode::Scale,
+        alignment: ui::BackgroundImageAlignment::Center,
+    };
+    cx.update(|window, cx| {
+        ui::BackgroundImageLayers::set_window(
+            window.window_handle().window_id(),
+            ui::WindowBackgroundImages {
+                editor_and_tools: Some(layer.clone()),
+                empty_frame: Some(layer),
+            },
+            cx,
+        );
+        window.refresh();
     });
-    let (bar, cx) = add_title_bar(cx);
-    let color = bar.update_in(cx, |bar, window, cx| bar.title_bar_color(window, cx));
-    let expected = cx.update(|_, cx| cx.theme().colors().title_bar_background);
-    let _ = expected;
-    assert_eq!(color, expected);
+    cx.run_until_parked();
+
+    assert_paints_nothing(cx);
+}
+
+#[gpui::test]
+async fn controls_stay_whole_and_centred_at_every_title_bar_height(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (probe, cx) = cx.add_window_view(|_window, cx| ControlProbe {
+        title_bar: cx.new(|cx| PlatformTitleBar::new("title-bar", cx)),
+    });
+
+    for density in [UiDensity::Default, UiDensity::Compact] {
+        for configured_height in std::iter::once(None).chain((24..=64).map(Some)) {
+            cx.update(|window, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.theme.ui_density = Some(density);
+                        settings.title_bar.get_or_insert_default().height = configured_height;
+                    });
+                });
+                window.refresh();
+            });
+            cx.run_until_parked();
+
+            let description = format!("{configured_height:?} in {density:?} density");
+            let bar = cx
+                .debug_bounds(PLATFORM_TITLE_BAR_DEBUG_SELECTOR)
+                .expect("the title bar is rendered");
+            let control = cx
+                .debug_bounds(CONTROL_PROBE_DEBUG_SELECTOR)
+                .expect("the control is rendered");
+            let (control_height, half_gap) = cx.update(|_, cx| {
+                (
+                    title_bar_widget_height(cx),
+                    IslandMetrics::current(cx).half_gap(),
+                )
+            });
+            assert_eq!(control.size.height, control_height, "{description}");
+            assert!(
+                control.top() >= bar.top() && control.bottom() <= bar.bottom(),
+                "the control is cut off at {description}: {control:?} in {bar:?}"
+            );
+            if bar.size.height >= control_height + half_gap {
+                let above = control.top() - bar.top();
+                let below = bar.bottom() + half_gap - control.bottom();
+                assert!(
+                    (above - below).abs() <= px(1.),
+                    "the control is centred between the window top and the islands at {description}: {above:?} above, {below:?} below"
+                );
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let traffic_light_y = probe
+                    .read_with(cx, |probe, cx| probe.title_bar.read(cx).traffic_light_y)
+                    .expect("the traffic lights are placed");
+                let default_center_offset =
+                    DEFAULT_TITLE_BAR_HEIGHT / 2. - DEFAULT_TRAFFIC_LIGHT_POSITION.y;
+                assert!(
+                    (traffic_light_y + default_center_offset - control.center().y).abs() <= px(1.),
+                    "the traffic lights are level with the control at {description}: {traffic_light_y:?}, {control:?}"
+                );
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -257,30 +368,6 @@ async fn rendered_children_appear_inside_the_title_bar(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn project_gradient_overlay_renders_its_debug_selector(cx: &mut TestAppContext) {
-    struct GradientProbe;
-    impl Render for GradientProbe {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .relative()
-                .w(px(200.))
-                .h(px(80.))
-                .child(project_gradient_overlay(
-                    gpui::hsla(0.75, 0.6, 0.5, 1.),
-                    0.75,
-                ))
-        }
-    }
-    init_test(cx);
-    let (_probe, cx) = cx.add_window_view(|_window, _| GradientProbe);
-    let bounds = cx
-        .debug_bounds("project_gradient")
-        .expect("gradient overlay paints");
-    assert_eq!(bounds.size, size(px(200.), px(80.)));
-    assert_eq!(bounds.origin, point(px(0.), px(0.)));
-}
-
-#[gpui::test]
 async fn window_controls_rendering_helpers_are_unimplemented(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let (left, right) = cx.update(|window, cx| {
@@ -342,50 +429,6 @@ async fn set_children_accepts_many_elements(cx: &mut TestAppContext) {
         bar.set_children(children);
         assert_eq!(bar.children.len(), 5);
     });
-}
-
-#[gpui::test]
-async fn set_project_gradient_round_trips_distinct_colors(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (bar, cx) = add_title_bar(cx);
-    let first = gpui::hsla(0.1, 0.2, 0.3, 1.);
-    let second = gpui::hsla(0.9, 0.8, 0.7, 0.5);
-    bar.update_in(cx, |bar, _window, _cx| {
-        bar.set_project_gradient(Some(first));
-        bar.set_project_gradient(Some(second));
-        assert_eq!(bar.project_gradient, Some(second));
-    });
-}
-
-#[gpui::test]
-async fn title_bar_color_matches_theme_on_inactive_window(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (bar, cx) = add_title_bar(cx);
-    cx.deactivate_window();
-    cx.run_until_parked();
-    let color = bar.update_in(cx, |bar, window, cx| bar.title_bar_color(window, cx));
-    let expected = cx.update(|_, cx| cx.theme().colors().background);
-    let _ = expected;
-    assert_eq!(color, expected);
-}
-
-#[gpui::test]
-async fn title_bar_color_without_islands_is_stable_on_inactive_window(cx: &mut TestAppContext) {
-    init_test(cx);
-    cx.update(|cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.islands.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    let (bar, cx) = add_title_bar(cx);
-    cx.deactivate_window();
-    cx.run_until_parked();
-    let color = bar.update_in(cx, |bar, window, cx| bar.title_bar_color(window, cx));
-    let expected = cx.update(|_, cx| cx.theme().colors().title_bar_background);
-    let _ = expected;
-    assert_eq!(color, expected);
 }
 
 #[cfg(target_os = "macos")]

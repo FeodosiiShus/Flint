@@ -1185,7 +1185,7 @@ pub struct Window {
     glass_surface_depth: usize,
     /// How many inert elements ([`Window::with_inert`]) enclose the element being drawn.
     inert_depth: usize,
-    glass_fills: Arc<[Hsla]>,
+    pub(crate) glass_fills: Arc<[Hsla]>,
     keeps_glass_fills: bool,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<TaffyLayoutEngine>,
@@ -2778,7 +2778,7 @@ impl Window {
     }
 
     /// Captures the window as the system compositor shows it, including what is drawn outside
-    /// the renderer, such as native glass, for screenshots of the running app.
+    /// the renderer, for screenshots of the running app.
     pub fn capture_composited_image(&self) -> anyhow::Result<image::RgbaImage> {
         self.platform_window
             .capture_presented_image(&self.rendered_frame.scene)
@@ -4696,11 +4696,8 @@ impl Window {
     /// Paints a blur of everything already painted behind `bounds`, clipped to its rounded
     /// corners. Elements paint it under a translucent background to look like glass.
     ///
-    /// `lens` is how far the rim bends the blurred backdrop, 0 for none. `tint` is handed to the
-    /// system's own glass where the platform draws it, and painted by the element's background in
-    /// the renderer's emulation. The blur takes the element's opacity, so
-    /// an element that fades in or out, or is held back with an opacity of 0, does so with its
-    /// glass; the system's own glass cannot fade and is shown while the opacity is above 0.
+    /// The blur takes the element's opacity, so an element that fades in or out, or is held back
+    /// with an opacity of 0, does so with its glass.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_backdrop(
@@ -4708,8 +4705,6 @@ impl Window {
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         blur_radius: Pixels,
-        lens: Pixels,
-        tint: Hsla,
     ) {
         self.invalidator.debug_assert_paint();
 
@@ -4721,11 +4716,9 @@ impl Window {
         let backdrop = Backdrop {
             order: 0,
             blur_radius: blur_radius.scale(scale_factor),
-            lens: lens.scale(scale_factor),
             bounds: self.snap_bounds(bounds),
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor),
-            tint,
             opacity,
         };
         self.next_frame.scene.insert_primitive(backdrop);
@@ -5141,6 +5134,28 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_with_opacity(
+            bounds,
+            image_bounds,
+            corner_radii,
+            data,
+            frame_index,
+            grayscale,
+            1.,
+        )
+    }
+
+    #[expect(missing_docs)]
+    pub fn paint_image_with_opacity(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        opacity: f32,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5215,7 +5230,7 @@ impl Window {
         let corner_radii = corner_radii
             .clamp_radii_for_quad_size(visible_bounds.size)
             .scale(self.scale_factor());
-        let opacity = self.element_opacity();
+        let opacity = self.element_opacity() * opacity;
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
@@ -7973,6 +7988,7 @@ mod tests {
         cell::{Cell, RefCell},
         path::PathBuf,
         rc::Rc,
+        sync::Arc,
         time::Duration,
     };
 
@@ -7981,11 +7997,65 @@ mod tests {
         DragMoveEvent, Empty, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
         FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement, KeyDownEvent,
         Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-        Pixels, PlatformInput, Point, Render, RequestFrameOptions, ScaledPixels,
+        Pixels, PlatformInput, Point, Render, RenderImage, RequestFrameOptions, ScaledPixels,
         StatefulInteractiveElement as _, Styled, TestAppContext, TouchDragEvent, TouchEvent,
         TouchId, TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance, WindowOptions,
         canvas, div, hsla, point, px, size,
     };
+
+    struct TranslucentImageView {
+        image: Arc<RenderImage>,
+    }
+
+    impl Render for TranslucentImageView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let image = self.image.clone();
+            div().size_full().opacity(0.5).child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let corner_radii = Corners::default();
+                        window
+                            .paint_image(bounds, bounds, corner_radii, image.clone(), 0, false)
+                            .expect("the image paints");
+                        window
+                            .paint_image_with_opacity(
+                                bounds,
+                                bounds,
+                                corner_radii,
+                                image,
+                                0,
+                                false,
+                                0.4,
+                            )
+                            .expect("the image paints");
+                    },
+                )
+                .size(px(10.)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn paint_image_with_opacity_multiplies_the_opacity_of_the_element(cx: &mut TestAppContext) {
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(2, 2),
+        )]));
+        let window = cx.add_window(move |_, _| TranslucentImageView { image });
+
+        let opacities = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window
+                    .painted_polychrome_sprites()
+                    .iter()
+                    .map(|sprite| sprite.opacity)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+
+        assert_eq!(opacities, vec![0.5, 0.2]);
+    }
 
     #[cfg(feature = "profiler")]
     #[gpui::test]

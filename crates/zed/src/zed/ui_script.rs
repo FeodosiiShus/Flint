@@ -1,7 +1,6 @@
 //! Drives the running app from a script of steps and saves screenshots of its windows as the
-//! window server composites them, native glass included, so a UI change can be looked at
-//! without opening the app by hand. An app may capture its own windows without the Screen
-//! Recording permission.
+//! window server composites them, so a UI change can be looked at without opening the app by
+//! hand. An app may capture its own windows without the Screen Recording permission.
 //!
 //! ```sh
 //! FLINT_UI_SCRIPT=script/ui-scripts/surfaces.json FLINT_UI_SCRIPT_OUTPUT=target/ui-script \
@@ -15,7 +14,8 @@ use anyhow::{Context as _, Result};
 use collections::HashMap;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, point, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent,
+    Window, point, px,
 };
 use hdrhistogram::Histogram;
 use serde::Deserialize;
@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use workspace::{MultiWorkspace, OpenOptions};
+use workspace::{MultiWorkspace, OpenMode, OpenOptions, Workspace};
 
 const SCRIPT_VARIABLE: &str = "FLINT_UI_SCRIPT";
 const OUTPUT_VARIABLE: &str = "FLINT_UI_SCRIPT_OUTPUT";
@@ -69,7 +69,11 @@ enum Step {
     Open {
         path: PathBuf,
     },
-    /// Clicks at a position in logical pixels from the window's top-left corner.
+    OpenProject {
+        path: PathBuf,
+    },
+    /// Clicks at a position in logical pixels from the window's top-left corner; a negative `x`
+    /// counts from the right edge.
     Click {
         x: f32,
         y: f32,
@@ -244,20 +248,22 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
                 .context("the active window is not a workspace")?;
             let open = window.update(cx, |multi_workspace, window, cx| {
                 multi_workspace.workspace().update(cx, |workspace, cx| {
-                    let path = if path.is_relative() {
-                        let project_folder = workspace
-                            .project()
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .map(|worktree| worktree.read(cx).abs_path())
-                            .context("the workspace has no project folder")?;
-                        project_folder.join(path)
-                    } else {
-                        path.clone()
-                    };
+                    let path = path_in_project(workspace, path, cx)?;
                     anyhow::Ok(workspace.open_abs_path(path, OpenOptions::default(), window, cx))
                 })
+            })??;
+            open.await?;
+            draw_frames_after_input(FRAMES_AFTER_INPUT, cx).await?;
+        }
+        Step::OpenProject { path } => {
+            let window = active_window(cx)?
+                .downcast::<MultiWorkspace>()
+                .context("the active window is not a workspace")?;
+            let open = window.update(cx, |multi_workspace, window, cx| {
+                let path = path_in_project(multi_workspace.workspace().read(cx), path, cx)?;
+                let path = std::fs::canonicalize(&path)
+                    .with_context(|| format!("resolving {}", path.display()))?;
+                anyhow::Ok(multi_workspace.open_project(vec![path], OpenMode::Activate, window, cx))
             })??;
             open.await?;
             draw_frames_after_input(FRAMES_AFTER_INPUT, cx).await?;
@@ -268,13 +274,13 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
             right,
             frames,
         } => {
-            let position = point(px(*x), px(*y));
             let button = if *right {
                 MouseButton::Right
             } else {
                 MouseButton::Left
             };
             active_window(cx)?.update(cx, |_, window, cx| {
+                let position = window_position(window, *x, *y);
                 window.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -307,9 +313,10 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
         }
         Step::Hover { x, y, frames } => {
             active_window(cx)?.update(cx, |_, window, cx| {
+                let position = window_position(window, *x, *y);
                 window.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
-                        position: point(px(*x), px(*y)),
+                        position,
                         pressed_button: None,
                         modifiers: Modifiers::default(),
                     }),
@@ -326,9 +333,10 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
             frames,
         } => {
             active_window(cx)?.update(cx, |_, window, cx| {
+                let position = window_position(window, *x, *y);
                 window.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
-                        position: point(px(*x), px(*y)),
+                        position,
                         pressed_button: None,
                         modifiers: Modifiers::default(),
                     }),
@@ -336,7 +344,7 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
                 );
                 window.dispatch_event(
                     PlatformInput::ScrollWheel(ScrollWheelEvent {
-                        position: point(px(*x), px(*y)),
+                        position,
                         delta: ScrollDelta::Pixels(point(px(*delta_x), px(*delta_y))),
                         ..Default::default()
                     }),
@@ -384,6 +392,29 @@ async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
         Step::Quit => cx.update(|cx| cx.quit()),
     }
     Ok(())
+}
+
+fn window_position(window: &Window, x: f32, y: f32) -> Point<Pixels> {
+    let from_left = if x < 0. {
+        window.viewport_size().width + px(x)
+    } else {
+        px(x)
+    };
+    point(from_left, px(y))
+}
+
+fn path_in_project(workspace: &Workspace, path: &Path, cx: &App) -> Result<PathBuf> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let project_folder = workspace
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).abs_path())
+        .context("the workspace has no project folder")?;
+    Ok(project_folder.join(path))
 }
 
 fn active_window(cx: &mut AsyncApp) -> Result<AnyWindowHandle> {
@@ -517,7 +548,7 @@ async fn film_active_window(
 }
 
 #[derive(Debug, PartialEq)]
-enum FilmVerdict {
+pub(super) enum FilmVerdict {
     NothingAppeared,
     /// Frames are counted from 1.
     Settled {
@@ -538,7 +569,11 @@ enum FilmVerdict {
 /// it appeared is a flicker. A surface that moves in fades and travels for a few frames, but each
 /// of them is closer to its final form than the one before: a frame that is further from it — a
 /// blank frame, a placeholder, an opaque slab over glass — is a flicker.
-fn film_verdict(changes: &[f64], distances_to_final: &[f64], moving: bool) -> FilmVerdict {
+pub(super) fn film_verdict(
+    changes: &[f64],
+    distances_to_final: &[f64],
+    moving: bool,
+) -> FilmVerdict {
     let Some(appeared) = changes
         .iter()
         .position(|percent| *percent >= FILM_APPEARANCE_PERCENT)
@@ -582,7 +617,7 @@ fn film_verdict(changes: &[f64], distances_to_final: &[f64], moving: bool) -> Fi
     }
 }
 
-fn changed_pixels(previous: &image::RgbaImage, image: &image::RgbaImage) -> usize {
+pub(super) fn changed_pixels(previous: &image::RgbaImage, image: &image::RgbaImage) -> usize {
     if previous.dimensions() != image.dimensions() {
         return image.width() as usize * image.height() as usize;
     }

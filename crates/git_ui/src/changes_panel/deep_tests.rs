@@ -1,8 +1,163 @@
+use std::path::Path;
+
 use git::status::{FileStatus, StatusCode, TrackedStatus, UnmergedStatus, UnmergedStatusCode};
-use gpui::px;
+use gpui::{
+    Bounds, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
+};
+use project::FakeFs;
+use serde_json::json;
+use settings::{DiffViewStyle, SettingsStore};
 use ui::Color;
+use util::path;
+use workspace::MultiWorkspace;
 
 use super::*;
+use crate::project_diff::ProjectDiff;
+
+const LARGE_CHANGE_COUNT: usize = 2000;
+const ROW_SELECTOR_PREFIX: &str = "git_changes_entry_";
+
+fn init_test(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.editor.diff_view_style = Some(DiffViewStyle::Unified);
+            });
+        });
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        crate::init(cx);
+    });
+}
+
+async fn open_changes_panel<'a>(
+    file_names: &[String],
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let mut tree = serde_json::Map::new();
+    tree.insert(".git".to_string(), json!({}));
+    for file_name in file_names {
+        tree.insert(file_name.clone(), json!("after\n"));
+    }
+    fs.insert_tree(path!("/project"), serde_json::Value::Object(tree))
+        .await;
+    let head = file_names
+        .iter()
+        .map(|file_name| (file_name.as_str(), "before\n".to_string()))
+        .collect::<Vec<_>>();
+    fs.set_head_and_index_for_repo(Path::new(path!("/project/.git")), &head);
+    let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ChangesPanel::new(workspace, window, cx);
+        workspace.add_panel(panel, window, cx);
+        workspace.open_panel::<ChangesPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+fn rendered_rows(cx: &mut VisualTestContext) -> Vec<(String, Bounds<Pixels>)> {
+    let mut rows = cx.debug_bounds_with_prefix(ROW_SELECTOR_PREFIX);
+    rows.sort_by(|(_, first), (_, second)| {
+        f32::from(first.top()).total_cmp(&f32::from(second.top()))
+    });
+    rows
+}
+
+fn click_row(file_name: &str, cx: &mut VisualTestContext) {
+    let selector = format!("{ROW_SELECTOR_PREFIX}{file_name}");
+    let rows = rendered_rows(cx);
+    let (_, bounds) = rows
+        .iter()
+        .find(|(name, _)| *name == selector)
+        .unwrap_or_else(|| panic!("{selector} is rendered; found {rows:?}"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn file_shown_in_diff(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let item = workspace.active_item(cx)?;
+        item.act_as::<ProjectDiff>(cx)?;
+        item.project_path(cx)
+            .map(|project_path| project_path.path.as_unix_str().to_string())
+    })
+}
+
+fn numbered_file_names(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|index| format!("file-{index:04}.txt"))
+        .collect()
+}
+
+#[gpui::test]
+async fn clicking_a_file_row_opens_its_diff(cx: &mut TestAppContext) {
+    let file_names = numbered_file_names(3);
+    let (workspace, cx) = open_changes_panel(&file_names, cx).await;
+    assert_eq!(file_shown_in_diff(&workspace, cx), None);
+
+    click_row("file-0002.txt", cx);
+    assert_eq!(
+        file_shown_in_diff(&workspace, cx).as_deref(),
+        Some("file-0002.txt")
+    );
+
+    click_row("file-0001.txt", cx);
+    assert_eq!(
+        file_shown_in_diff(&workspace, cx).as_deref(),
+        Some("file-0001.txt")
+    );
+}
+
+#[gpui::test]
+async fn a_long_change_list_renders_only_the_rows_in_view_and_stays_clickable(
+    cx: &mut TestAppContext,
+) {
+    let file_names = numbered_file_names(LARGE_CHANGE_COUNT);
+    let (workspace, cx) = open_changes_panel(&file_names, cx).await;
+    let window_height = cx.update(|window, _| window.viewport_size().height);
+
+    let rows = rendered_rows(cx);
+    let (first_name, first_bounds) = rows.first().expect("rows are rendered");
+    assert_eq!(first_name, &format!("{ROW_SELECTOR_PREFIX}file-0000.txt"));
+    let visible_capacity = (window_height / first_bounds.size.height).ceil() as usize + 1;
+    assert!(
+        rows.len() <= visible_capacity,
+        "{} rows are rendered where {visible_capacity} fit",
+        rows.len()
+    );
+    assert!(rows.iter().all(|(_, bounds)| bounds.top() < window_height));
+
+    cx.simulate_event(ScrollWheelEvent {
+        position: first_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-1_000_000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+
+    let rows = rendered_rows(cx);
+    assert!(rows.len() <= visible_capacity, "{}", rows.len());
+    let (last_name, _) = rows.last().expect("rows are rendered after scrolling");
+    assert_eq!(last_name, &format!("{ROW_SELECTOR_PREFIX}file-1999.txt"));
+
+    click_row("file-1999.txt", cx);
+    assert_eq!(
+        file_shown_in_diff(&workspace, cx).as_deref(),
+        Some("file-1999.txt")
+    );
+}
 
 fn tracked(index_status: StatusCode, worktree_status: StatusCode) -> FileStatus {
     FileStatus::Tracked(TrackedStatus {
@@ -17,122 +172,6 @@ fn unmerged() -> FileStatus {
         second_head: UnmergedStatusCode::Updated,
     })
 }
-
-macro_rules! diff_kind_cases {
-    ($(($name:ident, $line:expr, $kind:expr)),* $(,)?) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(diff_line_kind($line), $kind, "{:?}", $line);
-            }
-        )*
-    };
-}
-
-diff_kind_cases![
-    (
-        diff_kind_file_header_full,
-        "diff --git a/a b/a",
-        DiffLineKind::FileHeader
-    ),
-    (
-        diff_kind_file_header_minimal_space,
-        "diff --git ",
-        DiffLineKind::FileHeader
-    ),
-    (
-        diff_kind_no_trailing_space_is_context,
-        "diff --git",
-        DiffLineKind::Context
-    ),
-    (
-        diff_kind_similar_word_is_context,
-        "diff --github",
-        DiffLineKind::Context
-    ),
-    (diff_kind_hunk_header, "@@ -1 +1 @@", DiffLineKind::Hunk),
-    (diff_kind_hunk_two_chars, "@@", DiffLineKind::Hunk),
-    (diff_kind_hunk_many_ats, "@@@@@", DiffLineKind::Hunk),
-    (diff_kind_single_at_is_context, "@", DiffLineKind::Context),
-    (
-        diff_kind_indented_hunk_is_context,
-        " @@ -1 +1 @@",
-        DiffLineKind::Context
-    ),
-    (diff_kind_added_line, "+added", DiffLineKind::Added),
-    (diff_kind_added_single_plus, "+", DiffLineKind::Added),
-    (diff_kind_added_plus_space, "+ ", DiffLineKind::Added),
-    (diff_kind_plus_plus_is_added, "++a", DiffLineKind::Added),
-    (
-        diff_kind_plus_plus_plus_is_context,
-        "+++",
-        DiffLineKind::Context
-    ),
-    (
-        diff_kind_plus_plus_plus_header_is_context,
-        "+++ b/file",
-        DiffLineKind::Context
-    ),
-    (diff_kind_removed_line, "-removed", DiffLineKind::Removed),
-    (diff_kind_removed_single_dash, "-", DiffLineKind::Removed),
-    (diff_kind_removed_dash_space, "- ", DiffLineKind::Removed),
-    (diff_kind_dash_dash_is_removed, "--a", DiffLineKind::Removed),
-    (
-        diff_kind_dash_dash_dash_is_context,
-        "---",
-        DiffLineKind::Context
-    ),
-    (
-        diff_kind_dash_dash_dash_header_is_context,
-        "--- a/file",
-        DiffLineKind::Context
-    ),
-    (diff_kind_empty_is_context, "", DiffLineKind::Context),
-    (
-        diff_kind_plain_text_is_context,
-        "context",
-        DiffLineKind::Context
-    ),
-    (
-        diff_kind_leading_space_is_context,
-        " context",
-        DiffLineKind::Context
-    ),
-    (
-        diff_kind_tab_is_context,
-        "\tindented",
-        DiffLineKind::Context
-    ),
-    (diff_kind_unicode_added, "+привет", DiffLineKind::Added),
-    (diff_kind_unicode_removed, "-привет", DiffLineKind::Removed),
-];
-
-macro_rules! display_line_cases {
-    ($(($name:ident, $line:expr, $displayed:expr)),* $(,)?) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(display_diff_line($line), $displayed, "{:?}", $line);
-            }
-        )*
-    };
-}
-
-display_line_cases![
-    (display_line_strips_cr, "+added\r", "+added"),
-    (display_line_strips_multiple_trailing_cr, "line\r\r", "line"),
-    (display_line_empty_becomes_space, "", " "),
-    (display_line_single_cr_becomes_space, "\r", " "),
-    (display_line_cr_only_trailing, "a\rb\r", "a\rb"),
-    (display_line_preserves_inner_cr, "a\rb", "a\rb"),
-    (display_line_preserves_spaces, "   ", "   "),
-    (display_line_preserves_plain, "plain text", "plain text"),
-    (display_line_preserves_header, "+++ b/file", "+++ b/file"),
-    (display_line_header_strips_cr, "--- a/file\r", "--- a/file"),
-    (display_line_tab_preserved, "\tcontext", "\tcontext"),
-    (display_line_unicode_preserved, "+ветка\r", "+ветка"),
-    (display_line_only_newline_preserved, "\n", "\n"),
-];
 
 macro_rules! status_letter_cases {
     ($(($name:ident, $status:expr, $letter:expr)),* $(,)?) => {

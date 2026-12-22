@@ -1870,13 +1870,10 @@ mod tests {
                 )
                 .scale(window.scale_factor());
                 let colors = cx.theme().colors();
-                let glass = theme_settings::GlassSettings::get_global(cx);
                 let popup_fill = if cx.should_reduce_transparency() {
                     colors.elevated_surface_background
                 } else {
-                    colors
-                        .elevated_surface_background
-                        .opacity(glass.tint(cx.supports_native_glass()))
+                    colors.elevated_surface_background.opacity(ui::GLASS_TINT)
                 };
                 window
                     .painted_quads()

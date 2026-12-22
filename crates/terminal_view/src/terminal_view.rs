@@ -485,6 +485,7 @@ impl TerminalView {
         );
 
         self.context_menu = Some((context_menu, position, subscription));
+        cx.notify();
     }
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {

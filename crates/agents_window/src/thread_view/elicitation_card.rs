@@ -7,10 +7,13 @@ use gpui::{Entity, WeakEntity};
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 
-use crate::thread::{
-    AgentThread,
-    elicitation::{
-        ChoiceOption, Elicitation, ElicitationKind, ElicitationResponse, FieldInput, FieldValue,
+use crate::{
+    composer_card,
+    thread::{
+        AgentThread,
+        elicitation::{
+            ChoiceOption, Elicitation, ElicitationKind, ElicitationResponse, FieldInput, FieldValue,
+        },
     },
 };
 
@@ -295,7 +298,6 @@ fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
 
 impl Render for ElicitationCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = cx.theme().colors().element_background.opacity(0.7);
         let message = self.elicitation.message.clone();
         let from_subagent = self
             .elicitation
@@ -408,13 +410,11 @@ impl Render for ElicitationCard {
                 .into_any_element()
         };
 
-        v_flex()
+        composer_card(cx)
             .gap_2()
             .p_3()
-            .rounded_lg()
             .border_1()
             .border_color(cx.theme().status().info_border)
-            .bg(background)
             .child(
                 h_flex()
                     .gap_2()

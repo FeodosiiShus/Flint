@@ -14,7 +14,7 @@ use picker::{Picker, PickerDelegate};
 use project::git_store::{GitStore, Repository, RepositoryEvent, RepositoryId, RepositorySnapshot};
 use ui::{
     CommonAnimationExt as _, ContextMenu, Divider, HighlightedLabel, KeyBinding, KeyBindingStyle,
-    ListItem, ListItemSpacing, PopoverMenu, PopoverMenuHandle, TextSize, Tooltip,
+    ListItem, ListItemSpacing, PopoverMenu, PopoverMenuHandle, SurfaceKind, TextSize, Tooltip,
     component_corner_radii, prelude::*,
 };
 use ui_input::ErasedEditor;
@@ -53,6 +53,7 @@ const ICON_SLOT_PX: f32 = 16.;
 const INDENT_STEP_PX: f32 = 16.;
 // Separators are tree rows of the full row height in IntelliJ, with the line half a row down.
 pub(super) const SEPARATOR_HEIGHT_PX: f32 = ROW_HEIGHT_PX;
+const REF_MENU_OVERLAP: Pixels = px(2.);
 pub(super) const FOLDER_ICON: IconName = IconName::Folder;
 pub(super) const ROW_ICON_SIZE: IconSize = IconSize::Medium;
 // `GitDefaultBranchesTreeRenderer` borders: incoming (1, 10, 0, 1), outgoing (1, 2, 0, 10), 10 px
@@ -1238,6 +1239,13 @@ impl BranchesDelegate {
         self.state.size
     }
 
+    pub fn settled_popup_size(&self) -> gpui::Size<Pixels> {
+        self.user_size()
+            .map(|user_size| super::clamp_to_minimum(super::to_pixels(user_size)))
+            .or(self.packed_size)
+            .unwrap_or_else(|| gpui::size(px(super::MIN_WIDTH_PX), px(super::MIN_HEIGHT_PX)))
+    }
+
     pub fn set_user_size(&mut self, size: PopupSize, cx: &App) {
         self.record_edit(StateEdit::Size(Some(size)), cx);
     }
@@ -1546,6 +1554,10 @@ pub fn ref_menu_offset() -> gpui::Point<Pixels> {
     point(arrow_to_row_right - px(1.), -arrow_top_in_row)
 }
 
+pub fn ref_menu_left_side_distance(popup_width: Pixels) -> Pixels {
+    popup_width + ref_menu_offset().x - REF_MENU_OVERLAP * 2.
+}
+
 fn highlighted(label: &SharedString, positions: &[usize], cx: &App) -> HighlightedLabel {
     HighlightedLabel::new(
         label.clone(),
@@ -1706,6 +1718,7 @@ impl BranchesDelegate {
         ix: usize,
         selected: bool,
         entry: &RefEntry,
+        window: &Window,
         cx: &mut Context<Picker<Self>>,
     ) -> AnyElement {
         let row: &RefRow = &entry.row;
@@ -1772,7 +1785,7 @@ impl BranchesDelegate {
                     .map(|tracked| Label::new(tracked).color(Color::Muted).truncate()),
             );
 
-        let arrow = self.render_ref_menu_trigger(ix, entry, cx);
+        let arrow = self.render_ref_menu_trigger(ix, entry, window, cx);
 
         base_row(ix, selected)
             .start_slot(
@@ -1805,6 +1818,7 @@ impl BranchesDelegate {
         &self,
         ix: usize,
         entry: &RefEntry,
+        window: &Window,
         cx: &mut Context<Picker<Self>>,
     ) -> AnyElement {
         let trigger = menu_arrow(ix);
@@ -1814,6 +1828,9 @@ impl BranchesDelegate {
 
         let target = entry.row.target.clone();
         let plan = self.menu_plan_for(&target, cx);
+        let popup_width = SurfaceKind::Popup
+            .fit_to_viewport(self.settled_popup_size(), window.viewport_size())
+            .width;
         let picker = cx.weak_entity();
         let dismiss: Rc<dyn Fn(&mut Window, &mut App)> =
             Rc::new(move |_window: &mut Window, cx: &mut App| {
@@ -1845,7 +1862,8 @@ impl BranchesDelegate {
                     })
                     .anchor(Anchor::TopLeft)
                     .attach(Anchor::TopRight)
-                    .offset(ref_menu_offset()),
+                    .offset(ref_menu_offset())
+                    .left_side_when_cramped(ref_menu_left_side_distance(popup_width)),
             )
             .into_any_element()
     }
@@ -2239,7 +2257,7 @@ impl PickerDelegate for BranchesDelegate {
         &self,
         ix: usize,
         selected: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let row = self.rows.get(ix)?;
@@ -2260,7 +2278,7 @@ impl PickerDelegate for BranchesDelegate {
                 self.section_repository_name.as_deref(),
             ),
             PopupRow::Folder(folder) => render_folder_row(ix, selected, folder),
-            PopupRow::Ref(entry) => self.render_ref_row(ix, selected, entry, cx),
+            PopupRow::Ref(entry) => self.render_ref_row(ix, selected, entry, window, cx),
         })
     }
 }

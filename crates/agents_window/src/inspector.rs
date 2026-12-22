@@ -10,16 +10,20 @@ use file_icons::FileIcons;
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
     ScrollHandle, SharedString, Stateful, Subscription, Task, TextStyle, Window, px,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
-use ui::{CloseButton, CloseButtonSize, GLASS_ISLAND_RADIUS, IconButtonShape, Tooltip, prelude::*};
+use ui::{
+    CloseButton, CloseButtonSize, GLASS_RADIUS_SMALL, IconButtonShape, ToolbarWidgetColors,
+    Tooltip, prelude::*,
+};
 use util::ResultExt as _;
 
 use crate::{
+    SESSION_HEADER_HEIGHT,
     thread::{AgentThread, DiffLine, FileDiff},
     thread_view::{files_changed_label, line_counts, relative_path, render_diff_tracked},
 };
@@ -42,6 +46,11 @@ const MAX_FILTER_RESULTS: usize = 200;
 /// anyone looks for.
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target"];
 const HIDDEN_ENTRIES: &[&str] = &[".git"];
+
+pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
+    px((viewport_width.as_f32() * INSPECTOR_WIDTH_FRACTION)
+        .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH))
+}
 
 pub enum InspectorEvent {
     OpenInFlint(PathBuf),
@@ -455,6 +464,7 @@ impl Inspector {
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         let changes_tab = tab_pill("inspector-changes-tab", self.active_file.is_none(), cx)
+            .debug_selector(|| "inspector-changes-tab".into())
             .child(
                 Icon::new(IconName::FileDiff)
                     .size(IconSize::XSmall)
@@ -480,6 +490,7 @@ impl Inspector {
             let open_path = tab.path.clone();
             let close_path = tab.path.clone();
             tab_pill(("inspector-file-tab", index), is_active, cx)
+                .debug_selector(move || format!("inspector-file-tab-{index}"))
                 .child(file_icon(&tab.path, cx))
                 .child(
                     Label::new(name)
@@ -976,10 +987,8 @@ impl Focusable for Inspector {
 
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport_width = window.viewport_size().width.as_f32();
-        let width =
-            (viewport_width * INSPECTOR_WIDTH_FRACTION).clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH);
-        let show_tree = width >= TREE_VISIBLE_MIN_WIDTH;
+        let width = panel_width(window.viewport_size().width);
+        let show_tree = width >= px(TREE_VISIBLE_MIN_WIDTH);
         let content = match self
             .active_file
             .as_ref()
@@ -990,19 +999,19 @@ impl Render for Inspector {
         };
         let tab_strip = self.render_tab_strip(cx);
         let tree = show_tree.then(|| self.render_tree(cx));
-        let colors = cx.theme().colors();
-        v_flex()
-            .key_context("Inspector")
-            .track_focus(&self.focus_handle)
-            .debug_selector(|| "agents-inspector".into())
-            .w(px(width))
+        let panel = v_flex()
+            .size_full()
             .min_w_0()
-            .h_full()
             .min_h_0()
-            .flex_none()
             .overflow_hidden()
-            .rounded(GLASS_ISLAND_RADIUS)
-            .bar_surface(colors.panel_background, cx)
+            .uncovered_surface(cx)
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(SESSION_HEADER_HEIGHT))
+                    .border_b_1()
+                    .border_color(ToolbarWidgetColors::on_frame(cx).hairline),
+            )
             .child(tab_strip)
             .child(
                 h_flex()
@@ -1022,7 +1031,17 @@ impl Render for Inspector {
                             .child(content),
                     )
                     .children(tree),
-            )
+            );
+        div()
+            .key_context("Inspector")
+            .track_focus(&self.focus_handle)
+            .debug_selector(|| "agents-inspector".into())
+            .w(width)
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .flex_none()
+            .child(ui::island(panel, cx))
     }
 }
 
@@ -1101,7 +1120,7 @@ fn filter_editor_element(editor: &Entity<Editor>, cx: &App) -> EditorElement {
 }
 
 fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div> {
-    let colors = cx.theme().colors();
+    let fills = ToolbarWidgetColors::on_frame(cx);
     h_flex()
         .id(id)
         .flex_none()
@@ -1109,16 +1128,15 @@ fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div
         .pl_2()
         .pr_1()
         .gap_1()
-        .rounded_full()
+        .rounded(GLASS_RADIUS_SMALL)
         .border_1()
         .cursor_pointer()
         .map(|this| {
             if is_active {
-                this.bg(colors.element_selected.opacity(0.55))
-                    .border_color(colors.border.opacity(0.5))
+                this.bg(fills.open).border_color(fills.hairline)
             } else {
                 this.border_color(gpui::transparent_black())
-                    .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
+                    .hover(move |style| style.bg(fills.hover))
             }
         })
 }

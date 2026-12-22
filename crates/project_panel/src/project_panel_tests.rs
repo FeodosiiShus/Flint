@@ -12980,7 +12980,9 @@ async fn test_background_image_shows_through_the_project_panel(cx: &mut gpui::Te
     cx.update(|window, cx| {
         let images = ui::WindowBackgroundImages {
             editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                image,
+                image: image.clone(),
+                blurred: image,
+                opacity: 1.,
                 mode: ui::BackgroundImageMode::Scale,
                 alignment: ui::BackgroundImageAlignment::Center,
             }),
@@ -13783,7 +13785,6 @@ fn rounded_selection_pill_left_follows_intellij_selection_offset() {
 #[gpui::test]
 async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui::TestAppContext) {
     init_test(cx);
-    set_rounded_selection(true, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
     select_path_with_mark(&panel, "root/file_1.txt", cx);
@@ -13834,70 +13835,10 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
 }
 
 #[gpui::test]
-async fn rounded_selection_disabled_keeps_full_width_square_selection(
-    cx: &mut gpui::TestAppContext,
-) {
-    init_test(cx);
-    set_rounded_selection(false, cx);
-    let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
-    let cx = &mut cx;
-    select_path_with_mark(&panel, "root/file_1.txt", cx);
-    panel.update_in(cx, |panel, window, cx| panel.focus_handle.focus(window, cx));
-    cx.run_until_parked();
-
-    let (selection_color, focus_border_color) = cx.update(|_, cx| {
-        let colors = cx.theme().colors();
-        (colors.element_selected, colors.panel_focused_border)
-    });
-    let (row_bounds, quads) = painted_quads_in_entry_row(&panel, "root/file_1.txt", cx);
-
-    assert!(
-        quads.iter().all(|(_, quad)| !has_rounded_corners(quad)),
-        "no rounded pill is painted while the setting is off: {quads:?}"
-    );
-    let selection_quads = quads
-        .iter()
-        .filter(|(_, quad)| quad.background == Background::from(selection_color))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        selection_quads.len(),
-        1,
-        "the row paints the selection color: {selection_quads:?}"
-    );
-    let (selection_bounds, selection) = selection_quads[0];
-    assert_eq!(
-        selection.corner_radii,
-        gpui::Corners::default(),
-        "the selection has square corners while the setting is off"
-    );
-    assert!(
-        (selection_bounds.left() - row_bounds.left()).abs() <= px(0.5)
-            && (selection_bounds.right() - row_bounds.right()).abs() <= px(0.5),
-        "the selection spans the whole row: {selection_bounds:?} vs {row_bounds:?}"
-    );
-
-    let focus_border_quads = quads
-        .iter()
-        .filter(|(_, quad)| quad.border_color == focus_border_color)
-        .collect::<Vec<_>>();
-    assert!(
-        !focus_border_quads.is_empty(),
-        "the keyboard-focused entry keeps a visible focus border"
-    );
-    for (border_bounds, _) in focus_border_quads {
-        assert_eq!(
-            border_bounds, selection_bounds,
-            "the focus border outlines the whole row while the setting is off"
-        );
-    }
-}
-
-#[gpui::test]
 async fn rounded_selection_uses_inactive_color_when_panel_loses_focus(
     cx: &mut gpui::TestAppContext,
 ) {
     init_test(cx);
-    set_rounded_selection(true, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
     select_path_with_mark(&panel, "root/file_1.txt", cx);
@@ -13940,7 +13881,6 @@ async fn rounded_selection_uses_inactive_color_when_panel_loses_focus(
 #[gpui::test]
 async fn rounded_selection_highlights_hovered_entry_with_pill(cx: &mut gpui::TestAppContext) {
     init_test(cx);
-    set_rounded_selection(true, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
     let hover_color = cx.update(|_, cx| cx.theme().colors().element_hover);
@@ -13999,7 +13939,6 @@ async fn rounded_selection_rows_are_22px_high_in_compact_density(cx: &mut gpui::
 #[gpui::test]
 async fn rounded_selection_pill_follows_the_compact_tree_border(cx: &mut gpui::TestAppContext) {
     init_test(cx);
-    set_rounded_selection(true, cx);
     set_ui_density(settings::UiDensity::Compact, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
@@ -14032,7 +13971,6 @@ async fn rounded_selection_merges_adjacent_marked_entries_into_one_block(
     cx: &mut gpui::TestAppContext,
 ) {
     init_test(cx);
-    set_rounded_selection(true, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
     for index in 0..3 {
@@ -14071,7 +14009,6 @@ async fn rounded_selection_cursor_ring_outlines_the_pill_of_an_unmarked_entry(
     cx: &mut gpui::TestAppContext,
 ) {
     init_test(cx);
-    set_rounded_selection(true, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
     select_path(&panel, "root/file_1.txt", cx);
@@ -14107,17 +14044,51 @@ async fn rounded_selection_cursor_ring_outlines_the_pill_of_an_unmarked_entry(
     );
 }
 
-fn set_rounded_selection(rounded_selection: bool, cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings
-                    .project_panel
-                    .get_or_insert_default()
-                    .rounded_selection = Some(rounded_selection);
-            });
-        });
+#[gpui::test]
+async fn clicking_tree_rows_selects_and_opens_files_at_every_scale_and_density(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test_with_editor(cx);
+    let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
+    let cx = &mut cx;
+    let workspace = panel.read_with(cx, |panel, _| {
+        panel.workspace.upgrade().expect("the workspace is open")
     });
+
+    for density in [settings::UiDensity::Default, settings::UiDensity::Compact] {
+        set_ui_density(density, cx);
+        for scale_factor in [1.0, 1.5, 2.0] {
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.run_until_parked();
+            for file_name in ["file_0.txt", "file_1.txt", "file_2.txt"] {
+                let entry_id = find_project_entry(&panel, &format!("root/{file_name}"), cx)
+                    .expect("the file is in the tree");
+                let row = panel.read_with(cx, |panel, _| entry_row_bounds(panel, entry_id));
+                cx.simulate_click(row.center(), Modifiers::none());
+                cx.run_until_parked();
+
+                let context = format!("{file_name} at {scale_factor}x in {density:?} density");
+                assert_eq!(
+                    panel.read_with(cx, |panel, _| panel
+                        .selection
+                        .map(|selection| selection.entry_id)),
+                    Some(entry_id),
+                    "clicking the row selects {context}"
+                );
+                let opened = workspace.read_with(cx, |workspace, cx| {
+                    workspace
+                        .active_item(cx)
+                        .and_then(|item| item.project_path(cx))
+                        .map(|project_path| project_path.path)
+                });
+                assert_eq!(
+                    opened.as_deref(),
+                    Some(rel_path(file_name)),
+                    "clicking the row opens {context}"
+                );
+            }
+        }
+    }
 }
 
 fn set_ui_density(density: settings::UiDensity, cx: &mut TestAppContext) {
@@ -14241,7 +14212,7 @@ fn painted_pill_color(
 #[cfg(target_os = "macos")]
 mod background_image_pixels {
     use super::*;
-    use gpui::{HeadlessAppContext, NoopTextSystem, UpdateGlobal as _, px, size};
+    use gpui::{HeadlessAppContext, NoopTextSystem, UpdateGlobal as _, WindowHandle, px, size};
     use pretty_assertions::assert_eq;
     use settings::{ThemeColorsContent, ThemeStyleContent};
 
@@ -14249,12 +14220,11 @@ mod background_image_pixels {
     const PANEL: [u8; 3] = [0, 0, 255];
     const EDITOR: [u8; 3] = [255, 255, 0];
     const IMAGE: [u8; 3] = [0, 255, 0];
-    const IMAGE_ALPHA: u8 = 128;
+    const IMAGE_OPACITY: f32 = 0.5;
     const IMAGE_SIDE: u32 = 4096;
     const TOLERANCE: u8 = 6;
 
-    fn over(image: [u8; 3], surface: [u8; 3]) -> [u8; 3] {
-        let alpha = f32::from(IMAGE_ALPHA) / 255.;
+    fn over(image: [u8; 3], surface: [u8; 3], alpha: f32) -> [u8; 3] {
         std::array::from_fn(|channel| {
             (f32::from(image[channel]) * alpha + f32::from(surface[channel]) * (1. - alpha)).round()
                 as u8
@@ -14268,7 +14238,15 @@ mod background_image_pixels {
             .all(|(actual, expected)| actual.abs_diff(expected) <= TOLERANCE)
     }
 
-    fn render_workspace(window_size: gpui::Size<Pixels>) -> image::RgbaImage {
+    fn rgb(image: &image::RgbaImage, column: u32, row: u32) -> [u8; 3] {
+        let [red, green, blue, _] = image.get_pixel(column, row).0;
+        [red, green, blue]
+    }
+
+    fn open_workspace(
+        window_size: gpui::Size<Pixels>,
+        tree: serde_json::Value,
+    ) -> (HeadlessAppContext, WindowHandle<MultiWorkspace>) {
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(NoopTextSystem::new()),
             Arc::new(()),
@@ -14284,6 +14262,8 @@ mod background_image_pixels {
                             background: Some("#ff0000".into()),
                             panel_background: Some("#0000ff".into()),
                             editor_background: Some("#ffff00".into()),
+                            element_background: Some("#ff00ff".into()),
+                            element_selected: Some("#ff00ff".into()),
                             ..Default::default()
                         },
                         ..Default::default()
@@ -14296,11 +14276,7 @@ mod background_image_pixels {
         let fs = app_state.fs.as_fake();
         cx.foreground_executor()
             .spawn(async move {
-                fs.insert_tree(
-                    path!("/root"),
-                    json!({ "src": { "main.rs": "" }, "README.md": "" }),
-                )
-                .await;
+                fs.insert_tree(path!("/root"), tree).await;
             })
             .detach();
         cx.run_until_parked();
@@ -14341,25 +14317,28 @@ mod background_image_pixels {
         })
         .expect("the window is open");
         cx.run_until_parked();
+        (cx, window)
+    }
 
-        // As large as the window in device pixels, like the images Flint scales on load: a tiny
-        // image stretched across the window blends its edge texels with the atlas around it.
-        let [red, green, blue] = IMAGE;
-        let image = image::RgbaImage::from_pixel(
-            IMAGE_SIDE,
-            IMAGE_SIDE,
-            image::Rgba([blue, green, red, IMAGE_ALPHA]),
-        );
+    fn show_background_image(cx: &mut HeadlessAppContext, window: WindowHandle<MultiWorkspace>) {
+        let render_image = |side: u32| {
+            let [red, green, blue] = IMAGE;
+            let image =
+                image::RgbaImage::from_pixel(side, side, image::Rgba([blue, green, red, 255]));
+            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image)]))
+        };
+        let images = ui::WindowBackgroundImages {
+            editor_and_tools: Some(ui::BackgroundImagePaintLayer {
+                image: render_image(IMAGE_SIDE),
+                blurred: render_image(IMAGE_SIDE / 4),
+                opacity: IMAGE_OPACITY,
+                mode: ui::BackgroundImageMode::Scale,
+                alignment: ui::BackgroundImageAlignment::Center,
+            }),
+            empty_frame: None,
+        };
         cx.update(|cx| {
             window.update(cx, |_, window, cx| {
-                let images = ui::WindowBackgroundImages {
-                    editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                        image: Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image)])),
-                        mode: ui::BackgroundImageMode::Scale,
-                        alignment: ui::BackgroundImageAlignment::Center,
-                    }),
-                    empty_frame: None,
-                };
                 ui::BackgroundImageLayers::set_window(
                     window.window_handle().window_id(),
                     images,
@@ -14370,6 +14349,12 @@ mod background_image_pixels {
         })
         .expect("the window is open");
         cx.run_until_parked();
+    }
+
+    fn capture(
+        cx: &mut HeadlessAppContext,
+        window: WindowHandle<MultiWorkspace>,
+    ) -> image::RgbaImage {
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
             .expect("the window draws");
         cx.capture_screenshot(window.into())
@@ -14378,16 +14363,19 @@ mod background_image_pixels {
 
     #[test]
     fn pixels_background_image_shows_through_the_project_panel_and_reaches_every_window_edge() {
+        let island_with_image = over(IMAGE, EDITOR, IMAGE_OPACITY);
+        let frame_with_image = over(IMAGE, FRAME, ui::frame_image_opacity(IMAGE_OPACITY));
         for window_size in [size(px(1000.), px(700.)), size(px(1728.), px(1080.))] {
-            let screenshot = render_workspace(window_size);
-            let pixel = |column: u32, row: u32| {
-                let [red, green, blue, _] = screenshot.get_pixel(column, row).0;
-                [red, green, blue]
-            };
+            let (mut cx, window) = open_workspace(
+                window_size,
+                json!({ "src": { "main.rs": "" }, "README.md": "" }),
+            );
+            show_background_image(&mut cx, window);
+            let screenshot = capture(&mut cx, window);
             let (width, height) = screenshot.dimensions();
             let pixels = (0..height)
                 .flat_map(|row| (0..width).map(move |column| (column, row)))
-                .map(|(column, row)| pixel(column, row))
+                .map(|(column, row)| rgb(&screenshot, column, row))
                 .collect::<Vec<_>>();
             let count = |expected: [u8; 3]| pixels.iter().filter(|&&p| near(p, expected)).count();
 
@@ -14399,31 +14387,33 @@ mod background_image_pixels {
             assert_eq!(
                 count(PANEL),
                 0,
-                "no part of the project panel shows its bare colour without the background image ({window_size:?})"
+                "no island paints the panel colour over its own fill ({window_size:?})"
             );
-            let panel_with_image = count(over(IMAGE, PANEL));
+            let island_pixels = count(island_with_image);
             assert!(
-                panel_with_image * 10 > pixels.len(),
-                "the project panel shows the background image over its colour \
-                 ({panel_with_image} of {} pixels, {window_size:?})",
+                island_pixels * 10 > pixels.len(),
+                "the islands show the background image over the editor colour \
+                 ({island_pixels} of {} pixels, {window_size:?})",
                 pixels.len()
             );
 
-            // Like IntelliJ's Islands, the frame shows between the Project island and the editor
-            // island, so the two never run into each other.
-            let row = height / 2;
-            let panel_right = (0..width)
-                .rev()
-                .find(|&column| near(pixel(column, row), over(IMAGE, PANEL)))
-                .expect("the middle row crosses the project panel");
+            let row = height * 7 / 8;
+            let is_island = |column: u32| {
+                let color = rgb(&screenshot, column, row);
+                near(color, EDITOR) || near(color, island_with_image)
+            };
+            let is_frame = |column: u32| near(rgb(&screenshot, column, row), frame_with_image);
+            let panel_left = (0..width)
+                .find(|&column| is_island(column))
+                .expect("the row crosses the project panel");
+            let panel_right = (panel_left..width)
+                .find(|&column| is_frame(column))
+                .expect("the frame shows right of the project panel");
             let editor_left = (panel_right..width)
-                .find(|&column| {
-                    let color = pixel(column, row);
-                    near(color, EDITOR) || near(color, over(IMAGE, EDITOR))
-                })
-                .expect("the middle row crosses the editor island right of the project panel");
-            let separator = (panel_right + 1..editor_left)
-                .filter(|&column| near(pixel(column, row), over(IMAGE, FRAME)))
+                .find(|&column| is_island(column))
+                .expect("the row crosses the editor island right of the project panel");
+            let separator = (panel_right..editor_left)
+                .filter(|&column| is_frame(column))
                 .count() as u32;
             let scale = width / f32::from(window_size.width) as u32;
             assert!(
@@ -14432,20 +14422,107 @@ mod background_image_pixels {
                  {panel_right}) from the editor (starts at {editor_left}) ({window_size:?})"
             );
 
-            let frame_with_image = over(IMAGE, FRAME);
             for row in 0..height {
                 assert!(
-                    near(pixel(width - 1, row), frame_with_image),
+                    near(rgb(&screenshot, width - 1, row), frame_with_image),
                     "the right edge shows the frame and the background image at row {row}: {:?} ({window_size:?})",
-                    pixel(width - 1, row)
+                    rgb(&screenshot, width - 1, row)
                 );
             }
             for column in 0..width {
                 assert!(
-                    near(pixel(column, height - 1), frame_with_image),
+                    near(rgb(&screenshot, column, height - 1), frame_with_image),
                     "the bottom edge shows the frame and the background image at column {column}: {:?} ({window_size:?})",
-                    pixel(column, height - 1)
+                    rgb(&screenshot, column, height - 1)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn pixels_a_sticky_row_hides_the_row_scrolling_under_it_with_and_without_a_picture() {
+        let files = (0..60)
+            .map(|index| (format!("file_{index:02}.txt"), json!("")))
+            .collect::<serde_json::Map<_, _>>();
+        for has_background_image in [false, true] {
+            let (mut cx, window) = open_workspace(
+                size(px(1000.), px(700.)),
+                serde_json::Value::Object(files.clone()),
+            );
+            if has_background_image {
+                show_background_image(&mut cx, window);
+            }
+            let panel = cx
+                .update(|cx| {
+                    window.update(cx, |multi_workspace, _, cx| {
+                        multi_workspace
+                            .workspace()
+                            .read(cx)
+                            .panel::<ProjectPanel>(cx)
+                    })
+                })
+                .expect("the window is open")
+                .expect("the project panel is in the workspace");
+            let (viewport, row_height) = cx.update(|cx| {
+                panel.update(cx, |panel, cx| {
+                    let worktree = panel
+                        .state
+                        .visible_entries
+                        .first()
+                        .expect("the worktree is listed");
+                    let selections = worktree.entries[10..=11]
+                        .iter()
+                        .map(|entry| SelectedEntry {
+                            worktree_id: worktree.worktree_id,
+                            entry_id: entry.id,
+                        })
+                        .collect::<Vec<_>>();
+                    panel.selection = selections.first().copied();
+                    panel.marked_entries = selections;
+                    let row_height = panel.entry_row_height().expect("the list is laid out");
+                    let scroll_handle = panel.scroll_handle.0.borrow().base_handle.clone();
+                    scroll_handle.set_offset(point(px(0.), -row_height * 10.5));
+                    cx.notify();
+                    (panel.scroll_handle.viewport(), row_height)
+                })
+            });
+            cx.run_until_parked();
+            capture(&mut cx, window);
+            let screenshot = capture(&mut cx, window);
+            assert_eq!(
+                cx.update(|cx| panel.read(cx).sticky_items_count),
+                1,
+                "the worktree root sticks to the top of the list"
+            );
+
+            let scale = screenshot.width() as f32 / 1000.;
+            let device = |value: Pixels| (f32::from(value) * scale).round() as u32;
+            let below_sticky_row = rgb(
+                &screenshot,
+                device(viewport.left() + px(40.)),
+                device(viewport.top() + row_height * 1.4),
+            );
+            assert!(
+                near(below_sticky_row, [255, 0, 255]),
+                "the selected row scrolled under the sticky row shows its selection below it: \
+                 {below_sticky_row:?} (background image: {has_background_image})"
+            );
+
+            let island = if has_background_image {
+                over(IMAGE, EDITOR, IMAGE_OPACITY)
+            } else {
+                EDITOR
+            };
+            for row in device(viewport.top() + px(1.))..device(viewport.top() + row_height - px(1.))
+            {
+                for column in device(viewport.left() + px(2.))..device(viewport.right() - px(20.)) {
+                    let color = rgb(&screenshot, column, row);
+                    assert!(
+                        near(color, island),
+                        "the sticky row shows only the island at ({column}, {row}), not the row \
+                         under it: {color:?} (background image: {has_background_image})"
+                    );
+                }
             }
         }
     }

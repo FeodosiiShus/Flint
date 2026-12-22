@@ -6,7 +6,6 @@
 //! bridging the theme system with the settings infrastructure.
 
 mod chrome_size;
-mod glass;
 mod schema;
 mod settings;
 
@@ -23,10 +22,6 @@ use theme::{
     ThemeSettingsProvider, ThemeStyles, default_color_scales, try_parse_color,
 };
 
-pub use crate::glass::{
-    DEFAULT_EMULATED_GLASS_TINT_PERCENT, DEFAULT_GLASS_BLUR_RADIUS, DEFAULT_GLASS_REFRACTION,
-    DEFAULT_NATIVE_GLASS_TINT_PERCENT, GlassSettings,
-};
 pub use crate::schema::{
     FontStyleContent, FontWeightContent, HighlightStyleContent, StatusColorsContent,
     ThemeColorsContent, ThemeContent, ThemeFamilyContent, ThemeStyleContent,
@@ -153,8 +148,6 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         }
     })
     .detach();
-
-    glass::follow_native_glass_setting(cx);
 }
 
 fn configured_theme(cx: &mut App) -> Arc<Theme> {

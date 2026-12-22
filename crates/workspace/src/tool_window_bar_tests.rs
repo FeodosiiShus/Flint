@@ -3,9 +3,9 @@ use crate::dock::{DockPosition, Panel, PanelEvent, test::TestPanel};
 use crate::tests::init_test;
 use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
-use gpui::{EventEmitter, TestAppContext, UpdateGlobal, VisualTestContext, actions, div, point};
+use gpui::{EventEmitter, Modifiers, TestAppContext, VisualTestContext, div, point};
 use project::Project;
-use settings::SettingsStore;
+use settings::{SettingsStore, UiDensity};
 
 macro_rules! side_key_tests {
     ($($name:ident: $side:expr, $key:expr;)*) => {
@@ -162,10 +162,8 @@ stripe_label_tests! {
 
 fn non_named_settings(icon_size: f32) -> ToolWindowBarsSettings {
     ToolWindowBarsSettings {
-        show: true,
         icon_size: px(icon_size),
         show_names: false,
-        icon_style: ToolWindowIconStyle::Jetbrains,
     }
 }
 
@@ -177,24 +175,16 @@ fn named_settings(icon_size: f32) -> ToolWindowBarsSettings {
 }
 
 macro_rules! stripe_metrics_tests {
-    ($($name:ident: $side:expr, $settings:expr, $bw:expr, $bh:expr, $fw:expr, $fh:expr, $top:expr, $bottom:expr, $left:expr, $right:expr, $radius:expr;)*) => {
+    ($($name:ident: $settings:expr, $bw:expr, $bh:expr, $fw:expr, $fh:expr, $radius:expr;)*) => {
         $(
             #[test]
             fn $name() {
-                let metrics = ToolWindowButtonMetrics::new($side, &$settings);
+                let metrics = ToolWindowButtonMetrics::new(&$settings);
                 assert_eq!(metrics.box_width, px($bw));
                 assert_eq!(metrics.box_height, px($bh));
                 assert_eq!(metrics.fill_width, px($fw));
                 assert_eq!(metrics.fill_height, px($fh));
-                assert_eq!(
-                    metrics.fill_insets,
-                    Edges {
-                        top: px($top),
-                        bottom: px($bottom),
-                        left: px($left),
-                        right: px($right),
-                    }
-                );
+                assert_eq!(metrics.fill_insets, Edges::all(px(4.)));
                 assert_eq!(metrics.radius, px($radius));
             }
         )*
@@ -202,117 +192,64 @@ macro_rules! stripe_metrics_tests {
 }
 
 stripe_metrics_tests! {
-    left_stripe_metrics_at_12px_icon: ToolWindowBarSide::Left, non_named_settings(12.), 28., 28., 20., 20., 4., 4., 5., 3., 4.;
-    left_stripe_metrics_at_16px_icon: ToolWindowBarSide::Left, non_named_settings(16.), 32., 32., 24., 24., 4., 4., 5., 3., 4.;
-    left_stripe_metrics_at_17px_icon: ToolWindowBarSide::Left, non_named_settings(17.), 33., 33., 25., 25., 4., 4., 5., 3., 4.;
-    left_stripe_metrics_at_18px_icon: ToolWindowBarSide::Left, non_named_settings(18.), 35., 38., 28., 28., 5., 5., 5., 2., 6.;
-    left_stripe_metrics_at_20px_icon: ToolWindowBarSide::Left, non_named_settings(20.), 37., 40., 30., 30., 5., 5., 5., 2., 6.;
-    left_stripe_metrics_at_24px_icon: ToolWindowBarSide::Left, non_named_settings(24.), 41., 44., 34., 34., 5., 5., 5., 2., 6.;
-    left_stripe_metrics_at_32px_icon: ToolWindowBarSide::Left, non_named_settings(32.), 49., 52., 42., 42., 5., 5., 5., 2., 6.;
-    right_stripe_metrics_at_12px_icon: ToolWindowBarSide::Right, non_named_settings(12.), 28., 28., 20., 20., 4., 4., 3., 5., 4.;
-    right_stripe_metrics_at_16px_icon: ToolWindowBarSide::Right, non_named_settings(16.), 32., 32., 24., 24., 4., 4., 3., 5., 4.;
-    right_stripe_metrics_at_17px_icon: ToolWindowBarSide::Right, non_named_settings(17.), 33., 33., 25., 25., 4., 4., 3., 5., 4.;
-    right_stripe_metrics_at_18px_icon: ToolWindowBarSide::Right, non_named_settings(18.), 35., 38., 28., 28., 5., 5., 2., 5., 6.;
-    right_stripe_metrics_at_20px_icon: ToolWindowBarSide::Right, non_named_settings(20.), 37., 40., 30., 30., 5., 5., 2., 5., 6.;
-    right_stripe_metrics_at_24px_icon: ToolWindowBarSide::Right, non_named_settings(24.), 41., 44., 34., 34., 5., 5., 2., 5., 6.;
-    right_stripe_metrics_at_32px_icon: ToolWindowBarSide::Right, non_named_settings(32.), 49., 52., 42., 42., 5., 5., 2., 5., 6.;
-    left_named_stripe_metrics_at_12px_icon: ToolWindowBarSide::Left, named_settings(12.), 58., 44., 52., 38., 3., 3., 4., 2., 4.;
-    left_named_stripe_metrics_at_16px_icon: ToolWindowBarSide::Left, named_settings(16.), 58., 48., 52., 42., 3., 3., 4., 2., 4.;
-    left_named_stripe_metrics_at_17px_icon: ToolWindowBarSide::Left, named_settings(17.), 58., 49., 52., 43., 3., 3., 4., 2., 4.;
-    left_named_stripe_metrics_at_18px_icon: ToolWindowBarSide::Left, named_settings(18.), 58., 54., 50., 46., 4., 4., 6., 2., 6.;
-    left_named_stripe_metrics_at_20px_icon: ToolWindowBarSide::Left, named_settings(20.), 58., 56., 50., 48., 4., 4., 6., 2., 6.;
-    left_named_stripe_metrics_at_24px_icon: ToolWindowBarSide::Left, named_settings(24.), 58., 60., 50., 52., 4., 4., 6., 2., 6.;
-    left_named_stripe_metrics_at_32px_icon: ToolWindowBarSide::Left, named_settings(32.), 58., 68., 50., 60., 4., 4., 6., 2., 6.;
-    right_named_stripe_metrics_at_12px_icon: ToolWindowBarSide::Right, named_settings(12.), 58., 44., 52., 38., 3., 3., 2., 4., 4.;
-    right_named_stripe_metrics_at_16px_icon: ToolWindowBarSide::Right, named_settings(16.), 58., 48., 52., 42., 3., 3., 2., 4., 4.;
-    right_named_stripe_metrics_at_17px_icon: ToolWindowBarSide::Right, named_settings(17.), 58., 49., 52., 43., 3., 3., 2., 4., 4.;
-    right_named_stripe_metrics_at_18px_icon: ToolWindowBarSide::Right, named_settings(18.), 58., 54., 50., 46., 4., 4., 2., 6., 6.;
-    right_named_stripe_metrics_at_20px_icon: ToolWindowBarSide::Right, named_settings(20.), 58., 56., 50., 48., 4., 4., 2., 6., 6.;
-    right_named_stripe_metrics_at_24px_icon: ToolWindowBarSide::Right, named_settings(24.), 58., 60., 50., 52., 4., 4., 2., 6., 6.;
-    right_named_stripe_metrics_at_32px_icon: ToolWindowBarSide::Right, named_settings(32.), 58., 68., 50., 60., 4., 4., 2., 6., 6.;
+    stripe_metrics_at_16px_icon: non_named_settings(16.), 32., 32., 24., 24., 4.;
+    stripe_metrics_at_20px_icon: non_named_settings(20.), 38., 38., 30., 30., 6.;
+    named_stripe_metrics_at_16px_icon: named_settings(16.), 60., 48., 52., 40., 4.;
+    named_stripe_metrics_at_20px_icon: named_settings(20.), 60., 54., 52., 46., 6.;
 }
 
 #[test]
 fn stripe_metrics_match_bar_width_for_every_icon_size() {
-    for icon_size in [12., 16., 17., 18., 20., 24., 32.] {
+    for icon_size in [16., 20.] {
         let settings = non_named_settings(icon_size);
-        let metrics = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &settings);
+        let metrics = ToolWindowButtonMetrics::new(&settings);
         assert_eq!(metrics.box_width, settings.bar_width());
     }
 }
 
 #[test]
 fn stripe_metrics_fill_fits_inside_the_box() {
-    for icon_size in [12., 16., 17., 18., 20., 24., 32.] {
+    for icon_size in [16., 20.] {
         for show_names in [false, true] {
             let settings = ToolWindowBarsSettings {
                 show_names,
                 ..non_named_settings(icon_size)
             };
-            for side in [ToolWindowBarSide::Left, ToolWindowBarSide::Right] {
-                let metrics = ToolWindowButtonMetrics::new(side, &settings);
-                assert!(
-                    metrics.fill_width < metrics.box_width,
-                    "fill leaves horizontal padding at {icon_size}px"
-                );
-                assert!(
-                    metrics.fill_height < metrics.box_height,
-                    "fill leaves vertical padding at {icon_size}px"
-                );
-                assert_eq!(
-                    metrics.fill_width,
-                    metrics.box_width - metrics.fill_insets.left - metrics.fill_insets.right
-                );
-                assert_eq!(
-                    metrics.fill_height,
-                    metrics.box_height - metrics.fill_insets.top - metrics.fill_insets.bottom
-                );
-            }
+            let metrics = ToolWindowButtonMetrics::new(&settings);
+            assert!(
+                metrics.fill_width < metrics.box_width,
+                "fill leaves horizontal padding at {icon_size}px"
+            );
+            assert!(
+                metrics.fill_height < metrics.box_height,
+                "fill leaves vertical padding at {icon_size}px"
+            );
+            assert_eq!(
+                metrics.fill_width,
+                metrics.box_width - metrics.fill_insets.left - metrics.fill_insets.right
+            );
+            assert_eq!(
+                metrics.fill_height,
+                metrics.box_height - metrics.fill_insets.top - metrics.fill_insets.bottom
+            );
         }
     }
 }
 
 #[test]
-fn left_and_right_stripe_metrics_mirror_their_insets() {
-    for icon_size in [12., 16., 17., 18., 20., 24., 32.] {
-        for show_names in [false, true] {
-            let settings = ToolWindowBarsSettings {
-                show_names,
-                ..non_named_settings(icon_size)
-            };
-            let left = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &settings);
-            let right = ToolWindowButtonMetrics::new(ToolWindowBarSide::Right, &settings);
-            assert_eq!(left.box_width, right.box_width);
-            assert_eq!(left.box_height, right.box_height);
-            assert_eq!(left.fill_width, right.fill_width);
-            assert_eq!(left.fill_height, right.fill_height);
-            assert_eq!(left.fill_insets.left, right.fill_insets.right);
-            assert_eq!(left.fill_insets.right, right.fill_insets.left);
-            assert_eq!(left.fill_insets.top, right.fill_insets.top);
-            assert_eq!(left.fill_insets.bottom, right.fill_insets.bottom);
-            assert_eq!(left.radius, right.radius);
-        }
-    }
-}
-
-#[test]
-fn compact_mode_switches_at_the_18px_boundary() {
-    let compact = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &non_named_settings(17.));
-    let standard = ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &non_named_settings(18.));
+fn compact_mode_shrinks_the_corner_radius() {
+    let compact = ToolWindowButtonMetrics::new(&non_named_settings(16.));
+    let standard = ToolWindowButtonMetrics::new(&non_named_settings(20.));
     assert_eq!(compact.radius, px(4.));
     assert_eq!(standard.radius, px(6.));
-    assert_eq!(compact.fill_insets.left, px(5.));
-    assert_eq!(compact.fill_insets.right, px(3.));
-    assert_eq!(standard.fill_insets.left, px(5.));
-    assert_eq!(standard.fill_insets.right, px(2.));
 }
 
 macro_rules! label_lines_metrics_tests {
-    ($($name:ident: $side:expr, $settings:expr, $lines:expr, $extra:expr;)*) => {
+    ($($name:ident: $settings:expr, $lines:expr, $extra:expr;)*) => {
         $(
             #[test]
             fn $name() {
-                let base = ToolWindowButtonMetrics::new($side, &$settings);
+                let base = ToolWindowButtonMetrics::new(&$settings);
                 let grown = base.with_label_lines($lines);
                 assert_eq!(grown.box_width, base.box_width);
                 assert_eq!(grown.fill_width, base.fill_width);
@@ -326,16 +263,13 @@ macro_rules! label_lines_metrics_tests {
 }
 
 label_lines_metrics_tests! {
-    zero_label_lines_do_not_grow_the_button: ToolWindowBarSide::Left, named_settings(20.), 0, 0.;
-    one_label_line_does_not_grow_the_button: ToolWindowBarSide::Left, named_settings(20.), 1, 0.;
-    two_label_lines_add_one_label_height: ToolWindowBarSide::Left, named_settings(20.), 2, 13.;
-    three_label_lines_add_two_label_heights: ToolWindowBarSide::Left, named_settings(20.), 3, 26.;
-    four_label_lines_add_three_label_heights: ToolWindowBarSide::Left, named_settings(20.), 4, 39.;
-    right_button_grows_by_one_label_height_for_two_lines: ToolWindowBarSide::Right, named_settings(20.), 2, 13.;
-    compact_button_grows_by_one_label_height_for_two_lines: ToolWindowBarSide::Left, named_settings(16.), 2, 13.;
-    compact_right_button_grows_by_two_label_heights_for_three_lines: ToolWindowBarSide::Right, named_settings(16.), 3, 26.;
-    standard_18px_button_grows_by_one_label_height: ToolWindowBarSide::Left, named_settings(18.), 2, 13.;
-    standard_24px_button_grows_by_one_label_height: ToolWindowBarSide::Right, named_settings(24.), 2, 13.;
+    zero_label_lines_do_not_grow_the_button: named_settings(20.), 0, 0.;
+    one_label_line_does_not_grow_the_button: named_settings(20.), 1, 0.;
+    two_label_lines_add_one_label_height: named_settings(20.), 2, 13.;
+    three_label_lines_add_two_label_heights: named_settings(20.), 3, 26.;
+    four_label_lines_add_three_label_heights: named_settings(20.), 4, 39.;
+    compact_button_grows_by_one_label_height_for_two_lines: named_settings(16.), 2, 13.;
+    compact_button_grows_by_two_label_heights_for_three_lines: named_settings(16.), 3, 26.;
 }
 
 macro_rules! icon_mapping_tests {
@@ -343,23 +277,13 @@ macro_rules! icon_mapping_tests {
         $(
             #[test]
             fn $name() {
-                let standard_settings = non_named_settings(20.);
-                let compact_settings = non_named_settings(16.);
-                let zed_settings = ToolWindowBarsSettings {
-                    icon_style: ToolWindowIconStyle::Zed,
-                    ..standard_settings
-                };
                 assert_eq!(
-                    tool_window_icon($zed_icon, &standard_settings),
+                    tool_window_icon($zed_icon, &non_named_settings(20.)),
                     $standard
                 );
                 assert_eq!(
-                    tool_window_icon($zed_icon, &compact_settings),
+                    tool_window_icon($zed_icon, &non_named_settings(16.)),
                     $compact
-                );
-                assert_eq!(
-                    tool_window_icon($zed_icon, &zed_settings),
-                    $zed_icon
                 );
             }
         )*
@@ -377,52 +301,29 @@ icon_mapping_tests! {
 }
 
 #[test]
-fn unmapped_plus_icon_stays_plus_in_both_styles() {
-    for style in [ToolWindowIconStyle::Jetbrains, ToolWindowIconStyle::Zed] {
-        for icon_size in [16., 20.] {
-            let settings = ToolWindowBarsSettings {
-                icon_style: style,
-                ..non_named_settings(icon_size)
-            };
-            assert_eq!(tool_window_icon(IconName::Plus, &settings), IconName::Plus);
+fn unmapped_icons_stay_unchanged_in_both_densities() {
+    for icon_size in [16., 20.] {
+        let settings = non_named_settings(icon_size);
+        for icon in [IconName::Plus, IconName::Settings, IconName::Bell] {
+            assert_eq!(tool_window_icon(icon, &settings), icon);
         }
     }
 }
 
-#[test]
-fn unmapped_settings_icon_stays_settings_in_both_styles() {
-    for style in [ToolWindowIconStyle::Jetbrains, ToolWindowIconStyle::Zed] {
-        for icon_size in [12., 17., 18., 32.] {
-            let settings = ToolWindowBarsSettings {
-                icon_style: style,
-                ..non_named_settings(icon_size)
-            };
-            assert_eq!(
-                tool_window_icon(IconName::Settings, &settings),
-                IconName::Settings
-            );
-        }
-    }
-}
-
-#[test]
-fn unmapped_bell_icon_stays_bell_in_both_styles() {
-    for style in [ToolWindowIconStyle::Jetbrains, ToolWindowIconStyle::Zed] {
-        for icon_size in [16., 20.] {
-            let settings = ToolWindowBarsSettings {
-                icon_style: style,
-                ..non_named_settings(icon_size)
-            };
-            assert_eq!(tool_window_icon(IconName::Bell, &settings), IconName::Bell);
-        }
+fn test_fills() -> StripeFills {
+    let colors = ThemeColors::dark();
+    StripeFills {
+        hover: colors.ghost_element_hover,
+        pressed: colors.ghost_element_active,
     }
 }
 
 fn more_trigger(settings: &ToolWindowBarsSettings) -> MoreToolWindowsTrigger {
     MoreToolWindowsTrigger::new(
-        ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, settings),
+        ToolWindowButtonMetrics::new(settings),
         IconName::Ellipsis,
         IconSize::Small,
+        test_fills(),
         &ThemeColors::dark(),
     )
 }
@@ -437,18 +338,20 @@ fn more_trigger_defaults_to_enabled_untoggled_pointer() {
 }
 
 #[test]
-fn more_trigger_uses_theme_icon_and_ghost_colors() {
+fn more_trigger_uses_theme_icon_colors_and_the_given_fills() {
     let colors = ThemeColors::light();
+    let fills = test_fills();
     let trigger = MoreToolWindowsTrigger::new(
-        ToolWindowButtonMetrics::new(ToolWindowBarSide::Left, &non_named_settings(20.)),
+        ToolWindowButtonMetrics::new(&non_named_settings(20.)),
         IconName::Ellipsis,
         IconSize::Small,
+        fills,
         &colors,
     );
     assert_eq!(trigger.icon_color, colors.icon);
     assert_eq!(trigger.disabled_icon_color, colors.icon_disabled);
-    assert_eq!(trigger.hover_background, colors.ghost_element_hover);
-    assert_eq!(trigger.pressed_background, colors.ghost_element_active);
+    assert_eq!(trigger.hover_background, fills.hover);
+    assert_eq!(trigger.pressed_background, fills.pressed);
 }
 
 #[test]
@@ -472,6 +375,34 @@ fn more_trigger_builder_stores_click_handler() {
     assert!(trigger.on_click.is_some());
 }
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = tool_window_bar_test_only, no_json)]
+struct ToggleNumberedPanel(u32);
+
+fn toggle_numbered_panel(
+    workspace: &mut Workspace,
+    action: &ToggleNumberedPanel,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    for dock in workspace.all_docks().map(Clone::clone) {
+        let target = dock
+            .read(cx)
+            .panel_handles()
+            .enumerate()
+            .find(|(_, panel)| panel.activation_priority(cx) == action.0)
+            .map(|(index, panel)| (index, panel.activation_focus_handle(cx)));
+        let Some((index, focus_handle)) = target else {
+            continue;
+        };
+        dock.update(cx, |dock, cx| {
+            dock.activate_panel(index, window, cx);
+            dock.set_open(true, window, cx);
+        });
+        window.focus(&focus_handle, cx);
+    }
+}
+
 #[derive(Clone)]
 struct BadgePanel {
     focus_handle: FocusHandle,
@@ -486,8 +417,6 @@ struct BadgePanel {
     flexible: bool,
     starts_open: bool,
 }
-
-actions!(tool_window_bar_test_only, [ToggleBadgePanel]);
 
 impl BadgePanel {
     fn new(position: DockPosition, priority: u32, cx: &mut App) -> Self {
@@ -560,7 +489,7 @@ impl Panel for BadgePanel {
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {
-        ToggleBadgePanel.boxed_clone()
+        Box::new(ToggleNumberedPanel(self.priority))
     }
 
     fn icon_label(&self, _window: &Window, _cx: &App) -> Option<String> {
@@ -668,17 +597,26 @@ fn test_background_image() -> std::sync::Arc<gpui::RenderImage> {
     std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
-fn set_editor_and_tools_background_image(cx: &mut VisualTestContext, enabled: bool) {
+const IMAGE_OPACITY: f32 = 0.2;
+
+fn blurred_background_image() -> std::sync::Arc<gpui::RenderImage> {
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([0x40, 0x50, 0x60, 0xff]));
+    std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+fn set_editor_and_tools_background_image(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
-        let editor_and_tools = enabled.then(|| ui::BackgroundImagePaintLayer {
+        let editor_and_tools = ui::BackgroundImagePaintLayer {
             image: test_background_image(),
+            blurred: blurred_background_image(),
+            opacity: IMAGE_OPACITY,
             mode: ui::BackgroundImageMode::Scale,
             alignment: ui::BackgroundImageAlignment::Center,
-        });
+        };
         ui::BackgroundImageLayers::set_window(
             window.window_handle().window_id(),
             ui::WindowBackgroundImages {
-                editor_and_tools,
+                editor_and_tools: Some(editor_and_tools),
                 empty_frame: None,
             },
             cx,
@@ -702,6 +640,76 @@ fn expected_background_image_bounds(
         ui::BackgroundImageAlignment::Center,
     );
     rects[0].scale(scale)
+}
+
+struct PaintedBar {
+    bounds: gpui::Bounds<gpui::ScaledPixels>,
+    corner_radius: f32,
+    scale: f32,
+    viewport: gpui::Size<Pixels>,
+    backdrops: Vec<gpui::Backdrop>,
+    quads: Vec<gpui::Quad>,
+    sprites: Vec<gpui::PolychromeSprite>,
+}
+
+impl PaintedBar {
+    fn capture(selector: &'static str, cx: &mut VisualTestContext) -> Self {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"));
+        cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            Self {
+                bounds: bounds.scale(scale),
+                corner_radius: ui::IslandMetrics::current(cx).corner_radius.as_f32() * scale,
+                scale,
+                viewport: window.viewport_size(),
+                backdrops: window.painted_backdrops(),
+                quads: window.painted_quads(),
+                sprites: window.painted_polychrome_sprites(),
+            }
+        })
+    }
+
+    fn fill(&self, color: Hsla) -> Option<&gpui::Quad> {
+        self.quads.iter().find(|quad| {
+            quad.bounds == self.bounds && quad.background == gpui::Background::from(color)
+        })
+    }
+
+    fn picture(&self) -> Option<&gpui::PolychromeSprite> {
+        self.sprites
+            .iter()
+            .find(|sprite| sprite.content_mask.bounds == self.bounds)
+    }
+
+    fn has_backdrop(&self) -> bool {
+        self.backdrops
+            .iter()
+            .any(|backdrop| backdrop.bounds.intersects(&self.bounds))
+    }
+
+    fn assert_rounded(&self, corners: gpui::Corners<gpui::ScaledPixels>) {
+        for corner in [
+            corners.top_left,
+            corners.top_right,
+            corners.bottom_left,
+            corners.bottom_right,
+        ] {
+            assert!(
+                (corner.0 - self.corner_radius).abs() <= 1.,
+                "rounded to {}: {corners:?}",
+                self.corner_radius
+            );
+        }
+    }
+}
+
+fn theme_colors(cx: &mut VisualTestContext) -> (Hsla, Hsla) {
+    cx.update(|_, cx| {
+        let colors = cx.theme().colors();
+        (colors.background, colors.editor_background)
+    })
 }
 
 fn open_dock(workspace: &Entity<Workspace>, position: DockPosition, cx: &mut VisualTestContext) {
@@ -802,7 +810,7 @@ async fn dock_buttons_include_panel_with_icon(cx: &mut TestAppContext) {
     let buttons = dock_buttons_for(&workspace, DockPosition::Left, cx);
     assert_eq!(buttons.len(), 1);
     assert_eq!(buttons[0].panel.panel_id(), panel.entity_id());
-    assert_eq!(buttons[0].selector, "tool_window_button_left_0");
+    assert_eq!((buttons[0].position_key, buttons[0].index), ("left", 0));
     assert_eq!(buttons[0].name, "Badge");
 }
 
@@ -817,7 +825,7 @@ async fn dock_buttons_skip_panels_without_an_icon(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn dock_buttons_keep_the_panel_icon_before_style_mapping(cx: &mut TestAppContext) {
+async fn dock_buttons_keep_the_panel_icon_before_artwork_mapping(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
     add_panel(&workspace, panel, cx);
@@ -910,14 +918,25 @@ async fn hidden_panel_with_negative_label_has_no_badge(cx: &mut TestAppContext) 
     assert_eq!(buttons[0].badge, None);
 }
 
+fn click_action(button: &ToolWindowButton, cx: &mut VisualTestContext) -> Box<dyn Action> {
+    cx.update(|window, cx| {
+        stripe_click_action(
+            button.panel.as_ref(),
+            &button.dock,
+            button.state,
+            window,
+            cx,
+        )
+    })
+}
+
 #[gpui::test]
 async fn hidden_panel_button_uses_panel_toggle_action(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
     add_panel(&workspace, panel, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Left, cx);
-    assert!(buttons[0].click_action.partial_eq(&ToggleBadgePanel));
-    assert!(buttons[0].toggle_action.partial_eq(&ToggleBadgePanel));
+    assert!(click_action(&buttons[0], cx).partial_eq(&ToggleNumberedPanel(100)));
 }
 
 #[gpui::test]
@@ -927,8 +946,7 @@ async fn visible_panel_button_uses_dock_toggle_action(cx: &mut TestAppContext) {
     add_panel(&workspace, panel, cx);
     open_dock(&workspace, DockPosition::Left, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Left, cx);
-    assert!(buttons[0].click_action.partial_eq(&crate::ToggleLeftDock));
-    assert!(buttons[0].toggle_action.partial_eq(&ToggleBadgePanel));
+    assert!(click_action(&buttons[0], cx).partial_eq(&crate::ToggleLeftDock));
 }
 
 #[gpui::test]
@@ -938,7 +956,7 @@ async fn bottom_dock_visible_panel_uses_bottom_toggle_action(cx: &mut TestAppCon
     add_panel(&workspace, panel, cx);
     open_dock(&workspace, DockPosition::Bottom, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Bottom, cx);
-    assert!(buttons[0].click_action.partial_eq(&crate::ToggleBottomDock));
+    assert!(click_action(&buttons[0], cx).partial_eq(&crate::ToggleBottomDock));
 }
 
 #[gpui::test]
@@ -948,25 +966,25 @@ async fn right_dock_visible_panel_uses_right_toggle_action(cx: &mut TestAppConte
     add_panel(&workspace, panel, cx);
     open_dock(&workspace, DockPosition::Right, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Right, cx);
-    assert!(buttons[0].click_action.partial_eq(&crate::ToggleRightDock));
+    assert!(click_action(&buttons[0], cx).partial_eq(&crate::ToggleRightDock));
 }
 
 #[gpui::test]
-async fn dock_buttons_use_bottom_selector_prefix(cx: &mut TestAppContext) {
+async fn dock_buttons_of_the_bottom_dock_are_keyed_to_it(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Bottom, 100);
     add_panel(&workspace, panel, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Bottom, cx);
-    assert_eq!(buttons[0].selector, "tool_window_button_bottom_0");
+    assert_eq!((buttons[0].position_key, buttons[0].index), ("bottom", 0));
 }
 
 #[gpui::test]
-async fn dock_buttons_use_right_selector_prefix(cx: &mut TestAppContext) {
+async fn dock_buttons_of_the_right_dock_are_keyed_to_it(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Right, 100);
     add_panel(&workspace, panel, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Right, cx);
-    assert_eq!(buttons[0].selector, "tool_window_button_right_0");
+    assert_eq!((buttons[0].position_key, buttons[0].index), ("right", 0));
 }
 
 #[gpui::test]
@@ -1010,8 +1028,8 @@ async fn dock_buttons_prepare_right_click_menu_for_each_panel(cx: &mut TestAppCo
     add_panel(&workspace, second, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Left, cx);
     assert_eq!(buttons.len(), 2);
-    assert_eq!(buttons[0].selector, "tool_window_button_left_0");
-    assert_eq!(buttons[1].selector, "tool_window_button_left_1");
+    assert_eq!((buttons[0].position_key, buttons[0].index), ("left", 0));
+    assert_eq!((buttons[1].position_key, buttons[1].index), ("left", 1));
     assert!(buttons[0].panel.panel_id() != buttons[1].panel.panel_id());
 }
 
@@ -1169,389 +1187,183 @@ async fn bar_renders_surface_selectors_for_tool_window_bar(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn tool_window_bars_paint_the_background_image_on_rounded_opaque_surfaces(
-    cx: &mut TestAppContext,
-) {
+async fn tool_window_bars_are_static_glass_over_the_frame_picture(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let left_panel = badge_panel(cx, DockPosition::Left, 100);
-    let right_panel = badge_panel(cx, DockPosition::Right, 100);
+    let right_panel = badge_panel(cx, DockPosition::Right, 200);
     add_panel(&workspace, left_panel, cx);
     add_panel(&workspace, right_panel, cx);
-    set_editor_and_tools_background_image(cx, true);
+    set_editor_and_tools_background_image(cx);
+    let (background, editor_background) = theme_colors(cx);
 
-    let (scale, viewport, backdrops, quads, sprites, radius, background) =
-        cx.update(|window, cx| {
-            let colors = cx.theme().colors();
-            (
-                window.scale_factor(),
-                window.viewport_size(),
-                window.painted_backdrops(),
-                window.painted_quads(),
-                window.painted_polychrome_sprites(),
-                WorkspaceSettings::get_global(cx).islands.corner_radius,
-                gpui::Background::from(colors.background),
-            )
-        });
-    let radius = radius.as_f32() * scale;
-    let expected_image_bounds = expected_background_image_bounds(viewport, scale);
-    let mut image_key = None;
-    let mut full_tile = None;
-    for (side, bar_selector) in [
-        ("left", "tool_window_bar_left"),
-        ("right", "tool_window_bar_right"),
-    ] {
-        let bar = cx
-            .debug_bounds(bar_selector)
-            .unwrap_or_else(|| panic!("the {side} bar is painted"));
-        for point in [bar.left_center(), bar.center(), bar.right_center()] {
-            assert!(
-                !backdrops
-                    .iter()
-                    .any(|backdrop| backdrop.bounds.contains(&point.scale(scale))),
-                "the {side} bar is opaque, not glass"
-            );
-        }
-        let bar = bar.scale(scale);
-        let fill = quads
-            .iter()
-            .find(|quad| quad.bounds == bar && quad.background == background)
-            .unwrap_or_else(|| panic!("the {side} bar paints the theme background"));
-        assert!(
-            fill.background
-                .as_solid()
-                .is_some_and(|color| color.a >= 0.9),
-            "the {side} bar fill must be opaque"
-        );
-        for corner in [
-            fill.corner_radii.top_left.0,
-            fill.corner_radii.top_right.0,
-            fill.corner_radii.bottom_left.0,
-            fill.corner_radii.bottom_right.0,
-        ] {
-            assert!(
-                (corner - radius).abs() <= 1.,
-                "the {side} bar fill is rounded to {radius}: {:?}",
-                fill.corner_radii
-            );
-        }
-        let image = sprites
-            .iter()
-            .find(|sprite| sprite.content_mask.bounds == bar)
-            .unwrap_or_else(|| panic!("the {side} bar repaints the background image"));
+    for selector in ["tool_window_bar_left", "tool_window_bar_right"] {
+        let bar = PaintedBar::capture(selector, cx);
+        assert!(!bar.has_backdrop(), "{selector} blurs nothing at run time");
+        let base = bar
+            .fill(background)
+            .unwrap_or_else(|| panic!("{selector} starts from the opaque frame colour"));
+        let picture = bar
+            .picture()
+            .unwrap_or_else(|| panic!("{selector} repaints the frame picture"));
+        let tint = bar
+            .fill(editor_background.opacity(ui::GLASS_TINT))
+            .unwrap_or_else(|| panic!("{selector} tints the picture"));
+        assert!(base.order < picture.order, "{selector}");
+        assert!(picture.order < tint.order, "{selector}");
+        bar.assert_rounded(base.corner_radii);
+        bar.assert_rounded(picture.content_mask.corner_radii);
+        bar.assert_rounded(tint.corner_radii);
         assert_eq!(
-            image.bounds, expected_image_bounds,
-            "the {side} bar paints the whole scaled image under its clip"
+            picture.bounds,
+            expected_background_image_bounds(bar.viewport, bar.scale),
+            "{selector} lines its picture up with the frame behind it"
+        );
+        assert_eq!(
+            picture.tile.bounds.size,
+            gpui::size(gpui::DevicePixels(1), gpui::DevicePixels(1)),
+            "{selector} paints the blurred copy of the picture"
         );
         assert!(
-            expected_image_bounds.left() <= bar.left()
-                && expected_image_bounds.top() <= bar.top()
-                && expected_image_bounds.right() >= bar.right()
-                && expected_image_bounds.bottom() >= bar.bottom(),
-            "the scaled image covers the {side} bar: image {:?}, bar {bar:?}",
-            expected_image_bounds
-        );
-        assert!(
-            image.order > fill.order,
-            "the {side} bar image is painted over its fill"
-        );
-        let bar_center = bar.center();
-        let source_column = ((bar_center.x.0 - image.bounds.origin.x.0) / image.bounds.size.width.0
-            * 4.)
-            .floor() as i32;
-        let expected_column = match side {
-            "left" => 0,
-            "right" => 3,
-            _ => unreachable!(),
-        };
-        assert_eq!(
-            source_column, expected_column,
-            "the {side} bar samples the {expected_column} column of the multicolor 4x4 image"
-        );
-        for corner in [
-            image.content_mask.corner_radii.top_left.0,
-            image.content_mask.corner_radii.top_right.0,
-            image.content_mask.corner_radii.bottom_left.0,
-            image.content_mask.corner_radii.bottom_right.0,
-        ] {
-            assert!(
-                (corner - radius).abs() <= 1.,
-                "the {side} bar image is clipped to its rounded bounds: {:?}",
-                image.content_mask.corner_radii
-            );
-        }
-        let tile = image.tile.bounds;
-        assert_eq!(
-            tile.size,
-            gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
-            "the {side} bar samples all 4x4 opaque source pixels for Scale"
-        );
-        if let Some(expected) = full_tile {
-            assert_eq!(
-                tile, expected,
-                "the {side} bar samples the same full source tile as the other layers"
-            );
-        } else {
-            full_tile = Some(tile);
-        }
-        let key = (image.tile.texture_id, image.tile.tile_id);
-        if let Some(expected) = image_key {
-            assert_eq!(key, expected, "both bars paint the same background image");
-        } else {
-            image_key = Some(key);
-        }
-    }
-    let full_tile = full_tile.expect("the bars paint the background image");
-    let (texture_id, tile_id) = image_key.expect("the bars paint the background image");
-    let mut image_layers = 0;
-    for sprite in sprites
-        .iter()
-        .filter(|sprite| sprite.tile.texture_id == texture_id && sprite.tile.tile_id == tile_id)
-    {
-        image_layers += 1;
-        assert_eq!(
-            sprite.bounds, expected_image_bounds,
-            "Project, the editor and the bars paint one full Scale image rect"
-        );
-        assert_eq!(
-            sprite.tile.bounds, full_tile,
-            "Project, the editor and the bars sample the complete 4x4 source tile"
-        );
-        assert!(
-            sprite
-                .content_mask
-                .bounds
-                .intersects(&expected_image_bounds),
-            "a background image layer stays clipped inside its element bounds"
+            (picture.opacity - ui::frame_image_opacity(IMAGE_OPACITY)).abs() < 0.001,
+            "{selector} paints the picture as strongly as the frame does"
         );
     }
-    assert!(
-        image_layers >= 2,
-        "the background image is painted by more than one layer"
-    );
 }
 
 #[gpui::test]
-async fn bar_without_background_image_keeps_its_opaque_rounded_fill(cx: &mut TestAppContext) {
+async fn bar_without_background_image_is_tinted_frame_colour(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
     add_panel(&workspace, panel, cx);
+    let (background, editor_background) = theme_colors(cx);
 
-    let (scale, backdrops, quads, sprites, radius, background) = cx.update(|window, cx| {
-        let colors = cx.theme().colors();
-        (
-            window.scale_factor(),
-            window.painted_backdrops(),
-            window.painted_quads(),
-            window.painted_polychrome_sprites(),
-            WorkspaceSettings::get_global(cx).islands.corner_radius,
-            gpui::Background::from(colors.background),
-        )
-    });
-    let bar = cx
-        .debug_bounds("tool_window_bar_left")
-        .expect("left bar is painted")
-        .scale(scale);
-    assert!(
-        !backdrops
-            .iter()
-            .any(|backdrop| backdrop.bounds.contains(&bar.center())),
-        "without a background image the bar is opaque, not glass"
-    );
-    let fill = quads
-        .iter()
-        .find(|quad| quad.bounds == bar && quad.background == background)
-        .expect("without an image the bar paints the theme background");
-    assert!(
-        fill.background
-            .as_solid()
-            .is_some_and(|color| color.a >= 0.9),
-        "the no-image bar fill must be opaque"
-    );
-    assert!(
-        (fill.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
-        "the no-image bar keeps its rounded shape"
-    );
-    assert!(
-        !sprites
-            .iter()
-            .any(|sprite| sprite.content_mask.bounds == bar),
-        "without an image the bar paints no image over its fill"
-    );
+    let bar = PaintedBar::capture("tool_window_bar_left", cx);
+    assert!(!bar.has_backdrop());
+    let base = bar.fill(background).expect("the opaque frame colour");
+    let tint = bar
+        .fill(editor_background.opacity(ui::GLASS_TINT))
+        .expect("the glass tint");
+    assert!(base.order < tint.order);
+    assert!(bar.picture().is_none());
 }
 
 #[gpui::test]
-async fn reduced_transparency_keeps_the_bar_background_image_on_its_opaque_surface(
-    cx: &mut TestAppContext,
-) {
+async fn reduced_transparency_paints_the_bar_opaque(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let panel = badge_panel(cx, DockPosition::Left, 100);
     add_panel(&workspace, panel, cx);
-    set_editor_and_tools_background_image(cx, true);
+    set_editor_and_tools_background_image(cx);
     cx.set_reduce_transparency(true);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
+    let (_, editor_background) = theme_colors(cx);
 
-    let bar = cx
-        .debug_bounds("tool_window_bar_left")
-        .expect("left bar is painted");
-    let (scale, viewport, backdrops, quads, sprites, radius, background) =
-        cx.update(|window, cx| {
-            let colors = cx.theme().colors();
-            (
-                window.scale_factor(),
-                window.viewport_size(),
-                window.painted_backdrops(),
-                window.painted_quads(),
-                window.painted_polychrome_sprites(),
-                WorkspaceSettings::get_global(cx).islands.corner_radius,
-                gpui::Background::from(colors.background),
-            )
-        });
-    let expected_image_bounds = expected_background_image_bounds(viewport, scale);
-    let bar = bar.scale(scale);
+    let bar = PaintedBar::capture("tool_window_bar_left", cx);
+    assert!(!bar.has_backdrop());
+    let fill = bar.fill(editor_background).expect("an opaque bar");
+    bar.assert_rounded(fill.corner_radii);
     assert!(
-        !backdrops
-            .iter()
-            .any(|backdrop| backdrop.bounds.contains(&bar.center())),
-        "reduce transparency must leave no glass over the left bar"
+        bar.fill(editor_background.opacity(ui::GLASS_TINT))
+            .is_none()
     );
-    let fill = quads
-        .iter()
-        .find(|quad| quad.bounds == bar && quad.background == background)
-        .expect("the bar paints its opaque theme background");
-    assert!(
-        fill.background
-            .as_solid()
-            .is_some_and(|color| color.a >= 0.9),
-        "reduce transparency keeps the bar opaque"
-    );
-    assert!(
-        (fill.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
-        "the reduced-transparency bar keeps its rounded shape"
-    );
-    let image = sprites
-        .iter()
-        .find(|sprite| sprite.content_mask.bounds == bar)
-        .expect("reduce transparency still paints the background image on the bar");
-    assert!(
-        image.order > fill.order,
-        "the background image sits over the opaque fill"
-    );
-    assert!(
-        (image.content_mask.corner_radii.top_left.0 - radius.as_f32() * scale).abs() <= 1.,
-        "the reduced-transparency bar image keeps the rounded mask"
-    );
-    assert_eq!(
-        image.bounds, expected_image_bounds,
-        "reduce transparency paints the full scaled image under the bar clip"
-    );
-    assert_eq!(
-        image.tile.bounds.size,
-        gpui::size(gpui::DevicePixels(4), gpui::DevicePixels(4)),
-        "reduce transparency keeps all opaque source pixels visible for Scale"
-    );
+    assert!(bar.picture().is_none());
 }
 
 #[gpui::test]
-async fn tool_window_bars_use_the_project_editor_divider_on_both_sides_and_layouts(
-    cx: &mut TestAppContext,
-) {
+async fn tool_window_bars_have_a_hairline_edge_and_no_divider(cx: &mut TestAppContext) {
     let (workspace, cx) = bars_workspace(cx).await;
     let left_panel = badge_panel(cx, DockPosition::Left, 100);
-    let right_panel = badge_panel(cx, DockPosition::Right, 100);
+    let right_panel = badge_panel(cx, DockPosition::Right, 200);
     add_panel(&workspace, left_panel, cx);
     add_panel(&workspace, right_panel, cx);
+    let hairline = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).hairline);
 
-    for islands_enabled in [true, false] {
-        cx.update(|window, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.islands.get_or_insert_default().enabled =
-                        Some(islands_enabled);
-                });
-            });
-            window.refresh();
-        });
-        cx.run_until_parked();
+    assert!(
+        cx.debug_bounds_with_prefix("tool_window_bar_divider")
+            .is_empty()
+    );
+    for (bar_selector, button_selector) in [
+        ("tool_window_bar_left", "tool_window_button_left_0"),
+        ("tool_window_bar_right", "tool_window_button_right_0"),
+    ] {
+        let button = cx
+            .debug_bounds(button_selector)
+            .unwrap_or_else(|| panic!("{button_selector} is painted"));
+        let bounds = cx
+            .debug_bounds(bar_selector)
+            .unwrap_or_else(|| panic!("{bar_selector} is painted"));
+        assert_eq!(button.left(), bounds.left(), "{bar_selector}");
+        assert_eq!(button.right(), bounds.right(), "{bar_selector}");
 
-        let (scale, quads, border_variant, border) = cx.update(|window, cx| {
-            let colors = cx.theme().colors();
-            (
-                window.scale_factor(),
-                window.painted_quads(),
-                colors.border_variant,
-                colors.border,
-            )
-        });
-        let expected_color = if islands_enabled {
-            border_variant
-        } else {
-            border
-        };
-        for (side, bar_selector, button_selector, divider_selector) in [
-            (
-                "left",
-                "tool_window_bar_left",
-                "tool_window_button_left_0",
-                "tool_window_bar_divider_left",
-            ),
-            (
-                "right",
-                "tool_window_bar_right",
-                "tool_window_button_right_0",
-                "tool_window_bar_divider_right",
-            ),
+        let bar = PaintedBar::capture(bar_selector, cx);
+        let edge = bar
+            .quads
+            .iter()
+            .find(|quad| quad.bounds == bar.bounds && quad.border_color == hairline)
+            .unwrap_or_else(|| panic!("{bar_selector} has a hairline edge"));
+        for width in [
+            edge.border_widths.top,
+            edge.border_widths.right,
+            edge.border_widths.bottom,
+            edge.border_widths.left,
         ] {
-            let bar = cx
-                .debug_bounds(bar_selector)
-                .unwrap_or_else(|| panic!("the {side} bar is painted"));
-            let button = cx
-                .debug_bounds(button_selector)
-                .unwrap_or_else(|| panic!("the {side} bar button is painted"));
-            let divider = cx
-                .debug_bounds(divider_selector)
-                .unwrap_or_else(|| panic!("the {side} bar divider is painted"));
-            match side {
-                "left" => {
-                    assert_eq!(button.left(), bar.left());
-                    assert_eq!(bar.right() - button.right(), px(1.));
+            assert_eq!(width.0, bar.scale, "{bar_selector} is edged on every side");
+        }
+    }
+}
+
+fn shown_panel(
+    workspace: &Entity<Workspace>,
+    position: DockPosition,
+    cx: &mut VisualTestContext,
+) -> Option<usize> {
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.dock_at_position(position).read(cx);
+        dock.active_panel_index().filter(|_| dock.is_open())
+    })
+}
+
+#[gpui::test]
+async fn every_bar_button_toggles_its_panel_in_each_density_and_scale(cx: &mut TestAppContext) {
+    let (workspace, cx) = bars_workspace(cx).await;
+    workspace.update(cx, |workspace, cx| {
+        workspace.register_action(toggle_numbered_panel);
+        cx.notify();
+    });
+    let buttons = [
+        ("tool_window_button_left_0", DockPosition::Left, 0, 100),
+        ("tool_window_button_left_1", DockPosition::Left, 1, 200),
+        ("tool_window_button_bottom_0", DockPosition::Bottom, 0, 300),
+        ("tool_window_button_right_0", DockPosition::Right, 0, 400),
+    ];
+    for (_, position, _, priority) in buttons {
+        let panel = badge_panel(cx, position, priority);
+        add_panel(&workspace, panel, cx);
+    }
+
+    for density in [UiDensity::Compact, UiDensity::Default] {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_density = Some(density);
+            });
+        });
+        for scale in [1., 1.5, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            cx.run_until_parked();
+            for (selector, position, index, _) in buttons {
+                for expected in [Some(index), None] {
+                    let button = cx
+                        .debug_bounds(selector)
+                        .unwrap_or_else(|| panic!("{selector} is painted"));
+                    cx.simulate_click(button.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    assert_eq!(
+                        shown_panel(&workspace, position, cx),
+                        expected,
+                        "{selector} in {density:?} at {scale}x"
+                    );
                 }
-                "right" => {
-                    assert_eq!(button.right(), bar.right());
-                    assert_eq!(button.left() - bar.left(), px(1.));
-                }
-                _ => unreachable!(),
             }
-            assert_eq!(divider.size.width, crate::dock::DOCK_DIVIDER_WIDTH);
-            assert_eq!(divider.top() - bar.top(), px(12.));
-            assert_eq!(bar.bottom() - divider.bottom(), px(12.));
-            match side {
-                "left" => assert_eq!(divider.right(), bar.right()),
-                "right" => assert_eq!(divider.left(), bar.left()),
-                _ => unreachable!(),
-            }
-            let divider = divider.scale(scale);
-            let quad = quads
-                .iter()
-                .find(|quad| quad.bounds == divider)
-                .unwrap_or_else(|| panic!("the {side} bar divider paints a quad"));
-            assert_eq!(
-                quad.background.as_solid(),
-                Some(expected_color),
-                "the {side} bar divider matches the project/editor divider colour"
-            );
-            assert!(
-                quad.corner_radii.top_left.0 > 0.5 && quad.corner_radii.bottom_right.0 > 0.5,
-                "the {side} bar divider is a rounded capsule"
-            );
-            let bar = bar.scale(scale);
-            assert!(
-                !quads.iter().any(|quad| {
-                    quad.bounds == bar
-                        && (quad.border_widths.right.0 > 0. || quad.border_widths.left.0 > 0.)
-                }),
-                "the {side} bar keeps no full-height hairline border"
-            );
         }
     }
 }
@@ -1599,23 +1411,6 @@ async fn test_panel_without_icon_is_not_in_bar(cx: &mut TestAppContext) {
     add_panel(&workspace, panel, cx);
     let buttons = dock_buttons_for(&workspace, DockPosition::Left, cx);
     assert!(buttons.is_empty());
-}
-
-#[gpui::test]
-async fn zed_icon_style_is_used_for_rendered_buttons(cx: &mut TestAppContext) {
-    let (workspace, cx) = bars_workspace(cx).await;
-    let panel = badge_panel(cx, DockPosition::Left, 100);
-    panel.update(cx, |panel, _| panel.icon = Some(IconName::GitBranch));
-    add_panel(&workspace, panel, cx);
-    let buttons = dock_buttons_for(&workspace, DockPosition::Left, cx);
-    let settings = ToolWindowBarsSettings {
-        icon_style: ToolWindowIconStyle::Zed,
-        ..non_named_settings(20.)
-    };
-    assert_eq!(
-        tool_window_icon(buttons[0].icon, &settings),
-        IconName::GitBranch
-    );
 }
 
 #[gpui::test]

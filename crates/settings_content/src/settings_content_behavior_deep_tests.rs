@@ -1072,39 +1072,6 @@ fn theme_style_content_merge_deeply_merges_colors_and_syntax() {
 }
 
 #[test]
-fn glass_settings_content_defaults_to_empty() {
-    let content = GlassSettingsContent::default();
-    assert_eq!(content.tint, None);
-    assert_eq!(content.native, None);
-    assert_eq!(content.blur_radius, None);
-    assert_eq!(content.refraction, None);
-}
-
-#[test]
-fn glass_settings_content_partial_deserialization_and_roundtrip() {
-    let content: GlassSettingsContent = serde_json::from_value(json!({
-        "tint": 35,
-        "blur_radius": 12.5
-    }))
-    .unwrap();
-    assert_eq!(content.tint, Some(35));
-    assert_eq!(content.native, None);
-    assert_eq!(content.blur_radius, Some(12.5));
-    assert_eq!(content.refraction, None);
-    let encoded = serde_json::to_value(&content).unwrap();
-    assert_eq!(
-        serde_json::from_value::<GlassSettingsContent>(encoded).unwrap(),
-        content
-    );
-}
-
-#[test]
-fn glass_settings_content_invalid_field_type_is_rejected() {
-    assert!(serde_json::from_value::<GlassSettingsContent>(json!({ "tint": "thirty" })).is_err());
-    assert!(serde_json::from_value::<GlassSettingsContent>(json!({ "native": "yes" })).is_err());
-}
-
-#[test]
 fn theme_settings_content_parses_font_and_appearance_fields() {
     let content: ThemeSettingsContent = serde_json::from_value(json!({
         "ui_font_size": 14,
@@ -1214,13 +1181,19 @@ fn settings_content_parses_fallible_option_fields_and_records_errors() {
     let (content, status) = parse_json::<SettingsContent>(
         r#"{
         "hide_mouse": 123,
-        "glass": { "tint": "nope" },
+        "which_key": { "delay_ms": "nope" },
         "vim_mode": true
     }"#,
     );
     let content = content.expect("invalid option fields are dropped");
     assert_eq!(content.hide_mouse, None);
-    assert_eq!(content.glass.as_ref().and_then(|glass| glass.tint), None);
+    assert_eq!(
+        content
+            .which_key
+            .as_ref()
+            .and_then(|which_key| which_key.delay_ms),
+        None
+    );
     assert_eq!(content.vim_mode, Some(true));
     let ParseStatus::Failed { error } = status else {
         panic!("expected failed status");
@@ -1234,13 +1207,13 @@ fn settings_content_reports_multiple_fallible_errors_on_separate_lines() {
         r#"{
         "hide_mouse": 1,
         "reduce_motion": 2,
-        "glass": 3
+        "which_key": 3
     }"#,
     );
     let content = content.expect("fallback content");
     assert_eq!(content.hide_mouse, None);
     assert_eq!(content.reduce_motion, None);
-    assert_eq!(content.glass, None);
+    assert_eq!(content.which_key, None);
     let ParseStatus::Failed { error } = status else {
         panic!("expected failed status");
     };
@@ -1254,7 +1227,7 @@ fn settings_content_parses_valid_options_without_errors() {
         "hide_mouse": "never",
         "reduce_motion": "off",
         "vim_mode": true,
-        "glass": { "tint": 30, "native": false },
+        "which_key": { "enabled": true, "delay_ms": 30 },
         "terminal": { "shell": { "program": "/bin/zsh" }, "font_size": 12.5 }
     }"#,
     );
@@ -1263,9 +1236,9 @@ fn settings_content_parses_valid_options_without_errors() {
     assert_eq!(content.hide_mouse, Some(HideMouseMode::Never));
     assert_eq!(content.reduce_motion, Some(ReduceMotionMode::Off));
     assert_eq!(content.vim_mode, Some(true));
-    let glass = content.glass.unwrap();
-    assert_eq!(glass.tint, Some(30));
-    assert_eq!(glass.native, Some(false));
+    let which_key = content.which_key.unwrap();
+    assert_eq!(which_key.enabled, Some(true));
+    assert_eq!(which_key.delay_ms, Some(30));
     let terminal = content.terminal.unwrap();
     assert_eq!(
         terminal.project.shell,
@@ -1572,7 +1545,6 @@ fn theme_selection_merge_replaces_whole_untagged_value() {
 fn settings_content_named_deserialize_keys_contains_expected_options() {
     for key in [
         "hide_mouse",
-        "glass",
         "terminal",
         "title_bar",
         "vim_mode",

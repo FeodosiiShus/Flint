@@ -821,7 +821,6 @@ fn title_bar_settings_defaults_match_default_json() {
     assert!(!settings.open_menus_on_hover);
     assert_eq!(settings.button_layout, None);
     assert!(settings.show_search_button);
-    assert!(!settings.show_project_gradient);
 }
 
 macro_rules! title_bar_flag_case {
@@ -848,8 +847,6 @@ title_bar_flag_case!(title_bar_hover_menus_true, open_menus_on_hover, true);
 title_bar_flag_case!(title_bar_hover_menus_false, open_menus_on_hover, false);
 title_bar_flag_case!(title_bar_search_true, show_search_button, true);
 title_bar_flag_case!(title_bar_search_false, show_search_button, false);
-title_bar_flag_case!(title_bar_gradient_true, show_project_gradient, true);
-title_bar_flag_case!(title_bar_gradient_false, show_project_gradient, false);
 
 #[test]
 fn title_bar_button_layout_platform_default_is_none() {
@@ -899,17 +896,15 @@ fn title_bar_partial_flag_override_keeps_other_defaults() {
 }
 
 #[test]
-fn title_bar_unset_search_and_gradient_use_fallbacks() {
+fn title_bar_unset_search_uses_the_fallback() {
     let mut content = default_content();
     {
         let title_bar = content.title_bar.as_mut().unwrap();
         title_bar.show_search_button = None;
-        title_bar.show_project_gradient = None;
         title_bar.button_layout = None;
     }
     let settings = TitleBarSettings::from_settings(&content);
     assert!(settings.show_search_button);
-    assert!(!settings.show_project_gradient);
     assert_eq!(settings.button_layout, None);
 }
 

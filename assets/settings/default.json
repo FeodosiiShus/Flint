@@ -150,29 +150,17 @@
   "unnecessary_code_fade": 0.3,
   // Active pane styling settings.
   "active_pane_modifiers": {
-    // Inset border size of the active pane, in pixels.
-    "border_size": 0.0,
     // Opacity of the inactive panes. 0 means transparent, 1 means opaque.
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "contained"
+  // Layout mode of the bottom dock. Defaults to "full"
   //   choices: contained, full, left_aligned, right_aligned
   "bottom_dock_layout": "full",
-  "islands": {
-    "enabled": true,
-    "gap": null,
-    "corner_radius": null,
-    "dim_inactive_window": true,
-  },
   "tool_window_bars": {
-    "show": true,
-    "icon_size": null,
     "show_names": false,
-    "icon_style": "jetbrains",
   },
   "tool_window_headers": {
-    "show": true,
     "always_show_actions": false,
   },
   // The direction that you want to split panes horizontally. Defaults to "down"
@@ -694,7 +682,6 @@
     "height": null,
     "icon_size": null,
     "show_search_button": true,
-    "show_project_gradient": false,
   },
   // Scrollbar related settings
   "scrollbar": {
@@ -868,9 +855,6 @@
       "function": false,
     },
   },
-  // Whether to resize all the panels in a dock when resizing the dock.
-  // Can be a combination of "left", "right" and "bottom".
-  "resize_all_panels_in_dock": ["left"],
   "project_panel": {
     // Whether to show the project panel button in the tool window bar
     "button": true,
@@ -998,7 +982,6 @@
       // Whether to automatically open files dropped from external sources.
       "on_drop": true,
     },
-    "rounded_selection": true,
   },
   "search_panel": {
     "button": true,
@@ -2371,23 +2354,6 @@
     "enabled": false,
     // Delay in milliseconds before showing the which-key popup.
     "delay_ms": 1000,
-  },
-  // The Liquid Glass of popups, dialogs, balloons and tool windows (the Project panel and the
-  // editor stay opaque). Flint draws it itself, so it is the same on every Mac. Both keys are
-  // left unset so each material keeps its own default.
-  "glass": {
-    // How much of the theme's surface colour covers the glass, in percent: 0 leaves the glass
-    // clear, 100 hides the blurred backdrop behind the colour. Lower values show more of the
-    // backdrop but also let bright code behind a popup through. Unset: 50.
-    // "tint": 50,
-    // Whether macOS 26 and later draw the glass with the system's own Liquid Glass. Off, or on
-    // an older macOS, Flint draws a frosted glass of its own. Unset: true.
-    // "native": true,
-    // How far the blurred backdrop spreads, in pixels. Unset: 20.
-    // "blur_radius": 20,
-    // How far the rim of the glass bends what lies behind it, in pixels, like the lensing of
-    // Liquid Glass. 0 draws a flat frosted pane. Unset: 0.
-    // "refraction": 0,
   },
   // Settings overrides to use when using Zed Preview.
   // Mostly useful for developers who are managing multiple instances of Zed.

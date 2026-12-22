@@ -97,6 +97,7 @@ impl MouseContextMenu {
             let context_menu_focus = context_menu_focus.clone();
             move |editor, _, _event: &DismissEvent, window, cx| {
                 editor.mouse_context_menu.take();
+                cx.notify();
                 if context_menu_focus.contains_focused(window, cx) {
                     window.focus(&editor.focus_handle(cx), cx);
                 }
@@ -124,6 +125,7 @@ impl MouseContextMenu {
                     return;
                 }
                 editor.mouse_context_menu.take();
+                cx.notify();
                 if context_menu_focus.contains_focused(window, cx) {
                     window.focus(&editor.focus_handle(cx), cx);
                 }

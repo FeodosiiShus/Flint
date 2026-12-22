@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::Settings;
 use std::sync::Arc;
-use ui::{BackgroundImageArea, BackgroundImageTarget, background_image_layer, prelude::*};
+use ui::prelude::*;
 
 pub const HANDLE_HITBOX_SIZE: f32 = 4.0;
 const HORIZONTAL_MIN_SIZE: f32 = 80.;
@@ -438,7 +438,10 @@ impl Member {
     ) -> PaneRenderResult {
         match self {
             Member::Pane(pane) => {
-                if zoomed == Some(&pane.downgrade().into()) {
+                let is_zoomed = zoomed == Some(&pane.downgrade().into());
+                let is_covered_by_maximized_pane =
+                    maximized.is_some_and(|maximized| maximized.upgrade().as_ref() != Some(pane));
+                if is_zoomed || is_covered_by_maximized_pane {
                     return PaneRenderResult {
                         element: div().into_any(),
                         contains_active_pane: false,
@@ -447,40 +450,12 @@ impl Member {
                     };
                 }
 
-                let is_maximized = if let Some(maximized) = maximized {
-                    if maximized.upgrade().as_ref() != Some(pane) {
-                        return PaneRenderResult {
-                            element: div().into_any(),
-                            contains_active_pane: false,
-                            #[cfg(any(test, feature = "test-support"))]
-                            decorated_pane_ix: None,
-                        };
-                    }
-                    true
-                } else {
-                    false
-                };
-
                 let decoration = render_cx.decorate(pane, cx);
                 let is_active = pane == render_cx.active_pane();
 
                 let pane = div()
                     .relative()
                     .size_full()
-                    .when(is_maximized, |this| {
-                        this.bg(cx.theme().colors().background)
-                            .border_1()
-                            .border_color(cx.theme().colors().border)
-                            .shadow_lg()
-                            .overflow_hidden()
-                            .child(background_image_layer(
-                                BackgroundImageTarget::EditorAndTools,
-                                BackgroundImageArea::Window,
-                                cx.theme().colors().background,
-                                true,
-                                gpui::Corners::default(),
-                            ))
-                    })
                     .child(
                         AnyView::from(pane.clone())
                             .cached(StyleRefinement::default().v_flex().size_full()),
@@ -498,13 +473,7 @@ impl Member {
                     });
 
                 PaneRenderResult {
-                    element: div()
-                        .relative()
-                        .flex_1()
-                        .size_full()
-                        .when(is_maximized, |this| this.p_2())
-                        .child(pane)
-                        .into_any(),
+                    element: div().relative().flex_1().size_full().child(pane).into_any(),
                     contains_active_pane: is_active,
                     #[cfg(any(test, feature = "test-support"))]
                     decorated_pane_ix: None,
@@ -1045,9 +1014,9 @@ mod element {
     use std::{cell::RefCell, iter, rc::Rc, sync::Arc};
 
     use gpui::{
-        Along, AnyElement, App, Axis, BorderStyle, Bounds, Element, GlobalElementId,
-        HitboxBehavior, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-        Pixels, Point, Size, Style, WeakEntity, Window, px, relative, size,
+        Along, AnyElement, App, Axis, Bounds, Element, GlobalElementId, HitboxBehavior,
+        IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+        Size, Style, WeakEntity, Window, px, relative, size,
     };
     use gpui::{CursorStyle, Hitbox};
     use parking_lot::Mutex;
@@ -1389,13 +1358,11 @@ mod element {
                 overlay_background.fade_out(opacity);
             }
 
-            let overlay_border = WorkspaceSettings::get(None, cx)
-                .active_pane_modifiers
-                .border_size
-                .and_then(|val| (val >= 0.).then_some(val));
-
             for (ix, child) in &mut layout.children.iter_mut().enumerate() {
-                if overlay_opacity.is_some() || overlay_border.is_some() {
+                if overlay_opacity.is_some()
+                    && child.is_leaf_pane
+                    && self.active_pane_ix != Some(ix)
+                {
                     // the overlay has to be painted in origin+1px with size width-1px
                     // in order to accommodate the divider between panels
                     let overlay_bounds = Bounds {
@@ -1409,26 +1376,7 @@ mod element {
                             .apply_along(Axis::Horizontal, |val| val - px(1.)),
                     };
 
-                    if overlay_opacity.is_some()
-                        && child.is_leaf_pane
-                        && self.active_pane_ix != Some(ix)
-                    {
-                        window.paint_quad(gpui::fill(overlay_bounds, overlay_background));
-                    }
-
-                    if let Some(border) = overlay_border
-                        && self.active_pane_ix == Some(ix)
-                        && child.is_leaf_pane
-                    {
-                        window.paint_quad(gpui::quad(
-                            overlay_bounds,
-                            0.,
-                            gpui::transparent_black(),
-                            border,
-                            cx.theme().colors().border_selected,
-                            BorderStyle::Solid,
-                        ));
-                    }
+                    window.paint_quad(gpui::fill(overlay_bounds, overlay_background));
                 }
 
                 if let Some(handle) = child.handle.as_mut() {

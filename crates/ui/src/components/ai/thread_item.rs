@@ -344,7 +344,11 @@ impl RenderOnce for ThreadItem {
                     Icon::new(IconName::LoadCircle)
                         .size(IconSize::Small)
                         .color(Color::Muted)
-                        .with_rotate_animation(2),
+                        .with_keyed_rotate_animation_at_fps(
+                            "thread-item-spinner",
+                            2,
+                            crate::SPINNER_MAX_FPS,
+                        ),
                 )
                 .into_any_element()
         } else if let Some(status_icon) = status_icon {

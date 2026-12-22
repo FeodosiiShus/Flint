@@ -191,6 +191,36 @@ pub fn island_tab_fills(
     }
 }
 
+pub fn island_tab_colors(
+    selected: bool,
+    pane_focused: bool,
+    file_color: Option<Hsla>,
+    cx: &App,
+) -> (IslandTabPillColors, IslandTabFills) {
+    let colors = cx.theme().colors();
+    let mut pill = island_tab_pill_colors(pane_focused, colors);
+    let mut fills = island_tab_fills(selected, pane_focused, file_color, colors);
+    if !crate::bar_is_glass(cx) {
+        return (pill, fills);
+    }
+    let on_frame = crate::ToolbarWidgetColors::on_frame(cx);
+    if selected && !pane_focused {
+        pill.border = on_frame.hairline;
+        fills.pill = fills.pill.map(|_| on_frame.hover);
+    } else {
+        // A pill on glass keeps its colour but not its opacity: an opaque pill would
+        // punch a flat hole through the material.
+        fills.pill = fills
+            .pill
+            .map(|pill| pill.opacity(ISLAND_TAB_PILL_ON_GLASS_OPACITY));
+    }
+    let fill_under_hover = fills.pill.filter(|_| !selected);
+    fills.hover = fills.hover.map(|_| {
+        fill_under_hover.map_or(on_frame.hover, |fill| alpha_blending(on_frame.hover, fill))
+    });
+    (pill, fills)
+}
+
 fn alpha_blending(foreground: Hsla, background: Hsla) -> Hsla {
     let foreground = Rgba::from(foreground);
     let background = Rgba::from(background);
@@ -403,7 +433,7 @@ impl ParentElement for Tab {
 
 impl RenderOnce for Tab {
     #[allow(refining_impl_trait)]
-    fn render(self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    fn render(self, _: &mut Window, cx: &mut App) -> Stateful<Div> {
         let (text_color, tab_bg, _tab_hover_bg, _tab_active_bg) = match self.selected {
             false => (
                 cx.theme().colors().text_muted,
@@ -424,18 +454,7 @@ impl RenderOnce for Tab {
         if self.islands {
             let colors = cx.theme().colors();
             let metrics = IslandTabMetrics::for_density(current_ui_density(cx));
-            let pill = island_tab_pill_colors(self.focused, colors);
-            let mut fills = island_tab_fills(self.selected, self.focused, self.file_color, colors);
-            if window.on_glass_surface() {
-                // A pill on glass keeps its colour but not its opacity: an opaque pill would
-                // punch a flat hole through the material.
-                fills.pill = fills
-                    .pill
-                    .map(|pill| pill.opacity(ISLAND_TAB_PILL_ON_GLASS_OPACITY));
-                fills.hover = fills
-                    .hover
-                    .map(|hover| hover.opacity(ISLAND_TAB_PILL_ON_GLASS_OPACITY));
-            }
+            let (pill, fills) = island_tab_colors(self.selected, self.focused, self.file_color, cx);
             let transparent_border = colors.border_transparent;
             let border = if self.selected {
                 pill.border

@@ -142,5 +142,4 @@ fn problems_filtered_out_text_is_explanatory() {
 fn panel_metrics_constants_are_non_zero() {
     assert!(TAB_PROBLEM_COUNT_GAP > Pixels::ZERO);
     assert!(TAB_HORIZONTAL_PADDING > Pixels::ZERO);
-    assert!(TAB_UNDERLINE_HEIGHT > Pixels::ZERO);
 }

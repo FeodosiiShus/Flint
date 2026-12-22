@@ -2212,6 +2212,104 @@ async fn a_ref_menu_opens_two_pixels_inside_the_popup_right_edge(cx: &mut TestAp
     assert_eq!(arrow.right() + offset.x, popup.right() - px(2.));
 }
 
+fn move_popup_by(fixture: &mut Fixture, horizontal_distance: Pixels) {
+    let drag_area = bounds_of(&mut fixture.cx, "branches-popup-drag-area".to_string());
+    drag(
+        &mut fixture.cx,
+        drag_area.center(),
+        gpui::point(horizontal_distance, px(0.)),
+    );
+    draw_window(fixture);
+}
+
+#[gpui::test]
+async fn a_ref_menu_opens_to_the_right_while_there_is_room(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-submenu-right"),
+        standard_repository,
+    )
+    .await;
+    fixture.open_in_modal_layer();
+    open_ref_menu(&mut fixture, "", "  ref:topic");
+
+    let index = fixture.index_of("  ref:topic");
+    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
+    let menu = bounds_of(&mut fixture.cx, "SURFACE-Popup".to_string());
+    let arrow = bounds_of(&mut fixture.cx, format!("branches-popup-ref-arrow-{index}"));
+    assert_ne!(menu, popup, "the ref menu is open");
+    assert!(menu.left() >= arrow.right(), "{menu:?} {arrow:?}");
+    assert!(menu.right() > popup.right(), "{menu:?} {popup:?}");
+}
+
+#[gpui::test]
+async fn a_ref_menu_opens_left_of_a_popup_moved_to_the_window_edge(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-submenu-left"),
+        standard_repository,
+    )
+    .await;
+    fixture.open_in_modal_layer();
+    let window_width = fixture.cx.update(|window, _| window.viewport_size().width);
+    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
+    move_popup_by(&mut fixture, window_width - popup.right() - px(8.));
+    open_ref_menu(&mut fixture, "", "  ref:topic");
+
+    let index = fixture.index_of("  ref:topic");
+    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
+    let menu = bounds_of(&mut fixture.cx, "SURFACE-Popup".to_string());
+    let label = bounds_of(&mut fixture.cx, format!("branches-popup-ref-label-{index}"));
+    assert_ne!(menu, popup, "the ref menu is open");
+    assert!(
+        (menu.right() - (popup.left() + px(2.))).abs() <= px(1.),
+        "{menu:?} {popup:?}"
+    );
+    assert!(menu.right() <= label.left(), "{menu:?} {label:?}");
+}
+
+#[gpui::test]
+async fn a_ref_menu_follows_the_rendered_width_of_a_popup_resized_past_the_window(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-submenu-narrow"),
+        standard_repository,
+    )
+    .await;
+    fixture.open_in_modal_layer();
+    let window_size = gpui::size(px(700.), px(600.));
+    fixture.cx.simulate_resize(window_size);
+    fixture.update_picker(|picker, _, cx| {
+        picker.delegate.set_user_size(
+            state::PopupSize {
+                width: 900,
+                height: 400,
+            },
+            cx,
+        );
+        cx.notify();
+    });
+    draw_window(&mut fixture);
+    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
+    assert!(popup.size.width < window_size.width, "{popup:?}");
+    move_popup_by(&mut fixture, px(500.));
+
+    fixture.select("  ref:topic");
+    fixture.select_child();
+    draw_window(&mut fixture);
+    draw_window(&mut fixture);
+
+    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
+    let menu = bounds_of(&mut fixture.cx, "SURFACE-Popup".to_string());
+    assert_ne!(menu, popup, "the ref menu is open");
+    assert!(
+        (menu.right() - (popup.left() + px(2.))).abs() <= px(1.),
+        "{menu:?} {popup:?}"
+    );
+}
+
 #[gpui::test]
 async fn long_branch_names_are_truncated_inside_a_narrow_popup(cx: &mut TestAppContext) {
     let long_name = format!("feature-{}", "very-long-branch-name-".repeat(8));

@@ -10,7 +10,6 @@ pub struct TitleBarSettings {
     pub open_menus_on_hover: bool,
     pub button_layout: Option<WindowButtonLayout>,
     pub show_search_button: bool,
-    pub show_project_gradient: bool,
 }
 
 impl Settings for TitleBarSettings {
@@ -24,7 +23,6 @@ impl Settings for TitleBarSettings {
             open_menus_on_hover: content.open_menus_on_hover.unwrap(),
             button_layout: content.button_layout.unwrap_or_default().into_layout(),
             show_search_button: content.show_search_button.unwrap_or(true),
-            show_project_gradient: content.show_project_gradient.unwrap_or(false),
         }
     }
 }
@@ -50,7 +48,6 @@ mod tests {
             open_menus_on_hover: Some(value),
             button_layout: Some(WindowButtonLayoutContent::PlatformDefault),
             show_search_button: Some(value),
-            show_project_gradient: Some(value),
             ..TitleBarSettingsContent::default()
         }
     }
@@ -67,24 +64,21 @@ mod tests {
                     settings.show_menus,
                     settings.open_menus_on_hover,
                     settings.show_search_button,
-                    settings.show_project_gradient,
                 ],
-                [value; 7]
+                [value; 6]
             );
             assert_eq!(settings.button_layout, None);
         }
     }
 
     #[test]
-    fn the_search_button_shows_and_the_gradient_hides_when_unset() {
+    fn the_search_button_shows_when_unset() {
         let settings = TitleBarSettings::from_settings(&content(TitleBarSettingsContent {
             show_search_button: None,
-            show_project_gradient: None,
             button_layout: None,
             ..every_flag(false)
         }));
         assert!(settings.show_search_button);
-        assert!(!settings.show_project_gradient);
         assert_eq!(settings.button_layout, None);
     }
 

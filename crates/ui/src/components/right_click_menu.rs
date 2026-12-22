@@ -1,11 +1,16 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, DismissEvent, DispatchPhase, Element, ElementId, Entity,
-    Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement, IntoElement,
-    LayoutId, ManagedView, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Window,
-    anchored, deferred, div, px,
+    EntityId, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement,
+    IntoElement, LayoutId, ManagedView, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Window, anchored, deferred, div, px,
 };
+
+use super::popover_menu::invalidate_owner;
 
 pub struct RightClickMenu<M: ManagedView> {
     id: ElementId,
@@ -85,6 +90,7 @@ pub fn right_click_menu<M: ManagedView>(id: impl Into<ElementId>) -> RightClickM
 pub struct MenuHandleElementState<M> {
     menu: Rc<RefCell<Option<Entity<M>>>>,
     position: Rc<RefCell<Point<Pixels>>>,
+    owner: Rc<Cell<Option<EntityId>>>,
 }
 
 impl<M> Clone for MenuHandleElementState<M> {
@@ -92,6 +98,7 @@ impl<M> Clone for MenuHandleElementState<M> {
         Self {
             menu: Rc::clone(&self.menu),
             position: Rc::clone(&self.position),
+            owner: Rc::clone(&self.owner),
         }
     }
 }
@@ -101,6 +108,7 @@ impl<M> Default for MenuHandleElementState<M> {
         Self {
             menu: Rc::default(),
             position: Rc::default(),
+            owner: Rc::default(),
         }
     }
 }
@@ -140,6 +148,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
             window,
             cx,
             |this, element_state, window, cx| {
+                element_state.owner.set(Some(window.current_view()));
                 let mut menu_layout_id = None;
 
                 let menu_element = element_state.menu.borrow_mut().as_mut().map(|menu| {
@@ -240,6 +249,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                 let attach = this.attach;
                 let menu = element_state.menu.clone();
                 let position = element_state.position.clone();
+                let owner = element_state.owner.clone();
                 let child_bounds = prepaint_state.child_bounds;
 
                 let hitbox_id = prepaint_state.hitbox.id;
@@ -255,6 +265,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                             return;
                         };
                         let menu2 = menu.clone();
+                        let owner2 = owner.clone();
                         let previous_focus_handle = window.focused(cx);
 
                         window
@@ -266,7 +277,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                                     window.focus(previous_focus_handle, cx);
                                 }
                                 *menu2.borrow_mut() = None;
-                                window.refresh();
+                                invalidate_owner(&owner2, window, cx);
                             })
                             .detach();
 
@@ -292,7 +303,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                         } else {
                             window.mouse_position()
                         };
-                        window.refresh();
+                        invalidate_owner(&owner, window, cx);
                     }
                 });
             },

@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{App, BoxShadow, Hsla, Pixels, hsla, px};
 use theme::ActiveTheme as _;
 
-/// The corner radii of Liquid Glass, from the smallest control to a window's islands. A control
+/// The corner radii of Liquid Glass, from the smallest control to the largest card. A control
 /// nested inside a rounded surface takes [`concentric_radius`](crate::concentric_radius) of the
 /// surface's radius instead, so the two corners share a centre.
 pub const GLASS_RADIUS_XSMALL: Pixels = px(4.);
@@ -12,12 +12,10 @@ pub const GLASS_RADIUS_MEDIUM: Pixels = px(8.);
 pub const GLASS_RADIUS_LARGE: Pixels = px(12.);
 pub const GLASS_RADIUS_XLARGE: Pixels = px(16.);
 
-/// The gap between a floating island — a sidebar, an inspector — and the window edges around it.
-pub const GLASS_ISLAND_INSET: Pixels = px(8.);
-pub const GLASS_ISLAND_RADIUS: Pixels = GLASS_RADIUS_XLARGE;
-
-/// How far the glass of bars, sidebars and islands blurs what lies behind it.
+/// How far glass blurs what lies behind it.
 pub const GLASS_BLUR_RADIUS: Pixels = px(20.);
+pub const GLASS_TINT: f32 = 0.5;
+
 /// The composer floats over a timeline of text, so it blurs a little further to keep the lines
 /// scrolling under it from reading through.
 pub const GLASS_COMPOSER_BLUR_RADIUS: Pixels = px(24.);
@@ -28,11 +26,11 @@ pub const GLASS_HIGHLIGHT_OPACITY: f32 = 0.08;
 /// The fills of a control on glass at rest, hovered and pressed.
 const DARK_CONTROL_FILLS: [f32; 3] = [0.06, 0.1, 0.14];
 const LIGHT_CONTROL_FILLS: [f32; 3] = [0.5, 0.75, 0.9];
-// Over a light bar a white fill is what lifts the capsule off the glass, so light themes fill
+// Over a light bar a white fill is what lifts the control off the glass, so light themes fill
 // with white and draw the hairline in black.
 const DARK_HAIRLINE_OPACITY: f32 = 0.12;
 const LIGHT_HAIRLINE_OPACITY: f32 = 0.1;
-const CONTROL_HAIRLINE_WIDTH: Pixels = px(1.);
+const FRAME_HAIRLINE_STRENGTH: f32 = 0.5;
 
 /// The size and line height of the text people read and write in the agents window: the
 /// composers and the timeline.
@@ -44,11 +42,6 @@ pub const GLASS_LINE_HEIGHT: f32 = 1.5;
 pub const GLASS_MOTION_SHORT: Duration = Duration::from_millis(120);
 pub const GLASS_MOTION_LONG: Duration = Duration::from_millis(220);
 
-/// A capsule's corner radius: half its height, so its ends are round.
-pub fn capsule_radius(height: Pixels) -> Pixels {
-    height / 2.
-}
-
 /// How long a glass motion of `duration` runs: Reduce Motion asks for state changes to happen at
 /// once.
 pub fn glass_motion_duration(duration: Duration, reduce_motion: bool) -> Duration {
@@ -57,12 +50,6 @@ pub fn glass_motion_duration(duration: Duration, reduce_motion: bool) -> Duratio
     } else {
         duration
     }
-}
-
-/// How far the composer's glass blurs, kept the same distance above the `glass.blur_radius`
-/// setting as [`GLASS_COMPOSER_BLUR_RADIUS`] is above [`GLASS_BLUR_RADIUS`].
-pub fn composer_blur_radius(blur_radius: Pixels) -> Pixels {
-    blur_radius + (GLASS_COMPOSER_BLUR_RADIUS - GLASS_BLUR_RADIUS)
 }
 
 /// The specular rim of glass, drawn as a 1 px inset shadow along the top edge.
@@ -83,9 +70,8 @@ pub fn glass_floating_shadow() -> Vec<BoxShadow> {
     ]
 }
 
-/// The Liquid Glass capsule the title bar widgets and the search field sit in, and the fills of
-/// every other control on glass: a translucent fill over the glass bar with a hairline edge. With
-/// Reduce Transparency the bar is opaque, so the capsule takes the theme's opaque element colours
+/// The fills of a control on glass: a translucent fill with a hairline edge. With Reduce
+/// Transparency the surface is opaque, so the control takes the theme's opaque element colours
 /// instead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ToolbarWidgetColors {
@@ -94,7 +80,6 @@ pub struct ToolbarWidgetColors {
     pub open: Hsla,
     pub hairline: Hsla,
     pub border: Hsla,
-    pub rim: Option<Hsla>,
 }
 
 impl ToolbarWidgetColors {
@@ -106,7 +91,20 @@ impl ToolbarWidgetColors {
             open: colors.element_active,
             hairline: colors.border_variant,
             border: colors.border_variant,
-            rim: None,
+        }
+    }
+
+    pub fn on_frame(cx: &App) -> Self {
+        if crate::bar_is_glass(cx) {
+            let glass = Self::glass(cx.theme().appearance().is_light());
+            let hairline = glass.hairline.opacity(FRAME_HAIRLINE_STRENGTH);
+            Self {
+                hairline,
+                border: hairline,
+                ..glass
+            }
+        } else {
+            Self::current(cx)
         }
     }
 
@@ -128,22 +126,7 @@ impl ToolbarWidgetColors {
             open: hsla(0., 0., 1., open),
             hairline,
             border: hairline,
-            rim: Some(glass_highlight()),
         }
-    }
-
-    /// The hairline edge and the specular rim along the top of the glass. Both are inset
-    /// shadows, so they take no room from the padding and leave the border free for the focus
-    /// ring.
-    pub fn capsule_shadows(&self) -> Vec<BoxShadow> {
-        let hairline = BoxShadow::new(px(0.), px(0.), self.hairline)
-            .spread_radius(CONTROL_HAIRLINE_WIDTH)
-            .inset();
-        let mut shadows = vec![hairline];
-        if let Some(rim) = self.rim {
-            shadows.push(BoxShadow::new(px(0.), px(1.), rim).inset());
-        }
-        shadows
     }
 }
 
@@ -151,10 +134,9 @@ impl ToolbarWidgetColors {
 mod tests {
     use super::*;
     use crate::concentric_radius;
-    use gpui::point;
 
     #[test]
-    fn radii_step_from_controls_to_islands() {
+    fn radii_step_from_controls_to_cards() {
         assert_eq!(
             [
                 GLASS_RADIUS_XSMALL,
@@ -165,25 +147,16 @@ mod tests {
             ],
             [px(4.), px(6.), px(8.), px(12.), px(16.)]
         );
-        assert_eq!(GLASS_ISLAND_RADIUS, px(16.));
-        assert_eq!(GLASS_ISLAND_INSET, px(8.));
     }
 
     #[test]
-    fn a_row_inset_in_an_island_keeps_its_corners_concentric() {
+    fn a_row_inset_in_a_card_keeps_its_corners_concentric() {
         assert_eq!(
-            concentric_radius(GLASS_ISLAND_RADIUS, GLASS_ISLAND_INSET),
+            concentric_radius(GLASS_RADIUS_XLARGE, px(8.)),
             GLASS_RADIUS_MEDIUM,
-            "a sidebar row 8 px inside a 16 px island has the 8 px row radius"
+            "a row 8 px inside a 16 px card has the 8 px row radius"
         );
         assert_eq!(concentric_radius(GLASS_RADIUS_SMALL, px(10.)), px(0.));
-    }
-
-    #[test]
-    fn capsules_are_round_at_any_height() {
-        assert_eq!(capsule_radius(px(26.)), px(13.));
-        assert_eq!(capsule_radius(px(32.)), px(16.));
-        assert_eq!(capsule_radius(px(0.)), px(0.));
     }
 
     #[test]
@@ -195,7 +168,6 @@ mod tests {
             [white(0.06), white(0.1), white(0.14)]
         );
         assert_eq!(colors.hairline, white(0.12));
-        assert_eq!(colors.rim, Some(white(0.08)));
     }
 
     #[test]
@@ -215,14 +187,6 @@ mod tests {
             let colors = ToolbarWidgetColors::glass(is_light);
             assert!(colors.rest.a < colors.hover.a && colors.hover.a < colors.open.a);
         }
-    }
-
-    #[test]
-    fn the_capsule_edge_and_rim_take_no_room() {
-        let shadows = ToolbarWidgetColors::glass(false).capsule_shadows();
-        assert_eq!(shadows.len(), 2);
-        assert!(shadows.iter().all(|shadow| shadow.inset));
-        assert_eq!(shadows[1].offset, point(px(0.), px(1.)));
     }
 
     #[test]
@@ -247,22 +211,6 @@ mod tests {
             ]
         );
         assert!(shadows.iter().all(|shadow| !shadow.inset));
-    }
-
-    #[test]
-    fn the_composer_blurs_further_than_the_bars() {
-        assert_eq!(GLASS_BLUR_RADIUS, px(20.));
-        assert_eq!(composer_blur_radius(GLASS_BLUR_RADIUS), px(24.));
-        assert_eq!(
-            composer_blur_radius(px(8.)),
-            px(12.),
-            "the composer follows a blur the user set"
-        );
-        assert_eq!(
-            theme_settings::DEFAULT_GLASS_BLUR_RADIUS,
-            GLASS_BLUR_RADIUS,
-            "the glass setting starts at the token"
-        );
     }
 
     #[test]

@@ -1,8 +1,9 @@
 use gpui::{AnyElement, AnyView, ClickEvent, Hsla, Role, transparent_black, white};
 
+use super::button_like::glass_control_colors;
 use crate::{
-    ButtonMetrics, COMPONENT_CORNER_RADII, TOOLBAR_ICON_SIDE, exact_icon_size, prelude::*,
-    ui_density,
+    ButtonMetrics, COMPONENT_CORNER_RADII, TOOLBAR_ICON_SIDE, ToolbarWidgetColors, exact_icon_size,
+    prelude::*, ui_density,
 };
 
 const DEFAULT_HOVER_OPACITY: f32 = 0.9;
@@ -70,7 +71,7 @@ impl DialogButton {
         self
     }
 
-    fn colors(&self, cx: &App) -> DialogButtonColors {
+    fn colors(&self, glass: Option<ToolbarWidgetColors>, cx: &App) -> DialogButtonColors {
         let theme_colors = cx.theme().colors();
         if self.disabled {
             DialogButtonColors {
@@ -93,8 +94,8 @@ impl DialogButton {
             DialogButtonColors {
                 background: transparent_black(),
                 border: theme_colors.border,
-                hover: theme_colors.ghost_element_hover,
-                pressed: theme_colors.ghost_element_active,
+                hover: glass.map_or(theme_colors.ghost_element_hover, |glass| glass.hover),
+                pressed: glass.map_or(theme_colors.ghost_element_active, |glass| glass.open),
                 foreground: Color::Default,
             }
         }
@@ -112,7 +113,7 @@ impl RenderOnce for DialogButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let metrics = ButtonMetrics::for_size(ButtonSize::Medium, ui_density(cx));
         let rem_size = window.rem_size();
-        let colors = self.colors(cx);
+        let colors = self.colors(glass_control_colors(None, window, cx), cx);
         let foreground = colors.foreground;
 
         h_flex()

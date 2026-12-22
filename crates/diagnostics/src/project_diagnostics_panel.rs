@@ -13,7 +13,7 @@ use settings::{IntoGpui, RegisterSetting, Settings};
 use ui::prelude::*;
 use util::ResultExt;
 use workspace::{
-    HideButtonSetting, Workspace, WorkspaceSettings,
+    HideButtonSetting, Workspace,
     dock::{DockPosition, Panel, PanelEvent, PanelHeaderAction},
     item::{Item, ItemHandle},
 };
@@ -28,7 +28,6 @@ const PROJECT_DIAGNOSTICS_PANEL_KEY: &str = "ProjectDiagnosticsPanel";
 const PROJECT_DIAGNOSTICS_PANEL_ACTIVATION_PRIORITY: u32 = 3;
 const TAB_PROBLEM_COUNT_GAP: Pixels = px(8.);
 const TAB_HORIZONTAL_PADDING: Pixels = px(11.);
-const TAB_UNDERLINE_HEIGHT: Pixels = px(3.);
 const NO_SELECTED_FILE_TEXT: &str = "Open file in editor to see problems";
 const PROBLEMS_FILTERED_OUT_TEXT: &str = "Problems could be filtered out";
 
@@ -555,8 +554,7 @@ impl ProjectDiagnosticsPanel {
         }
     }
 
-    /// Drawn like the Git tool window's header tabs: the selected tab is an island pill, or
-    /// underlined without islands.
+    /// Drawn like the Git tool window's header tabs: the selected tab is an island pill.
     fn render_tab(
         &self,
         tab: ProblemsTab,
@@ -566,11 +564,13 @@ impl ProjectDiagnosticsPanel {
     ) -> impl IntoElement + use<> {
         let problem_count = self.problem_count(tab, cx);
         let selected = self.selected_tab == tab;
-        let colors = cx.theme().colors();
         let metrics = ui::island_tab_metrics(cx);
-        let islands = WorkspaceSettings::get_global(cx).islands.enabled;
-        let pill = ui::island_tab_pill_colors(focused, colors);
-        let hover_background = ui::island_tab_hover_background(selected, focused, colors);
+        let (pill, fills) = ui::island_tab_colors(selected, focused, None, cx);
+        let border = if selected {
+            pill.border
+        } else {
+            cx.theme().colors().border_transparent
+        };
         h_flex()
             .id(tab.element_id())
             .debug_selector(move || tab.element_id().into())
@@ -580,27 +580,10 @@ impl ProjectDiagnosticsPanel {
             .gap(TAB_PROBLEM_COUNT_GAP)
             .rounded(metrics.pill_radius)
             .border_1()
-            .border_color(colors.border_transparent)
+            .border_color(border)
             .cursor_pointer()
-            .when(islands && selected, |this| {
-                this.bg(pill.background).border_color(pill.border)
-            })
-            .when(!islands && selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(TAB_UNDERLINE_HEIGHT)
-                        .bg(if focused {
-                            colors.border_selected
-                        } else {
-                            colors.border
-                        }),
-                )
-            })
-            .when_some(hover_background, |this, hover_background| {
+            .when_some(fills.pill, |this, pill_background| this.bg(pill_background))
+            .when_some(fills.hover, |this, hover_background| {
                 this.hover(move |style| style.bg(hover_background))
             })
             .child(Label::new(tab.title()))

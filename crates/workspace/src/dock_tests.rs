@@ -1,11 +1,12 @@
-use super::test::TestPanel;
+use super::test::{TestPanel, ToggleTestPanel};
 use super::*;
 use crate::persistence::model::DockData;
 use crate::tests::init_test;
 use fs::FakeFs;
-use gpui::{AppContext, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Bounds, Hsla, Modifiers, Point, TestAppContext, VisualTestContext, point};
 use project::Project;
 use std::sync::Arc;
+use std::time::Duration;
 
 async fn workspace_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     init_test(cx);
@@ -192,56 +193,8 @@ fn panel_size_keys_for_distinct_panels_differ() {
 }
 
 #[test]
-fn divider_edge_offset_is_zero_without_centered_gutter() {
-    assert_eq!(dock_divider_edge_offset(false), px(0.));
-}
-
-#[test]
-fn divider_edge_offset_pulls_left_by_half_divider_width_when_centered() {
-    assert_eq!(dock_divider_edge_offset(true), -DOCK_DIVIDER_HALF_WIDTH);
-    assert_eq!(dock_divider_edge_offset(true), px(-1.));
-}
-
-macro_rules! divider_inset_tests {
-    ($($name:ident: $position:expr, $centered:expr, $expected:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(dock_divider_handle_inset($position, $centered), $expected);
-            }
-        )*
-    };
-}
-
-divider_inset_tests! {
-    left_divider_inset_without_islands_is_one_pixel: DockPosition::Left, false, px(1.);
-    right_divider_inset_without_islands_is_three_pixels: DockPosition::Right, false, px(3.);
-    bottom_divider_inset_without_islands_is_three_pixels: DockPosition::Bottom, false, px(3.);
-    left_divider_inset_with_islands_is_two_pixels: DockPosition::Left, true, px(2.);
-    right_divider_inset_with_islands_is_two_pixels: DockPosition::Right, true, px(2.);
-    bottom_divider_inset_with_islands_is_two_pixels: DockPosition::Bottom, true, px(2.);
-}
-
-#[test]
 fn resize_handle_is_three_times_the_visible_divider_width() {
     assert_eq!(RESIZE_HANDLE_SIZE, DOCK_DIVIDER_WIDTH * 3.);
-}
-
-#[test]
-fn divider_half_width_is_half_of_the_divider_width() {
-    assert_eq!(DOCK_DIVIDER_HALF_WIDTH, DOCK_DIVIDER_WIDTH / 2.);
-}
-
-#[test]
-fn divider_handle_inset_stays_within_the_dock_for_all_positions() {
-    for position in [
-        DockPosition::Left,
-        DockPosition::Bottom,
-        DockPosition::Right,
-    ] {
-        let inset = dock_divider_handle_inset(position, false);
-        assert!(inset >= px(0.) && inset <= RESIZE_HANDLE_SIZE);
-    }
 }
 
 #[test]
@@ -408,17 +361,6 @@ fn panel_header_action_actions_do_not_match_other_actions() {
 }
 
 #[gpui::test]
-async fn divider_colors_come_from_the_theme(cx: &mut TestAppContext) {
-    let (_workspace, cx) = workspace_window(cx).await;
-    cx.update(|_, cx| {
-        let colors = cx.theme().colors();
-        assert_eq!(dock_divider_color(cx), colors.border);
-        assert_eq!(dock_divider_hover_color(cx), colors.border_focused);
-        assert_eq!(dock_divider_active_color(cx), colors.text_accent);
-    });
-}
-
-#[gpui::test]
 async fn left_dock_starts_closed_and_empty(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     workspace.read_with(cx, |workspace, cx| {
@@ -485,34 +427,6 @@ async fn set_open_false_marks_active_panel_inactive(cx: &mut TestAppContext) {
         assert!(!dock.is_open());
     });
     assert!(!panel.read_with(cx, |panel, _| panel.active));
-}
-
-#[gpui::test]
-async fn set_open_without_state_change_keeps_openings_stable(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    dock.update_in(cx, |dock, window, cx| {
-        dock.set_open(true, window, cx);
-        assert_eq!(dock.openings, 1);
-        dock.set_open(true, window, cx);
-        assert_eq!(dock.openings, 1);
-        dock.set_open(false, window, cx);
-        assert_eq!(dock.openings, 1);
-        dock.set_open(false, window, cx);
-        assert_eq!(dock.openings, 1);
-    });
-}
-
-#[gpui::test]
-async fn reopening_dock_increments_openings(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    dock.update_in(cx, |dock, window, cx| {
-        dock.set_open(true, window, cx);
-        dock.set_open(false, window, cx);
-        dock.set_open(true, window, cx);
-        assert_eq!(dock.openings, 2);
-    });
 }
 
 #[gpui::test]
@@ -956,13 +870,8 @@ async fn reset_panel_sizes_resets_dock_panels_to_default_size(cx: &mut TestAppCo
 #[gpui::test]
 async fn reset_panel_sizes_clears_size_when_dock_resizes_individually(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
-    let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
-    cx.update_global::<SettingsStore, _>(|store, cx| {
-        store.update_user_settings(cx, |settings| {
-            settings.workspace.resize_all_panels_in_dock = Some(Vec::new());
-        });
-    });
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
+    let _panel = add_test_panel(&workspace, DockPosition::Right, 100, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
     let handle = panel_handle(&dock, cx);
     dock.update_in(cx, |dock, window, cx| {
         dock.activate_panel(0, window, cx);
@@ -986,15 +895,10 @@ async fn reset_panel_sizes_clears_size_when_dock_resizes_individually(cx: &mut T
 }
 
 #[gpui::test]
-async fn resize_all_panels_in_dock_resizes_fixed_panels_together(cx: &mut TestAppContext) {
+async fn resizing_the_left_dock_resizes_all_its_fixed_panels(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let first = add_test_panel(&workspace, DockPosition::Left, 100, cx);
     let second = add_test_panel(&workspace, DockPosition::Left, 200, cx);
-    cx.update_global::<SettingsStore, _>(|store, cx| {
-        store.update_user_settings(cx, |settings| {
-            settings.workspace.resize_all_panels_in_dock = Some(vec![settings::DockPosition::Left]);
-        });
-    });
     let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
     dock.update_in(cx, |dock, window, cx| {
         dock.activate_panel(0, window, cx);
@@ -1006,6 +910,28 @@ async fn resize_all_panels_in_dock_resizes_fixed_panels_together(cx: &mut TestAp
                 Some(px(240.))
             );
         }
+    });
+}
+
+#[gpui::test]
+async fn resizing_the_right_dock_leaves_its_other_panels_alone(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let first = add_test_panel(&workspace, DockPosition::Right, 100, cx);
+    let second = add_test_panel(&workspace, DockPosition::Right, 200, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.resize_panel_sizes(Some(px(240.)), None, window, cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&first)
+                .and_then(|state| state.size),
+            Some(px(240.))
+        );
+        assert_eq!(
+            dock.stored_panel_size_state(&second)
+                .and_then(|state| state.size),
+            None
+        );
     });
 }
 
@@ -1404,16 +1330,6 @@ async fn closed_dock_renders_no_resize_handle(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn openings_count_is_zero_before_first_open(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.left_dock().read(cx).openings, 0);
-        assert_eq!(workspace.bottom_dock().read(cx).openings, 0);
-        assert_eq!(workspace.right_dock().read(cx).openings, 0);
-    });
-}
-
-#[gpui::test]
 async fn resizable_is_true_when_no_modal_or_zoom_layer(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     workspace.read_with(cx, |workspace, cx| {
@@ -1455,4 +1371,253 @@ async fn panel_uses_flexible_width_only_on_horizontal_docks(cx: &mut TestAppCont
             cx
         ));
     });
+}
+
+struct SecondPanel {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<PanelEvent> for SecondPanel {}
+
+impl Focusable for SecondPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for SecondPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().id("second-panel").track_focus(&self.focus_handle(cx))
+    }
+}
+
+impl Panel for SecondPanel {
+    fn persistent_name() -> &'static str {
+        "SecondPanel"
+    }
+
+    fn panel_key() -> &'static str {
+        "SecondPanel"
+    }
+
+    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        DockPosition::Left
+    }
+
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        position == DockPosition::Left
+    }
+
+    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
+        px(420.)
+    }
+
+    fn icon(&self, _window: &Window, _cx: &App) -> Option<ui::IconName> {
+        None
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        None
+    }
+
+    fn toggle_action(&self) -> Box<dyn Action> {
+        ToggleTestPanel.boxed_clone()
+    }
+
+    fn activation_priority(&self) -> u32 {
+        200
+    }
+}
+
+fn add_two_left_panels(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> (Entity<TestPanel>, Entity<SecondPanel>) {
+    let first = add_test_panel(workspace, DockPosition::Left, 100, cx);
+    let second = cx.new(|cx| SecondPanel {
+        focus_handle: cx.focus_handle(),
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(second.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    (first, second)
+}
+
+fn show_left_panel(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.left_dock().update(cx, |dock, cx| {
+            dock.activate_panel(index, window, cx);
+            dock.set_open(true, window, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn bounds_of(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is painted"))
+}
+
+fn paints_fill(bounds: Bounds<Pixels>, color: Hsla, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        let bounds = bounds.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .iter()
+            .any(|quad| quad.bounds == bounds && quad.background == gpui::Background::from(color))
+    })
+}
+
+fn start_drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        from + point(px(10.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_dock_opens_and_closes_in_one_frame(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    let island_color = cx.update(|_, cx| cx.theme().colors().editor_background);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
+
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    let first_frame = bounds_of("tool_window_left", cx);
+    assert!(paints_fill(first_frame, island_color, cx));
+
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(bounds_of("tool_window_left", cx), first_frame);
+    assert!(paints_fill(first_frame, island_color, cx));
+
+    dock.update_in(cx, |dock, window, cx| dock.set_open(false, window, cx));
+    assert_eq!(cx.debug_bounds("tool_window_left"), None);
+    assert!(!paints_fill(first_frame, island_color, cx));
+}
+
+#[gpui::test]
+async fn left_dock_panels_share_one_width_that_survives_a_reload(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let project = Project::test(fs, [], cx).await;
+
+    let (database_id, resized_width) = {
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        let database_id = workspace
+            .read_with(cx, |workspace, _| workspace.database_id())
+            .expect("the workspace has a database id");
+        let (first, second) = add_two_left_panels(&workspace, cx);
+
+        show_left_panel(&workspace, 0, cx);
+        let default_width = bounds_of("tool_window_left", cx).size.width;
+        show_left_panel(&workspace, 1, cx);
+        assert_eq!(bounds_of("tool_window_left", cx).size.width, default_width);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.resize_left_dock(px(260.), window, cx);
+        });
+        cx.run_until_parked();
+        let resized_width = bounds_of("tool_window_left", cx).size.width;
+        assert!(resized_width < default_width);
+
+        show_left_panel(&workspace, 0, cx);
+        assert_eq!(bounds_of("tool_window_left", cx).size.width, resized_width);
+        workspace.read_with(cx, |workspace, cx| {
+            let dock = workspace.left_dock().read(cx);
+            for state in [
+                dock.stored_panel_size_state(&first),
+                dock.stored_panel_size_state(&second),
+            ] {
+                assert_eq!(state.and_then(|state| state.size), Some(px(260.)));
+            }
+        });
+        (database_id, resized_width)
+    };
+
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+    workspace.update(cx, |workspace, _| workspace.set_database_id(database_id));
+    let (first, second) = add_two_left_panels(&workspace, cx);
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        for state in [
+            dock.stored_panel_size_state(&first),
+            dock.stored_panel_size_state(&second),
+        ] {
+            assert_eq!(state.and_then(|state| state.size), Some(px(260.)));
+        }
+    });
+    for index in [0, 1] {
+        show_left_panel(&workspace, index, cx);
+        assert_eq!(bounds_of("tool_window_left", cx).size.width, resized_width);
+    }
+}
+
+#[gpui::test]
+async fn dragging_the_middle_of_the_column_gap_resizes_the_dock(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    show_left_panel(&workspace, 0, cx);
+
+    let island = bounds_of("tool_window_left", cx);
+    let center = bounds_of("center_island", cx);
+    let column_gap = cx.update(|_, cx| IslandMetrics::current(cx).column_gap);
+    assert_eq!(center.left() - island.right(), column_gap);
+    let middle = point((island.right() + center.left()) / 2., island.center().y);
+    assert_eq!(
+        bounds_of("dock_resize_handle_left", cx).center().x,
+        middle.x
+    );
+
+    let target = middle + point(px(60.), px(0.));
+    start_drag(middle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(
+        bounds_of("tool_window_left", cx).size.width,
+        island.size.width + px(60.)
+    );
+}
+
+#[gpui::test]
+async fn the_resize_handle_is_accented_only_while_hovered_or_dragged(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    show_left_panel(&workspace, 0, cx);
+    let accent = cx.update(|_, cx| cx.theme().colors().text_accent);
+
+    let divider = bounds_of("dock_divider_left", cx);
+    assert!(!paints_fill(divider, accent, cx));
+
+    let handle = bounds_of("dock_resize_handle_left", cx).center();
+    cx.simulate_mouse_move(handle, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(paints_fill(divider, accent, cx));
+
+    let target = point(px(0.), handle.y);
+    start_drag(handle, target, cx);
+    assert!(!bounds_of("dock_resize_handle_left", cx).contains(&target));
+    let dragged_divider = bounds_of("dock_divider_left", cx);
+    assert!(paints_fill(dragged_divider, accent, cx));
+
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    let away = bounds_of("center_island", cx).center();
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    cx.run_until_parked();
+    let released_divider = bounds_of("dock_divider_left", cx);
+    assert!(!paints_fill(released_divider, accent, cx));
 }

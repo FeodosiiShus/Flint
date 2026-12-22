@@ -1,11 +1,14 @@
 use gpui::{
-    AnyElement, App, AvailableSpace, Context, Div, Edges, Entity, Focusable as _, Hitbox, Pixels,
-    Render, SharedString, Size, Stateful, WeakEntity, Window, point, px,
+    AnyElement, App, AvailableSpace, Context, Div, Edges, Entity, Focusable as _, Hitbox, Hsla,
+    Pixels, Render, SharedString, Size, Stateful, WeakEntity, Window, point, px,
 };
 use project::ProjectItem as _;
 use settings::Settings as _;
 use smallvec::SmallVec;
-use ui::{SurfaceKind, TOOLBAR_ICON_SIDE, Tooltip, concentric_radius, exact_icon_size, prelude::*};
+use ui::{
+    SurfaceKind, TOOLBAR_ICON_SIDE, ToolbarWidgetColors, Tooltip, concentric_radius,
+    exact_icon_size, prelude::*,
+};
 use util::ResultExt as _;
 
 use super::{EditorElement, EditorLayout};
@@ -222,7 +225,7 @@ impl InspectionPopup {
         current_level: HighlightLevel,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hover_background = cx.theme().colors().ghost_element_hover;
+        let hover_background = control_fills(cx).hover;
         v_flex()
             .pt_1()
             .children(
@@ -326,15 +329,26 @@ impl Render for InspectionPopup {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ControlFills {
+    hover: Hsla,
+    active: Hsla,
+}
+
+fn control_fills(cx: &App) -> ControlFills {
+    let colors = ToolbarWidgetColors::on_frame(cx);
+    ControlFills {
+        hover: colors.hover,
+        active: colors.open,
+    }
+}
+
 fn toolbar_button(
     id: &'static str,
     insets: Edges<Pixels>,
     content: impl IntoElement,
-    cx: &App,
+    fills: ControlFills,
 ) -> Stateful<Div> {
-    let colors = cx.theme().colors();
-    let hover_background = colors.ghost_element_hover;
-    let active_background = colors.ghost_element_active;
     div()
         .id(id)
         .group(id)
@@ -350,8 +364,8 @@ fn toolbar_button(
                 .min_h(STATUS_ICON_CELL_SIZE)
                 .justify_center()
                 .rounded(CORNER_RADIUS)
-                .group_hover(id, |style| style.bg(hover_background))
-                .group_active(id, |style| style.bg(active_background))
+                .group_hover(id, |style| style.bg(fills.hover))
+                .group_active(id, |style| style.bg(fills.active))
                 .child(content),
         )
 }
@@ -417,6 +431,7 @@ fn render_inspection_widget(
     cx: &App,
 ) -> AnyElement {
     let focus_handle = editor.focus_handle(cx);
+    let fills = control_fills(cx);
 
     let status_insets = Edges {
         top: BUTTON_INSET,
@@ -432,7 +447,7 @@ fn render_inspection_widget(
         "inspection-widget-status",
         status_insets,
         render_status_content(&model.status, count_font_size, rem_size, cx),
-        cx,
+        fills,
     )
     .hoverable_tooltip({
         let popup = popup.clone();
@@ -473,7 +488,7 @@ fn render_inspection_widget(
                                 left: NAVIGATION_BUTTON_SIDE_INSET,
                             },
                             icon_cell(IconName::FindAndShowPrevMatches, Color::Default),
-                            cx,
+                            fills,
                         )
                         .tooltip({
                             let focus_handle = focus_handle.clone();
@@ -510,7 +525,7 @@ fn render_inspection_widget(
                                 left: NAVIGATION_BUTTON_SIDE_INSET,
                             },
                             icon_cell(IconName::FindAndShowNextMatches, Color::Default),
-                            cx,
+                            fills,
                         )
                         .tooltip({
                             let focus_handle = focus_handle.clone();

@@ -144,7 +144,7 @@ use task::{DebugScenario, SharedTaskContext};
 use theme::{ActiveTheme, ClientDecorationsExt, SystemAppearance};
 use theme_settings::ThemeSettings;
 pub use tool_window_bar::stripe_separator_color;
-use tool_window_bar::{ISLANDS_EMPTY_GAP, ToolWindowBar, ToolWindowBarSide};
+use tool_window_bar::{ToolWindowBar, ToolWindowBarSide};
 pub use toolbar::{
     PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
 };
@@ -163,9 +163,9 @@ use util::{
 use uuid::Uuid;
 pub use workspace_settings::{
     AccessibleMode, AutosaveSetting, BackgroundImageLayerSettings, BackgroundImageSettings,
-    BottomDockLayout, FocusFollowsMouse, INACTIVE_FRAME_CONTENT_OPACITY, IslandsSettings,
-    RestoreOnStartupBehavior, TabBarSettings, ToolWindowBarsSettings, ToolWindowHeadersSettings,
-    WorkspaceSettings, closing_last_window_quits_app, observe_accessible_mode,
+    BottomDockLayout, FocusFollowsMouse, RestoreOnStartupBehavior, TabBarSettings,
+    ToolWindowBarsSettings, ToolWindowHeadersSettings, WorkspaceSettings,
+    closing_last_window_quits_app, observe_accessible_mode,
 };
 use zed_actions::theme::ToggleMode;
 
@@ -2381,21 +2381,6 @@ impl Workspace {
 
     pub fn bottom_dock(&self) -> &Entity<Dock> {
         &self.bottom_dock
-    }
-
-    pub fn set_bottom_dock_layout(
-        &mut self,
-        layout: BottomDockLayout,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let fs = self.project().read(cx).fs();
-        settings::update_settings_file(fs.clone(), cx, move |content, _cx| {
-            content.workspace.bottom_dock_layout = Some(layout);
-        });
-
-        cx.notify();
-        self.serialize_workspace(window, cx);
     }
 
     pub fn right_dock(&self) -> &Entity<Dock> {
@@ -8001,79 +7986,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let islands = WorkspaceSettings::get_global(cx).islands;
-        let editor_background = cx.theme().colors().editor_background;
-        let region = div()
+        let metrics = ui::IslandMetrics::current(cx);
+        let center = self
+            .center
+            .render(
+                self.zoomed.as_ref(),
+                self.maximized_pane.as_ref(),
+                render_cx,
+                window,
+                cx,
+            )
+            .into_any_element();
+        div()
             .id("editor-region")
             .role(gpui::Role::Main)
             .aria_label("Editor")
             .when(window.is_a11y_active(), |this| {
                 this.track_focus(&self.region_focus_handles.editor)
             })
-            .size_full();
-        let center = self.center.render(
-            self.zoomed.as_ref(),
-            self.maximized_pane.as_ref(),
-            render_cx,
-            window,
-            cx,
-        );
-        if !islands.enabled {
-            return region.child(center);
-        }
-
-        region.p(islands.half_gap()).child(
-            div()
-                .debug_selector(|| "center_island".into())
-                .size_full()
-                .rounded(islands.corner_radius)
-                .overflow_hidden()
-                .bg(editor_background)
-                .child(background_image_layer(
-                    BackgroundImageTarget::EditorAndTools,
-                    BackgroundImageArea::Window,
-                    editor_background,
-                    true,
-                    gpui::Corners::all(islands.corner_radius),
-                ))
-                .child(center),
-        )
+            .size_full()
+            .px(metrics.half_column_gap())
+            .py(metrics.half_gap())
+            .child(ui::island(center, cx).debug_selector(|| "center_island".into()))
     }
 
-    fn with_tool_window_bars(
-        &self,
-        show: bool,
-        islands: IslandsSettings,
-        workspace_area: Stateful<Div>,
-        background: Hsla,
-    ) -> AnyElement {
-        let frame = div()
+    fn with_tool_window_bars(&self, workspace_area: Stateful<Div>, cx: &App) -> Div {
+        let metrics = ui::IslandMetrics::current(cx);
+        div()
             .relative()
             .flex()
             .flex_row()
             .flex_1()
             .w_full()
             .overflow_hidden()
-            .bg(background)
-            .child(background_image_layer(
-                BackgroundImageTarget::EditorAndTools,
-                BackgroundImageArea::Window,
-                background,
-                false,
-                gpui::Corners::default(),
-            ))
-            .when(islands.enabled, |this| this.pb(ISLANDS_EMPTY_GAP));
-        if !show {
-            return frame
-                .when(islands.enabled, |this| this.px(ISLANDS_EMPTY_GAP))
-                .child(workspace_area)
-                .into_any_element();
-        }
-        frame
+            .px(metrics.half_column_gap())
+            .pb(metrics.half_gap())
             .child(self.left_tool_window_bar.clone())
             .child(workspace_area)
             .child(self.right_tool_window_bar.clone())
-            .into_any_element()
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -8649,8 +8599,7 @@ impl Render for Workspace {
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
-        let islands = WorkspaceSettings::get_global(cx).islands;
-        let show_tool_window_bars = WorkspaceSettings::get_global(cx).tool_window_bars.show;
+        let zoomed_view = self.zoomed.as_ref().and_then(|view| view.upgrade());
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -8734,27 +8683,14 @@ impl Render for Workspace {
                     .flex_col()
                     .child(
                         self.with_tool_window_bars(
-                            show_tool_window_bars,
-                            islands,
                             div()
                                 .id("workspace")
-                                .bg(colors.background)
                                 .relative()
                                 .flex_1()
                                 .w_full()
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
-                                .when(!islands.enabled, |this| {
-                                    this.border_t_1().border_b_1().border_color(colors.border)
-                                })
-                                .child(background_image_layer(
-                                    BackgroundImageTarget::EditorAndTools,
-                                    BackgroundImageArea::Window,
-                                    colors.background,
-                                    false,
-                                    gpui::Corners::default(),
-                                ))
                                 .child({
                                     let this = cx.entity();
                                     canvas(
@@ -8839,7 +8775,7 @@ impl Render for Workspace {
                                     ))
                                 })
                                 .child({
-                                    match bottom_dock_layout {
+                                    let docks_and_center = match bottom_dock_layout {
                                     BottomDockLayout::Full => div()
                                         .flex()
                                         .flex_col()
@@ -9078,10 +9014,11 @@ impl Render for Workspace {
                                             window,
                                             cx,
                                         )),
-                                }
+                                    };
+                                    docks_and_center
+                                        .when(zoomed_view.is_some(), |this| this.opacity(0.))
                                 })
-                                .children(self.zoomed.as_ref().and_then(|view| {
-                                    let zoomed_view = view.upgrade()?;
+                                .children(zoomed_view.map(|zoomed_view| {
                                     let zoomed_element = match zoomed_paddings {
                                         (None, None) => zoomed_view.into_any_element(),
                                         (left, right) => h_flex()
@@ -9109,38 +9046,37 @@ impl Render for Workspace {
                                             })
                                             .into_any_element(),
                                     };
+                                    let zoomed_content = div()
+                                        .size_full()
+                                        .when(self.zoomed_position.is_some(), |this| {
+                                            this.uncovered_surface(cx)
+                                        })
+                                        .child(zoomed_element);
+                                    let metrics = ui::IslandMetrics::current(cx);
                                     let overlay = div()
                                         .occlude()
                                         .absolute()
-                                        .overflow_hidden()
-                                        .border_color(colors.border)
-                                        .bg(colors.background)
-                                        .child(background_image_layer(
-                                            BackgroundImageTarget::EditorAndTools,
-                                            BackgroundImageArea::Window,
-                                            colors.background,
-                                            true,
-                                            gpui::Corners::default(),
-                                        ))
-                                        .child(zoomed_element)
                                         .inset_0()
-                                        .shadow_lg();
+                                        .px(metrics.half_column_gap())
+                                        .py(metrics.half_gap())
+                                        .child(
+                                            ui::island(zoomed_content, cx)
+                                                .debug_selector(|| "zoomed_island".into()),
+                                        );
 
                                     if !WorkspaceSettings::get_global(cx).zoomed_padding {
-                                        return Some(overlay);
+                                        return overlay;
                                     }
 
-                                    Some(match self.zoomed_position {
-                                        Some(DockPosition::Left) => overlay.right_2().border_r_1(),
-                                        Some(DockPosition::Right) => overlay.left_2().border_l_1(),
-                                        Some(DockPosition::Bottom) => overlay.top_2().border_t_1(),
-                                        None => {
-                                            overlay.top_2().bottom_2().left_2().right_2().border_1()
-                                        }
-                                    })
+                                    match self.zoomed_position {
+                                        Some(DockPosition::Left) => overlay.right_2(),
+                                        Some(DockPosition::Right) => overlay.left_2(),
+                                        Some(DockPosition::Bottom) => overlay.top_2(),
+                                        None => overlay.top_2().bottom_2().left_2().right_2(),
+                                    }
                                 }))
                                 .children(self.render_notifications(window, cx)),
-                            colors.background,
+                            cx,
                         ),
                     ),
             )
@@ -14294,21 +14230,18 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_islands_and_tool_window_bar_settings_follow_density(cx: &mut TestAppContext) {
+    async fn test_islands_and_tool_window_bar_icons_follow_density(cx: &mut TestAppContext) {
         init_test(cx);
 
         cx.update(|cx| {
+            let metrics = ui::IslandMetrics::current(cx);
+            assert_eq!(
+                (metrics.gap, metrics.column_gap, metrics.corner_radius),
+                (px(6.), px(4.), px(10.))
+            );
             let settings = WorkspaceSettings::get_global(cx);
-            assert!(settings.islands.enabled);
-            assert_eq!(settings.islands.gap, px(6.));
-            assert_eq!(settings.islands.corner_radius, px(10.));
-            assert!(settings.tool_window_bars.show);
             assert!(!settings.tool_window_bars.show_names);
             assert_eq!(settings.tool_window_bars.icon_size, px(20.));
-            assert_eq!(
-                settings.tool_window_bars.icon_style,
-                settings::ToolWindowIconStyle::Jetbrains
-            );
         });
 
         cx.update_global(|store: &mut SettingsStore, cx| {
@@ -14317,33 +14250,13 @@ mod tests {
             });
         });
         cx.update(|cx| {
-            let settings = WorkspaceSettings::get_global(cx);
-            assert_eq!(settings.islands.gap, px(4.));
-            assert_eq!(settings.islands.corner_radius, px(8.));
-            assert_eq!(settings.tool_window_bars.icon_size, px(16.));
-        });
-
-        cx.update_global(|store: &mut SettingsStore, cx| {
-            store.update_user_settings(cx, |settings| {
-                let islands = settings.workspace.islands.get_or_insert_default();
-                islands.gap = Some(40);
-                islands.corner_radius = Some(2);
-                settings
-                    .workspace
-                    .tool_window_bars
-                    .get_or_insert_default()
-                    .icon_size = Some(4);
-            });
-        });
-        cx.update(|cx| {
-            let settings = WorkspaceSettings::get_global(cx);
-            assert_eq!(settings.islands.gap, px(16.), "the gap is clamped to 16px");
-            assert_eq!(settings.islands.corner_radius, px(2.));
+            let metrics = ui::IslandMetrics::current(cx);
             assert_eq!(
-                settings.tool_window_bars.icon_size,
-                px(12.),
-                "the icon size is clamped to 12px"
+                (metrics.gap, metrics.column_gap, metrics.corner_radius),
+                (px(4.), px(2.), px(8.))
             );
+            let settings = WorkspaceSettings::get_global(cx);
+            assert_eq!(settings.tool_window_bars.icon_size, px(16.));
         });
     }
 
@@ -14511,12 +14424,12 @@ mod tests {
         );
         let center = cx
             .debug_bounds("center_island")
-            .expect("islands are enabled by default");
+            .expect("the center island is painted");
         let window_width = cx.update(|window, _| window.viewport_size().width);
         assert_eq!(
             window_width - center.right(),
-            px(7.),
-            "without the right bar the editor island keeps IntelliJ's 4 px empty gap plus the island rim to the window edge"
+            px(4.),
+            "without the right bar the editor island keeps one column gap to the window edge"
         );
     }
 
@@ -14565,7 +14478,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_center_island_is_inset_by_the_island_rim_from_the_bars(cx: &mut TestAppContext) {
+    async fn test_center_island_is_one_column_gap_from_the_bars(cx: &mut TestAppContext) {
         let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
 
         let left_bar = cx
@@ -14576,24 +14489,9 @@ mod tests {
             .expect("the right tool window bar is shown by default");
         let center = cx
             .debug_bounds("center_island")
-            .expect("islands are enabled by default");
-        assert_eq!(center.left() - left_bar.right(), px(3.));
-        assert_eq!(right_bar.left() - center.right(), px(3.));
-
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.islands.get_or_insert_default().enabled = Some(false);
-                });
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            cx.debug_bounds("center_island"),
-            None,
-            "the classic layout has no center island"
-        );
+            .expect("the center island is painted");
+        assert_eq!(center.left() - left_bar.right(), px(4.));
+        assert_eq!(right_bar.left() - center.right(), px(4.));
     }
 
     #[gpui::test]
@@ -14602,11 +14500,8 @@ mod tests {
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
 
         let settings = cx.update(|_, cx| WorkspaceSettings::get_global(cx).tool_window_bars);
-        let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(
-            crate::tool_window_bar::ToolWindowBarSide::Left,
-            &settings,
-        );
-        let fill_color = cx.update(|_, cx| cx.theme().colors().ghost_element_active);
+        let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(&settings);
+        let fill_color = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).open);
         let scale = cx.update(|window, _| window.scale_factor());
         let button = cx
             .debug_bounds("tool_window_button_left_0")
@@ -14683,35 +14578,165 @@ mod tests {
         );
     }
 
+    fn painted_bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+    }
+
     #[gpui::test]
-    async fn test_islands_keep_intellij_gaps_to_the_frame_top_and_window_bottom(
+    async fn the_center_island_is_level_with_the_bars_and_docks_at_every_width_and_scale(
         cx: &mut TestAppContext,
     ) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let (workspace, panels, cx) = tool_window_bar_test_workspace(cx).await;
+        for panel in &panels {
+            panel.update(cx, |panel, _| panel.default_size = px(150.));
+        }
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_density = Some(settings::UiDensity::Compact);
+                    settings.workspace.bottom_dock_layout = Some(settings::BottomDockLayout::Full);
+                });
+            });
+        });
+        cx.run_until_parked();
+        for position in [
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+        ] {
+            open_dock_with_center_focus(&workspace, position, cx);
+        }
 
-        let left_bar = cx
-            .debug_bounds("tool_window_bar_left")
-            .expect("the left tool window bar is shown by default");
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("islands are enabled by default");
-        let window_height = cx.update(|window, _| window.viewport_size().height);
+        for width in [700., 1100., 2200.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            for scale in [1., 1.5, 2.] {
+                cx.simulate_scale_factor_change(scale);
+                cx.run_until_parked();
 
+                let left_bar = painted_bounds("tool_window_bar_left", cx);
+                let right_bar = painted_bounds("tool_window_bar_right", cx);
+                let left_dock = painted_bounds("tool_window_left", cx);
+                let right_dock = painted_bounds("tool_window_right", cx);
+                let bottom_dock = painted_bounds("tool_window_bottom", cx);
+                let center = painted_bounds("center_island", cx);
+                let viewport = cx.update(|window, _| window.viewport_size());
+                let configuration = format!("width {width}, scale {scale}");
+
+                for (name, first, second) in [
+                    ("left bar top", left_bar.top(), center.top()),
+                    ("right bar top", right_bar.top(), center.top()),
+                    ("left dock top", left_dock.top(), center.top()),
+                    ("right dock top", right_dock.top(), center.top()),
+                    ("left dock bottom", left_dock.bottom(), center.bottom()),
+                    ("right dock bottom", right_dock.bottom(), center.bottom()),
+                    ("left bar bottom", left_bar.bottom(), bottom_dock.bottom()),
+                    ("right bar bottom", right_bar.bottom(), bottom_dock.bottom()),
+                    ("bottom dock left", bottom_dock.left(), left_dock.left()),
+                    ("bottom dock right", bottom_dock.right(), right_dock.right()),
+                ] {
+                    assert!(
+                        f32::from(first - second).abs() <= 0.5 / scale,
+                        "{name} is level, {configuration}: {first:?} and {second:?}"
+                    );
+                }
+                for (name, gap, expected) in [
+                    (
+                        "left bar to left dock",
+                        left_dock.left() - left_bar.right(),
+                        2.,
+                    ),
+                    ("left dock to center", center.left() - left_dock.right(), 2.),
+                    (
+                        "center to right dock",
+                        right_dock.left() - center.right(),
+                        2.,
+                    ),
+                    (
+                        "right dock to right bar",
+                        right_bar.left() - right_dock.right(),
+                        2.,
+                    ),
+                    (
+                        "center to bottom dock",
+                        bottom_dock.top() - center.bottom(),
+                        4.,
+                    ),
+                    (
+                        "bars to window bottom",
+                        viewport.height - left_bar.bottom(),
+                        4.,
+                    ),
+                ] {
+                    assert!(
+                        (f32::from(gap) - expected).abs() <= 1. / scale + 0.01,
+                        "{name} keeps {expected} px, {configuration}: {gap:?}"
+                    );
+                }
+                assert!(center.size.width > px(0.), "{configuration}: {center:?}");
+            }
+        }
+    }
+
+    fn editor_fill_bounds(cx: &mut VisualTestContext) -> Vec<Bounds<gpui::ScaledPixels>> {
+        cx.update(|window, cx| {
+            let editor_fill = gpui::Background::from(cx.theme().colors().editor_background);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == editor_fill)
+                .map(|quad| quad.bounds)
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn a_zoomed_panel_covers_the_window_content_and_unzooming_restores_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, [_, bottom_panel, _], cx) = tool_window_bar_test_workspace(cx).await;
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.zoomed_padding = Some(false);
+                    settings.workspace.bottom_dock_layout = Some(settings::BottomDockLayout::Full);
+                });
+            });
+        });
+        cx.run_until_parked();
+        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
+        open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
+
+        let left_dock = painted_bounds("tool_window_left", cx);
+        let bottom_dock = painted_bounds("tool_window_bottom", cx);
+        let center = painted_bounds("center_island", cx);
+        let fills_before_zoom = editor_fill_bounds(cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+        for island in [left_dock, bottom_dock, center] {
+            assert!(fills_before_zoom.contains(&island.scale(scale)));
+        }
+
+        bottom_panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        cx.run_until_parked();
+
+        let zoomed = painted_bounds("zoomed_island", cx);
+        assert_eq!(zoomed.origin, point(left_dock.left(), center.top()));
         assert_eq!(
-            center.top() - left_bar.top(),
-            px(3.),
-            "the editor island sits the island rim below the frame top"
+            zoomed.bottom_right(),
+            point(center.right(), bottom_dock.bottom())
         );
         assert_eq!(
-            left_bar.bottom() - center.bottom(),
-            px(3.),
-            "the editor island ends the island rim above the stripe bottom"
+            editor_fill_bounds(cx),
+            vec![zoomed.scale(scale)],
+            "only the zoomed island is visible over the frame"
         );
-        assert_eq!(
-            window_height - left_bar.bottom(),
-            px(4.),
-            "without a status bar the stripes and islands end IntelliJ's 4 px empty gap above the window bottom"
-        );
+        assert!(cx.debug_bounds("tool_window_bar_left").is_some());
+
+        bottom_panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomOut));
+        cx.run_until_parked();
+
+        assert_eq!(cx.debug_bounds("zoomed_island"), None);
+        assert_eq!(editor_fill_bounds(cx), fills_before_zoom);
     }
 
     #[gpui::test]
@@ -14719,29 +14744,13 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (workspace, [_, _, right_panel], cx) = tool_window_bar_test_workspace(cx).await;
-        let set_layout = |islands: bool, tool_window_bars: bool, cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                SettingsStore::update_global(cx, |store, cx| {
-                    store.update_user_settings(cx, |settings| {
-                        settings.workspace.islands.get_or_insert_default().enabled = Some(islands);
-                        settings
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .show = Some(tool_window_bars);
-                    });
-                });
-                window.refresh();
-            });
-            cx.run_until_parked();
-        };
-        let assert_frame_covers_the_window = |layout: &str, cx: &mut VisualTestContext| {
+        let assert_frame_covers_the_window = |cx: &mut VisualTestContext| {
             let viewport = cx.update(|window, _| window.viewport_size());
             let window_bounds = Bounds::new(point(px(0.), px(0.)), viewport);
             assert_eq!(
                 cx.debug_bounds(crate::multi_workspace::WINDOW_FRAME_DEBUG_SELECTOR),
                 Some(window_bounds),
-                "the window frame spans the whole {viewport:?} window ({layout})"
+                "the window frame spans the whole {viewport:?} window"
             );
             let (scale_factor, quads, frame_fill) = cx.update(|window, cx| {
                 (
@@ -14756,7 +14765,7 @@ mod tests {
                     .iter()
                     .any(|quad| { quad.background == frame_fill && quad.bounds == window_bounds }),
                 "the frame colour is painted under the whole {viewport:?} window, so no gap \
-                 between or around the islands shows the window's black clear colour ({layout})"
+                 between or around the islands shows the window's black clear colour"
             );
         };
 
@@ -14764,38 +14773,18 @@ mod tests {
             workspace.remove_panel(&right_panel, window, cx);
         });
         cx.run_until_parked();
-        for (islands, tool_window_bars) in [(true, true), (true, false), (false, true)] {
-            set_layout(islands, tool_window_bars, cx);
-            for window_size in [
-                size(px(800.), px(600.)),
-                size(px(1512.), px(945.)),
-                size(px(2560.), px(1440.)),
-                size(px(3024.), px(1890.)),
-            ] {
-                cx.simulate_resize(window_size);
-                cx.run_until_parked();
-                assert_frame_covers_the_window(
-                    &format!("islands {islands}, tool window bars {tool_window_bars}"),
-                    cx,
-                );
-            }
+        for window_size in [
+            size(px(800.), px(600.)),
+            size(px(1512.), px(945.)),
+            size(px(2560.), px(1440.)),
+            size(px(3024.), px(1890.)),
+        ] {
+            cx.simulate_resize(window_size);
+            cx.run_until_parked();
+            assert_frame_covers_the_window(cx);
         }
 
-        cx.update(|window, cx| {
-            let images = ui::WindowBackgroundImages {
-                editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                    image: Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                        image::RgbaImage::new(4, 4),
-                    )])),
-                    mode: ui::BackgroundImageMode::Scale,
-                    alignment: ui::BackgroundImageAlignment::Center,
-                }),
-                empty_frame: None,
-            };
-            ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-            window.refresh();
-        });
-        cx.run_until_parked();
+        set_editor_background_image(cx);
         let (scale_factor, viewport, sprites) = cx.update(|window, _| {
             (
                 window.scale_factor(),
@@ -14828,20 +14817,39 @@ mod tests {
         }
     }
 
+    fn set_editor_background_image(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(4, 4),
+            )]));
+            let images = ui::WindowBackgroundImages {
+                editor_and_tools: Some(ui::BackgroundImagePaintLayer {
+                    image: image.clone(),
+                    blurred: image,
+                    opacity: 1.,
+                    mode: ui::BackgroundImageMode::Scale,
+                    alignment: ui::BackgroundImageAlignment::Center,
+                }),
+                empty_frame: None,
+            };
+            ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
-    async fn test_open_tool_window_shows_the_background_image_over_the_panel_colour(
+    async fn test_open_tool_window_shows_the_background_image_over_the_editor_colour(
         cx: &mut TestAppContext,
     ) {
-        let (workspace, [left_panel, _bottom_panel, _right_panel], cx) =
-            tool_window_bar_test_workspace(cx).await;
-        left_panel.update(cx, |panel, _| panel.glass_background = false);
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_dock(DockPosition::Left, window, cx);
         });
         cx.run_until_parked();
 
-        let panel_fill =
-            cx.update(|_, cx| gpui::Background::from(cx.theme().colors().panel_background));
+        let editor_fill =
+            cx.update(|_, cx| gpui::Background::from(cx.theme().colors().editor_background));
         let tool_window_fills = |cx: &mut VisualTestContext| {
             let tool_window = cx
                 .debug_bounds("tool_window_left")
@@ -14856,27 +14864,13 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
-        assert!(tool_window_fills(cx).contains(&panel_fill));
+        assert!(tool_window_fills(cx).contains(&editor_fill));
 
-        cx.update(|window, cx| {
-            let images = ui::WindowBackgroundImages {
-                editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                    image: Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                        image::RgbaImage::new(4, 4),
-                    )])),
-                    mode: ui::BackgroundImageMode::Scale,
-                    alignment: ui::BackgroundImageAlignment::Center,
-                }),
-                empty_frame: None,
-            };
-            ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-            window.refresh();
-        });
-        cx.run_until_parked();
+        set_editor_background_image(cx);
 
         assert!(
-            tool_window_fills(cx).contains(&panel_fill),
-            "like IntelliJ's Islands, a background image keeps the tool window on its theme colour"
+            tool_window_fills(cx).contains(&editor_fill),
+            "like IntelliJ's Islands, a background image keeps the tool window on the editor colour"
         );
         let tool_window = cx
             .debug_bounds("tool_window_left")
@@ -14894,9 +14888,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_islands_are_separated_from_each_other_by_the_frame_like_intellij(
-        cx: &mut TestAppContext,
-    ) {
+    async fn the_workspace_paints_no_fill_over_the_frame_between_islands(cx: &mut TestAppContext) {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         cx.update(|window, cx| {
             SettingsStore::update_global(cx, |store, cx| {
@@ -14916,55 +14908,71 @@ mod tests {
             theme_settings::reload_theme(cx);
             window.refresh();
         });
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_dock(DockPosition::Left, window, cx);
-        });
-        cx.run_until_parked();
+        for position in [
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+        ] {
+            open_dock_with_center_focus(&workspace, position, cx);
+        }
 
-        let tool_window = cx
-            .debug_bounds("tool_window_left")
-            .expect("the left tool window is open");
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("islands are enabled by default");
-        assert!(
-            center.left() - tool_window.right() >= px(4.),
-            "a visible frame gap separates the Project island from the editor island, as in \
-             IntelliJ's Islands: tool window {tool_window:?}, editor {center:?}"
-        );
+        let left_bar = painted_bounds("tool_window_bar_left", cx);
+        let left_dock = painted_bounds("tool_window_left", cx);
+        let right_dock = painted_bounds("tool_window_right", cx);
+        let bottom_dock = painted_bounds("tool_window_bottom", cx);
+        let center = painted_bounds("center_island", cx);
 
-        let (scale_factor, quads, frame_fill, panel_fill, editor_fill) = cx.update(|window, cx| {
-            let colors = cx.theme().colors();
+        let (scale_factor, quads, frame_fill) = cx.update(|window, cx| {
             (
                 window.scale_factor(),
                 window.painted_quads(),
-                gpui::Background::from(colors.background),
-                gpui::Background::from(colors.panel_background),
-                gpui::Background::from(colors.editor_background),
+                gpui::Background::from(cx.theme().colors().background),
             )
         });
-        let gap = point(
-            (tool_window.right() + center.left()) / 2.,
-            tool_window.center().y,
-        )
-        .scale(scale_factor);
-        let fills_at_gap = quads
-            .iter()
-            .filter(|quad| quad.bounds.contains(&gap) && quad.content_mask.bounds.contains(&gap))
-            .map(|quad| quad.background)
-            .collect::<Vec<_>>();
-        assert!(
-            fills_at_gap.contains(&frame_fill),
-            "the frame colour fills the gap between the islands: {fills_at_gap:?}"
-        );
-        assert!(
-            !fills_at_gap.contains(&panel_fill) && !fills_at_gap.contains(&editor_fill),
-            "no island paints over the gap between them: {fills_at_gap:?}"
-        );
+        for (name, gap) in [
+            (
+                "left bar to left dock",
+                point(
+                    (left_bar.right() + left_dock.left()) / 2.,
+                    center.center().y,
+                ),
+            ),
+            (
+                "left dock to center",
+                point((left_dock.right() + center.left()) / 2., center.center().y),
+            ),
+            (
+                "center to right dock",
+                point((center.right() + right_dock.left()) / 2., center.center().y),
+            ),
+            (
+                "center to bottom dock",
+                point(
+                    center.center().x,
+                    (center.bottom() + bottom_dock.top()) / 2.,
+                ),
+            ),
+        ] {
+            let gap = gap.scale(scale_factor);
+            let fills_at_gap = quads
+                .iter()
+                .filter(|quad| {
+                    !quad.background.is_transparent()
+                        && quad.bounds.contains(&gap)
+                        && quad.content_mask.bounds.contains(&gap)
+                })
+                .map(|quad| quad.background)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                fills_at_gap,
+                vec![frame_fill],
+                "only the frame is painted from {name}"
+            );
+        }
     }
 
     #[gpui::test]
-    async fn tool_window_bar_buttons_touch_the_stripe_edges_like_intellij(cx: &mut TestAppContext) {
+    async fn tool_window_bar_buttons_fill_the_width_of_their_bar(cx: &mut TestAppContext) {
         let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
 
         let left_bar = cx
@@ -14984,27 +14992,23 @@ mod tests {
             .expect("the right dock panel has a button");
 
         assert_eq!(
-            first.top() - left_bar.top(),
-            px(1.),
-            "the first button starts below IntelliJ's 1 px stripe border"
+            first.top(),
+            left_bar.top(),
+            "the first button starts at the top of the bar"
         );
         assert_eq!(
             left_bar.bottom(),
             last.bottom(),
-            "the bottom group ends flush with the stripe"
+            "the bottom group ends flush with the bar"
         );
         assert_eq!(
-            left_bar.right() - first.right(),
-            px(1.),
-            "the left stripe border faces the editor"
+            (first.left(), first.right()),
+            (left_bar.left(), left_bar.right())
         );
-        assert_eq!(first.left(), left_bar.left());
         assert_eq!(
-            right_button.left() - right_bar.left(),
-            px(1.),
-            "the right stripe border faces the editor"
+            (right_button.left(), right_button.right()),
+            (right_bar.left(), right_bar.right())
         );
-        assert_eq!(right_button.right(), right_bar.right());
     }
 
     #[gpui::test]
@@ -15012,7 +15016,7 @@ mod tests {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
 
-        let fill_color = cx.update(|_, cx| cx.theme().colors().ghost_element_active);
+        let fill_color = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).open);
         let scale = cx.update(|window, _| window.scale_factor());
         let button = cx
             .debug_bounds("tool_window_button_left_0")
@@ -15061,10 +15065,7 @@ mod tests {
             }
 
             let settings = cx.update(|_, cx| WorkspaceSettings::get_global(cx).tool_window_bars);
-            let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(
-                crate::tool_window_bar::ToolWindowBarSide::Left,
-                &settings,
-            );
+            let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(&settings);
             let slot = cx
                 .debug_bounds("tool_window_bar_separator")
                 .expect("the left bar separates its top group from the More button");
@@ -15092,11 +15093,8 @@ mod tests {
         let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
 
         let settings = cx.update(|_, cx| WorkspaceSettings::get_global(cx).tool_window_bars);
-        let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(
-            crate::tool_window_bar::ToolWindowBarSide::Left,
-            &settings,
-        );
-        let hover_color = cx.update(|_, cx| cx.theme().colors().ghost_element_hover);
+        let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(&settings);
+        let hover_color = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).hover);
         let scale = cx.update(|window, _| window.scale_factor());
         let more = cx
             .debug_bounds("tool_window_more_button")
@@ -15173,206 +15171,52 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn glass_tool_windows_use_the_popup_material_and_put_their_content_on_glass(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, [left_panel, bottom_panel, _right_panel], cx) =
-            tool_window_bar_test_workspace(cx).await;
-        left_panel.update(cx, |panel, _| panel.glass_background = false);
-        cx.update(|window, cx| {
-            let images = ui::WindowBackgroundImages {
-                editor_and_tools: Some(ui::BackgroundImagePaintLayer {
-                    image: Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                        image::RgbaImage::new(4, 4),
-                    )])),
-                    mode: ui::BackgroundImageMode::Scale,
-                    alignment: ui::BackgroundImageAlignment::Center,
-                }),
-                empty_frame: None,
-            };
-            ui::BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
-            window.refresh();
-        });
-        open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
+    async fn docked_tool_windows_are_islands_like_the_editor(cx: &mut TestAppContext) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        set_editor_background_image(cx);
+        for position in [
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+        ] {
+            open_dock_with_center_focus(&workspace, position, cx);
+        }
 
-        let (popup_tint, island_fill) = cx.update(|_, cx| {
-            let colors = cx.theme().colors();
-            (
-                colors
-                    .elevated_surface_background
-                    .opacity(theme_settings::GlassSettings::default().tint(false)),
-                colors.panel_background,
-            )
-        });
-        let scale_factor = cx.update(|window, _| window.scale_factor());
-        let bottom_center = cx
-            .debug_bounds("tool_window_content_bottom")
-            .expect("the bottom dock is open")
-            .center();
-        let project_center = cx
-            .debug_bounds("tool_window_content_left")
-            .expect("the left dock is open")
-            .center();
-        let bottom_point = bottom_center.scale(scale_factor);
-        let project_point = project_center.scale(scale_factor);
-        let island_bounds = cx
-            .debug_bounds("tool_window_bottom")
-            .expect("the bottom dock is open")
-            .scale(scale_factor);
-        let project_bounds = cx
-            .debug_bounds("tool_window_left")
-            .expect("the left dock is open")
-            .scale(scale_factor);
-        let island_quad = |cx: &mut VisualTestContext| innermost_painted_quad(bottom_center, cx);
-        let rendered_on_glass = |panel: &Entity<TestPanel>, cx: &mut VisualTestContext| {
-            panel.read_with(cx, |panel, _| panel.rendered_on_glass)
-        };
-        let backdrop_at = |position: gpui::Point<gpui::ScaledPixels>,
-                           cx: &mut VisualTestContext| {
-            cx.update(|window, _| {
-                window.painted_backdrops().into_iter().find(|backdrop| {
-                    backdrop.bounds.contains(&position)
-                        && backdrop.content_mask.bounds.contains(&position)
-                })
-            })
-        };
-        let image_at = |position: gpui::Point<gpui::ScaledPixels>, cx: &mut VisualTestContext| {
-            cx.update(|window, _| {
-                window
-                    .painted_polychrome_sprites()
-                    .into_iter()
-                    .filter(|sprite| {
-                        sprite.bounds.contains(&position)
-                            && sprite.content_mask.bounds.contains(&position)
-                    })
-                    .max_by_key(|sprite| sprite.order)
-            })
-        };
-        let redraw = |cx: &mut VisualTestContext| {
+        for reduce_transparency in [false, true] {
+            cx.set_reduce_transparency(reduce_transparency);
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
-        };
 
-        let backdrop =
-            backdrop_at(bottom_point, cx).expect("the glass island blurs the background behind it");
-        assert_eq!(
-            island_quad(cx).background.as_solid(),
-            Some(popup_tint),
-            "the island lies under the popup tint, as every glass surface does"
-        );
-        assert!(
-            !cx.update(|window, _| {
-                window.painted_quads().into_iter().any(|quad| {
-                    quad.bounds == island_bounds
-                        && quad
-                            .background
-                            .as_solid()
-                            .is_some_and(|color| color.a == 1.)
-                })
-            }),
-            "a glass island paints no opaque fill under its glass, which would flatten the material"
-        );
-        assert!(
-            cx.update(|window, _| {
-                window
-                    .painted_shadows()
-                    .into_iter()
-                    .any(|shadow| shadow.inset != 0 && shadow.element_bounds == island_bounds)
-            }),
-            "the island has an inner hairline like the border popups have, so its glass has an edge"
-        );
-        assert_eq!(
-            rendered_on_glass(&bottom_panel, cx),
-            Some(true),
-            "the content of a glass island draws on glass"
-        );
-        assert_eq!(
-            rendered_on_glass(&left_panel, cx),
-            Some(false),
-            "a panel that opts out of glass, like the Project panel, stays opaque"
-        );
-
-        let island_image = image_at(bottom_point, cx)
-            .expect("the window paints the background image behind the island");
-        assert_ne!(
-            island_image.content_mask.bounds, island_bounds,
-            "the glass island leaves the image to the frame, so the glass samples what the rest of the window shows"
-        );
-        assert!(
-            island_image.order < backdrop.order,
-            "the island's glass blurs the background image, it does not cover it"
-        );
-
-        assert!(
-            backdrop_at(project_point, cx).is_none(),
-            "a panel that opts out of glass blurs nothing"
-        );
-        let project_fill = innermost_painted_quad(project_center, cx);
-        assert_eq!(
-            project_fill.background.as_solid(),
-            Some(island_fill),
-            "the Project panel keeps its opaque island fill"
-        );
-        let project_image = image_at(project_point, cx)
-            .expect("the Project panel paints the background image itself");
-        assert_eq!(
-            project_image.content_mask.bounds, project_bounds,
-            "the Project panel paints the background image inside itself"
-        );
-        assert!(
-            project_image.order > project_fill.order,
-            "the Project panel shows the background image unblurred over its fill"
-        );
-
-        let assert_opaque_island = |context: &str, cx: &mut VisualTestContext| {
-            let fill = island_quad(cx);
-            assert_eq!(
-                fill.background.as_solid(),
-                Some(island_fill),
-                "{context}: the island is opaque"
-            );
-            assert_eq!(
-                rendered_on_glass(&bottom_panel, cx),
-                Some(false),
-                "{context}: the content is opaque"
-            );
             assert!(
-                backdrop_at(bottom_point, cx).is_none(),
-                "{context}: the island blurs nothing"
+                cx.update(|window, _| window.painted_backdrops()).is_empty(),
+                "neither the islands nor the bars blur live, reduce transparency: {reduce_transparency}"
             );
-            let image = image_at(bottom_point, cx)
-                .expect("an opaque island paints the background image itself");
-            assert_eq!(
-                image.content_mask.bounds, island_bounds,
-                "{context}: the image stays inside the island"
-            );
-            assert!(
-                image.order > fill.order,
-                "{context}: the image is painted over the fill, unblurred"
-            );
-        };
-
-        cx.set_reduce_transparency(true);
-        redraw(cx);
-        assert_opaque_island("with Reduce Transparency", cx);
-
-        cx.set_reduce_transparency(false);
-        cx.set_native_glass(true);
-        cx.update(|_, cx| cx.set_native_glass_enabled(true));
-        redraw(cx);
-        let native_backdrop = backdrop_at(bottom_point, cx)
-            .expect("the island still blurs the background when the system draws the glass");
-        assert_eq!(
-            native_backdrop.tint,
-            cx.update(|_, cx| {
-                cx.theme()
-                    .colors()
-                    .elevated_surface_background
-                    .opacity(theme_settings::GlassSettings::default().tint(true))
-            }),
-            "the island hands the tint to the system's glass instead of painting it"
-        );
+            for selector in [
+                "tool_window_left",
+                "tool_window_bottom",
+                "tool_window_right",
+            ] {
+                let scale_factor = cx.update(|window, _| window.scale_factor());
+                let island = painted_bounds(selector, cx).scale(scale_factor);
+                let editor_fill = cx
+                    .update(|_, cx| gpui::Background::from(cx.theme().colors().editor_background));
+                let (quads, sprites) = cx.update(|window, _| {
+                    (window.painted_quads(), window.painted_polychrome_sprites())
+                });
+                let fill = quads
+                    .iter()
+                    .find(|quad| quad.bounds == island && quad.background == editor_fill)
+                    .unwrap_or_else(|| panic!("{selector} is filled with the editor colour"));
+                let image = sprites
+                    .iter()
+                    .find(|sprite| sprite.content_mask.bounds == island)
+                    .unwrap_or_else(|| panic!("{selector} paints the background image itself"));
+                assert!(
+                    image.order > fill.order,
+                    "{selector} paints the image over its fill"
+                );
+            }
+        }
     }
 
     #[test]
@@ -15471,67 +15315,6 @@ mod tests {
             None,
             "the closed right dock has no header"
         );
-
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.islands.get_or_insert_default().enabled = Some(false);
-                });
-            });
-        });
-        cx.run_until_parked();
-
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the classic layout keeps the header");
-        let panel = cx
-            .debug_bounds("tool_window_left")
-            .expect("the classic layout renders the left panel");
-        let content = cx
-            .debug_bounds("tool_window_content_left")
-            .expect("the classic layout renders the panel content");
-        assert_eq!(
-            header.top(),
-            panel.top(),
-            "the classic header sits at the top of its panel"
-        );
-        assert_eq!(
-            content.top(),
-            header.bottom(),
-            "the classic panel content starts right below the header"
-        );
-
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .workspace
-                        .tool_window_headers
-                        .get_or_insert_default()
-                        .show = Some(false);
-                });
-            });
-        });
-        cx.run_until_parked();
-
-        for selector in ["tool_window_header_left", "tool_window_header_bottom"] {
-            assert_eq!(
-                cx.debug_bounds(selector),
-                None,
-                "{selector} disappears when tool window headers are turned off"
-            );
-        }
-        let panel = cx
-            .debug_bounds("tool_window_left")
-            .expect("the left panel stays open without a header");
-        let content = cx
-            .debug_bounds("tool_window_content_left")
-            .expect("the left panel content stays rendered without a header");
-        assert_eq!(
-            content.top(),
-            panel.top(),
-            "without a header the panel content starts at the top"
-        );
     }
 
     #[gpui::test]
@@ -15544,7 +15327,7 @@ mod tests {
             .expect("the open left dock has a header");
         let center = cx
             .debug_bounds("center_island")
-            .expect("islands are enabled by default");
+            .expect("the center island is painted");
         assert_eq!(
             cx.debug_bounds("tool_window_header_hide_left"),
             None,
@@ -15710,7 +15493,7 @@ mod tests {
             .expect("the open left dock has a header");
         let center = cx
             .debug_bounds("center_island")
-            .expect("islands are enabled by default");
+            .expect("the center island is painted");
         assert_eq!(
             cx.debug_bounds("tool_window_header_action_first_left"),
             None,
@@ -15880,7 +15663,7 @@ mod tests {
             .expect("the open right dock has a header");
         let center = cx
             .debug_bounds("center_island")
-            .expect("islands are enabled by default");
+            .expect("the center island is painted");
         cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
         let hide = cx
             .debug_bounds("tool_window_header_hide_right")
@@ -16072,16 +15855,16 @@ mod tests {
         );
         pane.update_in(cx, |pane, window, cx| {
             assert!(
-                pane.shows_tab_bar_in_tool_window_header(cx),
+                pane.shows_tab_bar_in_tool_window_header(),
                 "the pane leaves its tab bar to the header"
             );
             pane.set_zoomed(true, cx);
             window.refresh();
         });
         cx.run_until_parked();
-        pane.read_with(cx, |pane, cx| {
+        pane.read_with(cx, |pane, _| {
             assert!(
-                !pane.shows_tab_bar_in_tool_window_header(cx),
+                !pane.shows_tab_bar_in_tool_window_header(),
                 "a zoomed pane, whose header is hidden, keeps its own tab bar"
             );
         });
@@ -16308,7 +16091,7 @@ mod tests {
         );
         assert_eq!(
             two_word_button.size.height,
-            px(69.),
+            px(67.),
             "the named box grows by one label line"
         );
 
@@ -16323,7 +16106,7 @@ mod tests {
             px(13.),
             "\"Test Panel\" is shown as \"Test\", one line without the panel suffix"
         );
-        assert_eq!(one_word_button.size.height, px(56.));
+        assert_eq!(one_word_button.size.height, px(54.));
     }
 
     #[gpui::test]
@@ -16453,7 +16236,7 @@ mod tests {
         };
         let center = cx
             .debug_bounds("center_island")
-            .expect("islands are enabled by default");
+            .expect("the center island is painted");
 
         for selector in ["tool_window_button_left_0", "tool_window_more_button"] {
             cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
@@ -16495,7 +16278,7 @@ mod tests {
         cx.deactivate_window();
         let inactive_button = innermost_painted_background(button.center(), cx);
         assert!(
-            (inactive_button.a - active_button.a * INACTIVE_FRAME_CONTENT_OPACITY).abs() < 1e-6,
+            (inactive_button.a - active_button.a * ui::INACTIVE_FRAME_CONTENT_OPACITY).abs() < 1e-6,
             "an inactive window dims the open panel button: active {active_button:?}, inactive {inactive_button:?}"
         );
         assert_eq!(
@@ -16510,25 +16293,6 @@ mod tests {
             innermost_painted_background(button.center(), cx),
             active_button,
             "activating the window restores the button"
-        );
-
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .workspace
-                        .islands
-                        .get_or_insert_default()
-                        .dim_inactive_window = Some(false);
-                });
-            });
-        });
-        cx.run_until_parked();
-        cx.deactivate_window();
-        assert_eq!(
-            innermost_painted_background(button.center(), cx),
-            active_button,
-            "an inactive window keeps its frame content when dimming is turned off"
         );
     }
 
@@ -16977,12 +16741,6 @@ mod tests {
     #[gpui::test]
     async fn test_reset_all_panel_sizes_in_dock(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        cx.update_global(|store: &mut SettingsStore, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.resize_all_panels_in_dock =
-                    Some(vec![settings::DockPosition::Left]);
-            });
-        });
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
@@ -17063,40 +16821,44 @@ mod tests {
             assert!(second_panel_flex.is_none());
         });
 
-        cx.update_global(|store: &mut SettingsStore, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.resize_all_panels_in_dock = Some(Vec::new());
-            });
-        });
         workspace.update_in(cx, |workspace, window, cx| {
-            first_panel.update(cx, |panel, _| panel.flexible = false);
-            second_panel.update(cx, |panel, _| panel.flexible = false);
-            workspace.left_dock().update(cx, |dock, cx| {
+            let first_right_panel = cx.new(|cx| {
+                let mut panel = TestPanel::new(DockPosition::Right, 300, cx);
+                panel.default_size = px(350.);
+                panel
+            });
+            let second_right_panel = cx.new(|cx| {
+                let mut panel = TestPanel::new(DockPosition::Right, 400, cx);
+                panel.default_size = px(500.);
+                panel
+            });
+            workspace.add_panel(first_right_panel.clone(), window, cx);
+            workspace.add_panel(second_right_panel.clone(), window, cx);
+            workspace.right_dock().update(cx, |dock, cx| {
+                dock.activate_panel(1, window, cx);
+                dock.set_open(true, window, cx);
+            });
+            workspace.resize_right_dock(px(450.), window, cx);
+            workspace.right_dock().update(cx, |dock, cx| {
                 dock.activate_panel(0, window, cx);
             });
-            workspace.resize_left_dock(px(400.), window, cx);
-            workspace.left_dock().update(cx, |dock, cx| {
+            workspace.resize_right_dock(px(400.), window, cx);
+            workspace.right_dock().update(cx, |dock, cx| {
                 dock.reset_panel_sizes(window, cx);
             });
 
-            let dock = workspace.left_dock().read(cx);
-            let first_panel_size = dock.stored_panel_size(&first_panel, window, cx);
-            let second_panel_size = dock.stored_panel_size(&second_panel, window, cx);
+            let dock = workspace.right_dock().read(cx);
+            let first_panel_size = dock.stored_panel_size(&first_right_panel, window, cx);
+            let second_panel_size = dock.stored_panel_size(&second_right_panel, window, cx);
 
             assert_eq!(first_panel_size, Some(px(350.)));
-            assert_eq!(second_panel_size, Some(px(500.)));
+            assert_eq!(second_panel_size, Some(px(450.)));
         });
     }
 
     #[gpui::test]
     async fn test_reset_panel_mixed_modes(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        cx.update_global(|store: &mut SettingsStore, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.workspace.resize_all_panels_in_dock =
-                    Some(vec![settings::DockPosition::Left]);
-            });
-        });
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
@@ -21187,92 +20949,6 @@ mod tests {
             assert!(
                 editor_focus_handle.contains_focused(window, cx),
                 "the editor has focus again in the same update that hid the dock"
-            );
-        });
-    }
-
-    // The renderer blurs the backdrops of one draw order together, and the macOS window makes one
-    // level of native glass per draw order with a fixed number of glass views, so opening another
-    // tool window must not need a pass, a level or a view that is made in that frame.
-    async fn assert_the_islands_of_all_three_docks_share_one_draw_order(
-        cx: &mut TestAppContext,
-        native_glass: bool,
-    ) {
-        cx.set_native_glass(native_glass);
-        cx.update(|cx| cx.set_native_glass_enabled(native_glass));
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        for position in [
-            DockPosition::Bottom,
-            DockPosition::Left,
-            DockPosition::Right,
-        ] {
-            open_dock_with_center_focus(&workspace, position, cx);
-        }
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-
-        let islands = [
-            "tool_window_left",
-            "tool_window_bottom",
-            "tool_window_right",
-        ]
-        .map(|selector| {
-            cx.debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is painted"))
-        });
-        let (scale, backdrops) =
-            cx.update(|window, _| (window.scale_factor(), window.painted_backdrops()));
-        let (island_orders, bar_orders): (Vec<_>, Vec<_>) =
-            backdrops.into_iter().partition_map(|backdrop| {
-                let on_an_island = islands
-                    .iter()
-                    .any(|island| backdrop.bounds.contains(&island.center().scale(scale)));
-                if on_an_island {
-                    itertools::Either::Left(backdrop.order)
-                } else {
-                    itertools::Either::Right(backdrop.order)
-                }
-            });
-        assert_eq!(
-            island_orders.len(),
-            3,
-            "each of the three islands blurs what lies behind it"
-        );
-        assert!(
-            island_orders.iter().all(|order| *order == island_orders[0]),
-            "the islands of the three docks belong to one glass level: {island_orders:?}"
-        );
-        assert!(
-            bar_orders.iter().all(|order| *order == bar_orders[0]),
-            "the glass bars of the frame share a glass level of their own: {bar_orders:?}"
-        );
-    }
-
-    #[gpui::test]
-    async fn the_glass_islands_of_all_three_docks_share_one_draw_order(cx: &mut TestAppContext) {
-        assert_the_islands_of_all_three_docks_share_one_draw_order(cx, false).await;
-    }
-
-    #[gpui::test]
-    async fn the_native_glass_islands_of_all_three_docks_share_one_draw_order(
-        cx: &mut TestAppContext,
-    ) {
-        assert_the_islands_of_all_three_docks_share_one_draw_order(cx, true).await;
-    }
-
-    #[gpui::test]
-    async fn a_tool_window_is_glass_unless_its_panel_opts_out(cx: &mut TestAppContext) {
-        init_test(cx);
-        let panel = cx.update(|cx| {
-            cx.new(|cx| SecondTestPanel {
-                focus_handle: cx.focus_handle(),
-                zoomed: false,
-            })
-        });
-        cx.read(|cx| {
-            assert!(
-                panel.read(cx).glass_background(cx),
-                "a panel that says nothing about its background gets the tool window glass"
             );
         });
     }

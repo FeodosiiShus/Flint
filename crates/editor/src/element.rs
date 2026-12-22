@@ -11990,6 +11990,130 @@ mod tests {
         );
     }
 
+    struct DockedEditorView {
+        editor: Entity<Editor>,
+    }
+
+    impl Render for DockedEditorView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            ui::island(
+                div()
+                    .size_full()
+                    .uncovered_surface(cx)
+                    .child(self.editor.clone()),
+                cx,
+            )
+        }
+    }
+
+    #[gpui::test]
+    async fn test_sticky_headers_in_a_docked_tool_window_hide_the_text_under_them(
+        cx: &mut TestAppContext,
+    ) {
+        struct ScrolledUnderHeaders;
+
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.sticky_scroll = Some(settings::StickyScrollContent {
+                        enabled: Some(true),
+                    });
+                });
+            });
+        });
+
+        let text = format!("fn foo() {{\n{}}}\n", "    let one = 1;\n".repeat(60));
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local(text.as_str(), cx);
+            buffer.set_language(Some(languages::rust_lang()), cx);
+            buffer
+        });
+        let singleton = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let excerpts = cx.update(|cx| {
+            MultiBuffer::build_multi(
+                [(text.as_str(), vec![Point::new(0, 0)..Point::new(61, 0)])],
+                cx,
+            )
+        });
+
+        for (multi_buffer, header_rows) in [(singleton, 1), (excerpts, FILE_HEADER_HEIGHT)] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let editor = cx.new(|cx| {
+                    let mut editor =
+                        Editor::new(EditorMode::full(), multi_buffer, None, window, cx);
+                    editor.highlight_rows::<ScrolledUnderHeaders>(
+                        Anchor::Min..Anchor::Max,
+                        |_| gpui::red(),
+                        crate::RowHighlightOptions::default(),
+                        cx,
+                    );
+                    editor
+                });
+                DockedEditorView { editor }
+            });
+            let editor = view.read_with(cx, |view, _| view.editor.clone());
+            cx.simulate_resize(size(px(500.), px(300.)));
+            cx.run_until_parked();
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_scroll_position(point(0., 10.), window, cx);
+                let snapshot = editor.snapshot(window, cx);
+                editor.refresh_sticky_headers(&snapshot.display_snapshot, cx);
+            });
+            cx.run_until_parked();
+
+            let (line_height, quads, scale_factor, island_fill) = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let line_height = editor
+                    .read(cx)
+                    .last_position_map
+                    .as_ref()
+                    .expect("the editor was painted")
+                    .line_height;
+                (
+                    line_height,
+                    window.painted_quads(),
+                    window.scale_factor(),
+                    gpui::Background::from(cx.theme().colors().editor_background),
+                )
+            });
+            let headers = Bounds::from_corners(
+                point(px(1.), px(1.)),
+                point(px(460.), line_height * header_rows as f32 - px(1.)),
+            )
+            .scale(scale_factor);
+            let highlights = quads
+                .iter()
+                .filter(|quad| quad.background == gpui::Background::from(gpui::red()))
+                .map(|quad| (quad.order, quad.bounds.intersect(&quad.content_mask.bounds)))
+                .collect::<Vec<_>>();
+
+            assert!(
+                highlights
+                    .iter()
+                    .any(|(_, bounds)| bounds.bottom() > headers.bottom()),
+                "the highlighted rows are painted below the headers: {highlights:?}"
+            );
+            for (highlight_order, bounds) in highlights {
+                let under_headers = bounds.intersect(&headers);
+                if under_headers.is_empty() {
+                    continue;
+                }
+                assert!(
+                    quads.iter().any(|cover| {
+                        cover.order > highlight_order
+                            && cover.background == island_fill
+                            && under_headers.is_contained_within(
+                                &cover.bounds.intersect(&cover.content_mask.bounds),
+                            )
+                    }),
+                    "a row under the {header_rows} header rows is covered by the island fill: \
+                     {under_headers:?}"
+                );
+            }
+        }
+    }
+
     #[gpui::test]
     async fn test_soft_wrap_editor_width_full_editor(cx: &mut TestAppContext) {
         init_test(cx, |_| {});

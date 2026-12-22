@@ -1,14 +1,15 @@
 use settings::{Settings, SettingsStore};
 
 use gpui::{
-    AnyWindowHandle, Context, Hsla, InteractiveElement, MouseButton, ParentElement, ScrollHandle,
-    Styled, SystemWindowTab, SystemWindowTabController, Window, WindowId, actions, canvas, div,
+    AnyWindowHandle, Context, InteractiveElement, MouseButton, ParentElement, ScrollHandle, Styled,
+    SystemWindowTab, SystemWindowTabController, Window, WindowId, actions, canvas, div,
 };
 
 use theme_settings::ThemeSettings;
 use ui::{
     CloseButton, CloseButtonSize, Color, ContextMenu, DynamicSpacing, IconButton, IconName,
-    IconSize, Label, LabelSize, Tab, h_flex, prelude::*, right_click_menu,
+    IconSize, Label, LabelSize, StyledSurface as _, Tab, ToolbarWidgetColors, h_flex, prelude::*,
+    right_click_menu,
 };
 use workspace::{
     CloseWindow, ItemSettings, Workspace, WorkspaceSettings,
@@ -33,8 +34,6 @@ pub struct DraggedWindowTab {
     pub title: String,
     pub width: Pixels,
     pub is_active: bool,
-    pub active_background_color: Hsla,
-    pub inactive_background_color: Hsla,
 }
 
 pub struct SystemWindowTabs {
@@ -144,8 +143,6 @@ impl SystemWindowTabs {
         ix: usize,
         item: SystemWindowTab,
         tabs: Vec<SystemWindowTab>,
-        active_background_color: Hsla,
-        inactive_background_color: Hsla,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -188,8 +185,6 @@ impl SystemWindowTabs {
                     title: item.title.to_string(),
                     width,
                     is_active,
-                    active_background_color,
-                    inactive_background_color,
                 },
                 move |tab, _, _, cx| {
                     entity.update(cx, |this, _cx| {
@@ -342,10 +337,12 @@ impl SystemWindowTabs {
         div()
             .flex_1()
             .min_w(rem_size * 10)
-            .when(is_active, |this| this.bg(active_background_color))
+            .when(is_active, |this| {
+                this.bg(ToolbarWidgetColors::on_frame(cx).open)
+            })
             .border_t_1()
             .border_color(if is_active {
-                active_background_color
+                gpui::transparent_black()
             } else {
                 cx.theme().colors().border
             })
@@ -383,8 +380,6 @@ impl SystemWindowTabs {
 impl Render for SystemWindowTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let use_system_window_tabs = WorkspaceSettings::get_global(cx).use_system_window_tabs;
-        let active_background_color = cx.theme().colors().title_bar_background;
-        let inactive_background_color = cx.theme().colors().tab_bar_background;
         let entity = cx.entity();
 
         let controller = cx.global::<SystemWindowTabController>();
@@ -401,17 +396,7 @@ impl Render for SystemWindowTabs {
         let tab_items = tabs
             .iter()
             .enumerate()
-            .map(|(ix, item)| {
-                self.render_tab(
-                    ix,
-                    item.clone(),
-                    tabs.clone(),
-                    active_background_color,
-                    inactive_background_color,
-                    window,
-                    cx,
-                )
-            })
+            .map(|(ix, item)| self.render_tab(ix, item.clone(), tabs.clone(), window, cx))
             .collect::<Vec<_>>();
 
         let number_of_tabs = tab_items.len().max(1);
@@ -424,7 +409,6 @@ impl Render for SystemWindowTabs {
         h_flex()
             .w_full()
             .h(Tab::container_height(cx))
-            .bg(inactive_background_color)
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _event, window, cx| {
@@ -445,7 +429,6 @@ impl Render for SystemWindowTabs {
                     .id("window tabs")
                     .w_full()
                     .h(Tab::container_height(cx))
-                    .bg(inactive_background_color)
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_bar_scroll_handle)
                     .children(tab_items)
@@ -513,13 +496,7 @@ impl Render for DraggedWindowTab {
             .w(self.width)
             .px(DynamicSpacing::Base16.px(cx))
             .justify_center()
-            .bg(if self.is_active {
-                self.active_background_color
-            } else {
-                self.inactive_background_color
-            })
-            .border_1()
-            .border_color(cx.theme().colors().border)
+            .popup_surface(cx)
             .font(ui_font)
             .child(label)
     }

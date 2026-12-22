@@ -1107,12 +1107,6 @@ anchor_case!(
 );
 
 #[test]
-fn project_gradient_colour_is_intellij_violet() {
-    let expected: Hsla = rgb(PROJECT_GRADIENT_COLOR).into();
-    assert_eq!(TitleBar::project_gradient_color(), expected);
-}
-
-#[test]
 fn short_sha_limit_is_eight() {
     assert_eq!(MAX_SHORT_SHA_LENGTH, 8);
     assert_eq!(short_sha("0123456789"), "01234567");
