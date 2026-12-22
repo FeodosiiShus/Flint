@@ -247,11 +247,9 @@ pub(crate) fn render_diff(
         )
         .when(hidden > 0, |this| {
             this.child(
-                div()
+                hidden_note(format!("… {hidden} more lines"), cx)
                     .px_3()
-                    .py_1()
-                    .text_color(cx.theme().colors().text_muted)
-                    .child(format!("… {hidden} more lines")),
+                    .py_1(),
             )
         })
         .into_any_element()
@@ -418,6 +416,14 @@ impl PreparedOutput {
     }
 }
 
+/// Says how much of a long text is not shown.
+fn hidden_note(text: String, cx: &App) -> Div {
+    div()
+        .agent_text(AgentText::Caption, cx)
+        .text_color(cx.theme().colors().text_placeholder)
+        .child(text)
+}
+
 /// The panel output and code are shown in.
 fn code_panel(cx: &App) -> Div {
     v_flex()
@@ -432,12 +438,8 @@ fn code_panel(cx: &App) -> Div {
 
 fn output_lines(output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
     let colors = cx.theme().colors();
-    let skipped = (output.skipped > 0).then(|| {
-        div()
-            .text_color(colors.text_placeholder)
-            .child(format!("… {} earlier lines", output.skipped))
-            .into_any_element()
-    });
+    let skipped = (output.skipped > 0)
+        .then(|| hidden_note(format!("… {} earlier lines", output.skipped), cx).into_any_element());
     let shown = div()
         .w_full()
         .min_w_0()
@@ -586,11 +588,7 @@ pub(super) fn render_lines(
                     )
             }))
             .when(hidden > 0, |this| {
-                this.child(
-                    div()
-                        .text_color(colors.text_placeholder)
-                        .child(format!("… {hidden} more {}", lines.noun)),
-                )
+                this.child(hidden_note(format!("… {hidden} more {}", lines.noun), cx))
             }),
         move |_| copied.text(),
         cx,

@@ -9,7 +9,7 @@ use util::ResultExt as _;
 
 use crate::{
     composer_card,
-    text_style::{AgentText, StyledAgentText as _},
+    text_style::{AgentText, StyledAgentText as _, text_field},
     thread::{
         AgentThread,
         elicitation::{
@@ -350,7 +350,7 @@ fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
         .border_1()
         .border_color(colors.border_variant)
         .bg(colors.editor_background.opacity(0.7))
-        .child(editor)
+        .child(text_field(&editor, AgentText::Secondary, cx))
 }
 
 impl Render for ElicitationCard {

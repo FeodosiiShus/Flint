@@ -46,6 +46,7 @@ pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use harness::Harness;
+use text_style::{AgentText, text_field};
 use thread::{
     AgentThread, OptionCategory, OptionChoice, StartOptions, ThreadEvent, ThreadOption,
     ThreadStatus,
@@ -2108,13 +2109,11 @@ impl AgentsWindow {
             .map(|remote| remote.display_name());
 
         let card = composer_card(cx)
-            .child(
-                div()
-                    .px_4()
-                    .pt_3p5()
-                    .pb_2()
-                    .child(thread_view::composer_editor(&self.prompt_editor, cx)),
-            )
+            .child(div().px_4().pt_3p5().pb_2().child(text_field(
+                &self.prompt_editor,
+                AgentText::Body,
+                cx,
+            )))
             .child(
                 h_flex()
                     .px_2()

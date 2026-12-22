@@ -1,8 +1,9 @@
 //! The text styles of the agents window. Everything drawn in it takes its size, line height and
 //! font from here, so the interface and buffer font settings reach all of it.
 
+use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
-    AbsoluteLength, App, DefiniteLength, Font, Hsla, Pixels, Styled, TextStyle,
+    AbsoluteLength, App, DefiniteLength, Entity, Font, Hsla, Pixels, Styled, TextStyle,
     TextStyleRefinement, Window, px, relative,
 };
 use markdown::{MarkdownFont, MarkdownStyle};
@@ -112,6 +113,19 @@ pub(crate) trait StyledAgentText: Styled + Sized {
 }
 
 impl<E: Styled> StyledAgentText for E {}
+
+/// `editor` without a background of its own, for the fields and boxes text is typed in.
+pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> EditorElement {
+    EditorElement::new(
+        editor,
+        EditorStyle {
+            background: gpui::transparent_black(),
+            local_player: cx.theme().players().local(),
+            text: text.text_style(cx.theme().colors().text, cx),
+            ..Default::default()
+        },
+    )
+}
 
 /// The style of the agent's answers: the preview's proportions, in the fonts and sizes of
 /// [`AgentText`] instead of the preview's own settings.

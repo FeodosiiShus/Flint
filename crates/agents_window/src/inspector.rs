@@ -26,9 +26,11 @@ use util::ResultExt as _;
 
 use crate::{
     SESSION_HEADER_HEIGHT,
-    text_style::AgentText,
+    text_style::{AgentText, text_field},
     thread::{AgentThread, DiffLine, FileDiff},
-    thread_view::{PreparedDiff, copyable, files_changed_label, line_counts, relative_path, render_diff},
+    thread_view::{
+        PreparedDiff, copyable, files_changed_label, line_counts, relative_path, render_diff,
+    },
 };
 
 #[cfg(test)]
@@ -939,12 +941,11 @@ impl Inspector {
                     .size(IconSize::XSmall)
                     .color(Color::Muted),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(filter_editor_element(&self.filter_editor, cx)),
-            );
+            .child(div().flex_1().min_w_0().child(text_field(
+                &self.filter_editor,
+                AgentText::Secondary,
+                cx,
+            )));
 
         v_flex()
             .w(width)
@@ -1258,19 +1259,6 @@ fn file_editor(editor: &Entity<Editor>, cx: &App) -> EditorElement {
             scrollbar_width: ui::EDITOR_SCROLLBAR_WIDTH,
             syntax: cx.theme().syntax().clone(),
             status: cx.theme().status().clone(),
-            ..Default::default()
-        },
-    )
-}
-
-fn filter_editor_element(editor: &Entity<Editor>, cx: &App) -> EditorElement {
-    let colors = cx.theme().colors();
-    EditorElement::new(
-        editor,
-        EditorStyle {
-            background: gpui::transparent_black(),
-            local_player: cx.theme().players().local(),
-            text: AgentText::Secondary.text_style(colors.text, cx),
             ..Default::default()
         },
     )

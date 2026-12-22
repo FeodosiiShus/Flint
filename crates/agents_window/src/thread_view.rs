@@ -37,7 +37,7 @@ mod timeline;
 mod tool_body;
 
 pub(crate) use code_blocks::{PreparedDiff, copyable, render_diff};
-pub(crate) use composer::{composer_editor, paint_keywords};
+pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
 pub(crate) use format::{files_changed_label, line_counts, relative_path};
@@ -220,8 +220,7 @@ impl ThreadView {
         Some(inspector)
     }
 
-    /// Shows the side panel with the changes, or the file tree when nothing
-    /// changed yet.
+    /// Shows the side panel with the changes.
     pub fn show_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.update(cx, |inspector, cx| inspector.show_changes(cx));

@@ -12,7 +12,7 @@ use std::{
 
 use agent_client_protocol_schema::v1::{PermissionOptionKind, PlanEntryStatus};
 use chrono::Utc;
-use editor::{Editor, EditorElement, EditorEvent, EditorStyle, HighlightKey, MultiBufferOffset};
+use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     HighlightStyle, Hsla, Pixels, ScrollHandle, SharedString, Subscription, Task,
@@ -39,7 +39,7 @@ use super::{
 use crate::{
     SendMessage, StopTurn, composer_card,
     harness::Harness,
-    text_style::AgentText,
+    text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEntry, ThreadOption,
         ThreadStatus, TurnStats, keywords,
@@ -784,7 +784,11 @@ impl ComposerArea {
             }))
             .gap_1()
             .p_2()
-            .child(div().px_1().child(composer_editor(&self.composer, cx)))
+            .child(
+                div()
+                    .px_1()
+                    .child(text_field(&self.composer, AgentText::Body, cx)),
+            )
             .child(
                 h_flex()
                     .gap_1()
@@ -1093,19 +1097,6 @@ fn scroll_edge(content_background: Hsla) -> gpui::Background {
             0.,
         ),
         linear_color_stop(content_background, 1.),
-    )
-}
-
-pub(crate) fn composer_editor(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    EditorElement::new(
-        editor,
-        EditorStyle {
-            background: gpui::transparent_black(),
-            local_player: cx.theme().players().local(),
-            text: AgentText::Body.text_style(colors.text, cx),
-            ..Default::default()
-        },
     )
 }
 

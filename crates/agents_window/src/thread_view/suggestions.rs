@@ -11,7 +11,7 @@ use std::{
 
 use editor::MultiBufferOffset;
 use gpui::{
-    AnyElement, App, Context, Focusable as _, ScrollStrategy, SharedString, Task, Window, px,
+    AnyElement, App, Context, Focusable as _, Pixels, ScrollStrategy, SharedString, Task, Window, px,
     uniform_list,
 };
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
@@ -20,6 +20,7 @@ use workspace::AppState;
 use super::composer::ComposerArea;
 use crate::{
     harness::Harness,
+    text_style::AgentText,
     thread::{
         OptionCategory, SlashCommand, ThreadOption,
         mentions::{self, FileIndex},
@@ -32,7 +33,8 @@ pub(crate) const MENTION_SEARCH_DELAY: Duration = Duration::from_millis(40);
 const MENTION_INDEX_LIFETIME: Duration = Duration::from_secs(20);
 const MAX_FILE_SUGGESTIONS: usize = 50;
 const MAX_MODEL_SUGGESTIONS: usize = 50;
-const SUGGESTION_ROW_HEIGHT: f32 = 28.;
+/// The room around the text of a suggestion.
+const SUGGESTION_PADDING: Pixels = px(8.);
 const MAX_VISIBLE_SUGGESTIONS: usize = 8;
 
 /// What the composer can complete at the cursor.
@@ -373,9 +375,7 @@ impl ComposerArea {
             }),
         )
         .track_scroll(&self.suggestion_scroll)
-        .h(px(
-            SUGGESTION_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
-        ));
+        .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32);
         Some(
             div()
                 .id("composer-suggestions")
@@ -432,6 +432,11 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
         .collect()
 }
 
+/// How high every row of the list is.
+fn suggestion_height(cx: &App) -> Pixels {
+    AgentText::Secondary.row_height(cx) + SUGGESTION_PADDING
+}
+
 fn render_suggestion(
     index: usize,
     item: &Suggestion,
@@ -470,7 +475,7 @@ fn render_suggestion(
         .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         .child(
             h_flex()
-                .h(px(SUGGESTION_ROW_HEIGHT - 4.))
+                .h(suggestion_height(cx) - px(4.))
                 .w_full()
                 .min_w_0()
                 .gap_2()
