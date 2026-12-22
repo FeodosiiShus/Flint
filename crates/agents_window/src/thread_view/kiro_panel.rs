@@ -7,10 +7,12 @@ use serde_json::json;
 use ui::{
     CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, ToggleState, Tooltip, prelude::*,
 };
+use util::ResultExt as _;
 
 use super::ThreadView;
 use crate::{
     harness::Harness,
+    open_in_editor,
     thread::{
         PendingPermission, ThreadEntry,
         kiro::{self, ConsentScope, KiroTab, McpState},
@@ -59,13 +61,20 @@ impl ThreadView {
         if files.is_empty() {
             return;
         }
-        match workspace::AppState::try_global(cx) {
-            Some(app_state) => {
-                workspace::open_paths(&files, app_state, workspace::OpenOptions::default(), cx)
-                    .detach_and_log_err(cx)
-            }
-            None => log::error!("no app state to open {} files", files.len()),
-        }
+        let open = open_in_editor::open_behind(files, cx);
+        self.thread.update(cx, |_, cx| {
+            cx.spawn(async move |thread, cx| {
+                if let Err(error) = open.await {
+                    thread
+                        .update(cx, |thread, cx| {
+                            thread.push_notice(format!("Could not open the file: {error:#}"), true);
+                            cx.notify();
+                        })
+                        .log_err();
+                }
+            })
+            .detach();
+        });
     }
 
     pub(super) fn open_kiro_tab(&mut self, tab: KiroTab, cx: &mut Context<Self>) {

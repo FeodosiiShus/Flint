@@ -1,6 +1,7 @@
 mod acp;
 mod harness;
 mod inspector;
+mod open_in_editor;
 mod thread;
 mod thread_view;
 mod usage;
@@ -40,7 +41,10 @@ use ui::{
     prelude::*,
 };
 use util::ResultExt as _;
-use workspace::{AgentActivity, AgentActivityId, AppState, MultiWorkspace, OpenOptions, Workspace};
+use workspace::{
+    AgentActivity, AgentActivityId, AppState, MultiWorkspace, OpenOptions, Workspace,
+    notifications::DetachAndPromptErr as _,
+};
 
 pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
 
@@ -172,8 +176,7 @@ pub fn open_agents_window(
                 if code_window.is_some() {
                     agents_window.code_window = code_window;
                 }
-                cx.activate(true);
-                window.activate_window();
+                open_in_editor::raise_window(window, cx);
             })
             .is_ok()
     {
@@ -193,8 +196,9 @@ pub fn open_agents_window(
                 traffic_light_position: Some(point(px(14.), px(13.))),
             }),
             window_bounds: Some(bounds),
-            focus: true,
-            show: true,
+            // Raised below, once it has something to show.
+            focus: false,
+            show: false,
             is_movable: true,
             app_owns_titlebar_drag: true,
             window_min_size: Some(size(px(720.), px(440.))),
@@ -216,8 +220,7 @@ pub fn open_agents_window(
             handle
                 .update(cx, |agents_window, window, cx| {
                     agents_window.code_window = code_window;
-                    cx.activate(true);
-                    window.activate_window();
+                    open_in_editor::raise_window(window, cx);
                 })
                 .log_err();
         }
@@ -1236,94 +1239,67 @@ impl AgentsWindow {
     fn open_session_folder(
         &mut self,
         _: &OpenSessionFolder,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(directory) = self
             .active_session()
             .map(|session| session.directory.clone())
         {
-            self.open_in_workspace(directory, cx);
+            open_in_editor::show_in_editor(directory, window, cx);
         }
     }
 
     /// Brings back the code window the user came from, so one shortcut flips
     /// between the agents and the code they work on.
     fn show_code_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let agents_window = window.window_handle();
-        let is_code_window = move |handle: &AnyWindowHandle| {
-            *handle != agents_window && handle.downcast::<MultiWorkspace>().is_some()
-        };
         let open_windows = cx.windows();
-        // The platform's stack is front to back, so its first code window is
-        // the one used last.
         let code_window = self
             .code_window
-            .filter(|handle| open_windows.contains(handle) && is_code_window(handle))
-            .or_else(|| cx.window_stack().into_iter().flatten().find(is_code_window))
-            .or_else(|| open_windows.iter().copied().find(is_code_window));
-        self.code_window = code_window;
+            .filter(|handle| open_windows.contains(handle))
+            .and_then(|handle| handle.downcast::<MultiWorkspace>())
+            .or_else(|| workspace::last_used_workspace_window(cx));
+        self.code_window = code_window.map(Into::into);
         let folder = self
             .active_session()
             .map(|session| session.directory.clone())
             .or_else(|| self.selected_folder.clone());
-        if let Some(code_window) = code_window {
-            let requesting_window = code_window.downcast::<MultiWorkspace>();
-            let open_workspace =
-                requesting_window
-                    .zip(folder.as_ref())
-                    .and_then(|(window, folder)| {
-                        let paths = util::path_list::PathList::new(std::slice::from_ref(folder));
-                        window
-                            .read_with(cx, |multi_workspace, cx| {
-                                multi_workspace.workspace_for_paths(&paths, cx)
-                            })
-                            .ok()
-                            .flatten()
-                    });
-            let app_state = self.app_state.clone();
-            // Deferred because this window is taken out while its action runs.
-            cx.defer(move |cx| {
-                cx.activate(true);
-                code_window
-                    .update(cx, |_, window, _| window.activate_window())
-                    .log_err();
-                if let (Some(workspace), Some(window)) = (open_workspace, requesting_window) {
-                    window
+        match (code_window, folder) {
+            (Some(code_window), folder) => {
+                let open_workspace = folder.as_ref().and_then(|folder| {
+                    let paths = util::path_list::PathList::new(std::slice::from_ref(folder));
+                    code_window.read(cx).ok()?.workspace_for_paths(&paths, cx)
+                });
+                if let (None, Some(folder)) = (&open_workspace, folder) {
+                    open_in_editor::show_in_editor(folder, window, cx);
+                    return;
+                }
+                // Deferred because this window is taken out while its action runs.
+                cx.defer(move |cx| {
+                    code_window
                         .update(cx, |multi_workspace, window, cx| {
-                            multi_workspace.activate(workspace, None, window, cx)
+                            open_in_editor::raise_window(window, cx);
+                            if let Some(workspace) = open_workspace {
+                                multi_workspace.activate(workspace, None, window, cx);
+                            }
                         })
                         .log_err();
-                } else if let Some(folder) = folder {
-                    let options = OpenOptions {
-                        requesting_window,
-                        ..OpenOptions::default()
-                    };
-                    workspace::open_paths(&[folder], app_state, options, cx).detach_and_log_err(cx);
-                }
-            });
-            return;
-        }
-        match folder {
-            Some(folder) => self.open_in_workspace(folder, cx),
-            None => workspace::open_new(
+                });
+            }
+            (None, Some(folder)) => open_in_editor::show_in_editor(folder, window, cx),
+            (None, None) => workspace::open_new(
                 OpenOptions::default(),
                 self.app_state.clone(),
                 cx,
                 |_, _, _| {},
             )
-            .detach_and_log_err(cx),
+            .detach_and_prompt_err(
+                "Could not open an editor window",
+                window,
+                cx,
+                |_, _, _| None,
+            ),
         }
-    }
-
-    fn open_in_workspace(&self, directory: PathBuf, cx: &mut Context<Self>) {
-        workspace::open_paths(
-            &[directory],
-            self.app_state.clone(),
-            OpenOptions::default(),
-            cx,
-        )
-        .detach_and_log_err(cx);
     }
 
     fn pick_folder(&mut self, cx: &mut Context<Self>) {

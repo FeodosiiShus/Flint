@@ -17,12 +17,12 @@ use super::ThreadView;
 use crate::{
     composer_card,
     harness::Harness,
+    open_in_editor,
     thread::{
         AgentThread,
         sessions::{FlintCommand, PastSession},
     },
 };
-use workspace::AppState;
 
 actions!(
     agents_window,
@@ -57,16 +57,7 @@ impl ThreadView {
             FlintCommand::ShowChanges => self.show_panel(window, cx),
             FlintCommand::OpenFile(file) => {
                 let path = self.thread.read(cx).directory.join(file.path());
-                match AppState::try_global(cx) {
-                    Some(app_state) => workspace::open_paths(
-                        &[path],
-                        app_state,
-                        workspace::OpenOptions::default(),
-                        cx,
-                    )
-                    .detach_and_log_err(cx),
-                    None => log::error!("no app state to open {}", path.display()),
-                }
+                open_in_editor::show_in_editor(path, window, cx);
             }
         }
         true

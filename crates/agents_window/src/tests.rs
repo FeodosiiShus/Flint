@@ -3267,7 +3267,7 @@ mod keyboard {
     use super::super::*;
     use super::TestServices;
     use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
-    use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+    use gpui::{AnyWindowHandle, TestActivation, TestAppContext, VisualTestContext};
     use project::Project;
     use serde_json::{Value, json};
     use settings::KeymapFileLoadResult;
@@ -3760,11 +3760,21 @@ mod keyboard {
             Some(code_window),
             "cmd-i returns to the code with {state}"
         );
+        assert_eq!(
+            cx.window_stack().first(),
+            Some(&code_window),
+            "cmd-i brings the code in front with {state}"
+        );
         press(code_window, "cmd-i", cx);
         assert_eq!(
             active_window(cx),
             Some(agents.into()),
             "cmd-i in the code window shows the agents again after {state}"
+        );
+        assert_eq!(
+            cx.window_stack().first(),
+            Some(&agents.into()),
+            "cmd-i in the code window brings the agents in front after {state}"
         );
     }
 
@@ -3872,6 +3882,469 @@ mod keyboard {
             2,
             "no window was opened"
         );
+    }
+
+    /// Opens `folder` in the agents window's composer and starts a session of `harness` there.
+    fn start_session_in(
+        agents: WindowHandle<AgentsWindow>,
+        folder: &str,
+        harness: Harness,
+        cx: &mut TestAppContext,
+    ) {
+        agents
+            .update(cx, |this, _, cx| {
+                this.installed = vec![(
+                    harness,
+                    Some(AgentCommand {
+                        program: PathBuf::from("/bin").join(harness.program()),
+                        arguments: Vec::new(),
+                        environment: Vec::new(),
+                    }),
+                )];
+                this.selected_harness = harness;
+                this.select_folder(PathBuf::from(folder), cx);
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+        type_text(agents.into(), "quick fix", cx);
+        press(agents.into(), "cmd-enter", cx);
+        assert_eq!(
+            read(agents, cx, |this, _| this
+                .active_session()
+                .map(|session| session.directory.clone())),
+            Some(PathBuf::from(folder))
+        );
+    }
+
+    /// Clicks the control painted with the debug selector `selector`.
+    fn click(window: AnyWindowHandle, selector: &'static str, cx: &mut TestAppContext) {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Shows `path` in the inspector of the active session.
+    fn inspect_file(agents: WindowHandle<AgentsWindow>, path: &str, cx: &mut TestAppContext) {
+        agents
+            .update(cx, |this, window, cx| {
+                let view = this
+                    .active_session()
+                    .expect("a session is active")
+                    .view
+                    .clone();
+                view.update(cx, |view, cx| {
+                    view.browse_files(window, cx);
+                    view.review_panel()
+                        .expect("browsing files opens the inspector")
+                        .clone()
+                        .update(cx, |inspector, cx| {
+                            inspector.open_file(PathBuf::from(path), window, cx)
+                        });
+                });
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+    }
+
+    fn code_workspace<R>(
+        code_window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+        read: impl FnOnce(&Workspace, &App) -> R,
+    ) -> R {
+        code_window
+            .downcast::<MultiWorkspace>()
+            .expect("a code window")
+            .read_with(cx, |multi_workspace, cx| {
+                read(multi_workspace.workspace().read(cx), cx)
+            })
+            .expect("the code window is open")
+    }
+
+    fn open_file(code_window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<PathBuf> {
+        code_workspace(code_window, cx, |workspace, cx| {
+            let path = workspace.active_item(cx)?.project_path(cx)?;
+            workspace.project().read(cx).absolute_path(&path, cx)
+        })
+    }
+
+    fn open_folders(code_window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<PathBuf> {
+        code_workspace(code_window, cx, |workspace, cx| {
+            workspace
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                .collect()
+        })
+    }
+
+    #[track_caller]
+    fn assert_in_front(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        assert_eq!(cx.window_stack().first(), Some(&window), "in front");
+        assert_eq!(active_window(cx), Some(window), "takes the keyboard");
+    }
+
+    #[gpui::test]
+    async fn cmd_i_raises_the_window_before_the_app(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        cx.take_activations();
+
+        press(code_window, "cmd-i", cx);
+        let agents: AnyWindowHandle = agents_window(cx).into();
+        assert_in_front(agents, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [TestActivation::Window(agents), TestActivation::App],
+            "the new window is shown once, when it has something to show"
+        );
+
+        press(agents, "cmd-i", cx);
+        assert_in_front(code_window, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [TestActivation::Window(code_window), TestActivation::App]
+        );
+
+        press(code_window, "cmd-i", cx);
+        assert_in_front(agents, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [TestActivation::Window(agents), TestActivation::App]
+        );
+    }
+
+    #[gpui::test]
+    async fn cmd_i_restores_minimized_windows(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents: AnyWindowHandle = agents_window(cx).into();
+        let minimize = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.minimize_window())
+                .expect("the window is open");
+            cx.run_until_parked();
+            assert!(cx.is_window_minimized(window));
+        };
+
+        minimize(code_window, cx);
+        press(agents, "cmd-i", cx);
+        assert!(!cx.is_window_minimized(code_window));
+        assert_in_front(code_window, cx);
+
+        minimize(agents, cx);
+        press(code_window, "cmd-i", cx);
+        assert!(!cx.is_window_minimized(agents));
+        assert_in_front(agents, cx);
+
+        // Without a window to go back to, one that is only minimized is found too.
+        agents_window(cx)
+            .update(cx, |this, _, _| this.code_window = None)
+            .expect("the agents window is open");
+        minimize(code_window, cx);
+        press(agents, "cmd-i", cx);
+        assert!(!cx.is_window_minimized(code_window));
+        assert_in_front(code_window, cx);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn the_open_folder_button_brings_the_editor_forward(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/worktree", json!({"b.rs": "b\n"}))
+            .await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        assert_in_front(agents.into(), cx);
+
+        click(agents.into(), "open-session-folder", cx);
+        assert_in_front(code_window, cx);
+
+        press(code_window, "cmd-i", cx);
+        assert_in_front(agents.into(), cx);
+        press(agents.into(), "cmd-shift-o", cx);
+        assert_in_front(code_window, cx);
+        assert_eq!(open_folders(code_window, cx), [PathBuf::from("/code/app")]);
+
+        press(code_window, "cmd-i", cx);
+        press(agents.into(), "cmd-n", cx);
+        start_session_in(agents, "/code/worktree", Harness::KiroCli, cx);
+        cx.take_activations();
+        click(agents.into(), "open-session-folder", cx);
+        assert_in_front(code_window, cx);
+        assert_eq!(
+            open_folders(code_window, cx),
+            [PathBuf::from("/code/worktree")]
+        );
+        assert_eq!(
+            cx.take_activations(),
+            [TestActivation::Window(code_window)],
+            "the editor is raised once"
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn open_in_flint_brings_the_editor_forward(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        inspect_file(agents, "/code/app/a.rs", cx);
+        assert_eq!(open_file(code_window, cx), None);
+
+        click(agents.into(), "inspector-open-in-flint", cx);
+        assert_in_front(code_window, cx);
+        assert_eq!(
+            open_file(code_window, cx),
+            Some(PathBuf::from("/code/app/a.rs"))
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn files_open_in_the_editor_the_user_came_from(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window: app_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/code",
+                json!({"lib": {"lib.rs": ""}, "elsewhere": {"notes.rs": "", "more.rs": ""}}),
+            )
+            .await;
+        let lib_window = open_code_window(&app_state, "/code/lib", cx).await;
+        press(lib_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/elsewhere", Harness::KiroCli, cx);
+        inspect_file(agents, "/code/elsewhere/notes.rs", cx);
+
+        click(agents.into(), "inspector-open-in-flint", cx);
+        assert_in_front(lib_window, cx);
+        assert_eq!(
+            open_file(lib_window, cx),
+            Some(PathBuf::from("/code/elsewhere/notes.rs"))
+        );
+        assert_eq!(open_file(app_window, cx), None);
+
+        // Clicking through other windows does not change where the user came from.
+        click_window(app_window, cx);
+        click_window(agents.into(), cx);
+        inspect_file(agents, "/code/elsewhere/more.rs", cx);
+        click(agents.into(), "inspector-open-in-flint", cx);
+        assert_in_front(lib_window, cx);
+        assert_eq!(
+            open_file(lib_window, cx),
+            Some(PathBuf::from("/code/elsewhere/more.rs"))
+        );
+        assert_eq!(open_file(app_window, cx), None);
+    }
+
+    #[gpui::test]
+    async fn a_settings_command_opens_its_file_in_the_editor(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } =
+            setup_with_files(json!({"a.rs": "", "CLAUDE.md": "# Rules\n"}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::ClaudeCode, cx);
+
+        type_text(agents.into(), "/memory ", cx);
+        press(agents.into(), "enter", cx);
+        assert_in_front(code_window, cx);
+        assert_eq!(
+            open_file(code_window, cx),
+            Some(PathBuf::from("/code/app/CLAUDE.md"))
+        );
+    }
+
+    #[gpui::test]
+    async fn files_an_agent_opens_leave_the_agents_window_in_front(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        cx.take_activations();
+        let open_from_agent = |path: &str, cx: &mut TestAppContext| {
+            let thread = read(agents, cx, |this, _| {
+                this.active_session()
+                    .expect("a session is active")
+                    .thread
+                    .clone()
+            });
+            thread.update(cx, |thread, cx| {
+                thread.request_kiro_file(PathBuf::from(path));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+
+        open_from_agent("/code/app/a.rs", cx);
+        assert_eq!(
+            open_file(code_window, cx),
+            Some(PathBuf::from("/code/app/a.rs"))
+        );
+        assert_in_front(agents.into(), cx);
+        assert_eq!(cx.take_activations(), []);
+        type_text(agents.into(), "still here", cx);
+        assert_eq!(composer_text(agents, cx), "still here");
+
+        code_window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the code window is open");
+        cx.run_until_parked();
+        open_from_agent("/code/app/a.rs", cx);
+        assert_in_front(agents.into(), cx);
+        let [_, new_window] = cx.window_stack()[..] else {
+            panic!("a new editor opens behind the agents window");
+        };
+        assert_eq!(
+            open_file(new_window, cx),
+            Some(PathBuf::from("/code/app/a.rs"))
+        );
+        assert_eq!(cx.take_activations(), []);
+    }
+
+    #[gpui::test]
+    async fn returning_to_the_agents_while_a_project_loads_keeps_them_in_front(
+        cx: &mut TestAppContext,
+    ) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/worktree", json!({"b.rs": "b\n"}))
+            .await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        let agents_handle: AnyWindowHandle = agents.into();
+        agents
+            .update(cx, |this, _, cx| {
+                this.select_folder(PathBuf::from("/code/worktree"), cx)
+            })
+            .expect("the agents window is open");
+        cx.run_until_parked();
+
+        // `press` would run until the project is loaded.
+        agents_handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(ToggleAgentsWindow), cx)
+            })
+            .expect("the agents window is open");
+        while cx.window_stack().first() != Some(&code_window) {
+            assert!(cx.executor().tick(), "the editor comes forward");
+        }
+        assert_eq!(
+            open_folders(code_window, cx),
+            [PathBuf::from("/code/app")],
+            "the editor comes forward before the project is loaded"
+        );
+        agents_handle
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the agents window is open");
+        cx.run_until_parked();
+
+        assert_eq!(
+            open_folders(code_window, cx),
+            [PathBuf::from("/code/worktree")],
+            "the project was still loading"
+        );
+        assert_in_front(agents_handle, cx);
+    }
+
+    #[gpui::test]
+    async fn a_broken_file_an_agent_opens_is_reported_in_the_session(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_file("/code/app/broken.bin", vec![0; 64])
+            .await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        let thread = read(agents, cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .thread
+                .clone()
+        });
+        thread.update(cx, |thread, cx| {
+            thread.request_kiro_file(PathBuf::from("/code/app/broken.bin"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            let Some(thread::ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+                panic!("the last entry is a notice");
+            };
+            assert!(text.starts_with("Could not open the file: "), "{text}");
+            assert!(is_error);
+        });
+        assert_in_front(agents.into(), cx);
+    }
+
+    #[gpui::test]
+    async fn a_project_that_does_not_open_is_reported_in_the_agents_window(
+        cx: &mut TestAppContext,
+    ) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/worktree", json!({"b.rs": "b\n"}))
+            .await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/worktree", Harness::KiroCli, cx);
+
+        agents
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(OpenSessionFolder), cx)
+            })
+            .expect("the agents window is open");
+        while cx.window_stack().first() != Some(&code_window) {
+            assert!(cx.executor().tick(), "the editor comes forward");
+        }
+        code_window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the code window is open");
+        cx.run_until_parked();
+
+        let visual = VisualTestContext::from_window(agents.into(), cx);
+        let (message, detail) = visual.pending_prompt().expect("the failure is reported");
+        assert_eq!(message, "Could not open /code/worktree in the editor");
+        assert!(!detail.is_empty());
+        visual.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(cx.window_stack(), [agents.into()]);
     }
 
     #[gpui::test]

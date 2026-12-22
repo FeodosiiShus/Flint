@@ -1666,7 +1666,7 @@ impl AgentThread {
             })
     }
 
-    fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
+    pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
         self.entries.push(ThreadEntry::Notice {
             text: text.into(),
             is_error,

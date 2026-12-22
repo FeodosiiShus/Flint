@@ -2098,7 +2098,7 @@ impl AgentThread {
 
     /// Asks the view to open `path` in Flint's editor, where the terminal
     /// opens `$EDITOR`.
-    fn request_kiro_file(&mut self, path: PathBuf) {
+    pub(crate) fn request_kiro_file(&mut self, path: PathBuf) {
         if let Some(kiro) = self.kiro.as_mut() {
             kiro.requested_files.push(path);
         }

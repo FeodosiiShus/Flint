@@ -41,6 +41,7 @@ use crate::{
     RetrySession, SESSION_HEADER_HEIGHT, SendMessage, StopTurn, ToggleReview, composer_card,
     harness::Harness,
     inspector::{Inspector, InspectorEvent},
+    open_in_editor,
     thread::{
         AgentThread, ComputedDiff, DiffLine, OptionCategory, SlashCommand, Subagent,
         SubagentStatus, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus, ToolEntry, TurnStats,
@@ -2036,17 +2037,12 @@ impl ThreadView {
                 cx,
             )
         });
-        self._inspector_events = Some(cx.subscribe(
+        self._inspector_events = Some(cx.subscribe_in(
             &inspector,
-            move |_, _, event: &InspectorEvent, cx| match event {
+            window,
+            |_, _, event: &InspectorEvent, window, cx| match event {
                 InspectorEvent::OpenInFlint(path) => {
-                    workspace::open_paths(
-                        std::slice::from_ref(path),
-                        app_state.clone(),
-                        workspace::OpenOptions::default(),
-                        cx,
-                    )
-                    .detach_and_log_err(cx);
+                    open_in_editor::show_in_editor(path.clone(), window, cx);
                 }
             },
         ));

@@ -742,14 +742,18 @@ impl Inspector {
                     })),
             )
             .child(
-                IconButton::new("inspector-open-in-flint", IconName::ArrowUpRight)
-                    .shape(IconButtonShape::Square)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Open in Flint"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(InspectorEvent::OpenInFlint(flint_path.clone()));
-                    })),
+                div()
+                    .debug_selector(|| "inspector-open-in-flint".into())
+                    .child(
+                        IconButton::new("inspector-open-in-flint", IconName::ArrowUpRight)
+                            .shape(IconButtonShape::Square)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text("Open in Flint"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(InspectorEvent::OpenInFlint(flint_path.clone()));
+                            })),
+                    ),
             );
         let body = match &tab.content {
             FileContent::Loading => message("Loading…").into_any_element(),
