@@ -2909,7 +2909,17 @@ impl RealGitRepository {
             None
         };
 
-        let git_dir = if dotgit_path.is_file() {
+        // Try libgit2 for linked checkouts and submodules. The existing resolver
+        // keeps Git CLI repositories usable when libgit2 cannot open them.
+        let linked_repository =
+            if dotgit_path.file_name() == Some(OsStr::new(".git")) && dotgit_path.is_file() {
+                git2::Repository::open(dotgit_parent).ok()
+            } else {
+                None
+            };
+        let git_dir = if let Some(repository) = &linked_repository {
+            normalize_git_metadata_path(repository.path().to_path_buf())?
+        } else if dotgit_path.is_file() {
             let content =
                 std::fs::read_to_string(dotgit_path).context("reading .git worktree file")?;
             let path_str = content
@@ -2927,7 +2937,9 @@ impl RealGitRepository {
             normalize_git_metadata_path(dotgit_path.to_path_buf())?
         };
 
-        let common_dir = {
+        let common_dir = if let Some(repository) = &linked_repository {
+            normalize_git_metadata_path(repository.commondir().to_path_buf())?
+        } else {
             let commondir_file = git_dir.join("commondir");
             if commondir_file.is_file() {
                 let content =
