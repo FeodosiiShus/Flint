@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod controls_tests;
 mod deep_ui;
 mod view_tests;
 

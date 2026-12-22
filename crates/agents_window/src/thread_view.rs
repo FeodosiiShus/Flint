@@ -88,7 +88,7 @@ const COMPOSER_MAX_FRACTION: f32 = 0.7;
 const COMPOSER_MIN_MAX_HEIGHT: Pixels = px(240.);
 
 /// `element` under a name tests find it by, for controls that have none of their own.
-fn named(selector: impl Into<String>, element: impl IntoElement) -> Div {
+pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> Div {
     let selector = selector.into();
     div()
         .flex_none()
@@ -111,6 +111,8 @@ pub struct ThreadView {
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     focus_handle: FocusHandle,
+    /// Takes the focus from the composer when the transcript is clicked, so that keys scroll it.
+    transcript_focus: FocusHandle,
     #[cfg(test)]
     renders: usize,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +192,7 @@ impl ThreadView {
             _inspector_events: None,
             review_open: false,
             focus_handle: cx.focus_handle(),
+            transcript_focus: cx.focus_handle(),
             #[cfg(test)]
             renders: 0,
             _subscriptions: subscriptions,
@@ -397,6 +400,7 @@ impl Render for ThreadView {
             .child(
                 self.with_scroll_actions(div())
                     .key_context("AgentThread")
+                    .track_focus(&self.transcript_focus)
                     .debug_selector(|| "thread-island".into())
                     .flex_1()
                     .min_w_0()

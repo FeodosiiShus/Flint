@@ -7,6 +7,7 @@ use gpui::{Entity, FocusHandle, Focusable, WeakEntity};
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 
+use super::named;
 use crate::{
     composer_card,
     text_style::{AgentText, StyledAgentText as _, text_field},
@@ -211,20 +212,23 @@ impl ElicitationCard {
         let buttons = options.iter().enumerate().map(|(option_index, option)| {
             let value = option.value.clone();
             let is_selected = selected(&option.value);
-            Button::new(
-                SharedString::from(format!("elicitation-option-{field_index}-{option_index}")),
-                option.title.clone(),
+            named(
+                format!("elicitation-option-{field_index}-{option_index}"),
+                Button::new(
+                    SharedString::from(format!("elicitation-option-{field_index}-{option_index}")),
+                    option.title.clone(),
+                )
+                .style(if is_selected {
+                    ButtonStyle::Filled
+                } else {
+                    ButtonStyle::Outlined
+                })
+                .toggle_state(is_selected)
+                .when_some(option.description.clone(), |button, description| {
+                    button.tooltip(Tooltip::text(description))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, &value, cx))),
             )
-            .style(if is_selected {
-                ButtonStyle::Filled
-            } else {
-                ButtonStyle::Outlined
-            })
-            .toggle_state(is_selected)
-            .when_some(option.description.clone(), |button, description| {
-                button.tooltip(Tooltip::text(description))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, &value, cx)))
         });
         v_flex()
             .gap_1()
@@ -271,7 +275,12 @@ impl ElicitationCard {
                     .children(yes_no.into_iter().enumerate().map(|(index, option)| {
                         let picked = option.value == "true";
                         let value = option.value.clone();
-                        Button::new(("elicitation-bool", field_index * 2 + index), option.title)
+                        named(
+                            format!("elicitation-bool-{}", field_index * 2 + index),
+                            Button::new(
+                                ("elicitation-bool", field_index * 2 + index),
+                                option.title,
+                            )
                             .style(if answer == Some(picked) {
                                 ButtonStyle::Filled
                             } else {
@@ -282,7 +291,8 @@ impl ElicitationCard {
                                 cx.listener(move |this, _, _, cx| {
                                     this.pick(field_index, &value, cx)
                                 }),
-                            )
+                            ),
+                        )
                     }))
                     .into_any_element()
             }
@@ -367,18 +377,24 @@ impl Render for ElicitationCard {
                     .session_id()
                     .is_some_and(|own| own != session.as_ref())
             });
-        let decline = Button::new("elicitation-decline", "Dismiss")
-            .style(ButtonStyle::Subtle)
-            .tooltip(Tooltip::text(
-                "Answer nothing; the agent goes on without it",
-            ))
-            .on_click(cx.listener(|this, _, _, cx| this.respond(ElicitationResponse::Decline, cx)));
+        let decline = named(
+            "elicitation-decline",
+            Button::new("elicitation-decline", "Dismiss")
+                .style(ButtonStyle::Subtle)
+                .tooltip(Tooltip::text(
+                    "Answer nothing; the agent goes on without it",
+                ))
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.respond(ElicitationResponse::Decline, cx)),
+                ),
+        );
 
         let actions = if let ElicitationKind::Url { url, .. } = &self.elicitation.kind {
             let url = url.clone();
             h_flex()
                 .gap_1()
-                .child(
+                .child(named(
+                    "elicitation-open",
                     Button::new("elicitation-open", "Open")
                         .style(ButtonStyle::Filled)
                         .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
@@ -387,7 +403,7 @@ impl Render for ElicitationCard {
                             cx.open_url(&url);
                             this.respond(ElicitationResponse::Opened, cx);
                         })),
-                )
+                ))
                 .child(decline)
                 .into_any_element()
         } else if let Some((field, options)) = self.elicitation.single_pick() {
@@ -414,9 +430,7 @@ impl Render for ElicitationCard {
                             content.insert(key.clone(), serde_json::Value::String(value.clone()));
                             this.respond(ElicitationResponse::Accept(content), cx);
                         }));
-                    div()
-                        .debug_selector(move || format!("elicitation-pick-{index}"))
-                        .child(button)
+                    named(format!("elicitation-pick-{index}"), button)
                 }))
                 .child(decline)
                 .into_any_element()
@@ -429,17 +443,21 @@ impl Render for ElicitationCard {
                         .into_iter()
                         .map(|(answer, title)| {
                             let key = key.clone();
-                            Button::new(("elicitation-confirm", answer as usize), title)
-                                .style(if answer {
-                                    ButtonStyle::Filled
-                                } else {
-                                    ButtonStyle::Outlined
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut content = serde_json::Map::new();
-                                    content.insert(key.clone(), serde_json::Value::Bool(answer));
-                                    this.respond(ElicitationResponse::Accept(content), cx);
-                                }))
+                            named(
+                                format!("elicitation-confirm-{answer}"),
+                                Button::new(("elicitation-confirm", answer as usize), title)
+                                    .style(if answer {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut content = serde_json::Map::new();
+                                        content
+                                            .insert(key.clone(), serde_json::Value::Bool(answer));
+                                        this.respond(ElicitationResponse::Accept(content), cx);
+                                    })),
+                            )
                         }),
                 )
                 .child(decline)
@@ -454,11 +472,12 @@ impl Render for ElicitationCard {
                 .child(
                     h_flex()
                         .gap_1()
-                        .child(
+                        .child(named(
+                            "elicitation-submit",
                             Button::new("elicitation-submit", "Submit")
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                        )
+                        ))
                         .child(decline)
                         .when_some(self.error.clone(), |this, error| {
                             this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))

@@ -29,7 +29,7 @@ use crate::{
     text_style::{AgentText, text_field},
     thread::{AgentThread, DiffLine, FileDiff},
     thread_view::{
-        PreparedDiff, copyable, files_changed_label, line_counts, relative_path, render_diff,
+        PreparedDiff, copyable, files_changed_label, line_counts, named, relative_path, render_diff,
     },
 };
 
@@ -618,7 +618,8 @@ impl Inspector {
                             this.color(color)
                         }),
                 )
-                .child(
+                .child(named(
+                    format!("inspector-close-tab-{index}"),
                     CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
                         .aria_label("Close tab")
                         .tooltip(Tooltip::text("Close Tab"))
@@ -626,7 +627,7 @@ impl Inspector {
                             cx.stop_propagation();
                             this.close_file(&close_path, cx);
                         })),
-                )
+                ))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_file(open_path.clone(), window, cx)
                 }))
@@ -729,6 +730,7 @@ impl Inspector {
                     .child(
                         div()
                             .id(("inspector-change-name", index))
+                            .debug_selector(move || format!("inspector-change-name-{index}"))
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()
@@ -879,7 +881,8 @@ impl Inspector {
                     .size(LabelSize::Default)
                     .truncate(),
             )
-            .child(
+            .child(named(
+                "inspector-copy-path",
                 IconButton::new("inspector-copy-path", IconName::Copy)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Small)
@@ -890,8 +893,9 @@ impl Inspector {
                             copy_path.to_string_lossy().into_owned(),
                         ));
                     })),
-            )
-            .child(
+            ))
+            .child(named(
+                "inspector-open-in-flint",
                 IconButton::new("inspector-open-in-flint", IconName::ArrowUpRight)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Small)
@@ -900,7 +904,7 @@ impl Inspector {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(InspectorEvent::OpenInFlint(flint_path.clone()));
                     })),
-            );
+            ));
         let body = match &tab.content {
             FileContent::Loading => message("Loading…").into_any_element(),
             FileContent::Failed(error) => message(error.clone()).into_any_element(),
@@ -1092,7 +1096,7 @@ impl Inspector {
                         .size(IconSize::XSmall)
                         .color(Color::Muted),
                     )
-                    .child(folder_icon(path, *expanded, cx))
+                    .child(named(tree_selector(path), folder_icon(path, *expanded, cx)))
                     .child(
                         Label::new(file_name(path))
                             .flex_1()
@@ -1125,7 +1129,7 @@ impl Inspector {
                     // Lines file names up with the folder names beside
                     // their chevrons.
                     .child(div().w(IconSize::XSmall.rems()).flex_none())
-                    .child(file_icon(path, cx))
+                    .child(named(tree_selector(path), file_icon(path, cx)))
                     .child(
                         Label::new(file_name(path))
                             .flex_1()
@@ -1146,7 +1150,7 @@ impl Inspector {
             } => {
                 let opened = path.clone();
                 tree_row(path, 0, cx)
-                    .child(file_icon(path, cx))
+                    .child(named(tree_selector(path), file_icon(path, cx)))
                     .child(
                         Label::new(file_name(path))
                             .size(LabelSize::Default)
@@ -1324,6 +1328,10 @@ fn tree_row(path: &Path, depth: usize, cx: &App) -> Stateful<Div> {
         .rounded_md()
         .cursor_pointer()
         .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
+}
+
+fn tree_selector(path: &Path) -> String {
+    format!("inspector-tree-{}", file_name(path))
 }
 
 fn tree_message(text: impl Into<SharedString>, depth: usize) -> impl IntoElement {

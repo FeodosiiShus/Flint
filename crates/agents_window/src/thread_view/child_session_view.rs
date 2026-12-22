@@ -12,6 +12,7 @@ use ui::{Tooltip, prelude::*};
 use super::{
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, render_output},
     format::format_duration,
+    named,
     timeline::{EntryKey, Timeline, activity_line, tool_detail},
     tool_body::{ToolLook, render_sections},
 };
@@ -80,18 +81,21 @@ impl Timeline {
         let stop = (running && child.can_cancel).then(|| {
             let weak_thread = self.thread.downgrade();
             let child_id = child.id.clone();
-            IconButton::new(
-                SharedString::from(format!("stop-subagent-{child_id}")),
-                IconName::Stop,
+            named(
+                format!("stop-subagent-{child_id}"),
+                IconButton::new(
+                    SharedString::from(format!("stop-subagent-{child_id}")),
+                    IconName::Stop,
+                )
+                .icon_size(IconSize::XSmall)
+                .icon_color(Color::Error)
+                .tooltip(Tooltip::text("Stop this subagent"))
+                .on_click(move |_, _, cx| {
+                    weak_thread
+                        .update(cx, |thread, cx| thread.cancel_child(&child_id, cx))
+                        .ok();
+                }),
             )
-            .icon_size(IconSize::XSmall)
-            .icon_color(Color::Error)
-            .tooltip(Tooltip::text("Stop this subagent"))
-            .on_click(move |_, _, cx| {
-                weak_thread
-                    .update(cx, |thread, cx| thread.cancel_child(&child_id, cx))
-                    .ok();
-            })
         });
         let header_selector = format!("thread-child-header-{index}-{}", child.id);
         let header = v_flex()

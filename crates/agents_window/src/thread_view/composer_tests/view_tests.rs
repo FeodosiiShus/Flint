@@ -25,7 +25,7 @@ fn renders(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Renders {
     })
 }
 
-fn show_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+pub(super) fn show_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
     view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
     cx.run_until_parked();
 }
@@ -48,7 +48,7 @@ fn steps_of_time(cx: &mut VisualTestContext, step: Duration, count: usize) {
 }
 
 /// Opens a menu, which takes the focus only frames later.
-fn open_popover(cx: &mut VisualTestContext, selector: &str) {
+pub(super) fn open_popover(cx: &mut VisualTestContext, selector: &str) {
     click_at(cx, selector);
     for _ in 0..2 {
         cx.update(|window, cx| {
@@ -59,13 +59,13 @@ fn open_popover(cx: &mut VisualTestContext, selector: &str) {
     }
 }
 
-fn user(text: &str) -> ThreadEntry {
+pub(super) fn user(text: &str) -> ThreadEntry {
     ThreadEntry::User {
         text: text.to_string().into(),
     }
 }
 
-fn read_tool(id: usize, status: ToolCallStatus) -> ThreadEntry {
+pub(super) fn read_tool(id: usize, status: ToolCallStatus) -> ThreadEntry {
     ThreadEntry::Tool(tool_entry(
         &format!("read-{id}"),
         &format!("Read file {id}"),
@@ -77,7 +77,7 @@ fn read_tool(id: usize, status: ToolCallStatus) -> ThreadEntry {
     ))
 }
 
-fn edit_tool(id: &str, path: &str, lines: usize) -> ThreadEntry {
+pub(super) fn edit_tool(id: &str, path: &str, lines: usize) -> ThreadEntry {
     let mut tool = tool_entry(
         id,
         &format!("Edit {path}"),
@@ -98,7 +98,7 @@ fn edit_tool(id: &str, path: &str, lines: usize) -> ThreadEntry {
     ThreadEntry::Tool(tool)
 }
 
-fn answer(text: &str, cx: &mut VisualTestContext) -> ThreadEntry {
+pub(super) fn answer(text: &str, cx: &mut VisualTestContext) -> ThreadEntry {
     let markdown = cx.update(|_, cx| {
         cx.new(|cx| markdown::Markdown::new(text.to_string().into(), None, None, cx))
     });
@@ -684,7 +684,7 @@ async fn the_wheel_over_an_open_diff_scrolls_the_transcript(cx: &mut TestAppCont
     assert_eq!((after.0, after.1 - before.1), (0, px(120.)));
 }
 
-fn copied(cx: &mut VisualTestContext) -> Option<String> {
+pub(super) fn copied(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| cx.read_from_clipboard())
         .and_then(|item| item.text())
 }

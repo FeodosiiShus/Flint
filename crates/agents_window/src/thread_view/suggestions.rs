@@ -468,7 +468,7 @@ fn render_suggestion(
             None,
         ),
     };
-    ListItem::new(("composer-suggestion", index))
+    let row = ListItem::new(("composer-suggestion", index))
         .inset(true)
         .spacing(ListItemSpacing::Sparse)
         .toggle_state(selected)
@@ -498,16 +498,22 @@ fn render_suggestion(
                     )
                 }),
         )
-        .on_click(cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)))
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)),
+        );
+    div()
+        .debug_selector(move || format!("suggestion-{index}"))
+        .w_full()
+        .child(row)
         .into_any_element()
 }
 
-/// The selection `step` rows away in a list of `count`, wrapping around at
-/// either end.
 pub(crate) fn mention_index_is_fresh(built: Option<Instant>, now: Instant) -> bool {
     built.is_some_and(|built| now.saturating_duration_since(built) < MENTION_INDEX_LIFETIME)
 }
 
+/// The selection `step` rows away in a list of `count`, wrapping around at
+/// either end.
 pub(crate) fn stepped_selection(selected: usize, step: isize, count: usize) -> usize {
     let Ok(count) = isize::try_from(count) else {
         return 0;

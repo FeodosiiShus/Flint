@@ -3,6 +3,7 @@
 use gpui::{AnyElement, FontWeight};
 use ui::prelude::*;
 
+use super::named;
 use crate::thread::omp::{Answer, Source, TodoPhase, TodoStatus};
 
 pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
@@ -127,14 +128,17 @@ pub(super) fn render_sources(prefix: &str, sources: &[Source]) -> AnyElement {
             } else {
                 source.title.clone()
             };
-            Button::new(
-                SharedString::from(format!("{prefix}-source-{index}")),
-                title,
+            named(
+                format!("{prefix}-source-{index}"),
+                Button::new(
+                    SharedString::from(format!("{prefix}-source-{index}")),
+                    title,
+                )
+                .style(ButtonStyle::Transparent)
+                .label_size(LabelSize::Small)
+                .tooltip(ui::Tooltip::text(url.clone()))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
             )
-            .style(ButtonStyle::Transparent)
-            .label_size(LabelSize::Small)
-            .tooltip(ui::Tooltip::text(url.clone()))
-            .on_click(move |_, _, cx| cx.open_url(&url))
         }))
         .into_any_element()
 }
