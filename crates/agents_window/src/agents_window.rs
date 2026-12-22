@@ -2146,10 +2146,10 @@ impl AgentsWindow {
             return;
         };
         let thread = session.thread.read(cx);
-        if !matches!(thread.status, ThreadStatus::Failed(_)) {
+        if is_alive(&thread.status) {
             return;
         }
-        let failed = session.id;
+        let gone = session.id;
         let harness = session.harness;
         let project = session.project.to_path_buf();
         let directory = session.directory.clone();
@@ -2158,17 +2158,32 @@ impl AgentsWindow {
         let command = thread.agent_command().clone();
         let prompt = unanswered_prompt(&thread.entries);
         let model = session.model.clone();
-        let thread = self.start_thread(
-            StartOptions {
-                harness,
-                command,
-                directory: directory.clone(),
-                model,
-                client_version: release_channel::AppVersion::global(cx).to_string(),
-            },
-            prompt,
-            cx,
-        );
+        // A message the agent never answered is sent again, to a new session.
+        let stored = prompt.is_none().then(|| thread.stored_session()).flatten();
+        let queue = session
+            .thread
+            .clone()
+            .update(cx, |thread, cx| thread.take_queue(cx));
+        let options = StartOptions {
+            harness,
+            command,
+            directory: directory.clone(),
+            model,
+            client_version: release_channel::AppVersion::global(cx).to_string(),
+        };
+        let thread = match stored {
+            Some(stored) => {
+                let launcher = self.services.launcher.clone();
+                let language_registry = self.app_state.languages.clone();
+                cx.new(|cx| {
+                    AgentThread::restore(options, stored, launcher, Some(language_registry), cx)
+                })
+            }
+            None => self.start_thread(options, prompt, cx),
+        };
+        if !queue.is_empty() {
+            thread.update(cx, |thread, cx| thread.inherit_queue(queue, cx));
+        }
         self.add_session(
             NewAgentSession {
                 harness,
@@ -2181,7 +2196,7 @@ impl AgentsWindow {
             window,
             cx,
         );
-        self.remove_session(failed, window, cx);
+        self.remove_session(gone, window, cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

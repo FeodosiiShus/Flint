@@ -5936,7 +5936,7 @@ mod tests {
             .unwrap()
             .downcast::<Editor>()
             .unwrap();
-        let other_window: AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
+        let other_window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
         let hide_window = |cx: &mut TestAppContext| {
             other_window
                 .update(cx, |_, other_window, _| {

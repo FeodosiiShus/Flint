@@ -2,6 +2,7 @@
 //! switch between them with the shipped shortcuts and the real buttons.
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     sync::Arc,
 };

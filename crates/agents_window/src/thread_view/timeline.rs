@@ -394,6 +394,7 @@ impl Timeline {
         cx.notify();
     }
 
+    #[cfg(test)]
     fn is_thought_running(&self, index: usize, cx: &App) -> bool {
         matches!(
             self.thread.read(cx).entries.get(index),
@@ -1004,10 +1005,13 @@ impl Timeline {
                             .color(Color::Muted),
                     )
                     .child(
-                        Label::new(reason.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        div().flex_1().min_w_0().child(
+                            Label::new(reason.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                     )
+                    .child(retry_button())
                     .into_any_element(),
             ),
             ThreadStatus::Idle if thread.entries.is_empty() => Some(render_empty(thread.harness)),
@@ -1149,18 +1153,20 @@ fn render_failure(reason: SharedString, cx: &App) -> AnyElement {
                             cx.write_to_clipboard(ClipboardItem::new_string(reason.to_string()))
                         }),
                 ))
-                .child(named(
-                    "retry-session",
-                    Button::new("retry-session", "Retry")
-                        .style(ButtonStyle::Filled)
-                        .label_size(LabelSize::Small)
-                        .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(RetrySession), cx)
-                        }),
-                )),
+                .child(retry_button()),
         )
         .into_any_element()
+}
+
+fn retry_button() -> impl IntoElement {
+    named(
+        "retry-session",
+        Button::new("retry-session", "Retry")
+            .style(ButtonStyle::Filled)
+            .label_size(LabelSize::Small)
+            .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(RetrySession), cx)),
+    )
 }
 
 /// The short note at the end of a tool call's line, such as how long a command took.
