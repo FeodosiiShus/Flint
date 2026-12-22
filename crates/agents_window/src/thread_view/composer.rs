@@ -50,6 +50,7 @@ use crate::{
         ThreadStatus, TurnStats, keywords,
         kiro::{self, KiroTab},
         mentions::FileIndex,
+        message_queue::{QueuedMessage, QueuedMessageId},
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
@@ -698,10 +699,10 @@ impl ComposerArea {
             .into_any_element()
     }
 
-    /// How full the agent's context window is, as a ring; the numbers are in its tooltip.
-    fn render_context_usage(&self, cx: &App) -> Option<AnyElement> {
+    /// How full the agent's context window is in percent, and in words.
+    pub(super) fn context_usage(&self, cx: &App) -> Option<(f32, String)> {
         let thread = self.thread.read(cx);
-        let (percent, tooltip) = if let Some(context) = &thread.context {
+        Some(if let Some(context) = &thread.context {
             let percent = context.percent();
             (
                 percent as f32,
@@ -714,7 +715,12 @@ impl ComposerArea {
         } else {
             let percent = thread.context_percent?;
             (percent as f32, format!("Context: {percent:.1}% used"))
-        };
+        })
+    }
+
+    /// The use of the context window as a ring; the numbers are in its tooltip.
+    fn render_context_usage(&self, cx: &App) -> Option<AnyElement> {
+        let (percent, tooltip) = self.context_usage(cx)?;
         let is_nearly_full = percent >= NEARLY_FULL_CONTEXT_PERCENT;
         Some(
             div()

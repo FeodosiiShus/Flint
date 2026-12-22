@@ -174,7 +174,7 @@ impl PartialEq for ToolReadings {
 
 /// Why a tool with [`ToolCallStatus::Failed`], which is all the protocol has
 /// for it, did not run to its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolFailure {
     /// The turn was stopped, or the agent went away.
     Cancelled,

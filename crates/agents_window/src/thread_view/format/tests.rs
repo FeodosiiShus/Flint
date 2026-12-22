@@ -336,6 +336,7 @@ fn labelled_tool(kind: ToolKind, status: ToolCallStatus, paths: &[&str]) -> Tool
         raw_input: None,
         tool_name: None,
         failure: None,
+        readings: Default::default(),
     }
 }
 

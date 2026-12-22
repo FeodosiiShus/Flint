@@ -18,6 +18,7 @@ fn blank_tool(kind: ToolKind, status: ToolCallStatus) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        readings: Default::default(),
     }
 }
 
@@ -899,6 +900,7 @@ fn kiro_tool_view_offset_zero_summary_matches_numbered_lines() {
         raw_input: Some(json!({"path": "/code/app/a.rs", "offset": 0, "limit": 2})),
         tool_name: Some("read_file".into()),
         failure: None,
+        readings: Default::default(),
     };
     let view = kiro_tool_view(&tool).expect("a read view");
     assert_eq!(view.line_start, 1);
@@ -931,6 +933,7 @@ fn kiro_tool_view_command_output_keeps_full_text() {
         raw_input: Some(json!({"command": "run"})),
         tool_name: Some("run_command".into()),
         failure: None,
+        readings: Default::default(),
     };
     let view = kiro_tool_view(&tool).expect("a command view");
     assert_eq!(view.kind, KiroToolKind::Command);

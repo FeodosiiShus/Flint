@@ -7,13 +7,16 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, TaskExt as _,
-    WeakEntity, Window, actions,
+    AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, WeakEntity, Window,
+    actions,
 };
 use picker::{Picker, PickerDelegate};
 use ui::{ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*};
 
-use super::composer::{ComposerArea, ComposerEvent};
+use super::{
+    composer::{ComposerArea, ComposerEvent},
+    named,
+};
 use crate::{
     composer_card,
     harness::Harness,
@@ -80,28 +83,26 @@ impl ComposerArea {
             "New conversation"
         };
         let weak_thread = self.thread.downgrade();
-        Some(
-            PopoverMenu::new("thread-history")
-                .with_handle(self.history_menu.clone())
-                .menu(move |window, cx| {
-                    let delegate = SessionPickerDelegate::new(weak_thread.clone(), cx);
-                    Some(cx.new(|cx| {
-                        Picker::list(delegate, window, cx)
-                            .popover()
-                            .initial_width(rems(26.))
-                            .max_height(rems(24.))
-                    }))
-                })
-                .trigger_with_tooltip(
-                    IconButton::new("thread-history-trigger", IconName::HistoryRerun)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .disabled(thread.status.is_running()),
-                    Tooltip::text(tooltip),
-                )
-                .anchor(gpui::Anchor::BottomLeft)
-                .into_any_element(),
-        )
+        let menu = PopoverMenu::new("thread-history")
+            .with_handle(self.history_menu.clone())
+            .menu(move |window, cx| {
+                let delegate = SessionPickerDelegate::new(weak_thread.clone(), cx);
+                Some(cx.new(|cx| {
+                    Picker::list(delegate, window, cx)
+                        .popover()
+                        .initial_width(rems(26.))
+                        .max_height(rems(24.))
+                }))
+            })
+            .trigger_with_tooltip(
+                IconButton::new("thread-history-trigger", IconName::HistoryRerun)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .disabled(thread.status.is_running()),
+                Tooltip::text(tooltip),
+            )
+            .anchor(gpui::Anchor::BottomLeft);
+        Some(named("thread-history", menu).into_any_element())
     }
 
     /// The agent's ways to sign in, when the session failed for want of a
@@ -131,27 +132,37 @@ impl ComposerArea {
                     // A terminal sign-in runs the agent's own login, which
                     // asks in the terminal; Flint opens one with the command
                     // to paste, then starts the session again.
-                    Some(command) => Button::new(("sign-in-method", index), method.name.clone())
-                        .style(ButtonStyle::Filled)
-                        .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                        .tooltip(Tooltip::text(format!(
-                            "Opens a terminal and copies the sign-in command: {command}"
-                        )))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
-                            cx.emit(ComposerEvent::OpenTerminal);
-                        })),
+                    Some(command) => named(
+                        format!("sign-in-method-{index}"),
+                        Button::new(("sign-in-method", index), method.name.clone())
+                            .style(ButtonStyle::Filled)
+                            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                            .tooltip(Tooltip::text(format!(
+                                "Opens a terminal and copies the sign-in command: {command}"
+                            )))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    command.to_string(),
+                                ));
+                                cx.emit(ComposerEvent::OpenTerminal);
+                            })),
+                    ),
                     None => {
                         let weak_thread = self.thread.downgrade();
                         let method_id = method.id.clone();
-                        Button::new(("sign-in-method", index), method.name.clone())
-                            .style(ButtonStyle::Filled)
-                            .tooltip(Tooltip::text(tooltip))
-                            .on_click(move |_, _, cx| {
-                                weak_thread
-                                    .update(cx, |thread, cx| thread.sign_in(method_id.clone(), cx))
-                                    .ok();
-                            })
+                        named(
+                            format!("sign-in-method-{index}"),
+                            Button::new(("sign-in-method", index), method.name.clone())
+                                .style(ButtonStyle::Filled)
+                                .tooltip(Tooltip::text(tooltip))
+                                .on_click(move |_, _, cx| {
+                                    weak_thread
+                                        .update(cx, |thread, cx| {
+                                            thread.sign_in(method_id.clone(), cx)
+                                        })
+                                        .ok();
+                                }),
+                        )
                     }
                 }
             });
@@ -173,7 +184,8 @@ impl ComposerArea {
                     terminal_sign_in,
                     |this, method_id| {
                         let weak_thread = self.thread.downgrade();
-                        this.child(
+                        this.child(named(
+                            "sign-in-done",
                             Button::new("sign-in-done", "I've signed in")
                                 .style(ButtonStyle::Subtle)
                                 .tooltip(Tooltip::text("Start the session again"))
@@ -184,7 +196,7 @@ impl ComposerArea {
                                         })
                                         .ok();
                                 }),
-                        )
+                        ))
                     },
                 ))
                 .into_any_element(),

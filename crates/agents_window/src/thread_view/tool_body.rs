@@ -453,6 +453,8 @@ fn fingerprint_of(tool: &ToolEntry) -> u64 {
         raw_output,
         raw_input,
         tool_name,
+        failure,
+        readings: _,
     } = tool;
     let mut hasher = DefaultHasher::new();
     title.hash(&mut hasher);
@@ -468,6 +470,7 @@ fn fingerprint_of(tool: &ToolEntry) -> u64 {
     output.hash(&mut hasher);
     raw_output.hash(&mut hasher);
     raw_input.hash(&mut hasher);
+    failure.hash(&mut hasher);
     tool_name.hash(&mut hasher);
     hasher.finish()
 }

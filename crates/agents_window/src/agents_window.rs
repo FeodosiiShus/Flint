@@ -32,8 +32,8 @@ use gpui::{
     BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EventEmitter,
     FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent, PathPromptOptions,
     Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle,
-    WindowId, WindowOptions, actions, deferred, point, px, size,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
+    WindowOptions, actions, deferred, point, px, size,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
