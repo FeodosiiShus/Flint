@@ -5,8 +5,8 @@ use crate::{
     InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformHeadlessRenderer, PlatformTextSystem,
     Point, Render, Result, SharedString, Size, SystemNotification, SystemNotificationResponse,
-    Task, TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem,
-    VisualContext, Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
+    Task, TestActivation, TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow,
+    TextSystem, VisualContext, Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
     app::GpuiMode, window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
@@ -502,6 +502,22 @@ impl TestAppContext {
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>) {
         self.test_window(window_handle).simulate_resize(size);
+    }
+
+    /// The windows on screen, front to back.
+    pub fn window_stack(&self) -> Vec<AnyWindowHandle> {
+        self.app.borrow().window_stack().unwrap_or_default()
+    }
+
+    /// Whether the window is minimized. Activating the window restores it.
+    pub fn is_window_minimized(&self, window_handle: AnyWindowHandle) -> bool {
+        self.test_window(window_handle).is_minimized()
+    }
+
+    /// Takes the requests to bring a window or the app to the front made since the last call,
+    /// in the order they were made.
+    pub fn take_activations(&self) -> Vec<TestActivation> {
+        self.test_platform.take_activations()
     }
 
     /// Simulates a change in whether the platform is presenting the window.
@@ -1305,12 +1321,128 @@ impl AnyWindowHandle {
 #[cfg(test)]
 mod tests {
     use crate::{
-        PathPromptOptions, SystemNotification, SystemNotificationAction,
-        SystemNotificationResponse, TestAppContext,
+        AnyWindowHandle, AppContext as _, Empty, PathPromptOptions, SystemNotification,
+        SystemNotificationAction, SystemNotificationResponse, TestActivation, TestAppContext,
+        WindowKind, WindowOptions,
     };
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    fn open_window(
+        focus: bool,
+        show: bool,
+        kind: WindowKind,
+        cx: &mut TestAppContext,
+    ) -> AnyWindowHandle {
+        cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    focus,
+                    show,
+                    kind,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Empty),
+            )
+            .expect("the test platform opens windows")
+            .into()
+        })
+    }
+
+    fn activate(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn test_activating_a_window_puts_it_in_front(cx: &mut TestAppContext) {
+        assert!(cx.window_stack().is_empty());
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        assert_eq!(cx.window_stack(), [second, first]);
+        assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+        activate(first, cx);
+        assert_eq!(cx.window_stack(), [first, second]);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(first));
+
+        let behind = open_window(false, true, WindowKind::Normal, cx);
+        assert_eq!(cx.window_stack(), [first, behind, second]);
+
+        let hidden = open_window(false, false, WindowKind::Normal, cx);
+        assert_eq!(cx.window_stack(), [first, behind, second]);
+        activate(hidden, cx);
+        assert_eq!(cx.window_stack(), [hidden, first, behind, second]);
+
+        let popup = open_window(false, true, WindowKind::PopUp, cx);
+        activate(popup, cx);
+        assert_eq!(cx.window_stack(), [hidden, first, behind, second]);
+    }
+
+    #[gpui::test]
+    fn test_activating_a_minimized_window_restores_it(cx: &mut TestAppContext) {
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        activate(first, cx);
+        first
+            .update(cx, |_, window, _| window.minimize_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(cx.is_window_minimized(first));
+        assert_eq!(cx.window_stack(), [second]);
+        assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+        activate(first, cx);
+        assert!(!cx.is_window_minimized(first));
+        assert_eq!(cx.window_stack(), [first, second]);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(first));
+    }
+
+    #[gpui::test]
+    fn test_closed_windows_leave_the_window_stack(cx: &mut TestAppContext) {
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        activate(second, cx);
+        second
+            .update(cx, |_, window, cx| {
+                assert_eq!(
+                    cx.window_stack(),
+                    Some(vec![second, first]),
+                    "a window being updated is still in the stack"
+                );
+                window.remove_window();
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert_eq!(cx.window_stack(), [first]);
+    }
+
+    #[gpui::test]
+    fn test_activations_are_recorded_in_order(cx: &mut TestAppContext) {
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        assert_eq!(cx.take_activations(), []);
+
+        first
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                cx.activate(true);
+            })
+            .expect("the window is open");
+        activate(second, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [
+                TestActivation::Window(first),
+                TestActivation::App,
+                TestActivation::Window(second)
+            ]
+        );
+        assert_eq!(cx.take_activations(), []);
+    }
 
     #[gpui::test]
     async fn test_system_notifications_require_identity_and_replace_matching_tags(

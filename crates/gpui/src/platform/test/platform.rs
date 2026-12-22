@@ -8,7 +8,7 @@ use crate::{
     PlatformHeadlessRenderer, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PromptButton, ScreenCaptureFrame, ScreenCaptureSource, ScreenCaptureStream, SharedString,
     SourceMetadata, SystemNotification, SystemNotificationResponse, Task, TestDisplay, TestWindow,
-    ThermalState, WindowAppearance, WindowParams, size,
+    TestWindowState, ThermalState, WindowAppearance, WindowParams, size,
 };
 use anyhow::Result;
 #[cfg(any(test, feature = "test-support"))]
@@ -32,6 +32,11 @@ pub(crate) struct TestPlatform {
     foreground_executor: ForegroundExecutor,
 
     pub(crate) active_window: RefCell<Option<TestWindow>>,
+    /// The normal windows on screen, front to back. Weak so that a closed window's callbacks
+    /// are released with it.
+    window_stack: RefCell<Vec<Weak<Mutex<TestWindowState>>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    activations: RefCell<Vec<TestActivation>>,
     active_display: Rc<dyn PlatformDisplay>,
     active_cursor: Mutex<CursorStyle>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
@@ -56,6 +61,17 @@ pub(crate) struct TestPlatform {
         Option<Box<dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>>>,
     weak: Weak<Self>,
     menus: RefCell<Vec<OwnedMenu>>,
+}
+
+/// A request to bring something to the front, recorded by the test platform.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestActivation {
+    /// [`App::activate`](crate::App::activate) asked for the foreground.
+    App,
+    /// [`Window::activate_window`](crate::Window::activate_window) asked for this window to be
+    /// in front of the app's other windows.
+    Window(AnyWindowHandle),
 }
 
 #[derive(Clone, Default)]
@@ -159,6 +175,9 @@ impl TestPlatform {
             active_cursor: Default::default(),
             active_display: Rc::new(TestDisplay::new()),
             active_window: Default::default(),
+            window_stack: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            activations: Default::default(),
             expect_restart: Default::default(),
             current_clipboard_item: Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -294,6 +313,66 @@ impl TestPlatform {
         _answers: &[PromptButton],
     ) -> oneshot::Receiver<usize> {
         oneshot::channel().1
+    }
+
+    /// Makes the window key and puts it in front of the others, restoring it if it was minimized.
+    pub(crate) fn activate_window(&self, window: TestWindow) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.activations
+            .borrow_mut()
+            .push(TestActivation::Window(window.0.lock().handle));
+        window.0.lock().minimized = false;
+        self.remove_from_window_stack(&window);
+        if window.is_in_window_stack() {
+            self.window_stack
+                .borrow_mut()
+                .insert(0, Rc::downgrade(&window.0));
+        }
+        self.set_active_window(Some(window));
+    }
+
+    pub(crate) fn minimize_window(&self, window: &TestWindow) {
+        window.0.lock().minimized = true;
+        self.remove_from_window_stack(window);
+        let is_active = self
+            .active_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|active_window| Rc::ptr_eq(&active_window.0, &window.0));
+        if is_active {
+            self.set_active_window(None);
+        }
+    }
+
+    fn remove_from_window_stack(&self, window: &TestWindow) {
+        self.window_stack
+            .borrow_mut()
+            .retain(|candidate| !std::ptr::eq(candidate.as_ptr(), Rc::as_ptr(&window.0)));
+    }
+
+    /// Orders a window that was opened with `show`. Without `focus` it goes behind the window
+    /// the user is working in.
+    fn show_new_window(&self, window: &TestWindow, focus: bool) {
+        if !window.is_in_window_stack() {
+            return;
+        }
+        let active_window = self.active_window.borrow();
+        let mut window_stack = self.window_stack.borrow_mut();
+        let index = active_window
+            .as_ref()
+            .filter(|_| !focus)
+            .and_then(|active_window| {
+                window_stack.iter().position(|candidate| {
+                    std::ptr::eq(candidate.as_ptr(), Rc::as_ptr(&active_window.0))
+                })
+            })
+            .map_or(0, |active_index| active_index + 1);
+        window_stack.insert(index, Rc::downgrade(&window.0));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn take_activations(&self) -> Vec<TestActivation> {
+        std::mem::take(&mut *self.activations.borrow_mut())
     }
 
     pub(crate) fn set_active_window(&self, window: Option<TestWindow>) {
@@ -451,7 +530,8 @@ impl Platform for TestPlatform {
     }
 
     fn activate(&self, _ignoring_other_apps: bool) {
-        //
+        #[cfg(any(test, feature = "test-support"))]
+        self.activations.borrow_mut().push(TestActivation::App);
     }
 
     fn hide(&self) {
@@ -499,6 +579,16 @@ impl Platform for TestPlatform {
             .map(|window| window.0.lock().handle)
     }
 
+    fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
+        Some(
+            self.window_stack
+                .borrow()
+                .iter()
+                .filter_map(|window| Some(window.upgrade()?.lock().handle))
+                .collect(),
+        )
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -508,6 +598,7 @@ impl Platform for TestPlatform {
             Some(factory) => factory()?,
             None => None,
         };
+        let WindowParams { focus, show, .. } = params;
         let window = TestWindow::new(
             handle,
             params,
@@ -515,6 +606,9 @@ impl Platform for TestPlatform {
             self.active_display.clone(),
             renderer,
         );
+        if show {
+            self.show_new_window(&window, focus);
+        }
         Ok(Box::new(window))
     }
 

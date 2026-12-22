@@ -137,7 +137,7 @@ pub enum ActivationPolicy {
 pub(crate) use test::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
+pub use test::{TestActivation, TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
 
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 pub use threaded_dispatcher::ThreadedDispatcher;
@@ -1198,6 +1198,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         detail: Option<&str>,
         answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>>;
+    /// Makes this window key and the frontmost of the app's windows, restoring it if it is
+    /// minimized or the app is hidden. Does not take the foreground from another app; call
+    /// [`Platform::activate`] afterwards for that.
     fn activate(&self);
     /// Requests that the operating system draw attention to this window.
     fn request_attention(&self) {}
@@ -2458,7 +2461,8 @@ pub struct WindowOptions {
     /// Whether the window should be focused when created
     pub focus: bool,
 
-    /// Whether the window should be shown when created
+    /// Whether the window should be shown when created. A normal window shown without `focus`
+    /// opens behind the window the user is working in.
     pub show: bool,
 
     /// The kind of window to create

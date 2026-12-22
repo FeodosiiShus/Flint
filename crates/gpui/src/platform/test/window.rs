@@ -3,7 +3,7 @@ use crate::{
     PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size, TestPlatform,
     TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
+    WindowBounds, WindowControlArea, WindowInsets, WindowKind, WindowParams, WindowVisibility,
 };
 use gpui_util::ResultExt as _;
 #[cfg(any(test, feature = "test-support"))]
@@ -52,6 +52,8 @@ pub(crate) struct TestWindowState {
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
     is_fullscreen: bool,
+    kind: WindowKind,
+    pub(crate) minimized: bool,
     scale_factor: f32,
     appearance: WindowAppearance,
     external_drag_files: Vec<(PathBuf, bool)>,
@@ -125,6 +127,8 @@ impl TestWindow {
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
             is_fullscreen: false,
+            kind: params.kind,
+            minimized: false,
             // Preserve the test platform's historical 2x default.
             scale_factor: 2.0,
             appearance: WindowAppearance::Light,
@@ -132,6 +136,17 @@ impl TestWindow {
             start_external_drag_result: false,
         })))
     }
+    /// Whether the platform lists the window in its window stack, which on macOS holds normal
+    /// windows but no panels.
+    pub(crate) fn is_in_window_stack(&self) -> bool {
+        self.0.lock().kind == WindowKind::Normal
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_minimized(&self) -> bool {
+        self.0.lock().minimized
+    }
+
     pub fn simulate_scheduled_frame(&self) -> bool {
         let callback = {
             let mut state = self.0.lock();
@@ -396,12 +411,9 @@ impl PlatformWindow for TestWindow {
     }
 
     fn activate(&self) {
-        self.0
-            .lock()
-            .platform
-            .upgrade()
-            .unwrap()
-            .set_active_window(Some(self.clone()))
+        // Bound first so that the lock is released before the platform takes it again.
+        let platform = self.0.lock().platform.upgrade().unwrap();
+        platform.activate_window(self.clone());
     }
 
     fn is_active(&self) -> bool {
@@ -445,7 +457,8 @@ impl PlatformWindow for TestWindow {
     }
 
     fn minimize(&self) {
-        unimplemented!()
+        let platform = self.0.lock().platform.upgrade().unwrap();
+        platform.minimize_window(self);
     }
 
     fn zoom(&self) {

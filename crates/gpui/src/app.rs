@@ -1422,7 +1422,10 @@ impl App {
     ///
     /// This method returns None if the platform doesn't implement the method yet.
     pub fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
-        self.platform.window_stack()
+        let mut window_stack = self.platform.window_stack()?;
+        // The platform window of a window closed during this update is still on screen.
+        window_stack.retain(|handle| self.windows.contains_key(handle.window_id()));
+        Some(window_stack)
     }
 
     /// Returns a handle to the window that is currently focused at the platform level, if one exists.
@@ -1469,6 +1472,9 @@ impl App {
     }
 
     /// Instructs the platform to activate the application by bringing it to the foreground.
+    ///
+    /// To show one of the app's windows, call [`Window::activate_window`] first: the platform
+    /// brings the window that is frontmost at that point forward.
     pub fn activate(&self, ignoring_other_apps: bool) {
         self.platform.activate(ignoring_other_apps);
     }
