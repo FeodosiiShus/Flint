@@ -2536,6 +2536,7 @@ impl AgentsWindow {
                     .px_2()
                     .pb_2()
                     .gap_2()
+                    .items_end()
                     .justify_between()
                     .child(h_flex().flex_wrap().gap_1().children(harness_buttons))
                     .child(
