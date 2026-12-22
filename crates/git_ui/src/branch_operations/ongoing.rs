@@ -1,4 +1,5 @@
 use anyhow::Result;
+use git::Oid;
 use git::repository::{
     CherryPickOutcome, GitFailureKind, RebaseAction, RebaseOutcome, RepositoryOperation,
     UnmergedEntry,
@@ -115,13 +116,11 @@ fn abort_failed_title(operation: RepositoryOperation) -> String {
     format!("{} abort failed", abort_operation_names(operation).1)
 }
 
-fn smart_stash_present(context: &BranchContext, cx: &App) -> bool {
+fn operation_stash(context: &BranchContext, cx: &App) -> Option<Oid> {
     let repository = context.repository.read(cx);
-    repository
-        .cached_stash()
-        .entries
-        .first()
-        .is_some_and(|entry| super::smart_operation::is_operation_stash(repository, entry, cx))
+    let stash = repository.cached_stash();
+    let entry = stash.entries.first()?;
+    super::smart_operation::is_operation_stash(repository, entry, cx).then_some(entry.oid)
 }
 
 pub fn run_ongoing_action(
@@ -130,9 +129,9 @@ pub fn run_ongoing_action(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let stashed = smart_stash_present(&context, cx);
+    let stash = operation_stash(&context, cx);
     let report = RebaseReport {
-        stashed,
+        stash,
         ..RebaseReport::default()
     };
     match action {
@@ -143,7 +142,7 @@ pub fn run_ongoing_action(
         OngoingOperationAction::SkipCommit => {
             advance_rebase_in_background(context, report, RebaseAction::Skip, window, cx)
         }
-        OngoingOperationAction::AbortMerge => abort_merge(context, stashed, window, cx),
+        OngoingOperationAction::AbortMerge => abort_merge(context, stash, window, cx),
         OngoingOperationAction::AbortCherryPick => {
             abort_operation(context, RepositoryOperation::CherryPick, window, cx)
         }
@@ -293,7 +292,7 @@ pub(super) struct UpdateProgress {
 pub(super) struct RebaseReport {
     pub branch: Option<String>,
     pub onto: Option<String>,
-    pub stashed: bool,
+    pub stash: Option<Oid>,
     pub update: Option<UpdateProgress>,
 }
 
@@ -340,7 +339,7 @@ pub(super) async fn start_rebase(
     mut report: RebaseReport,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    report.stashed = cx
+    report.stash = cx
         .update(|_, app| stash_local_changes(context, rebase_stash_message(), app))?
         .await?;
     let action = RebaseAction::Start {
@@ -350,7 +349,7 @@ pub(super) async fn start_rebase(
     match rebase_once(context, action, cx).await {
         Ok(outcome) => finish_rebase(context, &report, outcome, cx).await,
         Err(error) => {
-            integrate::restore_stash(context, report.stashed, rebase_restore_labels(&report), cx)
+            integrate::restore_stash(context, report.stash, rebase_restore_labels(&report), cx)
                 .await;
             report_rebase_failure(context, &error, cx);
             Ok(())
@@ -368,7 +367,7 @@ pub(super) async fn finish_rebase(
         RebaseOutcome::Completed { .. } => complete_rebase(context, report, cx).await,
         RebaseOutcome::Conflicted { .. } => resolve_stopped_rebase(context, report, cx).await?,
         RebaseOutcome::Aborted => {
-            integrate::restore_stash(context, report.stashed, rebase_restore_labels(report), cx)
+            integrate::restore_stash(context, report.stash, rebase_restore_labels(report), cx)
                 .await;
             integrate::notify(context, BranchNotice::info(REBASE_ABORTED_MESSAGE), cx);
         }
@@ -381,7 +380,7 @@ async fn complete_rebase(
     report: &RebaseReport,
     cx: &mut AsyncWindowContext,
 ) {
-    integrate::restore_stash(context, report.stashed, rebase_restore_labels(report), cx).await;
+    integrate::restore_stash(context, report.stash, rebase_restore_labels(report), cx).await;
     let notice = match &report.update {
         Some(progress) => {
             integrate::update_notice(
@@ -492,7 +491,7 @@ pub(super) fn resolve_rebase_action(
     move |window, cx| {
         let context = context.clone();
         let report = RebaseReport {
-            stashed: report.stashed || smart_stash_present(&context, cx),
+            stash: report.stash.or_else(|| operation_stash(&context, cx)),
             ..report.clone()
         };
         window
@@ -547,7 +546,7 @@ pub(super) fn rebase_conflict_notice(
     let continue_report = report.clone();
     let abort_context = context.clone();
     let abort_report = report.clone();
-    let notice = BranchNotice::warning(rebase_conflict_message(report.stashed))
+    let notice = BranchNotice::warning(rebase_conflict_message(report.stash.is_some()))
         .title("Rebase stopped due to conflicts")
         .action(
             "Resolve…",
@@ -565,7 +564,7 @@ pub(super) fn rebase_conflict_notice(
         .action(ABORT_LABEL, move |window, cx| {
             abort_rebase(abort_context.clone(), abort_report.clone(), window, cx)
         });
-    if report.stashed {
+    if report.stash.is_some() {
         notice.action(VIEW_STASH_LABEL, |window, cx| {
             window.dispatch_action(zed_actions::git::ViewStash.boxed_clone(), cx)
         })
@@ -629,13 +628,13 @@ async fn advance_rebase(
 
 pub(super) fn abort_merge(
     context: BranchContext,
-    stashed: bool,
+    stash: Option<Oid>,
     window: &mut Window,
     cx: &mut App,
 ) {
     window
         .spawn(cx, async move |cx| {
-            if let Err(error) = abort_merge_flow(&context, stashed, cx).await {
+            if let Err(error) = abort_merge_flow(&context, stash, cx).await {
                 integrate::notify_failure(&context, MERGE_ABORT_FAILED_TITLE, &error, cx);
             }
         })
@@ -644,7 +643,7 @@ pub(super) fn abort_merge(
 
 async fn abort_merge_flow(
     context: &BranchContext,
-    stashed: bool,
+    stash: Option<Oid>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let mention = cx.update(|_, app| integrate::repository_mention(context, app))?;
@@ -664,7 +663,7 @@ async fn abort_merge_flow(
     receiver.await??;
     integrate::restore_stash(
         context,
-        stashed,
+        stash,
         RestoreLabels::new(
             MERGE_RESTORE_OPERATION_TITLE,
             MERGE_RESTORE_DESTINATION_NAME,

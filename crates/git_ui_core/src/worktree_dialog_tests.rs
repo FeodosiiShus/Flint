@@ -63,6 +63,7 @@ fn local_entry(name: &str) -> BranchEntry {
         is_head: false,
         is_default: false,
         checked_out_at: None,
+        upstream: None,
     }
 }
 
@@ -1628,7 +1629,6 @@ fn choices_remember_custom_location() {
         Some(PathBuf::from("/work/other")),
         Some(PathBuf::from("/work/worktrees/app")),
         BranchMode::New,
-        None,
     );
     assert_eq!(choices.location.as_deref(), Some("/work/other"));
 }
@@ -1639,28 +1639,13 @@ fn choices_omit_default_location() {
         Some(PathBuf::from("/work/worktrees/app")),
         Some(PathBuf::from("/work/worktrees/app")),
         BranchMode::New,
-        None,
     );
     assert_eq!(choices.location, None);
 }
 
 #[test]
-fn choices_keep_listed_base() {
-    let base = remote_entry("origin/main");
-    let choices = choices_to_remember(None, None, BranchMode::New, Some(&base));
-    assert_eq!(choices.base.as_deref(), Some("origin/main"));
-}
-
-#[test]
-fn choices_omit_other_base() {
-    let tag = other_ref("refs/tags/v1.0");
-    let choices = choices_to_remember(None, None, BranchMode::New, Some(&tag));
-    assert_eq!(choices.base, None);
-}
-
-#[test]
 fn choices_keep_mode() {
-    let choices = choices_to_remember(None, None, BranchMode::Existing, None);
+    let choices = choices_to_remember(None, None, BranchMode::Existing);
     assert_eq!(choices.mode, Some(BranchMode::Existing));
 }
 

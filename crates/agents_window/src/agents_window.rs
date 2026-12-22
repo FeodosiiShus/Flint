@@ -14,18 +14,19 @@ use std::{
     time::Duration,
 };
 
+use anyhow::Context as _;
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
 use fs::Fs;
 use git_ui_core::worktree_dialog::{
-    NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, WorktreeFormRepository,
-    recent_repositories,
+    NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, NewWorktreeRequest,
+    WorktreeFormRepository, recent_repositories,
 };
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, AnyView, AnyWindowHandle, App,
-    AppContext as _, BorrowAppContext as _, BoxShadow, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, Hsla, KeyContext, PathPromptOptions, PromptLevel, Render, SharedString,
-    StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window,
+    AppContext as _, AsyncApp, BorrowAppContext as _, BoxShadow, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Global, Hsla, KeyContext, PathPromptOptions, PromptLevel, Render,
+    SharedString, StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
     actions, ease_out_quint, point, px, size,
 };
@@ -362,6 +363,8 @@ pub struct AgentsWindow {
     /// The code window the user came from, which the toggle shortcut returns to.
     code_window: Option<AnyWindowHandle>,
     error: Option<SharedString>,
+    failed_fetch: Option<NewWorktreeRequest>,
+    base_fetch_failed: bool,
     starting: bool,
     should_move_window: bool,
     close_confirmed: bool,
@@ -475,6 +478,8 @@ impl AgentsWindow {
             checkout_menu: PopoverMenuHandle::default(),
             code_window: None,
             error: None,
+            failed_fetch: None,
+            base_fetch_failed: false,
             starting: false,
             should_move_window: false,
             close_confirmed: false,
@@ -526,6 +531,7 @@ impl AgentsWindow {
         // Reading the same folder again, as after each start, keeps what the composer shows
         // until the new listing arrives.
         if self.selected_folder.as_ref() != Some(&folder) {
+            self.forget_failed_fetch();
             self.selected_worktree = None;
             self.checkouts = FolderCheckouts::default();
             self.checkouts_folder = None;
@@ -554,10 +560,13 @@ impl AgentsWindow {
                         match repository {
                             Some(repository) => FolderCheckouts {
                                 is_repository: true,
-                                worktrees: worktree::list_worktrees(repository.repository.as_ref())
-                                    .await
-                                    .log_err()
-                                    .unwrap_or_default(),
+                                worktrees: worktree::list_present_worktrees(
+                                    fs.as_ref(),
+                                    repository.repository.as_ref(),
+                                )
+                                .await
+                                .log_err()
+                                .unwrap_or_default(),
                                 work_directory: Some(repository.work_directory),
                             },
                             None => FolderCheckouts::default(),
@@ -655,8 +664,31 @@ impl AgentsWindow {
             cx.new(|cx| NewWorktreeForm::new(backend, fs, repositories, prefill, window, cx));
         self._worktree_form_subscription =
             Some(cx.subscribe_in(&form, window, Self::handle_worktree_form_event));
+        self._subscriptions
+            .push(cx.observe(&form, Self::forget_failed_fetch_after_edit));
         self.worktree_form = Some(form.clone());
         form
+    }
+
+    fn forget_failed_fetch(&mut self) {
+        if self.failed_fetch.take().is_some() {
+            self.error = None;
+        }
+    }
+
+    fn forget_failed_fetch_after_edit(
+        &mut self,
+        form: Entity<NewWorktreeForm>,
+        cx: &mut Context<Self>,
+    ) {
+        let form = form.read(cx);
+        if let Some(failed) = &self.failed_fetch
+            && !form.is_loading()
+            && form.request(cx).ok().as_ref() != Some(failed)
+        {
+            self.forget_failed_fetch();
+            cx.notify();
+        }
     }
 
     fn handle_worktree_form_event(
@@ -765,6 +797,7 @@ impl AgentsWindow {
         }
         self.selected_harness = harness;
         self.error = None;
+        self.failed_fetch = None;
         self.paint_prompt_keywords(cx);
         remember(
             LAST_HARNESS_KEY.to_string(),
@@ -788,6 +821,7 @@ impl AgentsWindow {
         value: SharedString,
         cx: &mut Context<Self>,
     ) {
+        self.forget_failed_fetch();
         if value.is_empty() {
             if self.remembered_models.remove(&harness).is_some() {
                 forget(model_key(harness), cx);
@@ -1323,17 +1357,31 @@ impl AgentsWindow {
         self.checkout_mode = mode;
         self.selected_worktree = worktree;
         self.error = None;
+        self.failed_fetch = None;
         if mode == CheckoutMode::NewWorktree {
             let form = self.ensure_worktree_form(window, cx);
+            if std::mem::take(&mut self.base_fetch_failed) {
+                form.update(cx, |form, cx| form.start_over(window, cx));
+            }
             window.focus(&form.focus_handle(cx), cx);
         }
         cx.notify();
     }
 
     fn start_session(&mut self, _: &StartSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_session_with(BaseFetch::FromRemote, window, cx);
+    }
+
+    fn start_session_with(
+        &mut self,
+        base_fetch: BaseFetch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.starting || self.active_session.is_some() {
             return;
         }
+        self.failed_fetch = None;
         let Some(folder) = self.selected_folder.clone() else {
             self.error = Some("Choose a folder for the agent to work in.".into());
             cx.notify();
@@ -1376,19 +1424,29 @@ impl AgentsWindow {
             cx,
         );
         let model = self.remembered_models.get(&harness).cloned();
-        let prompt = self.prompt_editor.read(cx).text(cx);
-        let prompt = Some(prompt).filter(|prompt| !prompt.trim().is_empty());
+        let composed = self.prompt_editor.read(cx).text(cx);
+        let prompt = Some(composed.clone()).filter(|prompt| !prompt.trim().is_empty());
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
-        let creates_worktree = matches!(checkout, CheckoutChoice::NewWorktree(_));
+        let requested_worktree = match &checkout {
+            CheckoutChoice::NewWorktree(request) => Some(request.clone()),
+            CheckoutChoice::Local | CheckoutChoice::ExistingWorktree { .. } => None,
+        };
 
         self.starting = true;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
-                let checkout =
-                    resolve_checkout(fs.as_ref(), &folder, checkout, git_binary.as_deref()).await?;
+                let checkout = resolve_checkout(
+                    fs.as_ref(),
+                    &folder,
+                    checkout,
+                    git_binary.as_deref(),
+                    base_fetch,
+                    cx,
+                )
+                .await?;
                 this.update_in(cx, |this, window, cx| {
                     let thread = this.start_thread(
                         StartOptions {
@@ -1413,10 +1471,16 @@ impl AgentsWindow {
                         window,
                         cx,
                     );
-                    this.prompt_editor
-                        .update(cx, |editor, cx| editor.set_text("", window, cx));
-                    if creates_worktree && let Some(form) = this.worktree_form.clone() {
+                    this.prompt_editor.update(cx, |editor, cx| {
+                        if editor.text(cx) == composed {
+                            editor.set_text("", window, cx)
+                        }
+                    });
+                    if requested_worktree.is_some()
+                        && let Some(form) = this.worktree_form.clone()
+                    {
                         form.update(cx, |form, cx| form.start_over(window, cx));
+                        this.base_fetch_failed = false;
                     }
                 })?;
                 anyhow::Ok(())
@@ -1426,6 +1490,17 @@ impl AgentsWindow {
                 this.starting = false;
                 if let Err(error) = result {
                     this.error = Some(format!("{error:#}").into());
+                    let choices_are_unchanged = this.selected_folder.as_ref() == Some(&folder)
+                        && this.checkout_mode == CheckoutMode::NewWorktree
+                        && this.worktree_form.as_ref().is_some_and(|form| {
+                            form.read(cx).request(cx).ok() == requested_worktree
+                        });
+                    if error.downcast_ref::<BaseFetchFailed>().is_some() {
+                        this.base_fetch_failed = true;
+                        if choices_are_unchanged {
+                            this.failed_fetch = requested_worktree;
+                        }
+                    }
                 }
                 if let Some(folder) = this.selected_folder.clone() {
                     this.select_folder(folder, cx);
@@ -2032,6 +2107,11 @@ impl AgentsWindow {
             .worktree_form
             .clone()
             .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
+        let local_base = self
+            .failed_fetch
+            .as_ref()
+            .and_then(NewWorktreeRequest::remote_to_fetch)
+            .map(|remote| remote.display_name());
 
         let card = composer_card(cx)
             .child(
@@ -2145,9 +2225,31 @@ impl AgentsWindow {
                                         .size(IconSize::Small)
                                         .color(Color::Error),
                                 )
-                                .child(
+                                .child(div().min_w_0().child(
                                     Label::new(error).size(LabelSize::Small).color(Color::Error),
-                                ),
+                                ))
+                                .children(local_base.map(|branch| {
+                                    div()
+                                        .flex_none()
+                                        .debug_selector(|| "use-local-base".into())
+                                        .child(
+                                            Button::new(
+                                                "use-local-base",
+                                                format!("Use local {branch}"),
+                                            )
+                                            .style(ButtonStyle::Outlined)
+                                            .label_size(LabelSize::Small)
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.start_session_with(
+                                                        BaseFetch::UseLocal,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
+                                })),
                         )
                     }),
             )
@@ -2294,6 +2396,21 @@ struct ResolvedCheckout {
     is_linked_worktree: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BaseFetch {
+    FromRemote,
+    UseLocal,
+}
+
+#[derive(Debug)]
+struct BaseFetchFailed(String);
+
+impl std::fmt::Display for BaseFetchFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "git fetch failed for {}", self.0)
+    }
+}
+
 /// The branch checked out in `folder`. A folder outside git, or a repository
 /// git cannot read, still starts a session; it just shows no branch.
 async fn local_branch(
@@ -2304,11 +2421,15 @@ async fn local_branch(
     let repository = worktree::repository_for_folder(fs, folder, git_binary)
         .await
         .log_err()??;
+    let work_directory = fs
+        .canonicalize(&repository.work_directory)
+        .await
+        .log_err()?;
     worktree::list_worktrees(repository.repository.as_ref())
         .await
         .log_err()?
         .into_iter()
-        .find(|worktree| worktree.path == repository.work_directory)?
+        .find(|worktree| worktree.path == work_directory)?
         .branch
         .map(Into::into)
 }
@@ -2318,6 +2439,8 @@ async fn resolve_checkout(
     folder: &Path,
     checkout: CheckoutChoice,
     git_binary: Option<&Path>,
+    base_fetch: BaseFetch,
+    cx: &mut AsyncApp,
 ) -> anyhow::Result<ResolvedCheckout> {
     let repository = async || {
         worktree::repository_for_folder(fs, folder, git_binary)
@@ -2334,37 +2457,61 @@ async fn resolve_checkout(
             // The session keeps the folder's place inside the repository when the
             // form's repository is the folder's; a repository chosen apart from the
             // folder starts the session at the worktree's root.
-            let repository = if folder.starts_with(&request.repository) {
-                repository().await?
-            } else {
-                let mut repository =
-                    worktree::repository_for_folder(fs, &request.repository, git_binary)
-                        .await?
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "{} is not in a git repository",
-                                request.repository.display()
-                            )
-                        })?;
-                repository.relative_folder = PathBuf::new();
-                repository
+            let folder_repository = worktree::repository_for_folder(fs, folder, git_binary)
+                .await
+                .log_err()
+                .flatten()
+                .filter(|found| {
+                    folder.starts_with(&request.repository)
+                        || found.work_directory == request.repository
+                });
+            let repository = match folder_repository {
+                Some(repository) => repository,
+                None => {
+                    let mut repository =
+                        worktree::repository_for_folder(fs, &request.repository, git_binary)
+                            .await?
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "{} is not in a git repository",
+                                    request.repository.display()
+                                )
+                            })?;
+                    repository.relative_folder = PathBuf::new();
+                    repository
+                }
             };
-            let worktree = worktree::create_worktree(&repository, &request).await?;
+            repository.repository.set_trusted(true);
+            let request = match request.remote_to_fetch() {
+                Some(remote) => {
+                    if base_fetch == BaseFetch::FromRemote {
+                        worktree::fetch_remote(repository.repository.as_ref(), remote, cx)
+                            .await
+                            .with_context(|| BaseFetchFailed(remote.display_name()))?;
+                    }
+                    let branches = repository.repository.branches().await?;
+                    request.with_fresh_base(&branches.branches)
+                }
+                None => request,
+            };
+            let worktree =
+                worktree::create_worktree_or_roll_back(fs, &repository, &request).await?;
             Ok(ResolvedCheckout {
-                directory: worktree::session_directory(&repository, &worktree),
+                directory: worktree::present_session_directory(fs, &repository, &worktree).await,
                 branch: Some(request.branch_name().to_string().into()),
                 is_linked_worktree: true,
             })
         }
         CheckoutChoice::ExistingWorktree { path } => {
             let repository = repository().await?;
-            let worktrees = worktree::list_worktrees(repository.repository.as_ref()).await?;
+            let worktrees =
+                worktree::list_present_worktrees(fs, repository.repository.as_ref()).await?;
             let entry = worktrees
                 .into_iter()
                 .find(|worktree| worktree.path == path)
                 .ok_or_else(|| anyhow::anyhow!("{} is no longer a worktree", path.display()))?;
             Ok(ResolvedCheckout {
-                directory: worktree::session_directory(&repository, &entry.path),
+                directory: worktree::present_session_directory(fs, &repository, &entry.path).await,
                 branch: entry.branch.map(Into::into),
                 is_linked_worktree: !entry.is_main,
             })
@@ -2603,3 +2750,6 @@ fn folder_name(path: &Path) -> SharedString {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod worktree_scenario_tests;

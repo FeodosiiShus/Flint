@@ -302,10 +302,10 @@ fn worktree_target_label_case_4() {
 
 #[test]
 fn worktree_target_label_case_5() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -318,10 +318,10 @@ fn worktree_target_label_case_5() {
 
 #[test]
 fn worktree_target_label_case_6() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -334,10 +334,10 @@ fn worktree_target_label_case_6() {
 
 #[test]
 fn worktree_target_label_case_7() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "develop".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -350,10 +350,10 @@ fn worktree_target_label_case_7() {
 
 #[test]
 fn worktree_target_label_case_8() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "release-1".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -417,10 +417,10 @@ fn worktree_create_targets_matrix_3() {
 
 #[test]
 fn worktree_create_targets_matrix_4() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, None);
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -432,10 +432,10 @@ fn worktree_create_targets_matrix_4() {
 
 #[test]
 fn worktree_create_targets_matrix_5() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, Some("main"));
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -447,10 +447,10 @@ fn worktree_create_targets_matrix_5() {
 
 #[test]
 fn worktree_create_targets_matrix_6() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, Some("dev"));
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -462,10 +462,10 @@ fn worktree_create_targets_matrix_6() {
 
 #[test]
 fn worktree_create_targets_matrix_7() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, Some("feature"));
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -477,10 +477,10 @@ fn worktree_create_targets_matrix_7() {
 
 #[test]
 fn worktree_create_targets_matrix_8() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "dev".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, None);
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -492,10 +492,10 @@ fn worktree_create_targets_matrix_8() {
 
 #[test]
 fn worktree_create_targets_matrix_9() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "dev".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, Some("main"));
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -507,10 +507,10 @@ fn worktree_create_targets_matrix_9() {
 
 #[test]
 fn worktree_create_targets_matrix_10() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "dev".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, Some("dev"));
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -522,10 +522,10 @@ fn worktree_create_targets_matrix_10() {
 
 #[test]
 fn worktree_create_targets_matrix_11() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "dev".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(true, default_branch, Some("feature"));
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0], WorktreeCreateTarget::CurrentBranch);
@@ -573,106 +573,106 @@ fn worktree_create_targets_matrix_14() {
 
 #[test]
 fn worktree_create_targets_matrix_15() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(false, default_branch, Some("main"));
     assert_eq!(targets.len(), 1);
     assert_eq!(
         targets[0],
-        WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+        WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
             remote_name: "origin".to_string(),
             branch_name: "main".to_string()
-        })
+        }))
     );
 }
 
 #[test]
 fn worktree_create_targets_matrix_16() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "develop".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(false, default_branch, Some("develop"));
     assert_eq!(targets.len(), 1);
     assert_eq!(
         targets[0],
-        WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+        WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
             remote_name: "upstream".to_string(),
             branch_name: "develop".to_string()
-        })
+        }))
     );
 }
 
 #[test]
 fn worktree_create_targets_matrix_17() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(false, default_branch, Some("feature"));
     assert_eq!(targets.len(), 2);
     assert_eq!(
         targets[0],
-        WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+        WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
             remote_name: "origin".to_string(),
             branch_name: "main".to_string()
-        })
+        }))
     );
     assert_eq!(targets[1], WorktreeCreateTarget::CurrentBranch);
 }
 
 #[test]
 fn worktree_create_targets_matrix_18() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(false, default_branch, None);
     assert_eq!(targets.len(), 2);
     assert_eq!(
         targets[0],
-        WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+        WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
             remote_name: "origin".to_string(),
             branch_name: "main".to_string()
-        })
+        }))
     );
     assert_eq!(targets[1], WorktreeCreateTarget::CurrentBranch);
 }
 
 #[test]
 fn worktree_create_targets_matrix_19() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "master".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(false, default_branch, Some("main"));
     assert_eq!(targets.len(), 2);
     assert_eq!(
         targets[0],
-        WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+        WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
             remote_name: "upstream".to_string(),
             branch_name: "master".to_string()
-        })
+        }))
     );
     assert_eq!(targets[1], WorktreeCreateTarget::CurrentBranch);
 }
 
 #[test]
 fn worktree_create_targets_matrix_20() {
-    let default_branch = Some(RemoteBranchName {
+    let default_branch = Some(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "release".to_string(),
-    });
+    }));
     let targets = worktree_create_targets(false, default_branch, Some("dev"));
     assert_eq!(targets.len(), 2);
     assert_eq!(
         targets[0],
-        WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+        WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
             remote_name: "fork".to_string(),
             branch_name: "release".to_string()
-        })
+        }))
     );
     assert_eq!(targets[1], WorktreeCreateTarget::CurrentBranch);
 }
@@ -2020,10 +2020,10 @@ fn current_branch_label_multi_repo_9() {
 
 #[test]
 fn default_branch_target_roundtrip_0() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2037,10 +2037,10 @@ fn default_branch_target_roundtrip_0() {
 
 #[test]
 fn default_branch_target_roundtrip_1() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "master".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2054,10 +2054,10 @@ fn default_branch_target_roundtrip_1() {
 
 #[test]
 fn default_branch_target_roundtrip_2() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "develop".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2071,10 +2071,10 @@ fn default_branch_target_roundtrip_2() {
 
 #[test]
 fn default_branch_target_roundtrip_3() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "release/1".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2091,10 +2091,10 @@ fn default_branch_target_roundtrip_3() {
 
 #[test]
 fn default_branch_target_roundtrip_4() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "feature/x".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2111,10 +2111,10 @@ fn default_branch_target_roundtrip_4() {
 
 #[test]
 fn default_branch_target_roundtrip_5() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2128,10 +2128,10 @@ fn default_branch_target_roundtrip_5() {
 
 #[test]
 fn default_branch_target_roundtrip_6() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "master".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2145,10 +2145,10 @@ fn default_branch_target_roundtrip_6() {
 
 #[test]
 fn default_branch_target_roundtrip_7() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "develop".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2165,10 +2165,10 @@ fn default_branch_target_roundtrip_7() {
 
 #[test]
 fn default_branch_target_roundtrip_8() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "release/1".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2185,10 +2185,10 @@ fn default_branch_target_roundtrip_8() {
 
 #[test]
 fn default_branch_target_roundtrip_9() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "upstream".to_string(),
         branch_name: "feature/x".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2205,10 +2205,10 @@ fn default_branch_target_roundtrip_9() {
 
 #[test]
 fn default_branch_target_roundtrip_10() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2222,10 +2222,10 @@ fn default_branch_target_roundtrip_10() {
 
 #[test]
 fn default_branch_target_roundtrip_11() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "master".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2239,10 +2239,10 @@ fn default_branch_target_roundtrip_11() {
 
 #[test]
 fn default_branch_target_roundtrip_12() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "develop".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2256,10 +2256,10 @@ fn default_branch_target_roundtrip_12() {
 
 #[test]
 fn default_branch_target_roundtrip_13() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "release/1".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2273,10 +2273,10 @@ fn default_branch_target_roundtrip_13() {
 
 #[test]
 fn default_branch_target_roundtrip_14() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "fork".to_string(),
         branch_name: "feature/x".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2290,10 +2290,10 @@ fn default_branch_target_roundtrip_14() {
 
 #[test]
 fn default_branch_target_roundtrip_15() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "mine".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2307,10 +2307,10 @@ fn default_branch_target_roundtrip_15() {
 
 #[test]
 fn default_branch_target_roundtrip_16() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "mine".to_string(),
         branch_name: "master".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2324,10 +2324,10 @@ fn default_branch_target_roundtrip_16() {
 
 #[test]
 fn default_branch_target_roundtrip_17() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "mine".to_string(),
         branch_name: "develop".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2341,10 +2341,10 @@ fn default_branch_target_roundtrip_17() {
 
 #[test]
 fn default_branch_target_roundtrip_18() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "mine".to_string(),
         branch_name: "release/1".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -2358,10 +2358,10 @@ fn default_branch_target_roundtrip_18() {
 
 #[test]
 fn default_branch_target_roundtrip_19() {
-    let target = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let target = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "mine".to_string(),
         branch_name: "feature/x".to_string(),
-    });
+    }));
     assert_eq!(
         target.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {

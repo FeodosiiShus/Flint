@@ -2470,6 +2470,7 @@ impl FakeFs {
                 state.tags.push(Tag {
                     name: SharedString::from(*name),
                     commit_sha: SharedString::from(*commit_sha),
+                    object_sha: SharedString::from(*commit_sha),
                 });
             }
         })

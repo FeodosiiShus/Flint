@@ -844,6 +844,7 @@ mod tests {
         fixture.tags = vec![Tag {
             name: SharedString::new_static("v1.0"),
             commit_sha: SharedString::new_static("0123abcd"),
+            object_sha: SharedString::new_static("0123abcd"),
         }];
         fixture
             .expanded

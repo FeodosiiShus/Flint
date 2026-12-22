@@ -15,7 +15,7 @@ mod tests;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use language::{
-    Buffer, BufferEvent, Capability, Edit, Language, TextBufferSnapshot, TransactionId,
+    Buffer, BufferEvent, Capability, Edit, Language, LineEnding, TextBufferSnapshot, TransactionId,
 };
 use merge_diff::{
     CancellationChecker, ComparisonError, ComparisonPolicy, ConflictKind, MergeConflictType,
@@ -352,6 +352,19 @@ impl MergeConflictModel {
 
     pub(crate) fn line_separators(&self) -> PaneSeparators {
         self.line_separators
+    }
+
+    pub(crate) fn line_ending_of(&self, side: Side) -> Option<LineEnding> {
+        let [left, _, right] = self.line_separators;
+        let separator = match side {
+            Side::Left => left,
+            Side::Right => right,
+        }?;
+        match separator {
+            LineSeparator::Lf => Some(LineEnding::Unix),
+            LineSeparator::Crlf => Some(LineEnding::Windows),
+            LineSeparator::Cr => None,
+        }
     }
 
     pub(crate) fn ignore_policy(&self) -> ComparisonPolicy {

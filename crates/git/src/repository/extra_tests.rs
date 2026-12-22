@@ -1253,7 +1253,10 @@ fn log_order_as_arg_values() {
 #[test]
 fn fetch_options_all_round_trips() {
     assert_eq!(FetchOptions::All.to_proto(), None);
-    assert_eq!(FetchOptions::from_proto(None, false), FetchOptions::All);
+    assert_eq!(
+        FetchOptions::from_proto(None, false, None),
+        FetchOptions::All
+    );
     assert_eq!(FetchOptions::All.name().as_str(), "Fetch all remotes");
     assert_eq!(FetchOptions::All.to_string(), "--all");
 }
@@ -1262,11 +1265,11 @@ fn fetch_options_all_round_trips() {
 fn fetch_options_unshallow_round_trips() {
     assert_eq!(FetchOptions::Unshallow.to_proto(), None);
     assert_eq!(
-        FetchOptions::from_proto(None, true),
+        FetchOptions::from_proto(None, true, None),
         FetchOptions::Unshallow
     );
     assert_eq!(
-        FetchOptions::from_proto(Some("origin".to_string()), true),
+        FetchOptions::from_proto(Some("origin".to_string()), true, None),
         FetchOptions::Unshallow
     );
     assert_eq!(
@@ -1281,7 +1284,7 @@ fn fetch_options_remote_round_trips() {
     let remote = FetchOptions::Remote(Remote { name: ss("origin") });
     assert_eq!(remote.to_proto(), Some("origin".to_string()));
     assert_eq!(
-        FetchOptions::from_proto(Some("origin".to_string()), false),
+        FetchOptions::from_proto(Some("origin".to_string()), false, None),
         remote
     );
     assert_eq!(remote.name().as_str(), "origin");

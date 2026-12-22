@@ -74,6 +74,7 @@ pub(crate) struct ChangesBrowser {
     commits: Vec<Oid>,
     loaded: Vec<CommitChanges>,
     parent_labels: HashMap<Oid, SharedString>,
+    range_base: Option<String>,
     app_properties: LogAppProperties,
     tab_properties: LogTabProperties,
     show_anyway: bool,
@@ -105,6 +106,7 @@ impl ChangesBrowser {
             commits: Vec::new(),
             loaded: Vec::new(),
             parent_labels: HashMap::default(),
+            range_base: None,
             app_properties: LogAppProperties::default(),
             tab_properties: LogTabProperties::default(),
             show_anyway: false,
@@ -187,23 +189,72 @@ impl ChangesBrowser {
         let Some(repository) = self.repository.as_ref() else {
             return;
         };
-        let changes = self.selected_or_all_changes();
-        let Some(change) = changes.first() else {
+        let Some((change, group)) = self.first_change_with_group() else {
             return;
         };
-        CommitView::open(
-            change.commit.to_string(),
-            repository.downgrade(),
-            self.workspace.clone(),
-            None,
-            Some(change.path.clone()),
-            window,
-            cx,
-        );
+        let is_local = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_local());
+        match self.diff_base(group.as_ref()).filter(|_| is_local) {
+            Some(base) => CommitView::open_revision_diff(
+                base,
+                change.commit,
+                change.path,
+                repository.downgrade(),
+                self.workspace.clone(),
+                window,
+                cx,
+            ),
+            None => CommitView::open(
+                change.commit.to_string(),
+                repository.downgrade(),
+                self.workspace.clone(),
+                None,
+                Some(change.path),
+                window,
+                cx,
+            ),
+        }
+    }
+
+    fn first_change_with_group(&self) -> Option<(Change, Option<SharedString>)> {
+        let candidates: Vec<&SharedString> = if self.selected_changes().is_empty() {
+            self.tree.iter().map(|node| &node.id).collect()
+        } else {
+            self.selection.iter().collect()
+        };
+        candidates.into_iter().find_map(|id| {
+            let mut changes = Vec::new();
+            find_node(&self.tree, id)?.changes(&mut changes);
+            let change = changes.into_iter().next()?;
+            let group = self
+                .tree
+                .iter()
+                .find(|group| find_node(std::slice::from_ref(*group), id).is_some())
+                .map(|group| group.id.clone());
+            Some((change, group))
+        })
+    }
+
+    fn diff_base(&self, group: Option<&SharedString>) -> Option<String> {
+        if let (Some(group), [commit]) = (group, self.loaded.as_slice()) {
+            let other_parent = commit
+                .changes_to_parents
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(index, _)| group.as_ref() == format!("tag:parent{index}:"));
+            if let Some((_, (parent, _))) = other_parent {
+                return Some(parent.to_string());
+            }
+        }
+        self.range_base.clone()
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.context_menu = None;
+        self.range_base = None;
         let repository = self
             .repository
             .as_ref()
@@ -239,9 +290,10 @@ impl ChangesBrowser {
                 this.loading = false;
                 this.loading_visible = false;
                 match result {
-                    Ok((loaded, parent_labels)) => {
+                    Ok((loaded, parent_labels, range_base)) => {
                         this.loaded = loaded;
                         this.parent_labels = parent_labels;
+                        this.range_base = range_base;
                         this.state =
                             changes_state(&this.loaded, &this.parent_labels, this.show_anyway);
                     }
@@ -329,15 +381,23 @@ impl ChangesBrowser {
         let Some(repository) = self.repository.as_ref() else {
             return;
         };
-        let Some(project_path) = repository
-            .read(cx)
-            .repo_path_to_project_path(&change.path, cx)
-        else {
-            return;
-        };
+        let repository_id = repository.read(cx).id;
+        let log_source = crate::git_graph::path_history_source(
+            change.commit.to_string().into(),
+            change.path.clone(),
+        );
         self.workspace
             .update(cx, |workspace, cx| {
-                git_ui_core::open_file_history(workspace, &project_path, window, cx)
+                let git_store = workspace.project().read(cx).git_store().clone();
+                crate::git_graph::open_or_reuse_graph(
+                    workspace,
+                    repository_id,
+                    git_store,
+                    log_source,
+                    None,
+                    window,
+                    cx,
+                );
             })
             .ok();
     }
@@ -960,6 +1020,14 @@ impl ChangesBrowser {
         let right_id = row.id.clone();
         div()
             .id(("git-log-changes-row", index))
+            .debug_selector(|| match &row.kind {
+                NodeKind::Change { change, .. } => {
+                    format!("CHANGE_ROW-{}", change.path.as_unix_str())
+                }
+                NodeKind::Directory { .. } | NodeKind::Tag { .. } => {
+                    format!("CHANGE_ROW-{}", row.id)
+                }
+            })
             .relative()
             .h(ROW_HEIGHT)
             .w_full()
@@ -1045,7 +1113,7 @@ fn toolbar_button(
         .into_any_element()
 }
 
-async fn commit_data(
+pub(super) async fn commit_data(
     repository: &WeakEntity<Repository>,
     sha: Oid,
     cx: &mut AsyncApp,
@@ -1098,15 +1166,34 @@ async fn tree_diff(
     Ok(tree_diff_changes(receiver.await??, commit))
 }
 
+fn contiguous_range_base(history: &[(Oid, Option<Oid>)]) -> Option<String> {
+    let (oldest, newer) = history.split_last()?;
+    let chained = !newer.is_empty()
+        && history
+            .windows(2)
+            .all(|pair| matches!(pair, [child, parent] if child.1 == Some(parent.0)));
+    chained.then(|| {
+        oldest
+            .1
+            .map_or_else(|| EMPTY_TREE_SHA.to_string(), |parent| parent.to_string())
+    })
+}
+
 async fn load_commit_changes(
     repository: WeakEntity<Repository>,
     commits: Vec<Oid>,
     cx: &mut AsyncApp,
-) -> Result<(Vec<CommitChanges>, HashMap<Oid, SharedString>)> {
+) -> Result<(
+    Vec<CommitChanges>,
+    HashMap<Oid, SharedString>,
+    Option<String>,
+)> {
     let mut loaded = Vec::with_capacity(commits.len());
     let mut parent_labels = HashMap::default();
+    let mut history = Vec::with_capacity(commits.len());
     for commit in commits {
         let parents = commit_data(&repository, commit, cx).await?.parents.to_vec();
+        history.push((commit, parents.first().copied()));
         if parents.len() > 1 {
             let mut changes_to_parents = Vec::with_capacity(parents.len());
             for parent in parents {
@@ -1153,7 +1240,7 @@ async fn load_commit_changes(
             changes_to_parents: Vec::new(),
         });
     }
-    Ok((loaded, parent_labels))
+    Ok((loaded, parent_labels, contiguous_range_base(&history)))
 }
 
 impl EventEmitter<ChangesBrowserEvent> for ChangesBrowser {}
@@ -1210,6 +1297,214 @@ mod tests {
             cx.set_global(settings_store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
+    }
+
+    fn oid(byte: u8) -> Oid {
+        Oid::from_bytes(&[byte; 20]).expect("a valid oid")
+    }
+
+    fn history_commit(own: u8, parents: &[u8]) -> (CommitData, bool) {
+        let data = CommitData {
+            sha: oid(own),
+            parents: parents.iter().map(|parent| oid(*parent)).collect(),
+            author_name: "Author".into(),
+            author_email: "author@example.com".into(),
+            commit_timestamp: i64::from(own),
+            author_timestamp: i64::from(own),
+            committer_name: "Author".into(),
+            committer_email: "author@example.com".into(),
+            committer_timestamp: i64::from(own),
+            subject: "Change".into(),
+            message: "Change".into(),
+        };
+        (data, false)
+    }
+
+    async fn base_text_of_shown_diff(
+        cx: &mut TestAppContext,
+        commit_data: Vec<(CommitData, bool)>,
+        base: u8,
+        selected_commits: &[u8],
+        parent_group: Option<&'static str>,
+    ) -> Option<String> {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            editor::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            serde_json::json!({ ".git": {}, "file.txt": "newest\n" }),
+        )
+        .await;
+        let dot_git = Path::new("/project/.git");
+        fs.set_head_and_index_for_repo(dot_git, &[("file.txt", "base\n".to_string())]);
+        fs.set_merge_base_content_for_repo(dot_git, &[("file.txt", "unrelated\n".to_string())]);
+        fs.set_commit_data(dot_git, commit_data);
+        let project = project::Project::test(fs.clone(), [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project.active_repository(cx).expect("a repository")
+        });
+        let askpass = askpass::AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {});
+        let committed = repository.update(cx, |repository, cx| {
+            repository.commit(
+                "Base".into(),
+                None,
+                git::repository::CommitOptions {
+                    allow_empty: true,
+                    ..Default::default()
+                },
+                askpass,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        committed
+            .await
+            .expect("the commit job should finish")
+            .expect("the commit should succeed");
+        fs.with_git_state(dot_git, true, |state| {
+            if let Some(snapshot) = state.commit_history.last_mut() {
+                snapshot.sha = oid(base).to_string();
+            }
+        })
+        .expect("name the base commit");
+        fs.set_head_for_repo(
+            dot_git,
+            &[("file.txt", "newest\n".to_string())],
+            oid(1).to_string(),
+        );
+
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let browser = cx
+            .new_window_entity(|window, cx| ChangesBrowser::new(workspace.downgrade(), window, cx));
+        let commits = selected_commits.iter().map(|byte| oid(*byte)).collect();
+        browser.update(cx, |browser, cx| {
+            browser.set_commits(Some(repository), commits, cx)
+        });
+        cx.run_until_parked();
+        browser.update_in(cx, |browser, window, cx| {
+            if let Some(parent_group) = parent_group {
+                browser.set_show_changes_from_parents(true, cx);
+                browser.selection = vec![parent_group.into()];
+            }
+            browser.show_diff(window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(&*cx, |workspace, cx| {
+            let editor = workspace.active_item(cx)?.act_as::<editor::Editor>(cx)?;
+            let multibuffer = editor.read(cx).buffer().read(cx);
+            let buffer = multibuffer.all_buffers().into_iter().next()?;
+            let diff = multibuffer.diff_for(buffer.read(cx).remote_id())?;
+            diff.read(cx).base_text_string(cx)
+        })
+    }
+
+    #[gpui::test]
+    async fn history_for_a_revision_starts_at_that_revision(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            editor::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            serde_json::json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+        let project = project::Project::test(fs.clone(), [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project.active_repository(cx).expect("a repository")
+        });
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let browser = cx
+            .new_window_entity(|window, cx| ChangesBrowser::new(workspace.downgrade(), window, cx));
+        let path = git::repository::repo_path("file.txt");
+
+        browser.update_in(cx, |browser, window, cx| {
+            browser.repository = Some(repository);
+            browser.tree = vec![TreeNode {
+                id: "change".into(),
+                kind: NodeKind::Change {
+                    change: Change {
+                        path: path.clone(),
+                        kind: ChangeKind::Modified,
+                        commit: oid(7),
+                    },
+                    name: "file.txt".into(),
+                    parent_path: None,
+                },
+                children: Vec::new(),
+            }];
+            browser.selection = vec!["change".into()];
+            browser.show_history(window, cx);
+        });
+        cx.run_until_parked();
+
+        let log_source = workspace.read_with(&*cx, |workspace, cx| {
+            workspace
+                .items_of_type::<crate::git_graph::GitGraph>(cx)
+                .next()
+                .map(|graph| graph.read(cx).log_source_for_test().clone())
+        });
+        assert_eq!(
+            log_source,
+            Some(crate::git_graph::path_history_source(
+                oid(7).to_string().into(),
+                path
+            ))
+        );
+    }
+
+    #[gpui::test]
+    async fn show_diff_under_the_second_parent_compares_with_that_parent(cx: &mut TestAppContext) {
+        let base_text = base_text_of_shown_diff(
+            cx,
+            vec![
+                history_commit(1, &[2, 3]),
+                history_commit(2, &[]),
+                history_commit(3, &[]),
+            ],
+            3,
+            &[1],
+            Some("tag:parent1:"),
+        )
+        .await;
+
+        assert_eq!(base_text.as_deref(), Some("base\n"));
+    }
+
+    #[gpui::test]
+    async fn show_diff_of_a_contiguous_selection_starts_before_its_oldest_commit(
+        cx: &mut TestAppContext,
+    ) {
+        let base_text = base_text_of_shown_diff(
+            cx,
+            vec![
+                history_commit(1, &[2, 4]),
+                history_commit(2, &[3, 5]),
+                history_commit(3, &[]),
+                history_commit(4, &[]),
+                history_commit(5, &[]),
+            ],
+            3,
+            &[1, 2],
+            None,
+        )
+        .await;
+
+        assert_eq!(base_text.as_deref(), Some("base\n"));
     }
 
     #[gpui::test]

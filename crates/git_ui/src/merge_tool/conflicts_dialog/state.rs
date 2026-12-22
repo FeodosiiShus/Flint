@@ -476,12 +476,24 @@ impl DialogState {
             .count()
     }
 
+    pub(crate) fn partially_resolved_files(&self) -> Vec<RepoPath> {
+        self.files
+            .iter()
+            .filter(|file| self.is_file_partially_resolved(file))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn has_partially_resolved_files(&self) -> bool {
-        self.files.iter().any(|file| {
-            self.models
-                .get(file)
-                .is_some_and(ModelSummary::is_partially_resolved)
-        })
+        self.files
+            .iter()
+            .any(|file| self.is_file_partially_resolved(file))
+    }
+
+    fn is_file_partially_resolved(&self, path: &RepoPath) -> bool {
+        self.models
+            .get(path)
+            .is_some_and(ModelSummary::is_partially_resolved)
     }
 
     pub(crate) fn rows(&self) -> &[TreeRow] {

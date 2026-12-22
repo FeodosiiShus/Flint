@@ -18,7 +18,11 @@ pub(crate) mod test_driver;
 mod tests;
 mod tree_table;
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+};
 
 use git::repository::RepoPath;
 use gpui::{
@@ -41,6 +45,7 @@ use crate::merge_tool::dialog_window::{
 };
 use crate::merge_tool::merge_model::iterative_data_holder::MergeConflictIterativeDataHolder;
 
+pub(crate) use self::flows::{FileText, write_file_text};
 pub(crate) use self::request::{ConflictsDialogRequest, ConflictsDialogResult};
 
 const DIALOG_WIDTH: f32 = 874.;
@@ -70,6 +75,8 @@ pub(crate) struct ConflictsDialog {
     project: Entity<Project>,
     repository: Entity<Repository>,
     holder: Entity<MergeConflictIterativeDataHolder>,
+    original_contents: BTreeMap<RepoPath, FileText>,
+    mode_conflicts: HashSet<RepoPath>,
     state: DialogState,
     texts: DialogTexts,
     description: Description,
@@ -122,6 +129,11 @@ pub(crate) fn open_conflicts_dialog(request: ConflictsDialogRequest, cx: &mut Ap
         .iter()
         .map(|entry| (entry.path.clone(), entry.stages))
         .collect();
+    let mode_conflicts: HashSet<RepoPath> = entries
+        .iter()
+        .filter(|entry| model_loading::has_mode_conflict(entry))
+        .map(|entry| entry.path.clone())
+        .collect();
     let height = outer_height(files.len());
     let spec = DialogWindowSpec {
         title: texts.dialog_title.clone(),
@@ -153,6 +165,7 @@ pub(crate) fn open_conflicts_dialog(request: ConflictsDialogRequest, cx: &mut Ap
                         repository,
                         files,
                         presence,
+                        mode_conflicts,
                         reversed,
                         group_by_directory,
                         grouping_key,
@@ -205,6 +218,7 @@ struct NewDialog {
     repository: Entity<Repository>,
     files: Vec<RepoPath>,
     presence: BTreeMap<RepoPath, git::repository::UnmergedStagePresence>,
+    mode_conflicts: HashSet<RepoPath>,
     reversed: bool,
     group_by_directory: bool,
     grouping_key: String,
@@ -221,6 +235,7 @@ impl ConflictsDialog {
             repository,
             files,
             presence,
+            mode_conflicts,
             reversed,
             group_by_directory,
             grouping_key,
@@ -245,6 +260,8 @@ impl ConflictsDialog {
             project,
             repository,
             holder,
+            original_contents: BTreeMap::new(),
+            mode_conflicts,
             state,
             texts,
             description: Description::Loading,

@@ -1,7 +1,4 @@
-use crate::{
-    diff_multibuffer::DiffMultibuffer,
-    git_panel::{GitPanel, GitPanelAddon},
-};
+use crate::{diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon};
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;
 use editor::{
@@ -231,14 +228,6 @@ impl UnstagedDiff {
         let restore = editor
             .diff_hunks_in_ranges(&ranges, &snapshot)
             .any(|h| !h.is_created_file());
-        let mut stage_all = false;
-        self.workspace
-            .read_with(cx, |workspace, cx| {
-                if let Some(git_panel) = workspace.panel::<GitPanel>(cx) {
-                    stage_all = git_panel.read(cx).can_stage_all();
-                }
-            })
-            .ok();
         let restore_all = snapshot.diff_hunks().any(|h| !h.is_created_file());
 
         ButtonStates {
@@ -247,7 +236,7 @@ impl UnstagedDiff {
             restore_all,
             prev_next,
             selection,
-            stage_all,
+            stage_all: diff.can_stage_all(cx),
         }
     }
 
@@ -368,7 +357,14 @@ impl Item for UnstagedDiff {
             return Task::ready(None);
         };
         let project = self.project.clone();
-        Task::ready(Some(cx.new(|cx| Self::new(project, workspace, window, cx))))
+        let repository = self.diff.read(cx).repo(cx);
+        let clone = cx.new(|cx| Self::new(project, workspace, window, cx));
+        clone.update(cx, |clone, cx| {
+            clone
+                .diff
+                .update(cx, |diff, cx| diff.set_repo(repository, cx));
+        });
+        Task::ready(Some(clone))
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
@@ -506,14 +502,12 @@ impl Render for UnstagedDiff {
 
 pub struct UnstagedDiffToolbar {
     unstaged_diff: Option<WeakEntity<UnstagedDiff>>,
-    workspace: WeakEntity<Workspace>,
 }
 
 impl UnstagedDiffToolbar {
-    pub fn new(workspace: &Workspace, _: &mut Context<Self>) -> Self {
+    pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
         Self {
             unstaged_diff: None,
-            workspace: workspace.weak_handle(),
         }
     }
 
@@ -559,17 +553,11 @@ impl UnstagedDiffToolbar {
         });
     }
 
-    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace
-            .update(cx, |workspace, cx| {
-                let Some(panel) = workspace.panel::<GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.stage_all(&Default::default(), window, cx);
-                });
-            })
-            .ok();
+    fn stage_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(unstaged_diff) = self.unstaged_diff(cx) {
+            let diff = unstaged_diff.read(cx).diff.clone();
+            diff.update(cx, |diff, cx| diff.change_all_files_stage(true, cx));
+        }
     }
 
     fn restore_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -722,7 +710,7 @@ impl Render for UnstagedDiffToolbar {
                         &StageAll,
                         &focus_handle,
                     ))
-                    .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
             )
             .child(Divider::vertical())
             .child(

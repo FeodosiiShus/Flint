@@ -20,6 +20,10 @@ fn remote(remote_name: &str, branch_name: &str) -> RemoteBranchName {
     }
 }
 
+fn default_remote(remote_name: &str, branch_name: &str) -> DefaultBranch {
+    DefaultBranch::Remote(remote(remote_name, branch_name))
+}
+
 #[test]
 fn remote_branch_name_parse_plain() {
     assert_eq!(
@@ -126,7 +130,11 @@ fn remote_branch_name_display_round_trips() {
 #[test]
 fn worktree_create_targets_multiple_repositories_ignores_default() {
     assert_eq!(
-        worktree_create_targets(true, Some(remote("origin", "main")), Some("feature")),
+        worktree_create_targets(
+            true,
+            Some(default_remote("origin", "main")),
+            Some("feature")
+        ),
         vec![WorktreeCreateTarget::CurrentBranch]
     );
 }
@@ -142,9 +150,13 @@ fn worktree_create_targets_no_default_returns_current() {
 #[test]
 fn worktree_create_targets_default_different_returns_both() {
     assert_eq!(
-        worktree_create_targets(false, Some(remote("origin", "main")), Some("feature")),
+        worktree_create_targets(
+            false,
+            Some(default_remote("origin", "main")),
+            Some("feature")
+        ),
         vec![
-            WorktreeCreateTarget::DefaultBranch(remote("origin", "main")),
+            WorktreeCreateTarget::DefaultBranch(default_remote("origin", "main")),
             WorktreeCreateTarget::CurrentBranch,
         ]
     );
@@ -153,8 +165,8 @@ fn worktree_create_targets_default_different_returns_both() {
 #[test]
 fn worktree_create_targets_default_same_returns_only_default() {
     assert_eq!(
-        worktree_create_targets(false, Some(remote("origin", "main")), Some("main")),
-        vec![WorktreeCreateTarget::DefaultBranch(remote(
+        worktree_create_targets(false, Some(default_remote("origin", "main")), Some("main")),
+        vec![WorktreeCreateTarget::DefaultBranch(default_remote(
             "origin", "main"
         ))]
     );
@@ -163,9 +175,9 @@ fn worktree_create_targets_default_same_returns_only_default() {
 #[test]
 fn worktree_create_targets_detached_head_returns_both() {
     assert_eq!(
-        worktree_create_targets(false, Some(remote("origin", "main")), None),
+        worktree_create_targets(false, Some(default_remote("origin", "main")), None),
         vec![
-            WorktreeCreateTarget::DefaultBranch(remote("origin", "main")),
+            WorktreeCreateTarget::DefaultBranch(default_remote("origin", "main")),
             WorktreeCreateTarget::CurrentBranch,
         ]
     );
@@ -174,8 +186,12 @@ fn worktree_create_targets_detached_head_returns_both() {
 #[test]
 fn worktree_create_targets_compares_branch_name_not_remote() {
     assert_eq!(
-        worktree_create_targets(false, Some(remote("upstream", "main")), Some("main")),
-        vec![WorktreeCreateTarget::DefaultBranch(remote(
+        worktree_create_targets(
+            false,
+            Some(default_remote("upstream", "main")),
+            Some("main")
+        ),
+        vec![WorktreeCreateTarget::DefaultBranch(default_remote(
             "upstream", "main"
         ))]
     );
@@ -184,9 +200,9 @@ fn worktree_create_targets_compares_branch_name_not_remote() {
 #[test]
 fn worktree_create_targets_case_sensitive_branch_match() {
     assert_eq!(
-        worktree_create_targets(false, Some(remote("origin", "main")), Some("Main")),
+        worktree_create_targets(false, Some(default_remote("origin", "main")), Some("Main")),
         vec![
-            WorktreeCreateTarget::DefaultBranch(remote("origin", "main")),
+            WorktreeCreateTarget::DefaultBranch(default_remote("origin", "main")),
             WorktreeCreateTarget::CurrentBranch,
         ]
     );
@@ -211,7 +227,8 @@ fn worktree_create_target_current_branch_target() {
 #[test]
 fn worktree_create_target_default_branch_target() {
     assert_eq!(
-        WorktreeCreateTarget::DefaultBranch(remote("upstream", "release/2024")).branch_target(),
+        WorktreeCreateTarget::DefaultBranch(default_remote("upstream", "release/2024"))
+            .branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
             remote_name: "upstream".to_string(),
             branch_name: "release/2024".to_string(),
@@ -221,7 +238,7 @@ fn worktree_create_target_default_branch_target() {
 
 #[test]
 fn worktree_create_target_label_default_ignores_multiple_repositories() {
-    let target = WorktreeCreateTarget::DefaultBranch(remote("origin", "main"));
+    let target = WorktreeCreateTarget::DefaultBranch(default_remote("origin", "main"));
     assert_eq!(target.branch_label(true, Some("feature")), "origin/main");
     assert_eq!(target.branch_label(false, None), "origin/main");
 }
@@ -250,7 +267,7 @@ fn worktree_create_target_label_current_multiple_repositories() {
 
 #[test]
 fn worktree_create_target_label_unicode_default() {
-    let target = WorktreeCreateTarget::DefaultBranch(remote("origin", "ветка/🚀"));
+    let target = WorktreeCreateTarget::DefaultBranch(default_remote("origin", "ветка/🚀"));
     assert_eq!(target.branch_label(false, None), "origin/ветка/🚀");
 }
 
@@ -568,7 +585,7 @@ fn worktree_create_target_branch_label_empty_current_name() {
 
 #[test]
 fn worktree_create_target_label_multiple_repositories_for_default() {
-    let target = WorktreeCreateTarget::DefaultBranch(remote("origin", "ветка/🚀"));
+    let target = WorktreeCreateTarget::DefaultBranch(default_remote("origin", "ветка/🚀"));
     assert_eq!(target.branch_label(true, None), "origin/ветка/🚀");
 }
 

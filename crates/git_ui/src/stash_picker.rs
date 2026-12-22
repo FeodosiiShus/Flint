@@ -18,7 +18,7 @@ use workspace::{ModalView, Workspace};
 
 use crate::branch_operations::smart_operation::stash_pop_left_conflicts;
 use crate::branch_operations::{BranchContext, error_notice};
-use crate::commit_view::CommitView;
+use crate::commit_view::{CommitView, stash_matches_index};
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
 use crate::stash_picker;
 
@@ -325,6 +325,7 @@ impl StashListDelegate {
             return;
         };
         let stash_index = entry_match.entry.index;
+        let stash_sha = entry_match.entry.oid.to_string();
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -341,8 +342,14 @@ impl StashListDelegate {
             if answer.await? != 0 {
                 return Ok(());
             }
-            repo.update(cx, |repo, cx| repo.stash_drop(Some(stash_index), cx))
-                .await??;
+            repo.update(cx, |repo, cx| {
+                anyhow::ensure!(
+                    stash_matches_index(&stash_sha, stash_index, repo),
+                    "Stash has changed, drop aborted"
+                );
+                Ok(repo.stash_drop(Some(stash_index), cx))
+            })?
+            .await??;
             Ok(())
         })
         .detach_and_prompt_err("Failed to drop stash", window, cx, |e, _, _| {
@@ -1035,6 +1042,53 @@ mod tests {
                 Some("Unstash failed".to_string()),
                 "error: stash@{0} is not a valid reference".to_string()
             )]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_drop_is_aborted_when_the_stash_list_changed_during_the_prompt(
+        cx: &mut TestAppContext,
+    ) {
+        let mut fixture = open_stash_list(cx, vec![stash_entry(0, "stash #0", Some("main"))]).await;
+        fixture
+            .stash_list
+            .update_in(&mut fixture.cx, |stash_list, window, cx| {
+                stash_list.handle_drop_stash(&DropStashItem, window, cx)
+            });
+        fixture.cx.run_until_parked();
+
+        fixture
+            .fs
+            .with_git_state(std::path::Path::new(DOT_GIT), true, |state| {
+                state.stash_entries = git::stash::GitStash {
+                    entries: vec![
+                        StashEntry {
+                            index: 0,
+                            ..stash_entry(7, "pushed meanwhile", Some("main"))
+                        },
+                        StashEntry {
+                            index: 1,
+                            ..stash_entry(0, "stash #0", Some("main"))
+                        },
+                    ]
+                    .into(),
+                };
+            })
+            .expect("the fake repository exists");
+        fixture.cx.run_until_parked();
+        fixture.cx.simulate_prompt_answer("Yes");
+        fixture.cx.run_until_parked();
+
+        assert_eq!(
+            fixture.fake_stashes(),
+            vec!["pushed meanwhile".to_string(), "stash #0".to_string()]
+        );
+        assert_eq!(
+            fixture.cx.pending_prompt(),
+            Some((
+                "Failed to drop stash".to_string(),
+                "Stash has changed, drop aborted".to_string()
+            ))
         );
     }
 

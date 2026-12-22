@@ -3,16 +3,17 @@ use std::path::Path;
 use anyhow::Result;
 use collections::HashSet;
 use db::kvp::KeyValueStore;
+use git::Oid;
 use git::repository::RepoPath;
 use git::repository::{
     Branch, FetchOptions, GitFailure, GitFailureKind, MergeOutcome, Remote, RepositoryOperation,
 };
-use git::status::{DiffTreeType, FileStatus, StatusCode};
+use git::status::{DiffTreeType, FileStatus, StatusCode, TreeDiff, TreeDiffStatus};
 use gpui::{App, AsyncWindowContext, PromptLevel, SharedString, Task, Window};
 use project::project_settings::ProjectSettings;
 use regex::Regex;
 use settings::Settings as _;
-use util::ResultExt as _;
+use util::{ResultExt as _, rel_path::RelPath};
 
 use super::ongoing::{self, RebaseReport, UpdateProgress};
 use super::smart_operation::{
@@ -847,15 +848,15 @@ async fn reset_hard(
 
 pub(super) async fn restore_stash(
     context: &BranchContext,
-    stashed: bool,
+    stash: Option<Oid>,
     labels: RestoreLabels,
     cx: &mut AsyncWindowContext,
 ) {
-    if !stashed {
+    if stash.is_none() {
         return;
     }
     let restoring =
-        cx.update(|window, app| restore_local_changes(context, true, labels, window, app));
+        cx.update(|window, app| restore_local_changes(context, stash, labels, window, app));
     match restoring {
         Ok(task) => {
             if let Err(error) = task.await {
@@ -892,7 +893,7 @@ fn merge_restore_labels(reference: &str) -> RestoreLabels {
 enum MergeAttempt {
     Finished {
         outcome: MergeOutcome,
-        stashed: bool,
+        stash: Option<Oid>,
     },
     Cancelled,
     Failed(anyhow::Error),
@@ -907,7 +908,7 @@ async fn merge_with_smart_stash(
         Ok(outcome) => {
             return Ok(MergeAttempt::Finished {
                 outcome,
-                stashed: false,
+                stash: None,
             });
         }
         Err(error) => error,
@@ -924,13 +925,13 @@ async fn merge_with_smart_stash(
         return Ok(MergeAttempt::Cancelled);
     }
     let message = SmartOperation::Merge.stash_message();
-    let stashed = cx
+    let stash = cx
         .update(|_, app| stash_local_changes(context, message, app))?
         .await?;
     match merge_once(context, reference, cx).await {
-        Ok(outcome) => Ok(MergeAttempt::Finished { outcome, stashed }),
+        Ok(outcome) => Ok(MergeAttempt::Finished { outcome, stash }),
         Err(error) => {
-            restore_stash(context, stashed, merge_restore_labels(reference), cx).await;
+            restore_stash(context, stash, merge_restore_labels(reference), cx).await;
             Ok(MergeAttempt::Failed(error))
         }
     }
@@ -995,6 +996,21 @@ fn delete_merged_branch_label(name: &str) -> String {
     format!("Delete {name}")
 }
 
+fn merge_reference(context: &BranchContext, target: &RefTarget, cx: &App) -> String {
+    let tag_shares_branch_name = target.kind == RefKind::Tag
+        && context
+            .repository
+            .read(cx)
+            .branch_list
+            .iter()
+            .any(|branch| branch.name() == &*target.name);
+    if tag_shares_branch_name {
+        target.full_ref_name()
+    } else {
+        target.name.to_string()
+    }
+}
+
 async fn merge_flow(
     context: &BranchContext,
     target: &RefTarget,
@@ -1004,7 +1020,7 @@ async fn merge_flow(
         .update(|_, app| context.current_branch_name(app))?
         .map(|name| name.to_string())
         .unwrap_or_else(|| DETACHED_HEAD_LABEL.to_string());
-    let reference = target.name.to_string();
+    let reference = cx.update(|_, app| merge_reference(context, target, app))?;
 
     if let Some(operation) = unfinished_operation(context, cx).await {
         let name = repository_name(context, cx)?;
@@ -1017,13 +1033,13 @@ async fn merge_flow(
     match merge_with_smart_stash(context, &reference, cx).await? {
         MergeAttempt::Cancelled => {}
         MergeAttempt::Failed(error) => report_merge_failure(context, &reference, &error, cx),
-        MergeAttempt::Finished { outcome, stashed } => match outcome {
+        MergeAttempt::Finished { outcome, stash } => match outcome {
             MergeOutcome::AlreadyUpToDate => {
-                restore_stash(context, stashed, merge_restore_labels(&reference), cx).await;
+                restore_stash(context, stash, merge_restore_labels(&reference), cx).await;
                 notify(context, BranchNotice::info("Already up to date"), cx);
             }
             MergeOutcome::Merged { .. } => {
-                restore_stash(context, stashed, merge_restore_labels(&reference), cx).await;
+                restore_stash(context, stash, merge_restore_labels(&reference), cx).await;
                 notify(
                     context,
                     merged_notice(context, target, &current, &protected_branches),
@@ -1039,9 +1055,9 @@ async fn merge_flow(
                     cx,
                 )
                 .await?;
-                match stash_after_conflicts(stashed, resolution.proceed) {
+                match stash_after_conflicts(stash.is_some(), resolution.proceed) {
                     StashAfterConflicts::Restore => {
-                        restore_stash(context, stashed, merge_restore_labels(&reference), cx).await;
+                        restore_stash(context, stash, merge_restore_labels(&reference), cx).await;
                     }
                     StashAfterConflicts::KeepAndReport => notify(
                         context,
@@ -1090,7 +1106,7 @@ async fn rebase_flow(
     let report = RebaseReport {
         branch: Some(branch.to_string()),
         onto: Some(target.name.to_string()),
-        stashed: false,
+        stash: None,
         update: None,
     };
     ongoing::start_rebase(context, upstream, report, cx).await
@@ -1336,7 +1352,7 @@ async fn rebase_update(
     let report = RebaseReport {
         branch: Some(request.branch.clone()),
         onto: Some(request.upstream.clone()),
-        stashed: false,
+        stash: None,
         update: Some(progress),
     };
     ongoing::start_rebase(context, upstream_ref, report, cx).await
@@ -1404,30 +1420,30 @@ async fn merge_update(
     progress: UpdateProgress,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let stashed = if merge_update_save_needed(context, upstream_ref, cx).await {
+    let stash = if merge_update_save_needed(context, upstream_ref, cx).await {
         let message = stash_message_now(UPDATE_OPERATION_TITLE);
         cx.update(|_, app| stash_local_changes(context, message, app))?
             .await?
     } else {
-        false
+        None
     };
     let attempt = match merge_once(context, &request.upstream, cx).await {
-        Ok(outcome) => MergeAttempt::Finished { outcome, stashed },
+        Ok(outcome) => MergeAttempt::Finished { outcome, stash },
         Err(error) => {
-            restore_stash(context, stashed, RestoreLabels::update(), cx).await;
+            restore_stash(context, stash, RestoreLabels::update(), cx).await;
             MergeAttempt::Failed(error)
         }
     };
     match attempt {
         MergeAttempt::Cancelled => {}
         MergeAttempt::Failed(error) => report_merge_failure(context, &request.upstream, &error, cx),
-        MergeAttempt::Finished { outcome, stashed } => match outcome {
+        MergeAttempt::Finished { outcome, stash } => match outcome {
             MergeOutcome::AlreadyUpToDate => {
-                restore_stash(context, stashed, RestoreLabels::update(), cx).await;
+                restore_stash(context, stash, RestoreLabels::update(), cx).await;
                 notify(context, BranchNotice::info("Already up to date"), cx);
             }
             MergeOutcome::Merged { .. } => {
-                restore_stash(context, stashed, RestoreLabels::update(), cx).await;
+                restore_stash(context, stash, RestoreLabels::update(), cx).await;
                 let notice = update_notice(
                     context,
                     Some(&request.branch),
@@ -1447,9 +1463,9 @@ async fn merge_update(
                     cx,
                 )
                 .await?;
-                match stash_after_conflicts(stashed, resolution.proceed) {
+                match stash_after_conflicts(stash.is_some(), resolution.proceed) {
                     StashAfterConflicts::Restore => {
-                        restore_stash(context, stashed, RestoreLabels::update(), cx).await;
+                        restore_stash(context, stash, RestoreLabels::update(), cx).await;
                     }
                     StashAfterConflicts::KeepAndReport => notify(
                         context,
@@ -1526,6 +1542,58 @@ async fn fast_forward_branches(
     Ok(())
 }
 
+async fn untracked_files_added_by(
+    context: &BranchContext,
+    revision: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<Vec<String>> {
+    let untracked = context.repository.read_with(cx, |repository, _| {
+        repository
+            .cached_status()
+            .filter(|entry| entry.status.is_untracked())
+            .map(|entry| entry.repo_path)
+            .collect::<Vec<_>>()
+    });
+    if untracked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let diff_type = DiffTreeType::Since {
+        base: SharedString::new_static("HEAD"),
+        head: SharedString::from(revision.to_string()),
+    };
+    let receiver = context
+        .repository
+        .update(cx, |repository, cx| repository.diff_tree(diff_type, cx));
+    let incoming = receiver.await??;
+    Ok(overwritten_untracked_files(untracked, &incoming))
+}
+
+fn overwritten_untracked_files(untracked: Vec<RepoPath>, incoming: &TreeDiff) -> Vec<String> {
+    let mut written_files: HashSet<&RelPath> = HashSet::default();
+    let mut written_directories: HashSet<&RelPath> = HashSet::default();
+    for (path, status) in &incoming.entries {
+        match status {
+            TreeDiffStatus::Added | TreeDiffStatus::Modified { .. } => {
+                written_files.insert(path);
+                written_directories.extend(path.ancestors().skip(1));
+            }
+            TreeDiffStatus::Deleted { .. } => {}
+        }
+    }
+    untracked
+        .into_iter()
+        .filter(|path| {
+            let untracked_path: &RelPath = path;
+            incoming.entries.contains_key(path)
+                || written_directories.contains(untracked_path)
+                || untracked_path
+                    .ancestors()
+                    .any(|ancestor| written_files.contains(ancestor))
+        })
+        .map(|path| path.as_unix_str().to_string())
+        .collect()
+}
+
 async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<()> {
     let Some(branch) = cx.update(|_, app| context.current_branch(app))? else {
         let notice = BranchNotice::error(
@@ -1565,15 +1633,23 @@ async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Res
 
     let _progress = cx.update(|_, app| context.start_progress(UPDATE_PROGRESS_TITLE, app))?;
     fetch_remote(context, &tracked.remote, cx).await?;
+    let upstream_ref = format!("refs/remotes/{}", tracked.reference);
+    let overwritten = untracked_files_added_by(context, &upstream_ref, cx).await?;
+    if !overwritten.is_empty() {
+        let notice =
+            BranchNotice::error(untracked_files_message(RESET_OPERATION_TITLE, &overwritten))
+                .title("Untracked Files Prevent Reset");
+        notify(context, notice, cx);
+        return Ok(());
+    }
     let message = stash_message_now(UPDATE_OPERATION_TITLE);
-    let stashed = cx
+    let stash = cx
         .update(|_, app| stash_local_changes(context, message, app))?
         .await?;
-    let upstream_ref = format!("refs/remotes/{}", tracked.reference);
     let result = reset_hard(context, &upstream_ref, cx).await;
     restore_stash(
         context,
-        stashed,
+        stash,
         RestoreLabels::new(RESET_OPERATION_TITLE, tracked.reference.clone()),
         cx,
     )
@@ -1886,6 +1962,40 @@ mod tests {
             .map(|action| action.label.as_ref())
             .collect();
         assert_eq!(labels, vec!["Resolve conflicts…"]);
+    }
+
+    #[test]
+    fn untracked_files_colliding_with_an_incoming_file_or_directory_are_overwritten() {
+        let old = Oid::from_bytes(&[1; 20]).expect("a valid object id");
+        let incoming = TreeDiff {
+            entries: [
+                ("same", TreeDiffStatus::Added),
+                ("notes", TreeDiffStatus::Added),
+                ("dd/deep/x", TreeDiffStatus::Modified { old }),
+                ("gone", TreeDiffStatus::Deleted { old }),
+                ("removed/x", TreeDiffStatus::Deleted { old }),
+            ]
+            .into_iter()
+            .map(|(path, status)| (RepoPath::new(path).expect("a valid path"), status))
+            .collect(),
+        };
+        let untracked = [
+            "same",
+            "notes/p",
+            "notes.txt",
+            "dd",
+            "dd/deep/y",
+            "gone/p",
+            "removed",
+        ]
+        .into_iter()
+        .map(|path| RepoPath::new(path).expect("a valid path"))
+        .collect();
+
+        assert_eq!(
+            overwritten_untracked_files(untracked, &incoming),
+            ["same", "notes/p", "dd"]
+        );
     }
 
     #[test]

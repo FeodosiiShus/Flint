@@ -10,7 +10,7 @@ use editor::{Editor, EditorEvent};
 use fs::Fs;
 use futures::StreamExt as _;
 use fuzzy::StringMatchCandidate;
-use git::repository::{Branch, CreateWorktreeTarget, Worktree as GitWorktree};
+use git::repository::{Branch, CreateWorktreeTarget, UpstreamTracking, Worktree as GitWorktree};
 use gpui::{
     Action, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription, Task,
@@ -47,7 +47,7 @@ actions!(
     ]
 );
 
-/// The last location, mode and base ref used for a repository, keyed by its main worktree.
+/// The last location and mode used for a repository, keyed by its main worktree.
 const REMEMBERED_CHOICES_KEY_PREFIX: &str = "git_worktree_form:";
 const RECENT_REPOSITORIES_KEY: &str = "git_worktree_recent_repositories";
 const MAX_RECENT_REPOSITORIES: usize = 10;
@@ -86,7 +86,7 @@ impl WorktreeFormRepository {
 pub struct RepositoryRefs {
     pub branches: Vec<Branch>,
     pub worktrees: Vec<GitWorktree>,
-    /// The remote's default branch, e.g. `origin/main`.
+    /// The default branch, e.g. `origin/main`, or `main` without a remote one.
     pub default_branch: Option<SharedString>,
     /// The main worktree: linked worktrees of one repository share its location and choices.
     pub anchor_path: PathBuf,
@@ -129,6 +129,7 @@ pub struct BranchEntry {
     pub is_default: bool,
     /// The worktree a local branch is checked out in; git keeps a branch in one worktree.
     pub checked_out_at: Option<PathBuf>,
+    pub upstream: Option<RemoteBranchName>,
 }
 
 impl BranchEntry {
@@ -234,6 +235,7 @@ impl LoadedRefs {
                         is_head: false,
                         is_default,
                         checked_out_at: None,
+                        upstream: None,
                     },
                 ));
             } else {
@@ -246,9 +248,18 @@ impl LoadedRefs {
                         is_head: branch.is_head,
                         is_default: false,
                         checked_out_at,
+                        upstream: tracked_remote_upstream(branch),
                     },
                 ));
             }
+        }
+        if !remotes.iter().any(|(_, entry)| entry.is_default)
+            && let Some(default_branch) = default_branch.as_deref()
+            && let Some((_, entry)) = locals
+                .iter_mut()
+                .find(|(_, entry)| entry.name.as_ref() == default_branch)
+        {
+            entry.is_default = true;
         }
         // The current branch first, then the most recently committed to, so the branches that
         // matter come first even among thousands.
@@ -347,6 +358,28 @@ impl LoadedRefs {
             let remote = RemoteBranchName::parse(name)?;
             self.find(BranchMode::Existing, &remote.branch_name)
         })
+    }
+}
+
+pub(crate) fn tracked_remote_upstream(branch: &Branch) -> Option<RemoteBranchName> {
+    let upstream = branch.upstream.as_ref()?;
+    if branch.is_remote() || upstream.tracking.is_gone() {
+        return None;
+    }
+    RemoteBranchName::parse(upstream.stripped_ref_name()?)
+}
+
+pub(crate) fn upstream_ahead_of(branches: &[Branch], local_ref: &str) -> Option<String> {
+    let upstream = branches
+        .iter()
+        .find(|branch| !branch.is_remote() && branch.ref_name.as_ref() == local_ref)?
+        .upstream
+        .as_ref()?;
+    match upstream.tracking {
+        UpstreamTracking::Tracked(status) if status.ahead == 0 && status.behind > 0 => {
+            Some(upstream.ref_name.to_string())
+        }
+        UpstreamTracking::Tracked(_) | UpstreamTracking::Gone => None,
     }
 }
 
@@ -623,7 +656,8 @@ fn worktree_branch(choice: &BranchChoice<'_>, refs: &LoadedRefs) -> Result<Workt
                 base_ref: base.git_ref(),
                 base_remote: match &base.kind {
                     RefKind::Remote(remote) => Some(remote.clone()),
-                    RefKind::Local | RefKind::Other { .. } => None,
+                    RefKind::Local => base.upstream.clone(),
+                    RefKind::Other { .. } => None,
                 },
             })
         }
@@ -665,21 +699,17 @@ fn suggested_folder_name(choice: &BranchChoice<'_>) -> String {
 }
 
 /// What the form remembers for the repository: a location only when it differs from the
-/// default, and a base only when the lists hold it.
+/// default.
 fn choices_to_remember(
     location: Option<PathBuf>,
     default_location: Option<PathBuf>,
     mode: BranchMode,
-    base: Option<&BranchEntry>,
 ) -> RememberedChoices {
     RememberedChoices {
         location: location
             .filter(|location| Some(location) != default_location.as_ref())
             .map(|location| location.to_string_lossy().to_string()),
         mode: Some(mode),
-        base: base
-            .filter(|base| !matches!(base.kind, RefKind::Other { .. }))
-            .map(|base| base.name.to_string()),
     }
 }
 
@@ -689,7 +719,6 @@ pub struct RememberedChoices {
     /// still applies to repositories that never had their own location.
     pub location: Option<String>,
     pub mode: Option<BranchMode>,
-    pub base: Option<String>,
 }
 
 fn remembered_choices_key(anchor_path: &Path) -> String {
@@ -792,14 +821,32 @@ impl NewWorktreeRequest {
         }
     }
 
-    /// The branch and the upstream to set once the worktree exists. `git worktree add -b` only
-    /// sets one up when `branch.autoSetupMerge` allows it, so it is set explicitly.
+    /// The branch and the upstream to set once the worktree exists. Worktrees are added without
+    /// tracking, so it is set explicitly.
     pub fn upstream(&self) -> Option<(String, String)> {
         match &self.branch {
             WorktreeBranch::Tracking { remote } => {
                 Some((remote.branch_name.clone(), remote.display_name()))
             }
             WorktreeBranch::New { .. } | WorktreeBranch::Existing { .. } => None,
+        }
+    }
+
+    pub fn with_fresh_base(mut self, branches: &[Branch]) -> Self {
+        if let WorktreeBranch::New { base_ref, .. } = &mut self.branch
+            && let Some(upstream) = upstream_ahead_of(branches, base_ref)
+        {
+            *base_ref = upstream;
+        }
+        self
+    }
+
+    pub(crate) fn local_base_ref(&self) -> Option<&str> {
+        match &self.branch {
+            WorktreeBranch::New { base_ref, .. } => base_ref
+                .starts_with("refs/heads/")
+                .then_some(base_ref.as_str()),
+            WorktreeBranch::Existing { .. } | WorktreeBranch::Tracking { .. } => None,
         }
     }
 
@@ -909,6 +956,7 @@ pub struct NewWorktreeForm {
     auto_folder_name: String,
     auto_location: String,
     prefill: Option<NewWorktreePrefill>,
+    mode_chosen_while_loading: bool,
     path_status: PathStatus,
     load_generation: usize,
     _load_refs: Task<()>,
@@ -1028,6 +1076,7 @@ impl NewWorktreeForm {
             auto_folder_name: String::new(),
             auto_location: String::new(),
             prefill: Some(prefill),
+            mode_chosen_while_loading: false,
             path_status: PathStatus::Checking,
             load_generation: 0,
             _load_refs: Task::ready(()),
@@ -1155,6 +1204,13 @@ impl NewWorktreeForm {
         cx: &mut Context<Self>,
     ) {
         let changed = self.repository.as_ref() != Some(&repository);
+        if changed
+            && self.repository.is_some()
+            && let Some(prefill) = &mut self.prefill
+        {
+            prefill.git_ref = None;
+        }
+        self.mode_chosen_while_loading = false;
         self.repository = Some(repository.clone());
         self.refs = RefsState::Loading;
         self.chosen_base = None;
@@ -1208,7 +1264,8 @@ impl NewWorktreeForm {
         };
         let remembered = remembered_choices(&refs.anchor_path, cx);
         let prefill = self.prefill.take().unwrap_or_default();
-        if let Some(mode) = prefill.mode.or(remembered.mode)
+        if !self.mode_chosen_while_loading
+            && let Some(mode) = prefill.mode.or(remembered.mode)
             && mode != self.mode
         {
             // The dialog focused the field of the mode it opened in, which this one hides.
@@ -1227,13 +1284,6 @@ impl NewWorktreeForm {
             ),
             _ => None,
         }
-        .or_else(|| {
-            remembered
-                .base
-                .as_deref()
-                .and_then(|base| refs.find(BranchMode::New, base))
-                .cloned()
-        })
         .or_else(|| refs.default_base().cloned())
         // A repository whose branches git cannot list still has a HEAD to start from.
         .or_else(|| Some(other_ref("HEAD")));
@@ -1262,6 +1312,9 @@ impl NewWorktreeForm {
     }
 
     pub fn set_mode(&mut self, mode: BranchMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_loading() {
+            self.mode_chosen_while_loading = true;
+        }
         if self.mode == mode {
             return;
         }
@@ -1400,7 +1453,51 @@ impl NewWorktreeForm {
     /// What is wrong with the branch part of the form, shown next to it.
     pub fn branch_problem(&self, cx: &App) -> Option<String> {
         let refs = self.loaded_refs()?;
-        branch_problem_for(&self.branch_choice(cx), refs)
+        let mut choice = self.branch_choice(cx);
+        if self.filter_hides_every_branch(cx) {
+            choice.base = None;
+            choice.checkout = None;
+        }
+        branch_problem_for(&choice, refs)
+    }
+
+    fn filter_hides_every_branch(&self, cx: &App) -> bool {
+        let list = &self.branch_list.read(cx).delegate;
+        !list.entries.is_empty() && list.matches.is_empty()
+    }
+
+    pub fn branch_notice(&self) -> Option<String> {
+        match self.mode {
+            BranchMode::New => {
+                let base = self.chosen_base.as_ref()?;
+                let upstream = base.upstream.as_ref()?;
+                Some(format!(
+                    "Starts from {} if {} is behind it",
+                    upstream.display_name(),
+                    base.name
+                ))
+            }
+            BranchMode::Existing => {
+                let entry = self
+                    .chosen_checkout
+                    .as_ref()
+                    .filter(|entry| entry.checked_out_at.is_none())?;
+                match &entry.kind {
+                    RefKind::Remote(remote)
+                        if self.loaded_refs().is_some_and(|refs| {
+                            !refs.local_names.contains(&remote.branch_name)
+                        }) =>
+                    {
+                        Some(format!(
+                            "Creates local branch {} tracking {}",
+                            remote.branch_name,
+                            remote.display_name()
+                        ))
+                    }
+                    RefKind::Remote(_) | RefKind::Local | RefKind::Other { .. } => None,
+                }
+            }
+        }
     }
 
     fn branch_choice(&self, cx: &App) -> BranchChoice<'_> {
@@ -1473,8 +1570,7 @@ impl NewWorktreeForm {
         if let Some(refs) = self.loaded_refs() {
             let location = self.location(cx).ok();
             let default = default_location(&refs.anchor_path, cx);
-            let choices =
-                choices_to_remember(location, default, self.mode, self.chosen_base.as_ref());
+            let choices = choices_to_remember(location, default, self.mode);
             remember_choices(&refs.anchor_path, &choices, cx);
         }
         remember_recent_repository(&request.repository, cx);
@@ -1691,32 +1787,17 @@ impl NewWorktreeForm {
                 .into_any_element(),
         );
 
-        let notice = match (&self.mode, &self.chosen_checkout) {
-            (BranchMode::Existing, Some(entry)) if entry.checked_out_at.is_none() => {
-                match &entry.kind {
-                    RefKind::Remote(remote)
-                        if self.loaded_refs().is_some_and(|refs| {
-                            !refs.local_names.contains(&remote.branch_name)
-                        }) =>
-                    {
-                        Some(format!(
-                            "Creates local branch {} tracking {}",
-                            remote.branch_name,
-                            remote.display_name()
-                        ))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let open_worktree = (self.mode == BranchMode::Existing)
-            .then(|| {
-                self.chosen_checkout
-                    .as_ref()
-                    .and_then(|entry| entry.checked_out_at.clone())
-            })
-            .flatten();
+        let notice = self
+            .branch_notice()
+            .filter(|_| !self.filter_hides_every_branch(cx));
+        let open_worktree = (self.mode == BranchMode::Existing
+            && !self.filter_hides_every_branch(cx))
+        .then(|| {
+            self.chosen_checkout
+                .as_ref()
+                .and_then(|entry| entry.checked_out_at.clone())
+        })
+        .flatten();
         if let Some(problem) = problem.filter(|_| self.loaded_refs().is_some()) {
             rows.push(
                 under_field(
@@ -1880,6 +1961,7 @@ fn other_ref(git_ref: &str) -> BranchEntry {
         is_head: false,
         is_default: false,
         checked_out_at: None,
+        upstream: None,
     }
 }
 
@@ -2051,11 +2133,10 @@ impl PickerDelegate for BranchListDelegate {
                     positions: Vec::new(),
                 })
                 .collect();
-            let chosen_index = self.chosen.as_ref().and_then(|chosen| {
-                self.entries
-                    .iter()
-                    .position(|entry| entry.name == chosen.name)
-            });
+            let chosen_index = self
+                .chosen
+                .as_ref()
+                .and_then(|chosen| self.entries.iter().position(|entry| entry == chosen));
             match chosen_index {
                 Some(index) => self.selected_index = index,
                 None => self.choose(0),
@@ -2839,6 +2920,7 @@ mod tests {
             is_head: false,
             is_default: false,
             checked_out_at: None,
+            upstream: None,
         }
     }
 
@@ -3714,7 +3796,6 @@ mod tests {
         let choices = RememberedChoices {
             location: Some("/work/мои деревья".to_string()),
             mode: Some(BranchMode::Existing),
-            base: Some("origin/feature/x".to_string()),
         };
         let json = serde_json::to_string(&choices).expect("serializable");
         assert_eq!(
@@ -3743,21 +3824,17 @@ mod tests {
                 r#"{"mode":"new","base":"main","location":null}"#,
                 Some(RememberedChoices {
                     mode: Some(BranchMode::New),
-                    base: Some("main".to_string()),
                     location: None,
                 }),
             ),
             (
                 r#"{"base":"main","written_by":"a later version"}"#,
-                Some(RememberedChoices {
-                    base: Some("main".to_string()),
-                    ..RememberedChoices::default()
-                }),
+                Some(RememberedChoices::default()),
             ),
             (r#"{"mode":"Existing"}"#, None),
             (r#"{"mode":"bogus"}"#, None),
             (r#"{"mode":1}"#, None),
-            (r#"{"base":["main"]}"#, None),
+            (r#"{"base":["main"]}"#, Some(RememberedChoices::default())),
             ("null", None),
             ("[]", None),
             ("\"main\"", None),
@@ -4104,19 +4181,16 @@ mod tests {
 
     #[test]
     fn the_location_is_remembered_only_when_it_differs_from_the_default() {
-        let main = local_entry("main");
         let default = Some(PathBuf::from("/work/worktrees/app"));
         assert_eq!(
             choices_to_remember(
                 Some(PathBuf::from("/work/worktrees/app")),
                 default.clone(),
                 BranchMode::New,
-                Some(&main)
             ),
             RememberedChoices {
                 location: None,
                 mode: Some(BranchMode::New),
-                base: Some("main".to_string()),
             }
         );
         assert_eq!(
@@ -4124,35 +4198,19 @@ mod tests {
                 Some(PathBuf::from("/work/мои")),
                 default.clone(),
                 BranchMode::Existing,
-                None
             ),
             RememberedChoices {
                 location: Some("/work/мои".to_string()),
                 mode: Some(BranchMode::Existing),
-                base: None,
             }
         );
         assert_eq!(
-            choices_to_remember(Some(PathBuf::from("/x")), None, BranchMode::New, None).location,
+            choices_to_remember(Some(PathBuf::from("/x")), None, BranchMode::New).location,
             Some("/x".to_string())
         );
         assert_eq!(
-            choices_to_remember(None, default, BranchMode::New, None).location,
+            choices_to_remember(None, default, BranchMode::New).location,
             None
-        );
-    }
-
-    #[test]
-    fn a_base_the_lists_do_not_hold_is_not_remembered() {
-        let tag = other_ref("refs/tags/v1.0");
-        let remote = remote_entry("origin/main");
-        assert_eq!(
-            choices_to_remember(None, None, BranchMode::New, Some(&tag)).base,
-            None
-        );
-        assert_eq!(
-            choices_to_remember(None, None, BranchMode::New, Some(&remote)).base,
-            Some("origin/main".to_string())
         );
     }
 
@@ -4752,7 +4810,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_location_mode_and_base_are_remembered_per_repository(cx: &mut TestAppContext) {
+    async fn the_location_and_mode_are_remembered_per_repository(cx: &mut TestAppContext) {
         let (_fs, project) = repository_project(&["main", "topic", "origin/main"], cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -4778,7 +4836,6 @@ mod tests {
             RememberedChoices {
                 location: Some(path!("/root/elsewhere").to_string()),
                 mode: Some(BranchMode::New),
-                base: Some("topic".to_string()),
             }
         );
         assert_eq!(
@@ -4797,7 +4854,8 @@ mod tests {
             assert_eq!(form.mode(), BranchMode::New);
             assert_eq!(
                 form.chosen().map(|entry| entry.name.as_ref()),
-                Some("topic")
+                Some("origin/main"),
+                "the base of the previous worktree does not replace the default branch"
             );
         });
 
@@ -4816,7 +4874,6 @@ mod tests {
             RememberedChoices {
                 location: None,
                 mode: Some(BranchMode::Existing),
-                base: Some("topic".to_string()),
             }
         );
     }
@@ -5444,6 +5501,18 @@ mod tests {
         Entity<NewWorktreeForm>,
         &'a mut VisualTestContext,
     ) {
+        manual_form_with_prefill(repositories, NewWorktreePrefill::default(), cx)
+    }
+
+    fn manual_form_with_prefill<'a>(
+        repositories: &[&str],
+        prefill: NewWorktreePrefill,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Rc<ManualBackend>,
+        Entity<NewWorktreeForm>,
+        &'a mut VisualTestContext,
+    ) {
         init_test(cx);
         let fs = FakeFs::new(cx.background_executor.clone());
         let backend = Rc::new(ManualBackend::default());
@@ -5453,18 +5522,387 @@ mod tests {
             .collect();
         let (form, cx) = cx.add_window_view({
             let backend: Rc<dyn WorktreeFormBackend> = backend.clone();
-            move |window, cx| {
-                NewWorktreeForm::new(
-                    backend,
-                    fs,
-                    repositories,
-                    NewWorktreePrefill::default(),
-                    window,
-                    cx,
-                )
-            }
+            move |window, cx| NewWorktreeForm::new(backend, fs, repositories, prefill, window, cx)
         });
         (backend, form, cx)
+    }
+
+    fn set_upstream_status(fs: &FakeFs, branch: &str, status: Option<(u32, u32)>) {
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| match status {
+            Some((ahead, behind)) => {
+                state.upstreams.insert(
+                    branch.to_string(),
+                    Upstream {
+                        ref_name: format!("refs/remotes/origin/{branch}").into(),
+                        tracking: UpstreamTracking::Tracked(
+                            git::repository::UpstreamTrackingStatus { ahead, behind },
+                        ),
+                    },
+                );
+            }
+            None => {
+                state.upstreams.remove(branch);
+            }
+        })
+        .expect("the repository exists");
+    }
+
+    fn branch_start_point(fs: &FakeFs, branch: &str) -> Option<String> {
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.refs.get(&format!("refs/heads/{branch}")).cloned()
+        })
+        .expect("the repository exists")
+    }
+
+    fn prefill_base(git_ref: &str) -> NewWorktreePrefill {
+        NewWorktreePrefill {
+            git_ref: Some(git_ref.to_string()),
+            ..NewWorktreePrefill::default()
+        }
+    }
+
+    #[gpui::test]
+    async fn a_local_only_default_branch_is_the_default_base(cx: &mut TestAppContext) {
+        let (_fs, project) = repository_project(&["topic", "main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        form.read_with(cx, |form, _| {
+            let chosen = form.chosen().expect("a base is chosen");
+            assert_eq!(chosen.name.as_ref(), "main");
+            assert!(chosen.is_default);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_local_base_starts_from_its_upstream_only_when_it_is_merely_behind(
+        cx: &mut TestAppContext,
+    ) {
+        let (fs, project) = repository_project(&["main", "origin/main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        for (name, status, start_point) in [
+            ("behind", Some((0, 3)), "refs/remotes/origin/main"),
+            ("equal", Some((0, 0)), "refs/heads/main"),
+            ("ahead", Some((2, 0)), "refs/heads/main"),
+            ("diverged", Some((2, 3)), "refs/heads/main"),
+            ("untracked", None, "refs/heads/main"),
+        ] {
+            set_upstream_status(&fs, "main", status.map(|_| (0, 0)));
+            cx.run_until_parked();
+            let form = open_dialog(&workspace, prefill_base("main"), cx);
+            assert_eq!(
+                form.read_with(cx, |form, _| form.branch_notice()),
+                status.map(|_| "Starts from origin/main if main is behind it".to_string()),
+                "{name}"
+            );
+            let branch_name_editor =
+                form.read_with(cx, |form, _| form.branch_name_editor().clone());
+            set_text(&branch_name_editor, name, cx);
+            set_upstream_status(&fs, "main", status);
+
+            form.update(cx, |form, cx| form.submit(true, cx));
+            cx.run_until_parked();
+
+            assert_eq!(
+                branch_start_point(&fs, name).as_deref(),
+                Some(start_point),
+                "{name}"
+            );
+            assert!(dialog_form(&workspace, cx).is_none(), "{name}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_failed_fetch_creates_nothing_until_use_local_is_chosen(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main", "origin/main"], cx).await;
+        set_upstream_status(&fs, "main", Some((0, 3)));
+        fs.set_simulated_git_failure_for_repo(
+            Path::new(DOT_GIT),
+            fs::FakeGitOperation::Fetch,
+            Some((
+                git::repository::GitFailureKind::Other,
+                "fatal: unable to access the remote",
+            )),
+        );
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, prefill_base("main"), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "offline", cx);
+
+        submit(&form, cx);
+        assert_eq!(
+            branch_start_point(&fs, "offline"),
+            None,
+            "nothing is created when the fetch fails"
+        );
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.hide_modal(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let use_local = cx
+            .debug_bounds("BALLOON_ACTION_0")
+            .expect("the toast offers the local ref");
+        cx.simulate_click(use_local.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(
+            branch_start_point(&fs, "offline").as_deref(),
+            Some("refs/remotes/origin/main")
+        );
+    }
+
+    fn has_branch(fs: &FakeFs, branch: &str) -> bool {
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.branches.contains(branch)
+        })
+        .expect("the repository exists")
+    }
+
+    #[gpui::test]
+    async fn a_failed_creation_deletes_the_branch_it_made(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main"], cx).await;
+        fs.set_simulated_git_failure_for_repo(
+            Path::new(DOT_GIT),
+            fs::FakeGitOperation::PostCheckout,
+            Some((
+                git::repository::GitFailureKind::Other,
+                "post-checkout hook failed",
+            )),
+        );
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "spike", cx);
+
+        submit(&form, cx);
+
+        assert_eq!(worktree_refs(&repository, cx).await.len(), 1);
+        assert!(!has_branch(&fs, "spike"));
+    }
+
+    #[gpui::test]
+    async fn a_failed_creation_keeps_a_branch_that_was_already_there(cx: &mut TestAppContext) {
+        let (fs, project) = repository_project(&["main"], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "spike", cx);
+        fs.insert_branches(Path::new(DOT_GIT), &["spike"]);
+
+        submit(&form, cx);
+
+        assert!(has_branch(&fs, "spike"));
+    }
+
+    #[gpui::test]
+    async fn a_location_through_a_symlink_creates_the_worktree_where_git_lists_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (fs, project) = repository_project(&["main"], cx).await;
+        fs.insert_tree(path!("/root/real"), json!({})).await;
+        fs.create_symlink(
+            Path::new(path!("/root/link")),
+            PathBuf::from(path!("/root/real")),
+        )
+        .await
+        .expect("the fake file system makes symlinks");
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let repository = project_repository(&project, cx);
+        let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "spike", cx);
+        form.update_in(cx, |form, window, cx| {
+            form.set_location(Path::new(path!("/root/link")), window, cx)
+        });
+        cx.run_until_parked();
+
+        form.update(cx, |form, cx| form.submit(true, cx));
+        cx.run_until_parked();
+
+        let worktrees = worktree_refs(&repository, cx).await;
+        assert!(
+            worktrees.contains(&(
+                PathBuf::from(path!("/root/real/spike")),
+                Some("refs/heads/spike".to_string())
+            )),
+            "{worktrees:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_worktree_can_be_created_in_a_nested_repository(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "project": {
+                    ".git": {},
+                    "vendor": { "lib": { ".git": {}, "lib.rs": "" } },
+                },
+            }),
+        )
+        .await;
+        fs.insert_branches(Path::new(DOT_GIT), &["main"]);
+        fs.insert_branches(Path::new(path!("/root/project/vendor/lib/.git")), &["main"]);
+        let project = Project::test(fs.clone(), [path!("/root/project").as_ref()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let nested = project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| {
+                    repository.read(cx).work_directory_abs_path.as_ref()
+                        == Path::new(path!("/root/project/vendor/lib"))
+                })
+                .cloned()
+                .expect("the nested repository is open")
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let form = open_dialog(
+            &workspace,
+            NewWorktreePrefill {
+                repository: Some(PathBuf::from(path!("/root/project/vendor/lib"))),
+                ..NewWorktreePrefill::default()
+            },
+            cx,
+        );
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "spike", cx);
+        let expected_path = request(&form, cx).expect("the form is valid").path;
+
+        form.update(cx, |form, cx| form.submit(true, cx));
+        cx.run_until_parked();
+
+        let worktrees = worktree_refs(&nested, cx).await;
+        assert!(
+            worktrees.contains(&(expected_path, Some("refs/heads/spike".to_string()))),
+            "{worktrees:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_mode_chosen_while_loading_survives_the_load(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/app"], cx);
+        cx.update(|_, cx| {
+            remember_choices(
+                Path::new("/work/app"),
+                &RememberedChoices {
+                    location: None,
+                    mode: Some(BranchMode::New),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        form.update_in(cx, |form, window, cx| {
+            form.set_mode(BranchMode::Existing, window, cx)
+        });
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches("/work/app", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+        assert_eq!(
+            form.read_with(cx, |form, _| form.mode()),
+            BranchMode::Existing
+        );
+    }
+
+    #[gpui::test]
+    async fn a_prefilled_base_stays_with_its_repository(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form_with_prefill(
+            &["/work/first", "/work/second"],
+            prefill_base("refs/tags/v1"),
+            cx,
+        );
+        cx.run_until_parked();
+        form.update_in(cx, |form, window, cx| {
+            let second = form.repositories()[1].clone();
+            form.select_repository(second, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(backend.answer(
+            "/work/second",
+            refs_with_branches("/work/second", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.chosen().map(|entry| entry.name.as_ref()), Some("main"));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_filter_that_matches_no_branch_creates_nothing(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/app"], cx);
+        cx.run_until_parked();
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches("/work/app", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+        let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
+        set_text(&branch_name_editor, "spike", cx);
+        assert!(request(&form, cx).is_ok());
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+
+        list.update_in(cx, |picker, window, cx| picker.set_query("zzz", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            request(&form, cx),
+            Err("Choose the branch to base the new one on".to_string())
+        );
+
+        list.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+        cx.run_until_parked();
+        assert!(request(&form, cx).is_ok());
+    }
+
+    #[gpui::test]
+    async fn the_list_selects_the_chosen_one_of_two_branches_with_the_same_name(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, form, cx) = manual_form(&["/work/app"], cx);
+        cx.run_until_parked();
+        assert!(backend.answer(
+            "/work/app",
+            RepositoryRefs {
+                default_branch: Some("origin/main".into()),
+                ..refs_with_branches(
+                    "/work/app",
+                    vec![
+                        branch("refs/heads/origin/main", false, 1),
+                        branch("refs/remotes/origin/main", false, 2),
+                    ],
+                )
+            },
+        ));
+        cx.run_until_parked();
+        let list = form.read_with(cx, |form, _| form.branch_list().clone());
+        list.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            assert!(delegate.visible_entries()[delegate.selected_index()].is_remote());
+        });
     }
 
     #[gpui::test]
@@ -5743,30 +6181,28 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_remembered_base_that_is_gone_falls_back_to_the_default(cx: &mut TestAppContext) {
+    async fn a_stored_base_from_an_older_version_is_ignored(cx: &mut TestAppContext) {
         let (_fs, project) = repository_project(&["main", "topic"], cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
         let anchor = PathBuf::from(path!("/root/project"));
-        cx.update(|_, cx| {
-            remember_choices(
-                &anchor,
-                &RememberedChoices {
-                    location: Some(path!("/root/kept").to_string()),
-                    mode: Some(BranchMode::New),
-                    base: Some("deleted-branch".to_string()),
-                },
-                cx,
-            )
+        let stored = serde_json::json!({
+            "location": path!("/root/kept"),
+            "mode": "new",
+            "base": "topic",
         });
-        cx.run_until_parked();
+        let store = cx.update(|_, cx| KeyValueStore::global(cx));
+        store
+            .write_kvp(remembered_choices_key(&anchor), stored.to_string())
+            .await
+            .expect("the store takes the value");
         let form = open_dialog(&workspace, NewWorktreePrefill::default(), cx);
         form.read_with(cx, |form, _| {
             assert_eq!(
                 form.chosen().map(|entry| entry.name.as_ref()),
                 Some("main"),
-                "a deleted base is not offered"
+                "the stored base is not restored"
             );
         });
         assert_eq!(
@@ -5780,7 +6216,6 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
         cx.run_until_parked();
 
-        let store = cx.update(|_, cx| KeyValueStore::global(cx));
         store
             .write_kvp(remembered_choices_key(&anchor), "not json".to_string())
             .await
@@ -6013,9 +6448,8 @@ mod tests {
             fn remembered_choices_read_back_equal(
                 location in prop::option::of(".*"),
                 mode in prop::option::of(prop_oneof![Just(BranchMode::New), Just(BranchMode::Existing)]),
-                base in prop::option::of(".*"),
             ) {
-                let choices = RememberedChoices { location, mode, base };
+                let choices = RememberedChoices { location, mode };
                 let json = serde_json::to_string(&choices).expect("serializes");
                 prop_assert_eq!(serde_json::from_str::<RememberedChoices>(&json).ok(), Some(choices));
             }
@@ -6028,7 +6462,7 @@ mod tests {
                 let location = location.map(PathBuf::from);
                 let default = default.map(PathBuf::from);
                 let remembered =
-                    choices_to_remember(location.clone(), default.clone(), BranchMode::Existing, None);
+                    choices_to_remember(location.clone(), default.clone(), BranchMode::Existing);
                 let restored = remembered.location.clone().map(PathBuf::from).or(default.clone());
                 prop_assert_eq!(restored, location.clone().or(default.clone()));
                 prop_assert_eq!(

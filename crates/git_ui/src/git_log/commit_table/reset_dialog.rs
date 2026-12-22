@@ -19,6 +19,7 @@ use crate::branch_operations::integrate::{
     is_protected_remote_reference, protected_branch_patterns,
 };
 use crate::branch_operations::{BranchContext, BranchNotice};
+use crate::git_log::changes_browser::commit_data;
 use crate::git_panel::GitPanel;
 use crate::merge_tool::conflict_resolution::labels::short_hash;
 
@@ -377,14 +378,20 @@ async fn execute_reset(
     mode: GitResetMode,
     presentation: ResetPresentation,
     cx: &mut AsyncWindowContext,
-) {
+) -> bool {
     match reset(context, target, mode, cx).await {
-        Ok(()) => notify(
-            context,
-            BranchNotice::info(presentation.success_message),
-            cx,
-        ),
-        Err(error) => notify(context, failure_notice(presentation, &error), cx),
+        Ok(()) => {
+            notify(
+                context,
+                BranchNotice::info(presentation.success_message),
+                cx,
+            );
+            true
+        }
+        Err(error) => {
+            notify(context, failure_notice(presentation, &error), cx);
+            false
+        }
     }
 }
 
@@ -419,12 +426,28 @@ pub(crate) fn reset_current_branch_to(
 
 pub(crate) fn undo_commit(
     context: BranchContext,
-    commit: MenuCommit,
+    mut commit: MenuCommit,
     window: &mut Window,
     cx: &mut App,
 ) {
     window
         .spawn(cx, async move |cx| {
+            if commit.data.is_none() {
+                match commit_data(&context.repository.downgrade(), commit.sha, cx).await {
+                    Ok(data) => {
+                        commit.parents = data.parents.to_vec();
+                        commit.data = Some(data);
+                    }
+                    Err(error) => {
+                        notify(
+                            &context,
+                            failure_notice(UNDO_COMMIT_PRESENTATION, &error),
+                            cx,
+                        );
+                        return;
+                    }
+                }
+            }
             if let Some(description) = undo_commit_check(&context, &commit, cx).await {
                 let answer = cx.prompt(
                     PromptLevel::Critical,
@@ -442,7 +465,7 @@ pub(crate) fn undo_commit(
                 .await
                 .log_err()
                 .map(|target| target.message);
-            execute_reset(
+            let undone = execute_reset(
                 &context,
                 parent.to_string(),
                 GitResetMode::Soft,
@@ -450,7 +473,7 @@ pub(crate) fn undo_commit(
                 cx,
             )
             .await;
-            if let Some(message) = message {
+            if undone && let Some(message) = message {
                 set_commit_message(&context, message, cx);
             }
         })

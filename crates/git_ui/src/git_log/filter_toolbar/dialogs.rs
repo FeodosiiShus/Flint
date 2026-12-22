@@ -13,7 +13,7 @@ use ui::{
 use util::ResultExt as _;
 use workspace::ModalView;
 
-use super::model::{self, DateField, REFERENCE_DATE};
+use super::model::{self, DateField, REFERENCE_DATE, SECONDS_PER_DAY};
 use crate::branch_operations::manage::settle;
 use crate::branch_operations::ref_suggestions::{
     HighlightMove, MAX_SUGGESTIONS, RefSuggestion, highlighted_suggestion, move_highlight,
@@ -311,7 +311,7 @@ impl DatePeriodDialog {
         };
         let before = if self.before_enabled {
             match self.parse(&self.before_editor, cx) {
-                Some(before) => Some(before),
+                Some(before) => Some(before + SECONDS_PER_DAY - 1),
                 None => {
                     self.error = Some(BEFORE_ERROR.into());
                     cx.notify();

@@ -30,7 +30,7 @@ use futures::{
         mpsc,
         oneshot::{self, Canceled},
     },
-    future::{self, BoxFuture, Shared},
+    future::{self, BoxFuture, LocalBoxFuture, Shared},
     stream::{FuturesOrdered, FuturesUnordered},
 };
 use git::{
@@ -161,6 +161,20 @@ struct SharedDiffs {
     uncommitted: Option<Entity<BufferDiff>>,
 }
 
+struct IndexTextWrite {
+    path: RepoPath,
+    content: Option<String>,
+    encoding: &'static encoding_rs::Encoding,
+    has_bom: bool,
+    line_ending: text::LineEnding,
+    hunk_staging_operation_count: Option<usize>,
+}
+
+struct QueuedIndexWrite {
+    finished: Shared<oneshot::Receiver<()>>,
+    whole_file: bool,
+}
+
 struct BufferGitState {
     unstaged_diff: Option<WeakEntity<BufferDiff>>,
     staged_diff: Option<(WeakEntity<BufferDiff>, Entity<Buffer>)>,
@@ -185,8 +199,15 @@ struct BufferGitState {
     hunk_staging_operation_count: usize,
     hunk_staging_operation_count_as_of_write: usize,
 
+    /// The last whole file write, or hunk write queued behind one. Until its
+    /// result is loaded, `index_text` is stale and must not be the base of
+    /// another index write.
+    queued_index_write: Option<QueuedIndexWrite>,
+    index_written_since_load: bool,
+
     head_text: Option<Arc<str>>,
     index_text: Option<Arc<str>>,
+    index_line_ending: Option<text::LineEnding>,
     /// The optimistic, in-flight index state: the sole input to the index write,
     /// expressed relative to the currently-loaded index text (`I0`). Never shown
     /// to any view (views use per-diff pending hunks). Cleared when a
@@ -204,6 +225,15 @@ struct BufferGitState {
     head_changed: bool,
     index_changed: bool,
     language_changed: bool,
+}
+
+fn first_line_ending(text: &str) -> Option<text::LineEnding> {
+    let newline = text.find('\n')?;
+    Some(if text[..newline].ends_with('\r') {
+        text::LineEnding::Windows
+    } else {
+        text::LineEnding::Unix
+    })
 }
 
 fn pending_hunks(
@@ -727,11 +757,13 @@ pub struct Repository {
     active_jobs: HashMap<JobId, JobInfo>,
     job_debug_queue: job_debug_queue::GitJobDebugQueue,
     pending_ops: SumTree<PendingOps>,
+    last_pending_op_ids: HashMap<RepoPath, PendingOpId>,
     job_id: JobId,
     askpass_delegates: RemoteAskPassDelegates,
     latest_askpass_id: u64,
     repository_state: Shared<Task<Result<RepositoryState, String>>>,
     initial_graph_data: HashMap<(LogSource, LogOrder), InitialGitGraphData>,
+    scanned_tags: Vec<Tag>,
     commit_data_handler: CommitDataHandlerState,
     commit_data: HashMap<Oid, CommitDataState>,
 }
@@ -915,6 +947,26 @@ enum GitJobKey {
     ReloadBufferDiffBases,
     RefreshStatuses,
     ReloadGitState,
+}
+
+impl GitJob {
+    fn is_superseded_by(&self, later_jobs: &VecDeque<GitJob>) -> bool {
+        match &self.key {
+            None => false,
+            // An unkeyed job, such as a commit, may read the index, so it must see this write.
+            Some(key @ GitJobKey::WriteIndex(_)) => later_jobs
+                .iter()
+                .map_while(|later_job| later_job.key.as_ref())
+                .any(|later_key| later_key == key),
+            Some(
+                key @ (GitJobKey::ReloadBufferDiffBases
+                | GitJobKey::RefreshStatuses
+                | GitJobKey::ReloadGitState),
+            ) => later_jobs
+                .iter()
+                .any(|later_job| later_job.key.as_ref() == Some(key)),
+        }
+    }
 }
 
 impl GitStore {
@@ -1511,6 +1563,21 @@ impl GitStore {
         if worktree_ranges.is_empty() {
             return Ok(());
         }
+        let buffer_id = buffer.read(cx).remote_id();
+        self.write_hunks(
+            buffer_id,
+            move |this, cx| this.prepare_stage_hunks(buffer, unstaged_diff, worktree_ranges, cx),
+            cx,
+        )
+    }
+
+    fn prepare_stage_hunks(
+        &mut self,
+        buffer: Entity<Buffer>,
+        unstaged_diff: Entity<BufferDiff>,
+        worktree_ranges: Vec<Range<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>> {
         let buffer_snapshot = buffer.read(cx).snapshot();
         let buffer_id = buffer_snapshot.remote_id();
         let file_exists = buffer_snapshot
@@ -1608,8 +1675,7 @@ impl GitStore {
             diff.set_pending_hunks(&unstaged_pending, &buffer_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
-        Ok(())
+        Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
     /// Unstages the worktree changes covered by `worktree_ranges`, acting on the
@@ -1626,6 +1692,28 @@ impl GitStore {
         if worktree_ranges.is_empty() {
             return Ok(());
         }
+        let buffer_id = buffer.read(cx).remote_id();
+        self.write_hunks(
+            buffer_id,
+            move |this, cx| {
+                this.prepare_unstage_uncommitted_hunks(
+                    buffer,
+                    uncommitted_diff,
+                    worktree_ranges,
+                    cx,
+                )
+            },
+            cx,
+        )
+    }
+
+    fn prepare_unstage_uncommitted_hunks(
+        &mut self,
+        buffer: Entity<Buffer>,
+        uncommitted_diff: Entity<BufferDiff>,
+        worktree_ranges: Vec<Range<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>> {
         let buffer_snapshot = buffer.read(cx).snapshot();
         let buffer_id = buffer_snapshot.remote_id();
         let file_exists = buffer_snapshot
@@ -1668,8 +1756,7 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &buffer_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
-        Ok(())
+        Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
     /// Unstages staged (HEAD-vs-index) hunks covered by `index_ranges` (in the
@@ -1691,6 +1778,22 @@ impl GitStore {
             .buffer_ids_by_index_text_buffer_id
             .get(&index_buffer_id)
             .context("failed to find git state for index text buffer")?;
+        self.write_hunks(
+            buffer_id,
+            move |this, cx| {
+                this.prepare_unstage_staged_hunks(buffer_id, staged_diff, index_ranges, cx)
+            },
+            cx,
+        )
+    }
+
+    fn prepare_unstage_staged_hunks(
+        &mut self,
+        buffer_id: BufferId,
+        staged_diff: Entity<BufferDiff>,
+        index_ranges: Vec<Range<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>> {
         let diff_state = self
             .diffs
             .get(&buffer_id)
@@ -1724,21 +1827,246 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &index_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
+        Ok(self.prepare_optimistic_index_write(buffer_id, cx))
+    }
+
+    fn index_line_ending(&self, buffer_id: BufferId, cx: &App) -> text::LineEnding {
+        self.diffs
+            .get(&buffer_id)
+            .and_then(|diff_state| diff_state.read(cx).index_line_ending)
+            .or_else(|| {
+                self.buffer_store
+                    .read(cx)
+                    .get(buffer_id)
+                    .map(|buffer| buffer.read(cx).line_ending())
+            })
+            .unwrap_or(text::LineEnding::Unix)
+    }
+
+    fn write_hunks(
+        &mut self,
+        buffer_id: BufferId,
+        prepare: impl FnOnce(
+            &mut Self,
+            &mut Context<Self>,
+        ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>>
+        + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let index_is_stale = self
+            .diffs
+            .get(&buffer_id)
+            .is_some_and(|diff_state| diff_state.read(cx).queued_index_write.is_some());
+        if index_is_stale {
+            return self.defer_hunk_write(buffer_id, prepare, cx);
+        }
+        if let Some((repository, index_write)) = prepare(self, cx)? {
+            let written = repository.update(cx, |repository, cx| {
+                repository.spawn_set_index_text_job(index_write, cx)
+            });
+            self.report_index_write(buffer_id, written, cx);
+        }
         Ok(())
     }
 
-    /// Derives the desired index text from the buffer's optimistic patch and
-    /// schedules the write.
-    fn write_optimistic_index(&mut self, buffer_id: BufferId, cx: &mut Context<Self>) {
+    /// Queues a hunk write whose base is the index as the jobs queued before it leave it.
+    fn defer_hunk_write(
+        &mut self,
+        buffer_id: BufferId,
+        prepare: impl FnOnce(
+            &mut Self,
+            &mut Context<Self>,
+        ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>>
+        + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let diff_state = self
+            .diffs
+            .get(&buffer_id)
+            .cloned()
+            .context("failed to find git state for buffer")?;
+        let (repository, repo_path) = self
+            .repository_and_path_for_buffer_id(buffer_id, cx)
+            .context("buffer is no longer in a git repository")?;
+        let is_symlink = self
+            .buffer_store
+            .read(cx)
+            .get(buffer_id)
+            .is_some_and(|buffer| Self::buffer_is_symlink(&buffer, cx));
+        let (finished_sender, finished) = oneshot::channel::<()>();
+        diff_state.update(cx, |diff_state, _| {
+            diff_state.queued_index_write = Some(QueuedIndexWrite {
+                finished: finished.shared(),
+                whole_file: false,
+            });
+        });
+
+        let this = cx.weak_entity();
+        // Everything runs inside this one job, because a job queued from here would land behind
+        // a commit the user requested in the meantime.
+        let written = repository.update(cx, |repository, _| {
+            repository.send_job(
+                "deferred_hunk_write",
+                None,
+                move |state, mut cx| async move {
+                    let result: Result<()> = async {
+                        let diff_bases = if is_symlink {
+                            DiffBasesChange::SetBoth(None)
+                        } else {
+                            Repository::load_diff_bases(state.clone(), buffer_id, repo_path).await?
+                        };
+                        Self::apply_loaded_diff_bases(&this, buffer_id, diff_bases, &mut cx)
+                            .await?;
+                        let prepared = this.update(&mut cx, prepare)??;
+                        if let Some((repository, index_write)) = prepared {
+                            let write = repository.update(&mut cx, |repository, cx| {
+                                repository.index_text_write_job(index_write, cx)
+                            });
+                            write(state, cx.clone()).await?;
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    drop(finished_sender);
+                    result
+                },
+            )
+        });
+        self.report_index_write(buffer_id, written, cx);
+        Ok(())
+    }
+
+    async fn apply_loaded_diff_bases(
+        this: &WeakEntity<Self>,
+        buffer_id: BufferId,
+        diff_bases: DiffBasesChange,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let recalculation = this.update(cx, |this, cx| {
+            let buffer = this
+                .buffer_store
+                .read(cx)
+                .get(buffer_id)
+                .context("buffer was closed")?;
+            this.apply_diff_bases_change(&buffer, Some(diff_bases), cx);
+            let diff_state = this
+                .diffs
+                .get(&buffer_id)
+                .context("failed to find git state for buffer")?;
+            anyhow::Ok(diff_state.update(cx, |diff_state, _| diff_state.wait_for_recalculation()))
+        })??;
+        if let Some(recalculation) = recalculation {
+            recalculation.await;
+        }
+        Ok(())
+    }
+
+    async fn reload_stale_diff_bases(
+        this: &Entity<Self>,
+        buffer_id: BufferId,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let diff_bases = this.update(cx, |this, cx| {
+            let diff_state = this.diffs.get(&buffer_id)?;
+            if !diff_state.read(cx).index_written_since_load {
+                return None;
+            }
+            let buffer = this.buffer_store.read(cx).get(buffer_id)?;
+            if Self::buffer_is_symlink(&buffer, cx) {
+                return Some(Task::ready(Ok(DiffBasesChange::SetBoth(None))));
+            }
+            let (repository, repo_path) = this.repository_and_path_for_buffer_id(buffer_id, cx)?;
+            Some(repository.update(cx, |repository, cx| {
+                repository.load_committed_text(buffer_id, repo_path, cx)
+            }))
+        });
+        if let Some(diff_bases) = diff_bases {
+            Self::apply_loaded_diff_bases(&this.downgrade(), buffer_id, diff_bases.await?, cx)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn apply_diff_bases_change(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        diff_bases_change: Option<DiffBasesChange>,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer_snapshot = buffer.read(cx).text_snapshot();
+        let buffer_id = buffer_snapshot.remote_id();
         let Some(diff_state) = self.diffs.get(&buffer_id) else {
             return;
         };
-        let new_index_text = diff_state
+
+        let downstream_client = self.downstream_client();
+        diff_state.update(cx, |diff_state, cx| {
+            use proto::update_diff_bases::Mode;
+
+            if let Some((client, project_id)) = downstream_client {
+                let (staged_text, committed_text, mode) = match diff_bases_change.clone() {
+                    Some(DiffBasesChange::SetIndex(index)) => (index, None, Mode::IndexOnly),
+                    Some(DiffBasesChange::SetHead(head)) => (None, head, Mode::HeadOnly),
+                    Some(DiffBasesChange::SetEach { index, head }) => {
+                        (index, head, Mode::IndexAndHead)
+                    }
+                    Some(DiffBasesChange::SetBoth(text)) => (None, text, Mode::IndexMatchesHead),
+                    None => (None, None, Mode::Unchanged),
+                };
+                client
+                    .send(proto::UpdateDiffBases {
+                        project_id: project_id.to_proto(),
+                        buffer_id: buffer_id.to_proto(),
+                        staged_text,
+                        committed_text,
+                        mode: mode as i32,
+                    })
+                    .log_err();
+            }
+
+            diff_state.diff_bases_changed(buffer_snapshot, diff_bases_change, cx);
+        });
+    }
+
+    /// Derives the desired index text from the buffer's optimistic patch. The
+    /// caller must perform the returned write.
+    fn prepare_optimistic_index_write(
+        &mut self,
+        buffer_id: BufferId,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Repository>, IndexTextWrite)> {
+        let diff_state = self.diffs.get(&buffer_id)?;
+        let content = diff_state
             .read(cx)
             .pending_index_text(cx)
             .map(|rope| rope.to_string());
-        self.write_index_text_for_buffer_id(buffer_id, new_index_text, cx);
+        let hunk_staging_operation_count = diff_state.update(cx, |diff_state, _| {
+            diff_state.hunk_staging_operation_count += 1;
+            diff_state.hunk_staging_operation_count
+        });
+        let (repository, path) = self.repository_and_path_for_buffer_id(buffer_id, cx)?;
+        let (encoding, has_bom) = self
+            .buffer_store
+            .read(cx)
+            .get(buffer_id)
+            .map(|buffer| {
+                let buffer = buffer.read(cx);
+                (buffer.encoding(), buffer.has_bom())
+            })
+            .unwrap_or((encoding_rs::UTF_8, false));
+        let line_ending = self.index_line_ending(buffer_id, cx);
+        log::debug!("hunks changed for {}", path.as_unix_str());
+        Some((
+            repository,
+            IndexTextWrite {
+                path,
+                content,
+                encoding,
+                has_bom,
+                line_ending,
+                hunk_staging_operation_count: Some(hunk_staging_operation_count),
+            },
+        ))
     }
 
     pub fn open_diff_since(
@@ -2548,8 +2876,31 @@ impl GitStore {
                     let downstream = downstream
                         .as_ref()
                         .map(|downstream| downstream.updates_tx.clone());
-                    cx.spawn(async move |_, cx| {
-                        let paths_by_git_repo = paths_by_git_repo.await;
+                    cx.spawn(async move |this, cx| {
+                        let mut paths_by_git_repo = paths_by_git_repo.await;
+                        let changed_repositories = paths_by_git_repo
+                            .iter()
+                            .filter(|(_, paths)| !paths.is_empty())
+                            .map(|(repository, _)| repository.clone())
+                            .collect::<Vec<_>>();
+                        let Ok(enclosing_repositories) = this.read_with(cx, |this, cx| {
+                            changed_repositories
+                                .iter()
+                                .flat_map(|repository| {
+                                    let work_directory =
+                                        repository.read(cx).work_directory_abs_path.clone();
+                                    this.enclosing_repositories(&work_directory, cx)
+                                })
+                                .collect::<Vec<_>>()
+                        }) else {
+                            return;
+                        };
+                        for (repository, nested_path) in enclosing_repositories {
+                            paths_by_git_repo
+                                .entry(repository)
+                                .or_default()
+                                .push(nested_path);
+                        }
                         for (repo, paths) in paths_by_git_repo {
                             repo.update(cx, |repo, cx| {
                                 repo.paths_changed(paths, downstream.clone(), cx);
@@ -2687,6 +3038,35 @@ impl GitStore {
     }
 
     /// Update our list of repositories and schedule git scans in response to a notification from a worktree,
+    /// The repositories `work_directory` is nested in, each with the path it has there. A commit or
+    /// an edit in a submodule changes the submodule's own status in every one of them.
+    fn enclosing_repositories(
+        &self,
+        work_directory: &Path,
+        cx: &App,
+    ) -> Vec<(Entity<Repository>, RepoPath)> {
+        let mut enclosing = Vec::new();
+        let mut nested: Arc<Path> = work_directory.into();
+        while let Some((repository, outer, path)) = self
+            .repositories
+            .values()
+            .filter_map(|repository| {
+                let snapshot = &repository.read(cx).snapshot;
+                let outer = snapshot.work_directory_abs_path.clone();
+                if outer == nested {
+                    return None;
+                }
+                let path = snapshot.abs_path_to_repo_path(&nested)?;
+                Some((repository.clone(), outer, path))
+            })
+            .max_by_key(|(_, outer, _)| outer.components().count())
+        {
+            enclosing.push((repository, path));
+            nested = outer;
+        }
+        enclosing
+    }
+
     fn update_repositories_from_worktree(
         &mut self,
         worktree_id: WorktreeId,
@@ -2697,6 +3077,7 @@ impl GitStore {
         cx: &mut Context<Self>,
     ) {
         let mut removed_ids = Vec::new();
+        let mut active_repository_removed = false;
 
         let is_trusted = TrustedWorktrees::try_get_global(cx)
             .map(|trusted_worktrees| {
@@ -2807,11 +3188,19 @@ impl GitStore {
             }
         }
 
-        for id in removed_ids {
-            if self.active_repo_id == Some(id) {
-                self.active_repo_id = None;
-                cx.emit(GitStoreEvent::ActiveRepositoryChanged(None));
+        for update in updated_git_repositories.iter() {
+            let Some(work_directory) = &update.new_work_directory_abs_path else {
+                continue;
+            };
+            for (repository, nested_path) in self.enclosing_repositories(work_directory, cx) {
+                repository.update(cx, |repository, cx| {
+                    repository.paths_changed(vec![nested_path], updates_tx.clone(), cx)
+                });
             }
+        }
+
+        for id in removed_ids {
+            active_repository_removed |= self.active_repo_id == Some(id);
             self.display_diffs.remove(&id);
             self.repositories.remove(&id);
             if let Some(updates_tx) = updates_tx.as_ref() {
@@ -2819,6 +3208,11 @@ impl GitStore {
                     .unbounded_send(DownstreamUpdate::RemoveRepository(id))
                     .ok();
             }
+        }
+
+        if active_repository_removed {
+            self.active_repo_id = self.repositories.keys().next().copied();
+            cx.emit(GitStoreEvent::ActiveRepositoryChanged(self.active_repo_id));
         }
     }
 
@@ -3232,44 +3626,14 @@ impl GitStore {
         }
     }
 
-    fn write_index_text_for_buffer_id(
+    fn report_index_write(
         &mut self,
         buffer_id: BufferId,
-        new_index_text: Option<String>,
+        written: oneshot::Receiver<Result<()>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(diff_state) = self.diffs.get(&buffer_id) else {
-            return;
-        };
-        let hunk_staging_operation_count = diff_state.update(cx, |diff_state, _| {
-            diff_state.hunk_staging_operation_count += 1;
-            diff_state.hunk_staging_operation_count
-        });
-        let Some((repo, path)) = self.repository_and_path_for_buffer_id(buffer_id, cx) else {
-            return;
-        };
-        let (encoding, has_bom) = self
-            .buffer_store
-            .read(cx)
-            .get(buffer_id)
-            .map(|buffer| {
-                let buffer = buffer.read(cx);
-                (buffer.encoding(), buffer.has_bom())
-            })
-            .unwrap_or((encoding_rs::UTF_8, false));
-        let recv = repo.update(cx, |repo, cx| {
-            log::debug!("hunks changed for {}", path.as_unix_str());
-            repo.spawn_set_index_text_job(
-                path,
-                new_index_text,
-                encoding,
-                has_bom,
-                Some(hunk_staging_operation_count),
-                cx,
-            )
-        });
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(error)) = cx.background_spawn(recv).await {
+            if let Ok(Err(error)) = cx.background_spawn(written).await {
                 this.update(cx, |this, cx| {
                     if let Some(diff_state) = this.diffs.get(&buffer_id).cloned() {
                         diff_state.update(cx, |diff_state, cx| {
@@ -3612,8 +3976,11 @@ impl GitStore {
     ) -> Result<proto::RemoteMessageResponse> {
         let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
         let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
-        let fetch_options =
-            FetchOptions::from_proto(envelope.payload.remote, envelope.payload.unshallow);
+        let fetch_options = FetchOptions::from_proto(
+            envelope.payload.remote,
+            envelope.payload.unshallow,
+            envelope.payload.branch,
+        );
         let askpass_id = envelope.payload.askpass_id;
 
         let askpass = make_remote_delegate(
@@ -3862,7 +4229,7 @@ impl GitStore {
         let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
         let repo_path = RepoPath::from_proto(&envelope.payload.path)?;
 
-        let (encoding, has_bom) = cx.update(|cx| {
+        let (encoding, has_bom, line_ending) = cx.update(|cx| {
             repository_handle
                 .read(cx)
                 .repo_path_to_project_path(&repo_path, cx)
@@ -3874,19 +4241,23 @@ impl GitStore {
                 })
                 .map(|buffer| {
                     let buffer = buffer.read(cx);
-                    (buffer.encoding(), buffer.has_bom())
+                    let line_ending = this.read(cx).index_line_ending(buffer.remote_id(), cx);
+                    (buffer.encoding(), buffer.has_bom(), line_ending)
                 })
-                .unwrap_or((encoding_rs::UTF_8, false))
+                .unwrap_or((encoding_rs::UTF_8, false, text::LineEnding::Unix))
         });
 
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
                 repository_handle.spawn_set_index_text_job(
-                    repo_path,
-                    envelope.payload.text,
-                    encoding,
-                    has_bom,
-                    None,
+                    IndexTextWrite {
+                        path: repo_path,
+                        content: envelope.payload.text,
+                        encoding,
+                        has_bom,
+                        line_ending,
+                        hunk_staging_operation_count: None,
+                    },
                     cx,
                 )
             })
@@ -4982,6 +5353,7 @@ impl GitStore {
             })
             .context("missing buffer")?
             .await?;
+        Self::reload_stale_diff_bases(&this, buffer_id, &mut cx).await?;
         this.update(&mut cx, |this, _| {
             let shared_diffs = this
                 .shared_diffs
@@ -5006,6 +5378,7 @@ impl GitStore {
             })
             .context("missing buffer")?
             .await?;
+        Self::reload_stale_diff_bases(&this, buffer_id, &mut cx).await?;
         this.update(&mut cx, |this, _| {
             let shared_diffs = this
                 .shared_diffs
@@ -5445,6 +5818,21 @@ impl GitStore {
 }
 
 impl BufferGitState {
+    fn queued_index_write_finished(&self) -> bool {
+        self.queued_index_write
+            .as_ref()
+            .is_some_and(|index_write| index_write.finished.clone().now_or_never().is_some())
+    }
+
+    fn record_index_write(&mut self, hunk_staging_operation_count: Option<usize>) {
+        self.index_written_since_load = true;
+        if let Some(hunk_staging_operation_count) = hunk_staging_operation_count {
+            self.hunk_staging_operation_count_as_of_write = self
+                .hunk_staging_operation_count_as_of_write
+                .max(hunk_staging_operation_count);
+        }
+    }
+
     fn new(_git_store: WeakEntity<GitStore>, _cx: &mut Context<Self>) -> Self {
         Self {
             unstaged_diff: Default::default(),
@@ -5457,8 +5845,11 @@ impl BufferGitState {
             recalculating_tx: postage::watch::channel_with(false).0,
             hunk_staging_operation_count: 0,
             hunk_staging_operation_count_as_of_write: 0,
+            queued_index_write: None,
+            index_written_since_load: false,
             head_text: Default::default(),
             index_text: Default::default(),
+            index_line_ending: None,
             pending_index_edits: Some(Vec::new()),
             oid_texts: Default::default(),
             head_text_buffer: WeakEntity::new_invalid(),
@@ -5746,8 +6137,10 @@ impl BufferGitState {
         diff_bases_change: Option<DiffBasesChange>,
         cx: &mut Context<Self>,
     ) {
+        self.index_written_since_load = false;
         match diff_bases_change {
             Some(DiffBasesChange::SetIndex(index)) => {
+                self.index_line_ending = index.as_deref().and_then(first_line_ending);
                 self.index_text = index.map(|mut index| {
                     text::LineEnding::normalize(&mut index);
                     Arc::from(index.as_str())
@@ -5762,6 +6155,7 @@ impl BufferGitState {
                 self.head_changed = true;
             }
             Some(DiffBasesChange::SetBoth(text)) => {
+                self.index_line_ending = text.as_deref().and_then(first_line_ending);
                 let text = text.map(|mut text| {
                     text::LineEnding::normalize(&mut text);
                     Arc::from(text.as_str())
@@ -5772,6 +6166,7 @@ impl BufferGitState {
                 self.index_changed = true;
             }
             Some(DiffBasesChange::SetEach { index, head }) => {
+                self.index_line_ending = index.as_deref().and_then(first_line_ending);
                 self.index_text = index.map(|mut index| {
                     text::LineEnding::normalize(&mut index);
                     Arc::from(index.as_str())
@@ -6027,7 +6422,27 @@ impl BufferGitState {
             }
 
             this.update(cx, |this, cx| {
-                this.clear_pending_index_edits();
+                // An edit recalculates the diffs against the index loaded before the last write, which
+                // lacks the written hunks: the next write has to add them again.
+                let clear_pending_hunks = !this.index_written_since_load;
+                if clear_pending_hunks {
+                    this.clear_pending_index_edits();
+                    if this.queued_index_write_finished() {
+                        this.queued_index_write = None;
+                    }
+                } else if index_changed {
+                    // The pending edits are offsets into the index text replaced below, and the
+                    // new text is already older than the last write: the next write has to load
+                    // the index again.
+                    this.clear_pending_index_edits();
+                    if this.queued_index_write.is_none() {
+                        let (_, finished) = oneshot::channel();
+                        this.queued_index_write = Some(QueuedIndexWrite {
+                            finished: finished.shared(),
+                            whole_file: true,
+                        });
+                    }
+                }
 
                 if let (Some(staged_diff), Some(new_staged_diff)) =
                     (staged_diff.as_ref(), new_staged_diff.clone())
@@ -6047,7 +6462,12 @@ impl BufferGitState {
                                 head_text_buffer.fast_forward(edited_head_text, cx)
                             });
                         }
-                        diff.set_snapshot_with_secondary(new_staged_diff, None, true, cx)
+                        diff.set_snapshot_with_secondary(
+                            new_staged_diff,
+                            None,
+                            clear_pending_hunks,
+                            cx,
+                        )
                     });
                 }
 
@@ -6062,7 +6482,12 @@ impl BufferGitState {
                                 index_text_buffer.fast_forward(edited_index_text, cx)
                             });
                         }
-                        diff.set_snapshot_with_secondary(new_unstaged_diff, None, true, cx)
+                        diff.set_snapshot_with_secondary(
+                            new_unstaged_diff,
+                            None,
+                            clear_pending_hunks,
+                            cx,
+                        )
                     }))
                 } else {
                     None
@@ -6082,7 +6507,7 @@ impl BufferGitState {
                         diff.set_snapshot_with_secondary(
                             new_uncommitted_diff,
                             unstaged_changed_range.flatten(),
-                            true,
+                            clear_pending_hunks,
                             cx,
                         )
                     });
@@ -6313,9 +6738,7 @@ impl RepositorySnapshot {
                             current_new_entry = new_statuses.next();
                         }
                         Ordering::Equal => {
-                            if new_entry.status != old_entry.status
-                                || new_entry.diff_stat != old_entry.diff_stat
-                            {
+                            if new_entry != old_entry {
                                 updated_statuses.push(new_entry.to_proto());
                             }
                             current_old_entry = old_statuses.next();
@@ -6682,6 +7105,7 @@ impl Repository {
             snapshot,
             unshallow_state: UnshallowState::default(),
             pending_ops: Default::default(),
+            last_pending_op_ids: Default::default(),
             repository_state: Task::ready(Err("not yet initialized".into())).shared(),
             _worker_task: Task::ready(()),
             commit_message_buffer: None,
@@ -6693,6 +7117,7 @@ impl Repository {
             active_jobs: Default::default(),
             job_debug_queue: job_debug_queue::GitJobDebugQueue::new(),
             initial_graph_data: Default::default(),
+            scanned_tags: Vec::new(),
             commit_data: Default::default(),
             commit_data_handler: CommitDataHandlerState::Closed,
         };
@@ -6736,6 +7161,7 @@ impl Repository {
             object_read_limiter,
             console: None,
             pending_ops: Default::default(),
+            last_pending_op_ids: Default::default(),
             paths_needing_status_update: Default::default(),
             job_sender,
             _worker_task: worker_task,
@@ -6746,6 +7172,7 @@ impl Repository {
             job_debug_queue: job_debug_queue::GitJobDebugQueue::new(),
             job_id: 0,
             initial_graph_data: Default::default(),
+            scanned_tags: Vec::new(),
             commit_data: Default::default(),
             commit_data_handler: CommitDataHandlerState::Closed,
         }
@@ -6756,7 +7183,7 @@ impl Repository {
         // otherwise we don't need to refresh the graph state
         match event {
             RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged => {
-                if self.scan_id > 2 {
+                if self.scan_id > 1 {
                     self.initial_graph_data.clear();
                 }
             }
@@ -6922,46 +7349,7 @@ impl Repository {
 
                 git_store.update(&mut cx, |git_store, cx| {
                     for (buffer, diff_bases_change) in buffer_diff_base_changes {
-                        let buffer_snapshot = buffer.read(cx).text_snapshot();
-                        let buffer_id = buffer_snapshot.remote_id();
-                        let Some(diff_state) = git_store.diffs.get(&buffer_id) else {
-                            continue;
-                        };
-
-                        let downstream_client = git_store.downstream_client();
-                        diff_state.update(cx, |diff_state, cx| {
-                            use proto::update_diff_bases::Mode;
-
-                            if let Some((client, project_id)) = downstream_client {
-                                let (staged_text, committed_text, mode) =
-                                    match diff_bases_change.clone() {
-                                        Some(DiffBasesChange::SetIndex(index)) => {
-                                            (index, None, Mode::IndexOnly)
-                                        }
-                                        Some(DiffBasesChange::SetHead(head)) => {
-                                            (None, head, Mode::HeadOnly)
-                                        }
-                                        Some(DiffBasesChange::SetEach { index, head }) => {
-                                            (index, head, Mode::IndexAndHead)
-                                        }
-                                        Some(DiffBasesChange::SetBoth(text)) => {
-                                            (None, text, Mode::IndexMatchesHead)
-                                        }
-                                        None => (None, None, Mode::Unchanged),
-                                    };
-                                client
-                                    .send(proto::UpdateDiffBases {
-                                        project_id: project_id.to_proto(),
-                                        buffer_id: buffer_id.to_proto(),
-                                        staged_text,
-                                        committed_text,
-                                        mode: mode as i32,
-                                    })
-                                    .log_err();
-                            }
-
-                            diff_state.diff_bases_changed(buffer_snapshot, diff_bases_change, cx);
-                        });
+                        git_store.apply_diff_bases_change(&buffer, diff_bases_change, cx);
                     }
                 })
             },
@@ -7216,51 +7604,46 @@ impl Repository {
     ) -> Task<Result<()>> {
         let commit = commit.to_string();
         let id = self.id;
+        let tracked_paths = paths.clone();
+
+        let checked_out: oneshot::Receiver<Result<()>> = self.send_git_operation(
+            "checkout_files",
+            Some(format!("git checkout {}", commit).into()),
+            move |git_repo, _| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .checkout_files(commit, paths, environment.clone())
+                            .await
+                    }
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::GitCheckoutFiles {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                commit,
+                                paths: paths
+                                    .into_iter()
+                                    .map(|p| p.as_unix_str().to_owned())
+                                    .collect(),
+                            })
+                            .await?;
+
+                        Ok(())
+                    }
+                }
+            },
+        );
 
         self.spawn_job_with_tracking(
-            paths.clone(),
+            tracked_paths,
             pending_op::GitStatus::Reverted,
             cx,
-            async move |this, cx| {
-                this.update(cx, |this, _cx| {
-                    this.send_git_operation(
-                        "checkout_files",
-                        Some(format!("git checkout {}", commit).into()),
-                        move |git_repo, _| async move {
-                            match git_repo {
-                                RepositoryState::Local(LocalRepositoryState {
-                                    backend,
-                                    environment,
-                                    ..
-                                }) => {
-                                    backend
-                                        .checkout_files(commit, paths, environment.clone())
-                                        .await
-                                }
-                                RepositoryState::Remote(RemoteRepositoryState {
-                                    project_id,
-                                    client,
-                                }) => {
-                                    client
-                                        .request(proto::GitCheckoutFiles {
-                                            project_id: project_id.0,
-                                            repository_id: id.to_proto(),
-                                            commit,
-                                            paths: paths
-                                                .into_iter()
-                                                .map(|p| p.as_unix_str().to_owned())
-                                                .collect(),
-                                        })
-                                        .await?;
-
-                                    Ok(())
-                                }
-                            }
-                        },
-                    )
-                })?
-                .await?
-            },
+            async move |_, _| checked_out.await?,
         )
     }
 
@@ -8570,214 +8953,262 @@ impl Repository {
             format!("git reset {paths}")
         };
         let job_key = GitJobKey::WriteIndex(entries.clone());
+        let (finished_sender, finished) = oneshot::channel::<()>();
+        let finished = finished.shared();
+        for (_, diff_state) in self.open_buffer_git_states(&entries, &git_store, cx) {
+            diff_state.update(cx, |diff_state, _| {
+                diff_state.queued_index_write = Some(QueuedIndexWrite {
+                    finished: finished.clone(),
+                    whole_file: true,
+                });
+            });
+        }
+
+        let saved = (!save_tasks.is_empty()).then(|| {
+            let (saved_sender, saved) = oneshot::channel();
+            cx.spawn(async move |_, _| {
+                let result = async {
+                    for save_task in save_tasks {
+                        save_task.await?;
+                    }
+                    anyhow::Ok(())
+                }
+                .await;
+                saved_sender.send(result).ok();
+            })
+            .detach();
+            saved
+        });
+        let tracked_paths = entries.clone();
+        let weak_this = cx.weak_entity();
+        let written: oneshot::Receiver<Result<()>> = self.send_keyed_job(
+            "stage_or_unstage_entries",
+            Some(job_key),
+            Some(status.into()),
+            false,
+            move |git_repo, mut cx| async move {
+                if let Some(saved) = saved
+                    && let Err(error) = saved
+                        .await
+                        .context("saving buffers before staging")
+                        .and_then(|result| result)
+                {
+                    // This job may have replaced an earlier hunk write, whose operation would stay
+                    // pending forever and block every later diff recalculation.
+                    weak_this.update(&mut cx, |this, cx| {
+                        for (buffer, diff_state) in
+                            this.open_buffer_git_states(&entries, &git_store, cx)
+                        {
+                            let buffer_snapshot = buffer.read(cx).text_snapshot();
+                            diff_state.update(cx, |diff_state, cx| {
+                                diff_state.record_index_write(Some(
+                                    diff_state.hunk_staging_operation_count,
+                                ));
+                                diff_state.clear_pending_index_edits_and_hunks(cx);
+                                diff_state.recalculate_diffs(buffer_snapshot, cx);
+                            });
+                        }
+                    })?;
+                    return Err(error);
+                }
+                let hunk_staging_operation_counts = weak_this
+                    .update(&mut cx, |this, cx| {
+                        let mut hunk_staging_operation_counts = HashMap::default();
+                        for (buffer, diff_state) in
+                            this.open_buffer_git_states(&entries, &git_store, cx)
+                        {
+                            let buffer_snapshot = buffer.read(cx).text_snapshot();
+                            let hunk_staging_operation_count =
+                                diff_state.update(cx, |diff_state, cx| {
+                                    diff_state.mark_whole_file_stage_or_unstage_pending(
+                                        stage,
+                                        &buffer_snapshot,
+                                        cx,
+                                    );
+                                    diff_state.hunk_staging_operation_count += 1;
+                                    diff_state.hunk_staging_operation_count
+                                });
+                            hunk_staging_operation_counts
+                                .insert(diff_state.downgrade(), hunk_staging_operation_count);
+                        }
+                        hunk_staging_operation_counts
+                    })
+                    .unwrap_or_default();
+
+                let result = match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        if stage {
+                            backend.stage_paths(entries, environment.clone()).await
+                        } else {
+                            backend.unstage_paths(entries, environment.clone()).await
+                        }
+                    }
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        if stage {
+                            client
+                                .request(proto::Stage {
+                                    project_id: project_id.0,
+                                    repository_id: id.to_proto(),
+                                    paths: entries
+                                        .into_iter()
+                                        .map(|repo_path| repo_path.as_unix_str().to_owned())
+                                        .collect(),
+                                })
+                                .await
+                                .context("sending stage request")
+                                .map(|_| ())
+                        } else {
+                            client
+                                .request(proto::Unstage {
+                                    project_id: project_id.0,
+                                    repository_id: id.to_proto(),
+                                    paths: entries
+                                        .into_iter()
+                                        .map(|repo_path| repo_path.as_unix_str().to_owned())
+                                        .collect(),
+                                })
+                                .await
+                                .context("sending unstage request")
+                                .map(|_| ())
+                        }
+                    }
+                };
+
+                for (diff_state, hunk_staging_operation_count) in hunk_staging_operation_counts {
+                    diff_state
+                        .update(&mut cx, |diff_state, cx| {
+                            diff_state.record_index_write(Some(hunk_staging_operation_count));
+                            if result.is_err() {
+                                diff_state.clear_pending_hunks(cx);
+                            }
+                        })
+                        .ok();
+                }
+
+                drop(finished_sender);
+                result
+            },
+        );
 
         self.spawn_job_with_tracking(
-            entries.clone(),
+            tracked_paths,
             if stage {
                 pending_op::GitStatus::Staged
             } else {
                 pending_op::GitStatus::Unstaged
             },
             cx,
-            async move |this, cx| {
-                for save_task in save_tasks {
-                    save_task.await?;
-                }
-
-                this.update(cx, |this, cx| {
-                    let weak_this = cx.weak_entity();
-                    this.send_keyed_job(
-                        "stage_or_unstage_entries",
-                        Some(job_key),
-                        Some(status.into()),
-                        false,
-                        move |git_repo, mut cx| async move {
-                            let hunk_staging_operation_counts = weak_this
-                                .update(&mut cx, |this, cx| {
-                                    let mut hunk_staging_operation_counts = HashMap::default();
-                                    for path in &entries {
-                                        let Some(project_path) =
-                                            this.repo_path_to_project_path(path, cx)
-                                        else {
-                                            continue;
-                                        };
-                                        let Some(buffer) = git_store
-                                            .read(cx)
-                                            .buffer_store
-                                            .read(cx)
-                                            .get_by_path(&project_path)
-                                        else {
-                                            continue;
-                                        };
-                                        let Some(diff_state) = git_store
-                                            .read(cx)
-                                            .diffs
-                                            .get(&buffer.read(cx).remote_id())
-                                            .cloned()
-                                        else {
-                                            continue;
-                                        };
-                                        let buffer_snapshot = buffer.read(cx).text_snapshot();
-                                        let hunk_staging_operation_count =
-                                            diff_state.update(cx, |diff_state, cx| {
-                                                diff_state
-                                                    .mark_whole_file_stage_or_unstage_pending(
-                                                        stage,
-                                                        &buffer_snapshot,
-                                                        cx,
-                                                    );
-                                                diff_state.hunk_staging_operation_count += 1;
-                                                diff_state.hunk_staging_operation_count
-                                            });
-                                        hunk_staging_operation_counts.insert(
-                                            diff_state.downgrade(),
-                                            hunk_staging_operation_count,
-                                        );
-                                    }
-                                    hunk_staging_operation_counts
-                                })
-                                .unwrap_or_default();
-
-                            let result = match git_repo {
-                                RepositoryState::Local(LocalRepositoryState {
-                                    backend,
-                                    environment,
-                                    ..
-                                }) => {
-                                    if stage {
-                                        backend.stage_paths(entries, environment.clone()).await
-                                    } else {
-                                        backend.unstage_paths(entries, environment.clone()).await
-                                    }
-                                }
-                                RepositoryState::Remote(RemoteRepositoryState {
-                                    project_id,
-                                    client,
-                                }) => {
-                                    if stage {
-                                        client
-                                            .request(proto::Stage {
-                                                project_id: project_id.0,
-                                                repository_id: id.to_proto(),
-                                                paths: entries
-                                                    .into_iter()
-                                                    .map(|repo_path| {
-                                                        repo_path.as_unix_str().to_owned()
-                                                    })
-                                                    .collect(),
-                                            })
-                                            .await
-                                            .context("sending stage request")
-                                            .map(|_| ())
-                                    } else {
-                                        client
-                                            .request(proto::Unstage {
-                                                project_id: project_id.0,
-                                                repository_id: id.to_proto(),
-                                                paths: entries
-                                                    .into_iter()
-                                                    .map(|repo_path| {
-                                                        repo_path.as_unix_str().to_owned()
-                                                    })
-                                                    .collect(),
-                                            })
-                                            .await
-                                            .context("sending unstage request")
-                                            .map(|_| ())
-                                    }
-                                }
-                            };
-
-                            for (diff_state, hunk_staging_operation_count) in
-                                hunk_staging_operation_counts
-                            {
-                                diff_state
-                                    .update(&mut cx, |diff_state, cx| {
-                                        if result.is_ok() {
-                                            diff_state.hunk_staging_operation_count_as_of_write =
-                                                hunk_staging_operation_count;
-                                        } else {
-                                            diff_state.clear_pending_hunks(cx);
-                                        }
-                                    })
-                                    .ok();
-                            }
-
-                            result
-                        },
-                    )
-                })?
-                .await?
-            },
+            async move |_, _| written.await?,
         )
     }
 
+    fn paths_with_unwritten_hunks(&self, cx: &App) -> HashSet<RepoPath> {
+        let Some(git_store) = self.git_store.upgrade() else {
+            return HashSet::default();
+        };
+        let git_store = git_store.read(cx);
+        git_store
+            .diffs
+            .iter()
+            .filter(|(_, diff_state)| {
+                let diff_state = diff_state.read(cx);
+                diff_state.hunk_staging_operation_count
+                    > diff_state.hunk_staging_operation_count_as_of_write
+                    || diff_state
+                        .queued_index_write
+                        .as_ref()
+                        .is_some_and(|index_write| !index_write.whole_file)
+            })
+            .filter_map(|(buffer_id, _)| {
+                let project_path = git_store
+                    .buffer_store
+                    .read(cx)
+                    .get(*buffer_id)?
+                    .read(cx)
+                    .project_path(cx)?;
+                self.project_path_to_repo_path(&project_path, cx)
+            })
+            .collect()
+    }
+
+    fn open_buffer_git_states(
+        &self,
+        paths: &[RepoPath],
+        git_store: &Entity<GitStore>,
+        cx: &App,
+    ) -> Vec<(Entity<Buffer>, Entity<BufferGitState>)> {
+        paths
+            .iter()
+            .filter_map(|path| {
+                let project_path = self.repo_path_to_project_path(path, cx)?;
+                let git_store = git_store.read(cx);
+                let buffer = git_store.buffer_store.read(cx).get_by_path(&project_path)?;
+                let diff_state = git_store.diffs.get(&buffer.read(cx).remote_id())?.clone();
+                Some((buffer, diff_state))
+            })
+            .collect()
+    }
+
     pub fn stage_all(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
-        let snapshot = self.snapshot.clone();
-        let pending_ops = self.pending_ops.clone();
-        let to_stage = cx.background_spawn(futures::future::lazy(move |_| {
-            snapshot
-                .status()
-                .filter_map(|entry| {
-                    if let Some(ops) = pending_ops
-                        .get(&PathKey(entry.repo_path.as_ref().clone()), ())
-                        .filter(|ops| !ops.last_op_errored())
-                    {
-                        if ops.staging() || ops.staged() {
-                            None
-                        } else {
-                            Some(entry.repo_path)
-                        }
-                    } else if entry.status.staging().is_fully_staged() {
+        let unwritten_hunks = self.paths_with_unwritten_hunks(cx);
+        let to_stage = self
+            .snapshot
+            .status()
+            .filter_map(|entry| {
+                if unwritten_hunks.contains(&entry.repo_path) {
+                    Some(entry.repo_path)
+                } else if let Some(ops) = self
+                    .pending_ops
+                    .get(&PathKey(entry.repo_path.as_ref().clone()), ())
+                    .filter(|ops| !ops.last_op_errored())
+                {
+                    if ops.staging() || ops.staged() {
                         None
                     } else {
                         Some(entry.repo_path)
                     }
-                })
-                .collect()
-        }));
+                } else if entry.status.staging().is_fully_staged() {
+                    None
+                } else {
+                    Some(entry.repo_path)
+                }
+            })
+            .collect();
 
-        cx.spawn(async move |this, cx| {
-            let to_stage = to_stage.await;
-            this.update(cx, |this, cx| {
-                this.stage_or_unstage_entries(true, to_stage, cx)
-            })?
-            .await
-        })
+        self.stage_or_unstage_entries(true, to_stage, cx)
     }
 
     pub fn unstage_all(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
-        let snapshot = self.snapshot.clone();
-        let pending_ops = self.pending_ops.clone();
-        let to_unstage = cx.background_spawn(futures::future::lazy(move |_| {
-            snapshot
-                .status()
-                .filter_map(|entry| {
-                    if let Some(ops) = pending_ops
-                        .get(&PathKey(entry.repo_path.as_ref().clone()), ())
-                        .filter(|ops| !ops.last_op_errored())
-                    {
-                        if !ops.staging() && !ops.staged() {
-                            None
-                        } else {
-                            Some(entry.repo_path)
-                        }
-                    } else if entry.status.staging().is_fully_unstaged() {
+        let unwritten_hunks = self.paths_with_unwritten_hunks(cx);
+        let to_unstage = self
+            .snapshot
+            .status()
+            .filter_map(|entry| {
+                if unwritten_hunks.contains(&entry.repo_path) {
+                    Some(entry.repo_path)
+                } else if let Some(ops) = self
+                    .pending_ops
+                    .get(&PathKey(entry.repo_path.as_ref().clone()), ())
+                    .filter(|ops| !ops.last_op_errored())
+                {
+                    if !ops.staging() && !ops.staged() {
                         None
                     } else {
                         Some(entry.repo_path)
                     }
-                })
-                .collect()
-        }));
+                } else if entry.status.staging().is_fully_unstaged() {
+                    None
+                } else {
+                    Some(entry.repo_path)
+                }
+            })
+            .collect();
 
-        cx.spawn(async move |this, cx| {
-            let to_unstage = to_unstage.await;
-            this.update(cx, |this, cx| {
-                this.stage_or_unstage_entries(false, to_unstage, cx)
-            })?
-            .await
-        })
+        self.stage_or_unstage_entries(false, to_unstage, cx)
     }
 
     pub fn stash_all(
@@ -8819,36 +9250,32 @@ impl Repository {
     ) -> Task<anyhow::Result<()>> {
         let id = self.id;
 
-        cx.spawn(async move |this, cx| {
-            this.update(cx, |this, _| {
-                this.send_git_operation("stash_entries", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_paths(entries, message, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::Stash {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    paths: entries
-                                        .into_iter()
-                                        .map(|repo_path| repo_path.as_unix_str().to_owned())
-                                        .collect(),
-                                    message,
-                                    staged: None,
-                                })
-                                .await?;
-                            Ok(())
-                        }
+        let stashed: oneshot::Receiver<Result<()>> =
+            self.send_git_operation("stash_entries", None, move |git_repo, _cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.stash_paths(entries, message, environment).await,
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::Stash {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                paths: entries
+                                    .into_iter()
+                                    .map(|repo_path| repo_path.as_unix_str().to_owned())
+                                    .collect(),
+                                message,
+                                staged: None,
+                            })
+                            .await?;
+                        Ok(())
                     }
-                })
-            })?
-            .await??;
-            Ok(())
-        })
+                }
+            });
+        cx.background_spawn(async move { stashed.await? })
     }
 
     pub fn stash_staged(
@@ -8858,33 +9285,29 @@ impl Repository {
     ) -> Task<anyhow::Result<()>> {
         let id = self.id;
 
-        cx.spawn(async move |this, cx| {
-            this.update(cx, |this, _| {
-                this.send_git_operation("stash_staged", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_staged(message, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::Stash {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    paths: Vec::new(),
-                                    message,
-                                    staged: Some(true),
-                                })
-                                .await?;
-                            Ok(())
-                        }
+        let stashed: oneshot::Receiver<Result<()>> =
+            self.send_git_operation("stash_staged", None, move |git_repo, _cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.stash_staged(message, environment).await,
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::Stash {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                paths: Vec::new(),
+                                message,
+                                staged: Some(true),
+                            })
+                            .await?;
+                        Ok(())
                     }
-                })
-            })?
-            .await??;
-            Ok(())
-        })
+                }
+            });
+        cx.background_spawn(async move { stashed.await? })
     }
 
     pub fn stash_pop(
@@ -8893,32 +9316,28 @@ impl Repository {
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         let id = self.id;
-        cx.spawn(async move |this, cx| {
-            this.update(cx, |this, _| {
-                this.send_git_operation("stash_pop", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_pop(index, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::StashPop {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    stash_index: index.map(|i| i as u64),
-                                })
-                                .await
-                                .context("sending stash pop request")?;
-                            Ok(())
-                        }
+        let popped: oneshot::Receiver<Result<()>> =
+            self.send_git_operation("stash_pop", None, move |git_repo, _cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.stash_pop(index, environment).await,
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::StashPop {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                stash_index: index.map(|i| i as u64),
+                            })
+                            .await
+                            .context("sending stash pop request")?;
+                        Ok(())
                     }
-                })
-            })?
-            .await??;
-            Ok(())
-        })
+                }
+            });
+        cx.background_spawn(async move { popped.await? })
     }
 
     pub fn stash_apply(
@@ -8927,32 +9346,28 @@ impl Repository {
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         let id = self.id;
-        cx.spawn(async move |this, cx| {
-            this.update(cx, |this, _| {
-                this.send_git_operation("stash_apply", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_apply(index, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::StashApply {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    stash_index: index.map(|i| i as u64),
-                                })
-                                .await
-                                .context("sending stash apply request")?;
-                            Ok(())
-                        }
+        let applied: oneshot::Receiver<Result<()>> =
+            self.send_git_operation("stash_apply", None, move |git_repo, _cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.stash_apply(index, environment).await,
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::StashApply {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                stash_index: index.map(|i| i as u64),
+                            })
+                            .await
+                            .context("sending stash apply request")?;
+                        Ok(())
                     }
-                })
-            })?
-            .await??;
-            Ok(())
-        })
+                }
+            });
+        cx.background_spawn(async move { applied.await? })
     }
 
     pub fn add_path_to_gitignore(
@@ -9285,11 +9700,17 @@ impl Repository {
                         environment,
                         ..
                     }) => {
+                        let verifies_branch =
+                            matches!(fetch_options, FetchOptions::RemoteBranch { .. });
                         let result = backend
                             .fetch(fetch_options, askpass, environment, cx.clone())
                             .await;
                         if result.is_ok() {
                             Self::refresh_branch_list(&this, backend, updates_tx, &mut cx).await?;
+                        } else if verifies_branch {
+                            Self::refresh_branch_list(&this, backend, updates_tx, &mut cx)
+                                .await
+                                .log_err();
                         }
                         result
                     }
@@ -9304,6 +9725,7 @@ impl Repository {
                                 askpass_id,
                                 remote: fetch_options.to_proto(),
                                 unshallow: fetch_options == FetchOptions::Unshallow,
+                                branch: fetch_options.branch_to_proto(),
                             })
                             .await?;
 
@@ -9475,29 +9897,40 @@ impl Repository {
 
     fn spawn_set_index_text_job(
         &mut self,
-        path: RepoPath,
-        content: Option<String>,
-        encoding: &'static encoding_rs::Encoding,
-        has_bom: bool,
-        hunk_staging_operation_count: Option<usize>,
+        write: IndexTextWrite,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<anyhow::Result<()>> {
+        let job_key = GitJobKey::WriteIndex(vec![write.path.clone()]);
+        let job = self.index_text_write_job(write, cx);
+        self.send_keyed_job("spawn_set_index_text_job", Some(job_key), None, false, job)
+    }
+
+    fn index_text_write_job(
+        &self,
+        write: IndexTextWrite,
+        cx: &mut Context<Self>,
+    ) -> impl FnOnce(RepositoryState, AsyncApp) -> LocalBoxFuture<'static, Result<()>> + 'static + use<>
+    {
+        let IndexTextWrite {
+            path,
+            content,
+            encoding,
+            has_bom,
+            line_ending,
+            hunk_staging_operation_count,
+        } = write;
         let id = self.id;
         let this = cx.weak_entity();
         let git_store = self.git_store.clone();
         let abs_path = self.snapshot.repo_path_to_abs_path(&path);
-        self.send_keyed_job(
-            "spawn_set_index_text_job",
-            Some(GitJobKey::WriteIndex(vec![path.clone()])),
-            None,
-            false,
-            move |git_repo, mut cx| async move {
+        move |git_repo, mut cx| {
+            async move {
                 log::debug!(
                     "start updating index text for buffer {}",
                     path.as_unix_str()
                 );
 
-                match git_repo {
+                let result = match git_repo {
                     RepositoryState::Local(LocalRepositoryState {
                         fs,
                         backend,
@@ -9509,53 +9942,51 @@ impl Repository {
                             Ok(None) => false,
                             Err(_err) => false,
                         };
-                        let content =
-                            content.map(|content| encode_text(content, encoding, has_bom));
+                        let content = content.map(|content| {
+                            encode_text(line_ending.apply(content), encoding, has_bom)
+                        });
                         backend
                             .set_index_text(path.clone(), content, environment.clone(), executable)
-                            .await?;
+                            .await
                     }
-                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                        client
-                            .request(proto::SetIndexText {
-                                project_id: project_id.0,
-                                repository_id: id.to_proto(),
-                                path: path.as_unix_str().to_owned(),
-                                text: content,
-                            })
-                            .await?;
-                    }
-                }
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => client
+                        .request(proto::SetIndexText {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            path: path.as_unix_str().to_owned(),
+                            text: content,
+                        })
+                        .await
+                        .map(|_| ()),
+                };
                 log::debug!(
                     "finish updating index text for buffer {}",
                     path.as_unix_str()
                 );
 
-                if let Some(hunk_staging_operation_count) = hunk_staging_operation_count {
-                    let project_path = this
-                        .read_with(&cx, |this, cx| this.repo_path_to_project_path(&path, cx))
-                        .ok()
-                        .flatten();
-                    git_store
-                        .update(&mut cx, |git_store, cx| {
-                            let buffer_id = git_store
-                                .buffer_store
-                                .read(cx)
-                                .get_by_path(&project_path?)?
-                                .read(cx)
-                                .remote_id();
-                            let diff_state = git_store.diffs.get(&buffer_id)?;
-                            diff_state.update(cx, |diff_state, _| {
-                                diff_state.hunk_staging_operation_count_as_of_write =
-                                    hunk_staging_operation_count;
-                            });
-                            Some(())
-                        })
-                        .context("Git store dropped")?;
-                }
-                Ok(())
-            },
-        )
+                let project_path = this
+                    .read_with(&cx, |this, cx| this.repo_path_to_project_path(&path, cx))
+                    .ok()
+                    .flatten();
+                git_store
+                    .update(&mut cx, |git_store, cx| {
+                        let buffer_id = git_store
+                            .buffer_store
+                            .read(cx)
+                            .get_by_path(&project_path?)?
+                            .read(cx)
+                            .remote_id();
+                        let diff_state = git_store.diffs.get(&buffer_id)?;
+                        diff_state.update(cx, |diff_state, _| {
+                            diff_state.record_index_write(hunk_staging_operation_count);
+                        });
+                        Some(())
+                    })
+                    .context("Git store dropped")?;
+                result
+            }
+            .boxed_local()
+        }
     }
 
     pub fn create_remote(
@@ -10074,7 +10505,7 @@ impl Repository {
                         // Non-force removals are left untouched before git runs:
                         // `git worktree remove` must see the dirty working tree to
                         // refuse the operation.
-                        if force {
+                        if force && !git_refuses_forced_worktree_removal(fs.as_ref(), &path).await {
                             fs.remove_dir(
                                 &path,
                                 RemoveOptions {
@@ -11309,10 +11740,10 @@ impl Repository {
                 let Some(this) = this.upgrade() else {
                     return Ok(());
                 };
-                let RepositoryState::Local(LocalRepositoryState { backend, .. }) = state else {
+                let RepositoryState::Local(LocalRepositoryState { backend, fs, .. }) = state else {
                     bail!("not a local repository")
                 };
-                let snapshot = compute_snapshot(this.clone(), backend.clone(), &mut cx).await;
+                let snapshot = compute_snapshot(this.clone(), backend.clone(), fs, &mut cx).await;
                 this.update(&mut cx, |this, cx| {
                     this.clear_pending_ops(cx);
                 });
@@ -11353,11 +11784,7 @@ impl Repository {
                 }
 
                 if let Some(job) = jobs.pop_front() {
-                    if let Some(current_key) = &job.key
-                        && jobs
-                            .iter()
-                            .any(|other_job| other_job.key.as_ref() == Some(current_key))
-                    {
+                    if job.is_superseded_by(&jobs) {
                         let skipped_job_id = job.id;
                         this.update(cx, |repo, _| {
                             repo.job_debug_queue.mark_complete(
@@ -11396,11 +11823,7 @@ impl Repository {
                     }
 
                     if let Some(job) = jobs.pop_front() {
-                        if let Some(current_key) = &job.key
-                            && jobs
-                                .iter()
-                                .any(|other_job| other_job.key.as_ref() == Some(current_key))
-                        {
+                        if job.is_superseded_by(&jobs) {
                             let skipped_job_id = job.id;
                             this.update(cx, |repo, _| {
                                 repo.job_debug_queue.mark_complete(
@@ -11460,57 +11883,65 @@ impl Repository {
         repo_path: RepoPath,
         cx: &App,
     ) -> Task<Result<DiffBasesChange>> {
-        let rx = self.send_job("load_committed_text", None, move |state, _| async move {
-            match state {
-                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                    let revisions = vec![
-                        format!("HEAD:{}", repo_path.as_unix_str()),
-                        format!(":{}", repo_path.as_unix_str()),
-                    ];
-                    let mut loaded_revisions = backend.load_revisions(revisions).await?.into_iter();
-                    let committed_text = loaded_revisions
-                        .next()
-                        .flatten()
-                        .map(decode_git_text)
-                        .transpose()?;
-                    let staged_text = loaded_revisions
-                        .next()
-                        .flatten()
-                        .map(decode_git_text)
-                        .transpose()?;
-                    let diff_bases_change = if committed_text == staged_text {
-                        DiffBasesChange::SetBoth(committed_text)
-                    } else {
-                        DiffBasesChange::SetEach {
-                            index: staged_text,
-                            head: committed_text,
-                        }
-                    };
-                    anyhow::Ok(diff_bases_change)
-                }
-                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                    use proto::open_uncommitted_diff_response::Mode;
-
-                    let response = client
-                        .request(proto::OpenUncommittedDiff {
-                            project_id: project_id.to_proto(),
-                            buffer_id: buffer_id.to_proto(),
-                        })
-                        .await?;
-                    let mode = Mode::try_from(response.mode).ok().context("Invalid mode")?;
-                    let bases = match mode {
-                        Mode::IndexMatchesHead => DiffBasesChange::SetBoth(response.committed_text),
-                        Mode::IndexAndHead => DiffBasesChange::SetEach {
-                            head: response.committed_text,
-                            index: response.staged_text,
-                        },
-                    };
-                    Ok(bases)
-                }
-            }
+        let rx = self.send_job("load_committed_text", None, move |state, _| {
+            Self::load_diff_bases(state, buffer_id, repo_path)
         });
 
         cx.spawn(|_: &mut AsyncApp| async move { rx.await? })
+    }
+
+    async fn load_diff_bases(
+        state: RepositoryState,
+        buffer_id: BufferId,
+        repo_path: RepoPath,
+    ) -> Result<DiffBasesChange> {
+        match state {
+            RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                let revisions = vec![
+                    format!("HEAD:{}", repo_path.as_unix_str()),
+                    format!(":{}", repo_path.as_unix_str()),
+                ];
+                let mut loaded_revisions = backend.load_revisions(revisions).await?.into_iter();
+                let committed_text = loaded_revisions
+                    .next()
+                    .flatten()
+                    .map(decode_git_text)
+                    .transpose()?;
+                let staged_text = loaded_revisions
+                    .next()
+                    .flatten()
+                    .map(decode_git_text)
+                    .transpose()?;
+                let diff_bases_change = if committed_text == staged_text {
+                    DiffBasesChange::SetBoth(committed_text)
+                } else {
+                    DiffBasesChange::SetEach {
+                        index: staged_text,
+                        head: committed_text,
+                    }
+                };
+                anyhow::Ok(diff_bases_change)
+            }
+            RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                use proto::open_uncommitted_diff_response::Mode;
+
+                let response = client
+                    .request(proto::OpenUncommittedDiff {
+                        project_id: project_id.to_proto(),
+                        buffer_id: buffer_id.to_proto(),
+                    })
+                    .await?;
+                let mode = Mode::try_from(response.mode).ok().context("Invalid mode")?;
+                let bases = match mode {
+                    Mode::IndexMatchesHead => DiffBasesChange::SetBoth(response.committed_text),
+                    Mode::IndexAndHead => DiffBasesChange::SetEach {
+                        head: response.committed_text,
+                        index: response.staged_text,
+                    },
+                };
+                Ok(bases)
+            }
+        }
     }
 
     pub fn load_commit_template_text(
@@ -11836,7 +12267,9 @@ impl Repository {
                 .get(&PathKey(path.as_ref().clone()), ())
                 .cloned()
                 .unwrap_or_else(|| PendingOps::new(&path));
-            let id = ops.max_id() + 1;
+            let last_id = self.last_pending_op_ids.entry(path.clone()).or_default();
+            *last_id = *last_id + 1;
+            let id = *last_id;
             ops.ops.push(PendingOp {
                 id,
                 git_status,
@@ -11990,6 +12423,21 @@ pub fn worktrees_directory_for_repo(
     }
 
     Ok(resolved)
+}
+
+async fn git_refuses_forced_worktree_removal(fs: &dyn Fs, worktree_path: &Path) -> bool {
+    let dot_git_path = worktree_path.join(".git");
+    if fs.is_dir(&dot_git_path).await {
+        return true;
+    }
+    let Ok(dot_git_contents) = fs.load(&dot_git_path).await else {
+        return false;
+    };
+    let Some(git_dir) = dot_git_contents.strip_prefix("gitdir:") else {
+        return false;
+    };
+    fs.is_file(&worktree_path.join(git_dir.trim()).join("locked"))
+        .await
 }
 
 async fn remove_empty_managed_worktree_ancestors(fs: &dyn Fs, child_path: &Path, base_path: &Path) {
@@ -13792,6 +14240,58 @@ mod tests {
     }
 
     #[test]
+    fn downstream_update_reports_changed_staged_and_unstaged_diff_stats() {
+        let mut previous = RepositorySnapshot::empty(
+            RepositoryId(1),
+            Path::new("/project").into(),
+            None,
+            None,
+            None,
+            PathStyle::Unix,
+        );
+        let partially_staged_entry = |staged_lines: u32, unstaged_lines: u32| StatusEntry {
+            repo_path: repo_path("file.txt"),
+            status: FileStatus::Tracked(TrackedStatus {
+                index_status: StatusCode::Modified,
+                worktree_status: StatusCode::Modified,
+            }),
+            diff_stat: Some(DiffStat {
+                added: 2,
+                deleted: 0,
+            }),
+            staged_diff_stat: Some(DiffStat {
+                added: staged_lines,
+                deleted: 0,
+            }),
+            unstaged_diff_stat: Some(DiffStat {
+                added: unstaged_lines,
+                deleted: 0,
+            }),
+        };
+        previous
+            .statuses_by_path
+            .insert_or_replace(partially_staged_entry(1, 2), ());
+        let mut current = previous.clone();
+        current
+            .statuses_by_path
+            .insert_or_replace(partially_staged_entry(2, 1), ());
+
+        let update = current.build_update(&previous, 1);
+
+        let updated_stats = update
+            .updated_statuses
+            .iter()
+            .map(|status| {
+                (
+                    status.staged_diff_stat_added,
+                    status.unstaged_diff_stat_added,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(updated_stats, vec![(Some(2), Some(1))]);
+    }
+
+    #[test]
     fn coalesce_repo_paths_keeps_root_only() {
         let coalesced = GitStore::coalesce_repo_paths(repo_paths(&["", "src", "src/lib.rs"]));
 
@@ -13832,6 +14332,7 @@ mod tests {
 async fn compute_snapshot(
     this: Entity<Repository>,
     backend: Arc<dyn GitRepository>,
+    fs: Arc<dyn Fs>,
     cx: &mut AsyncApp,
 ) -> RepositorySnapshot {
     log::debug!("starting compute snapshot");
@@ -13853,13 +14354,32 @@ async fn compute_snapshot(
         let backend = backend.clone();
         async move { backend.show("HEAD".to_string()).await.ok() }
     };
-    let worktrees_future = {
+    let linked_worktrees_future = {
         let backend = backend.clone();
-        async move { backend.worktrees().await.log_err().unwrap_or_default() }
+        let work_directory_abs_path = work_directory_abs_path.clone();
+        async move {
+            let canonical_work_directory_abs_path =
+                fs.canonicalize(&work_directory_abs_path).await.log_err();
+            let mut worktrees = backend.worktrees().await.log_err().unwrap_or_default();
+            worktrees.retain(|worktree| {
+                worktree.path != *work_directory_abs_path
+                    && Some(&worktree.path) != canonical_work_directory_abs_path.as_ref()
+            });
+            worktrees
+        }
     };
-    let (branches, head_commit, all_worktrees) =
-        futures::future::join3(branches_future, head_commit_future, worktrees_future).await;
-    log::debug!("fetched branches, head commit, worktrees");
+    let tags_future = {
+        let backend = backend.clone();
+        async move { backend.tags().await.log_err() }
+    };
+    let (branches, head_commit, linked_worktrees, tags) = futures::future::join4(
+        branches_future,
+        head_commit_future,
+        linked_worktrees_future,
+        tags_future,
+    )
+    .await;
+    log::debug!("fetched branches, head commit, worktrees, tags");
 
     let BranchesScanResult {
         branches,
@@ -13868,10 +14388,7 @@ async fn compute_snapshot(
     let branch = branches.iter().find(|branch| branch.is_head).cloned();
     let branch_list: Arc<[Branch]> = branches.into();
 
-    let linked_worktrees: Arc<[GitWorktree]> = all_worktrees
-        .into_iter()
-        .filter(|wt| wt.path != *work_directory_abs_path)
-        .collect();
+    let linked_worktrees: Arc<[GitWorktree]> = linked_worktrees.into();
 
     let mut remote_urls = backend.remote_urls().await;
     let remote_origin_url = remote_urls.remove("origin");
@@ -13885,6 +14402,13 @@ async fn compute_snapshot(
         let branch_list_changed = *branch_list != *this.snapshot.branch_list;
         let branch_list_error_changed = branch_list_error != this.snapshot.branch_list_error;
         let worktrees_changed = *linked_worktrees != *this.snapshot.linked_worktrees;
+        let tags_changed = match tags {
+            Some(tags) if tags != this.scanned_tags => {
+                this.scanned_tags = tags;
+                true
+            }
+            _ => false,
+        };
 
         this.snapshot = RepositorySnapshot {
             id,
@@ -13904,7 +14428,7 @@ async fn compute_snapshot(
             cx.emit(RepositoryEvent::HeadChanged);
         }
 
-        if branch_list_changed || branch_list_error_changed {
+        if branch_list_changed || branch_list_error_changed || tags_changed {
             cx.emit(RepositoryEvent::BranchListChanged);
         }
 

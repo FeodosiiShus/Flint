@@ -6,7 +6,7 @@ use gpui::SharedString;
 
 use super::*;
 use crate::worktree_service::{
-    RemoteBranchName, WorktreeCreateTarget, resolve_worktree_branch_target,
+    DefaultBranch, RemoteBranchName, WorktreeCreateTarget, resolve_worktree_branch_target,
 };
 use zed_actions::NewWorktreeBranchTarget;
 
@@ -71,6 +71,7 @@ fn local_entry(name: &str) -> BranchEntry {
         is_head: false,
         is_default: false,
         checked_out_at: None,
+        upstream: None,
     }
 }
 
@@ -702,11 +703,9 @@ fn choices_to_remember_keeps_non_default_location() {
         Some(PathBuf::from("/custom")),
         Some(PathBuf::from("/default")),
         BranchMode::New,
-        None,
     );
     assert_eq!(remembered.location.as_deref(), Some("/custom"));
     assert_eq!(remembered.mode, Some(BranchMode::New));
-    assert_eq!(remembered.base, None);
 }
 
 #[test]
@@ -715,7 +714,6 @@ fn choices_to_remember_drops_default_location() {
         Some(PathBuf::from("/default")),
         Some(PathBuf::from("/default")),
         BranchMode::Existing,
-        None,
     );
     assert_eq!(remembered.location, None);
     assert_eq!(remembered.mode, Some(BranchMode::Existing));
@@ -723,24 +721,8 @@ fn choices_to_remember_drops_default_location() {
 
 #[test]
 fn choices_to_remember_keeps_location_when_no_default_is_known() {
-    let remembered =
-        choices_to_remember(Some(PathBuf::from("/custom")), None, BranchMode::New, None);
+    let remembered = choices_to_remember(Some(PathBuf::from("/custom")), None, BranchMode::New);
     assert_eq!(remembered.location.as_deref(), Some("/custom"));
-}
-
-#[test]
-fn choices_to_remember_records_listed_base_only() {
-    let base = local_entry("main");
-    let remembered = choices_to_remember(None, None, BranchMode::New, Some(&base));
-    assert_eq!(remembered.base.as_deref(), Some("main"));
-    let other = BranchEntry {
-        kind: RefKind::Other {
-            git_ref: "refs/tags/v1".to_string(),
-        },
-        ..local_entry("v1")
-    };
-    let remembered = choices_to_remember(None, None, BranchMode::New, Some(&other));
-    assert_eq!(remembered.base, None);
 }
 
 #[test]
@@ -1409,10 +1391,10 @@ fn resolve_worktree_branch_target_maps_each_action() {
 
 #[test]
 fn worktree_create_target_branch_label() {
-    let remote = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let remote = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(remote.branch_label(false, Some("feature")), "origin/main");
     let current = WorktreeCreateTarget::CurrentBranch;
     assert_eq!(current.branch_label(false, Some("feature")), "feature");
@@ -1425,10 +1407,10 @@ fn worktree_create_target_branch_label() {
 
 #[test]
 fn worktree_create_target_branch_target() {
-    let remote = WorktreeCreateTarget::DefaultBranch(RemoteBranchName {
+    let remote = WorktreeCreateTarget::DefaultBranch(DefaultBranch::Remote(RemoteBranchName {
         remote_name: "origin".to_string(),
         branch_name: "main".to_string(),
-    });
+    }));
     assert_eq!(
         remote.branch_target(),
         NewWorktreeBranchTarget::RemoteBranch {
@@ -1444,9 +1426,11 @@ fn worktree_create_target_branch_target() {
 
 #[test]
 fn worktree_create_targets_variants() {
-    let remote = || RemoteBranchName {
-        remote_name: "origin".to_string(),
-        branch_name: "main".to_string(),
+    let remote = || {
+        DefaultBranch::Remote(RemoteBranchName {
+            remote_name: "origin".to_string(),
+            branch_name: "main".to_string(),
+        })
     };
     assert_eq!(
         crate::worktree_service::worktree_create_targets(false, Some(remote()), Some("main")),

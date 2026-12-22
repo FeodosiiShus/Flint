@@ -301,6 +301,8 @@ pub enum FakeGitOperation {
     Commit,
     SkipCommit,
     GetRemotes,
+    Fetch,
+    PostCheckout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,9 +571,66 @@ fn note_checkout(state: &mut FakeGitRepositoryState, destination: Option<&str>) 
 
 fn upstream_remote(state: &FakeGitRepositoryState, branch: &str) -> Option<Remote> {
     let upstream = state.upstreams.get(branch)?;
-    Some(Remote {
-        name: upstream.remote_name()?.to_string().into(),
-    })
+    let configured_remote = upstream.stripped_ref_name().and_then(|stripped| {
+        state.remotes.keys().find(|remote| {
+            stripped
+                .strip_prefix(remote.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    });
+    let name = match configured_remote {
+        Some(remote) => remote.clone(),
+        None => upstream.remote_name()?.to_string(),
+    };
+    Some(Remote { name: name.into() })
+}
+
+fn fake_default_branch(
+    state: &FakeGitRepositoryState,
+    include_remote_name: bool,
+) -> Option<SharedString> {
+    const REMOTES: [&str; 2] = ["upstream", "origin"];
+    const BRANCH_NAMES: [&str; 2] = ["main", "master"];
+
+    let short_name = |remote: &str, branch: &str| -> SharedString {
+        if include_remote_name {
+            format!("{remote}/{branch}").into()
+        } else {
+            branch.to_string().into()
+        }
+    };
+    for remote in REMOTES {
+        let prefix = format!("refs/remotes/{remote}/");
+        if let Some(branch) = state
+            .refs
+            .get(&format!("{prefix}HEAD"))
+            .and_then(|target| target.strip_prefix(&prefix))
+        {
+            return Some(short_name(remote, branch));
+        }
+    }
+    if state.branches.is_empty() {
+        return Some(short_name("origin", "main"));
+    }
+    let has_ref = |full_name: String, stored_name: String| {
+        state.branches.contains(&full_name)
+            || state.branches.contains(&stored_name)
+            || state.refs.contains_key(&full_name)
+    };
+    for remote in REMOTES {
+        for branch in BRANCH_NAMES {
+            if has_ref(
+                format!("refs/remotes/{remote}/{branch}"),
+                format!("{remote}/{branch}"),
+            ) {
+                return Some(short_name(remote, branch));
+            }
+        }
+    }
+    BRANCH_NAMES
+        .into_iter()
+        .find(|branch| has_ref(format!("refs/heads/{branch}"), branch.to_string()))
+        .map(SharedString::from)
 }
 
 fn clear_merge_markers(state: &mut FakeGitRepositoryState) {
@@ -1160,6 +1219,12 @@ fn revision_matches_decoration(revision: &str, decoration: &str) -> bool {
     if revision == "HEAD" {
         return decoration == "HEAD" || decoration.starts_with("HEAD -> ");
     }
+    let names_a_tag = decoration.starts_with("tag: ") || decoration.starts_with("refs/tags/");
+    let wants_a_branch =
+        revision.starts_with("refs/heads/") || revision.starts_with("refs/remotes/");
+    if (wants_a_branch && names_a_tag) || (revision.starts_with("refs/tags/") && !names_a_tag) {
+        return false;
+    }
     let mut name = decoration;
     for prefix in [
         "HEAD -> ",
@@ -1172,7 +1237,7 @@ fn revision_matches_decoration(revision: &str, decoration: &str) -> bool {
             name = stripped;
         }
     }
-    name == revision
+    name == strip_ref_prefix(revision)
 }
 
 fn commit_matches_filter(
@@ -1482,6 +1547,17 @@ impl FakeGitRepository {
         self.with_state_async(true, move |state| {
             match edit {
                 RefEdit::Update { ref_name, commit } => {
+                    if let Some(name) = ref_name.strip_prefix("refs/tags/") {
+                        state.tags.retain(|tag| &*tag.name != name);
+                        state.tags.insert(
+                            0,
+                            Tag {
+                                name: name.to_string().into(),
+                                commit_sha: commit.clone().into(),
+                                object_sha: commit.clone().into(),
+                            },
+                        );
+                    }
                     state.refs.insert(ref_name, commit);
                 }
                 RefEdit::Delete { ref_name } => {
@@ -2263,7 +2339,9 @@ impl GitRepository for FakeGitRepository {
                 })??;
             }
 
-            Ok(())
+            fs.with_git_state(&dot_git_path, false, |state| {
+                simulated_failure(state, FakeGitOperation::PostCheckout)
+            })?
         }
         .boxed()
     }
@@ -3193,7 +3271,8 @@ impl GitRepository for FakeGitRepository {
                 0,
                 Tag {
                     name: name.into(),
-                    commit_sha: sha.into(),
+                    commit_sha: sha.clone().into(),
+                    object_sha: sha.into(),
                 },
             );
             Ok(())
@@ -3748,25 +3827,26 @@ impl GitRepository for FakeGitRepository {
         _env: Arc<HashMap<String, String>>,
         _cx: AsyncApp,
     ) -> BoxFuture<'_, Result<git::repository::RemoteCommandOutput>> {
-        async {
+        self.with_state_async(false, |state| {
+            simulated_failure(state, FakeGitOperation::Fetch)?;
             Ok(RemoteCommandOutput {
                 stdout: String::new(),
                 stderr: String::new(),
             })
-        }
-        .boxed()
+        })
     }
 
     fn get_all_remotes(&self) -> BoxFuture<'_, Result<Vec<Remote>>> {
         self.with_state_async(false, move |state| {
             simulated_failure(state, FakeGitOperation::GetRemotes)?;
-            let remotes = state
+            let mut remotes = state
                 .remotes
                 .keys()
                 .map(|r| Remote {
                     name: r.clone().into(),
                 })
                 .collect::<Vec<_>>();
+            remotes.sort_by(|a, b| a.name.cmp(&b.name));
             Ok(remotes)
         })
     }
@@ -4085,14 +4165,9 @@ impl GitRepository for FakeGitRepository {
         &self,
         include_remote_name: bool,
     ) -> BoxFuture<'_, Result<Option<SharedString>>> {
-        async move {
-            Ok(Some(if include_remote_name {
-                "origin/main".into()
-            } else {
-                "main".into()
-            }))
-        }
-        .boxed()
+        self.with_state_async(false, move |state| {
+            Ok(fake_default_branch(state, include_remote_name))
+        })
     }
 
     fn create_remote(&self, name: String, url: String) -> BoxFuture<'_, Result<()>> {

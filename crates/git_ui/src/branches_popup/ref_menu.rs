@@ -647,7 +647,49 @@ fn create_worktree_from(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_new_worktree_dialog(context, worktree_prefill(target), window, cx);
+    let repository = context.repository.read(cx);
+    let prefill = if local_twin_stands_for_remote(
+        target,
+        &repository.branch_list,
+        &repository.linked_worktrees,
+    ) {
+        worktree_prefill(target)
+    } else {
+        NewWorktreePrefill {
+            repository: None,
+            mode: Some(BranchMode::New),
+            branch_name: None,
+            git_ref: Some(target.name.to_string()),
+        }
+    };
+    open_new_worktree_dialog(context, prefill, window, cx);
+}
+
+fn local_twin_stands_for_remote(
+    target: &RefTarget,
+    branches: &[Branch],
+    other_worktrees: &[Worktree],
+) -> bool {
+    if target.kind != RefKind::Remote {
+        return true;
+    }
+    let branch = |remote: bool, name: &str| {
+        branches
+            .iter()
+            .find(|branch| branch.is_remote() == remote && branch.name() == name)
+    };
+    let Some(local) = branch(false, target.name_without_remote()) else {
+        return true;
+    };
+    let tip = |branch: &Branch| {
+        branch
+            .most_recent_commit
+            .as_ref()
+            .map(|commit| commit.sha.clone())
+    };
+    !local.is_head
+        && worktree_with_branch(local.name(), other_worktrees).is_none()
+        && branch(true, &target.name).is_some_and(|remote| tip(remote) == tip(local))
 }
 
 #[cfg(test)]

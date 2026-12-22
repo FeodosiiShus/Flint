@@ -1,11 +1,12 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, atomic::AtomicBool};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use git::repository::{ConflictSide, RepoPath, split_conflicts_for_resolution};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Context, Entity, PromptLevel, Task, WeakEntity, Window,
 };
+use language::{Buffer, LineEnding};
 use merge_diff::Side;
 use project::{Project, git_store::Repository};
 use util::ResultExt as _;
@@ -13,7 +14,8 @@ use util::ResultExt as _;
 use super::ConflictsDialog;
 use super::messages;
 use super::model_loading::{
-    ModelContext, PreparedModel, Unsupported, prepare_model, read_working_tree_text,
+    ModelContext, PreparedModel, Unsupported, open_working_tree_buffer, prepare_model,
+    read_working_tree_text,
 };
 use super::ordering::sorted_files;
 use super::overlay::ProgressOverlay;
@@ -22,6 +24,14 @@ use super::state::{ModelSummary, TreeStateStrategy};
 use crate::merge_tool::dialog_window::{CloseDecision, DialogOwner, close_dialog_window};
 use crate::merge_tool::merge_model::{MergeConflictModel, MergeModelError};
 use crate::merge_tool::merge_window::{MergeRequest, MergeResult, open_merge_window};
+
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+#[derive(Clone)]
+pub(crate) struct FileText {
+    pub(crate) text: String,
+    pub(crate) line_ending: Option<LineEnding>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resolution {
@@ -66,39 +76,63 @@ fn summarize(model: &MergeConflictModel) -> ModelSummary {
     }
 }
 
-fn write_file_text(
+pub(crate) fn write_file_text(
     project: Entity<Project>,
     repository: Entity<Repository>,
     repo_path: RepoPath,
-    text: String,
+    content: FileText,
     cx: &mut App,
-) -> Task<Result<()>> {
-    let Some(project_path) = repository
-        .read(cx)
-        .repo_path_to_project_path(&repo_path, cx)
-    else {
-        return Task::ready(Err(anyhow!(
-            "could not resolve repository path {repo_path:?}"
-        )));
-    };
+) -> Task<Result<FileText>> {
     cx.spawn(async move |cx| {
-        let buffer = project
-            .update(cx, |project, cx| project.open_buffer(project_path, cx))
-            .await?;
-        let needs_save = buffer.update(cx, |buffer, cx| {
-            if buffer.text() != text {
-                let length = buffer.len();
-                buffer.edit([(0..length, text.as_str())], None, cx);
-            }
-            buffer.is_dirty()
+        let buffer = open_working_tree_buffer(&project, &repository, &repo_path, cx).await?;
+        let (replaced, needs_save) = buffer.update(cx, |buffer, cx| {
+            replace_buffer_content(buffer, &content, cx)
         });
         if needs_save {
             project
                 .update(cx, |project, cx| project.save_buffer(buffer, cx))
                 .await?;
         }
-        Ok(())
+        Ok(replaced)
     })
+}
+
+fn replace_buffer_content(
+    buffer: &mut Buffer,
+    content: &FileText,
+    cx: &mut Context<Buffer>,
+) -> (FileText, bool) {
+    let mut previous_text = buffer.text();
+    let previous_line_ending = buffer.line_ending();
+    let had_byte_order_mark = buffer.has_bom();
+    let (text, has_byte_order_mark) = match content.text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(text) => (text, true),
+        None => (content.text.as_str(), false),
+    };
+    let mut changed = false;
+    if previous_text != text {
+        let length = buffer.len();
+        buffer.edit([(0..length, text)], None, cx);
+        changed = true;
+    }
+    if had_byte_order_mark != has_byte_order_mark {
+        buffer.set_has_bom(has_byte_order_mark);
+        changed = true;
+    }
+    if let Some(line_ending) = content.line_ending
+        && line_ending != previous_line_ending
+    {
+        buffer.set_line_ending(line_ending, cx);
+        changed = true;
+    }
+    if had_byte_order_mark {
+        previous_text.insert(0, BYTE_ORDER_MARK);
+    }
+    let replaced = FileText {
+        text: previous_text,
+        line_ending: Some(previous_line_ending),
+    };
+    (replaced, changed || buffer.is_dirty())
 }
 
 impl ConflictsDialog {
@@ -177,14 +211,71 @@ impl ConflictsDialog {
         let Some(model) = self.holder.read(cx).merge_conflict_model(file).cloned() else {
             return Task::ready(Ok(()));
         };
-        let text = model.read(cx).current_result_text(cx);
-        write_file_text(
+        let model = model.read(cx);
+        let content = FileText {
+            text: model.current_result_text(cx),
+            line_ending: model
+                .chosen_side()
+                .and_then(|side| model.line_ending_of(side)),
+        };
+        let write = write_file_text(
             self.project.clone(),
             self.repository.clone(),
             file.clone(),
-            text,
+            content,
             cx,
-        )
+        );
+        let file = file.clone();
+        cx.spawn(async move |this, cx| {
+            let replaced = write.await?;
+            this.update(cx, |dialog, _| {
+                dialog.original_contents.entry(file).or_insert(replaced);
+            })
+        })
+    }
+
+    async fn restore_original_contents(
+        this: &WeakEntity<Self>,
+        window_handle: AnyWindowHandle,
+        files: &[RepoPath],
+        cx: &mut AsyncApp,
+    ) -> bool {
+        for file in files {
+            let restore = this.update(cx, |dialog, cx| {
+                let content = dialog.original_contents.remove(file)?;
+                Some(write_file_text(
+                    dialog.project.clone(),
+                    dialog.repository.clone(),
+                    file.clone(),
+                    content,
+                    cx,
+                ))
+            });
+            let Ok(restore) = restore else {
+                return false;
+            };
+            let Some(restore) = restore else {
+                continue;
+            };
+            if let Err(error) = restore.await {
+                Self::report_error(
+                    this,
+                    window_handle,
+                    cx,
+                    messages::ERROR_TITLE,
+                    messages::error_saving_merged_data(&format!("{error:#}")),
+                );
+                return false;
+            }
+        }
+        true
+    }
+
+    fn result_is_empty(&self, file: &RepoPath, cx: &App) -> bool {
+        self.holder
+            .read(cx)
+            .merge_conflict_model(file)
+            .is_none_or(|model| model.read(cx).current_result_text(cx).is_empty())
     }
 
     fn stage_task(
@@ -194,7 +285,8 @@ impl ConflictsDialog {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let presence = self.state.presence_of(file);
-        let side = conflict_side_for(resolution, self.state.is_reversed());
+        let side = conflict_side_for(resolution, self.state.is_reversed())
+            .filter(|side| presence.has_side(*side) || self.result_is_empty(file, cx));
         let (to_add, to_remove) = split_conflicts_for_resolution(&[(file.clone(), presence)], side);
         self.repository.update(cx, |repository, cx| {
             repository.mark_conflicts_resolved(to_add, to_remove, cx)
@@ -348,20 +440,28 @@ impl ConflictsDialog {
         let Some(prepared) = Self::prepare_models(this, window_handle, &files, cx).await else {
             return;
         };
+        let Ok(mode_conflicts) = this.read_with(cx, |dialog, _| dialog.mode_conflicts.clone())
+        else {
+            return;
+        };
         let mut binary_files = Vec::new();
         let mut non_iterative_files = Vec::new();
         let mut files_with_model = Vec::new();
         for (file, prepared) in prepared {
             match prepared {
+                PreparedModel::Model(_) if mode_conflicts.contains(&file) => {
+                    non_iterative_files.push(file)
+                }
                 PreparedModel::Model(model) => files_with_model.push((file, model)),
                 PreparedModel::Unsupported(Unsupported::Binary) => binary_files.push(file),
                 PreparedModel::Unsupported(_) => non_iterative_files.push(file),
             }
         }
+        if !Self::overwrite_confirmed(this, &files_with_model, side_label, cx).await {
+            return;
+        }
         Self::accept_revision(this, window_handle, binary_files, side, cx).await;
-        if Self::overwrite_confirmed(this, &files_with_model, side_label, cx).await
-            && !Self::accept_into_models(this, window_handle, &files_with_model, side, cx).await
-        {
+        if !Self::accept_into_models(this, window_handle, &files_with_model, side, cx).await {
             return;
         }
         Self::accept_revision(this, window_handle, non_iterative_files, side, cx).await;
@@ -510,6 +610,12 @@ impl ConflictsDialog {
             if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
                 return true;
             }
+            if this
+                .read_with(cx, |dialog, _| dialog.mode_conflicts.contains(&file))
+                .unwrap_or_default()
+            {
+                continue;
+            }
             this.update(cx, |dialog, cx| {
                 dialog.show_progress(
                     ProgressOverlay {
@@ -554,8 +660,9 @@ impl ConflictsDialog {
             let PreparedModel::Model(model) = prepared else {
                 continue;
             };
-            let resolved =
-                model.update(cx, |model, cx| model.resolve_all_changes_automatically(cx));
+            let resolved = model.update(cx, |model, cx| {
+                model.resolve_all_changes_automatically(cx) && model.is_fully_resolved()
+            });
             if resolved {
                 let write = this.update(cx, |dialog, dialog_cx| {
                     dialog.write_result_task(&file, dialog_cx)
@@ -607,7 +714,8 @@ impl ConflictsDialog {
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let accepted = receiver.await.unwrap_or(false);
-            if !accepted {
+            if !accepted || !Self::restore_original_contents(&this, window_handle, &files, cx).await
+            {
                 return;
             }
             Self::in_window(&this, window_handle, cx, move |dialog, window, cx| {
@@ -793,6 +901,10 @@ impl ConflictsDialog {
                 model.is_fully_resolved(),
             )
         });
+        // Writing the text of a side cannot carry its file mode; checking the side out can.
+        let accept_whole_side = self.mode_conflicts.contains(&file)
+            && matches!(result, MergeResult::Left | MergeResult::Right);
+        let resolved = resolved && !accept_whole_side;
         let write_needed = (result != MergeResult::Cancel || content_modified)
             && (resolved || !matches!(result, MergeResult::Left | MergeResult::Right));
         let chosen_side = chosen_side_after_merge(result, previous_side);
@@ -904,12 +1016,21 @@ impl ConflictsDialog {
         );
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            if receiver.await.unwrap_or(false) {
-                Self::in_window(&this, window_handle, cx, |dialog, window, cx| {
-                    dialog.do_cancel_action(window, cx);
-                })
-                .log_err();
+            if !receiver.await.unwrap_or(false) {
+                return;
             }
+            let Ok(discarded) =
+                this.read_with(cx, |dialog, _| dialog.state.partially_resolved_files())
+            else {
+                return;
+            };
+            if !Self::restore_original_contents(&this, window_handle, &discarded, cx).await {
+                return;
+            }
+            Self::in_window(&this, window_handle, cx, |dialog, window, cx| {
+                dialog.do_cancel_action(window, cx);
+            })
+            .log_err();
         })
         .detach();
     }
@@ -1118,7 +1239,10 @@ mod tests {
                 project,
                 repository.clone(),
                 repo_path("a.txt"),
-                resolved_text.into(),
+                FileText {
+                    text: resolved_text.into(),
+                    line_ending: None,
+                },
                 cx,
             )
         })

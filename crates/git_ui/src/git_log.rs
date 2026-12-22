@@ -9,3 +9,6 @@ pub(crate) mod log_dates;
 pub(crate) mod log_tab;
 pub(crate) mod properties;
 pub(crate) mod ref_labels;
+
+#[cfg(test)]
+mod scenario_tests;

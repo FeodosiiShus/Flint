@@ -325,9 +325,12 @@ impl MergeWindow {
         };
         if let Some(text) = result_text {
             let result_buffer = self.model.read(cx).buffers().result.clone();
-            result_buffer.update(cx, |buffer, cx| {
-                buffer.set_text(text, cx);
-            });
+            // Setting the same text again would collapse the ranges of the changes inside it.
+            if result_buffer.read(cx).text() != text {
+                result_buffer.update(cx, |buffer, cx| {
+                    buffer.set_text(text, cx);
+                });
+            }
         }
         let callback = self.on_finished.borrow_mut().take();
         match callback {

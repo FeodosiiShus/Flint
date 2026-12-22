@@ -227,7 +227,7 @@ impl BranchList {
             .and_then(|repo| repo.read(cx).branch_list_error.clone());
 
         let default_branch_request = repository.clone().map(|repository| {
-            repository.update(cx, |repository, _| repository.default_branch(false))
+            repository.update(cx, |repository, _| repository.default_branch(true))
         });
         let remote_urls_request = repository
             .clone()
@@ -1522,7 +1522,9 @@ impl PickerDelegate for BranchListDelegate {
             }
             Entry::NewBranch { name } => {
                 let from_branch = if secondary {
-                    self.default_branch.clone()
+                    self.default_branch
+                        .as_ref()
+                        .map(|default_branch| SharedString::from(format!("{default_branch}^0")))
                 } else {
                     None
                 };
@@ -3080,6 +3082,145 @@ mod tests {
                 );
             })
         });
+    }
+
+    async fn run_test_git(directory: &std::path::Path, arguments: &[&str]) -> String {
+        let output = util::command::new_command("git")
+            .args(arguments)
+            .current_dir(directory)
+            .output()
+            .await
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[gpui::test]
+    async fn test_create_new_from_default_branch_uses_the_remote_default(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let directory = util::test::TempTree::new(json!({ "project": {} }));
+        let work_directory = directory.path().join("project");
+        run_test_git(&work_directory, &["init", "-q", "-b", "main"]).await;
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+        ] {
+            run_test_git(&work_directory, &["config", key, value]).await;
+        }
+        run_test_git(
+            &work_directory,
+            &["commit", "-q", "--allow-empty", "-m", "stale"],
+        )
+        .await;
+        run_test_git(
+            &work_directory,
+            &["commit", "-q", "--allow-empty", "-m", "fresh"],
+        )
+        .await;
+        let fresh = run_test_git(&work_directory, &["rev-parse", "HEAD"]).await;
+        run_test_git(
+            &work_directory,
+            &["remote", "add", "origin", "https://example.com/repo.git"],
+        )
+        .await;
+        run_test_git(
+            &work_directory,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        )
+        .await;
+        run_test_git(&work_directory, &["reset", "-q", "--hard", "HEAD~1"]).await;
+
+        let project = Project::test(
+            fs::RealFs::new(None, cx.executor()),
+            [work_directory.as_path()],
+            cx,
+        )
+        .await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        cx.run_until_parked();
+        let repository = cx
+            .read(|cx| project.read(cx).active_repository(cx))
+            .expect("the project has a repository");
+
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window is open");
+        let branch_list = window_handle
+            .update(cx, |_, window, cx| {
+                popover(
+                    workspace.downgrade(),
+                    false,
+                    Some(repository.clone()),
+                    window,
+                    cx,
+                )
+            })
+            .expect("the window is open");
+        let mut visual_cx = VisualTestContext::from_window(window_handle.into(), cx);
+        let cx = &mut visual_cx;
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if branch_list.read_with(cx, |branch_list, cx| {
+                branch_list
+                    .picker
+                    .read(cx)
+                    .delegate
+                    .default_branch
+                    .is_some()
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        branch_list
+            .update_in(cx, |branch_list, window, cx| {
+                branch_list.picker.update(cx, |picker, cx| {
+                    picker
+                        .delegate
+                        .update_matches("topic".to_string(), window, cx)
+                })
+            })
+            .await;
+        cx.run_until_parked();
+        branch_list.update_in(cx, |branch_list, window, cx| {
+            branch_list.picker.update(cx, |picker, cx| {
+                picker.delegate.selected_index = picker.delegate.matches.len() - 1;
+                picker.delegate.confirm(true, window, cx);
+            })
+        });
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if run_test_git(&work_directory, &["branch", "--show-current"]).await == "topic" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert_eq!(
+            run_test_git(&work_directory, &["rev-parse", "refs/heads/topic"]).await,
+            fresh
+        );
+        assert_eq!(
+            run_test_git(
+                &work_directory,
+                &["for-each-ref", "--format=%(upstream)", "refs/heads/topic"],
+            )
+            .await,
+            ""
+        );
     }
 
     #[gpui::test]

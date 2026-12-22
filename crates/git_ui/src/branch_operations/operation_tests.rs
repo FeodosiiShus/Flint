@@ -2,9 +2,9 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use fs::{FakeGitOperation, FakePush, Fs as _};
+use fs::{FakeGitOperation, FakePush, Fs as _, RealFs};
 use git::repository::{
     CommitSummary, GitFailureKind, PushOptions, RepositoryOperation, UpstreamTracking,
     UpstreamTrackingStatus,
@@ -18,6 +18,7 @@ use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
+use util::test::TempTree;
 use workspace::{MultiWorkspace, OpenOptions, Panel as _, Workspace};
 
 use super::branch_notification::BranchNotification;
@@ -1025,7 +1026,7 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
             cx,
         )
     });
-    assert!(stashing.await.expect("the changes are stashed"));
+    assert!(stashing.await.expect("the changes are stashed").is_some());
     fixture.cx.run_until_parked();
     assert_eq!(stash_messages(&mut fixture).len(), 2);
     fixture
@@ -1042,6 +1043,116 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
         stash_messages(&mut fixture),
         vec![FOREIGN_STASH.to_string()],
         "the stash Flint made for the merge is restored"
+    );
+}
+
+#[gpui::test]
+async fn a_stash_made_during_a_slow_scan_is_restored_by_its_commit(cx: &mut TestAppContext) {
+    fn operation_stash(marker: u8) -> git::stash::StashEntry {
+        git::stash::StashEntry {
+            index: 0,
+            oid: git::Oid::from_bytes(&[marker; 20]).expect("a valid commit id"),
+            message: "On main: Uncommitted changes before rebase".to_string(),
+            branch: Some("main".to_string()),
+            timestamp: 0,
+        }
+    }
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.with_git_state(dot_git, true, |state| {
+            state.stash_entries = git::stash::GitStash {
+                entries: vec![operation_stash(0xee)].into(),
+            };
+        })
+        .expect("the repository exists");
+    })
+    .await;
+    let stashes = |fixture: &Fixture| {
+        fixture
+            .fs
+            .with_git_state(&fixture.dot_git, false, |state| {
+                state
+                    .stash_entries
+                    .entries
+                    .iter()
+                    .map(|entry| entry.oid)
+                    .collect::<Vec<_>>()
+            })
+            .expect("the repository exists")
+    };
+    fixture
+        .fs
+        .insert_file(Path::new(ROOT).join("a.txt"), b"changed".to_vec())
+        .await;
+    fixture.cx.run_until_parked();
+
+    let stashing = fixture.cx.update(|_, cx| {
+        smart_operation::stash_local_changes(
+            &fixture.context,
+            smart_operation::rebase_stash_message(),
+            cx,
+        )
+    });
+    let _slow_job = fixture.repository.update(&mut fixture.cx, |repository, _| {
+        repository.send_job("slow job", None, |_, cx| async move {
+            cx.background_executor()
+                .timer(Duration::from_secs(30))
+                .await
+        })
+    });
+    fixture.cx.executor().advance_clock(Duration::from_secs(31));
+    let stash = stashing
+        .await
+        .expect("the changes are stashed")
+        .expect("the stash is reported");
+    fixture.cx.run_until_parked();
+
+    let older = operation_stash(0xee).oid;
+    let newer = operation_stash(0xdd).oid;
+    fixture
+        .fs
+        .with_git_state(&fixture.dot_git, true, |state| {
+            let entries = std::iter::once(operation_stash(0xdd))
+                .chain(state.stash_entries.entries.iter().cloned())
+                .enumerate()
+                .map(|(index, entry)| git::stash::StashEntry { index, ..entry })
+                .collect::<Vec<_>>();
+            state.stash_entries = git::stash::GitStash {
+                entries: entries.into(),
+            };
+        })
+        .expect("the repository exists");
+    fixture.cx.run_until_parked();
+    assert_eq!(stashes(&fixture), vec![newer, stash, older]);
+
+    let restore = |fixture: &mut Fixture| {
+        let context = fixture.context.clone();
+        fixture.cx.update(|window, cx| {
+            smart_operation::restore_local_changes(
+                &context,
+                Some(stash),
+                smart_operation::RestoreLabels::update(),
+                window,
+                cx,
+            )
+        })
+    };
+    let restoring = restore(&mut fixture);
+    restoring.await.expect("the changes are restored");
+    fixture.cx.run_until_parked();
+    assert_eq!(stashes(&fixture), vec![newer, older]);
+
+    let restoring = restore(&mut fixture);
+    fixture.cx.executor().advance_clock(Duration::from_secs(6));
+    restoring.await.expect("the missing stash is reported");
+    fixture.cx.run_until_parked();
+    assert_eq!(stashes(&fixture), vec![newer, older]);
+    assert!(
+        fixture
+            .notices()
+            .iter()
+            .any(|notice| notice.title.as_deref() == Some("Local changes were not restored")),
+        "{:?}",
+        fixture.notice_texts()
     );
 }
 
@@ -1745,6 +1856,559 @@ async fn a_rebase_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppConte
             .any(|(_, message)| message == "Rebased main on feature"),
         "the rebase notice stayed after five seconds: {:?}",
         fixture.notice_texts()
+    );
+}
+
+const REAL_GIT_TICK: Duration = Duration::from_millis(20);
+const REAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(super) async fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = util::command::new_command("git")
+        .args(arguments)
+        .current_dir(directory)
+        .output()
+        .await
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+pub(super) async fn configure_identity(directory: &Path) {
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.com"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+        ("core.hooksPath", "/dev/null"),
+        ("core.excludesFile", "/dev/null"),
+        ("core.autocrlf", "false"),
+        ("init.defaultBranch", "main"),
+        ("merge.ff", "true"),
+        ("merge.autoStash", "false"),
+        ("merge.conflictStyle", "merge"),
+        ("rebase.autoStash", "false"),
+        ("rebase.autoSquash", "false"),
+        ("rebase.updateRefs", "false"),
+        ("pull.rebase", "false"),
+        ("push.default", "simple"),
+        ("push.autoSetupRemote", "false"),
+        ("fetch.prune", "false"),
+        ("rerere.enabled", "false"),
+    ] {
+        git(directory, &["config", key, value]).await;
+    }
+}
+
+pub(super) async fn initialize_repository(directory: &Path) {
+    std::fs::create_dir_all(directory).expect("the directory is created");
+    git(directory, &["init", "-q", "-b", "main"]).await;
+    configure_identity(directory).await;
+}
+
+pub(super) async fn commit_file(directory: &Path, name: &str, content: &str) {
+    std::fs::write(directory.join(name), content).expect("the file is written");
+    git(directory, &["add", name]).await;
+    git(directory, &["commit", "-q", "-m", content]).await;
+}
+
+pub(super) fn real_git_directory(cx: &mut TestAppContext, tree: serde_json::Value) -> TempTree {
+    cx.executor().allow_parking();
+    TempTree::new(tree)
+}
+
+pub(super) fn read_file(path: PathBuf) -> String {
+    std::fs::read_to_string(path).expect("the file is readable")
+}
+
+pub(super) struct GitFixture {
+    _directory: TempTree,
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) context: BranchContext,
+    pub(super) cx: VisualTestContext,
+}
+
+impl GitFixture {
+    pub(super) async fn open(cx: &mut TestAppContext, directory: TempTree) -> Self {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("the directory exists")
+            .join("project");
+        let project = Project::test(RealFs::new(None, cx.executor()), [root.as_path()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        cx.run_until_parked();
+        let repository = project
+            .read_with(cx, |project, cx| {
+                project
+                    .repositories(cx)
+                    .values()
+                    .find(|repository| {
+                        repository
+                            .read(cx)
+                            .work_directory_abs_path
+                            .ends_with("project")
+                    })
+                    .cloned()
+            })
+            .expect("the project has a repository");
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window is open");
+        let visual_cx = VisualTestContext::from_window(window.into(), cx);
+        let context = BranchContext::new(workspace.downgrade(), repository);
+        Self {
+            _directory: directory,
+            workspace,
+            context,
+            cx: visual_cx,
+        }
+    }
+
+    pub(super) fn start(&mut self, operation: impl FnOnce(BranchContext, &mut Window, &mut App)) {
+        let context = self.context.clone();
+        self.cx.update(|window, cx| operation(context, window, cx));
+    }
+
+    pub(super) fn reported(&mut self, text: &str) -> bool {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace
+                .notification_views()
+                .into_iter()
+                .filter_map(|view| view.downcast::<BranchNotification>().ok())
+                .any(|notification| {
+                    let notice = notification.read(cx).notice();
+                    notice.message.as_ref() == text || notice.title.as_deref() == Some(text)
+                })
+        })
+    }
+
+    pub(super) fn click_action(&mut self, message: &str, label: &str) {
+        let (notification, index) = self
+            .workspace
+            .read_with(&self.cx, |workspace, cx| {
+                workspace
+                    .notification_views()
+                    .into_iter()
+                    .filter_map(|view| view.downcast::<BranchNotification>().ok())
+                    .find_map(|notification| {
+                        let notice = notification.read(cx).notice();
+                        if notice.message.as_ref() != message {
+                            return None;
+                        }
+                        let index = notice
+                            .actions
+                            .iter()
+                            .position(|action| action.label.as_ref() == label)?;
+                        Some((notification.clone(), index))
+                    })
+            })
+            .unwrap_or_else(|| panic!("no notification {message:?} with action {label:?}"));
+        notification.update_in(&mut self.cx, |notification, window, cx| {
+            notification.invoke_action(index, window, cx)
+        });
+        self.cx.run_until_parked();
+    }
+
+    pub(super) async fn wait_for(
+        &mut self,
+        description: &str,
+        mut reached: impl FnMut(&mut Self) -> bool,
+    ) {
+        let deadline = Instant::now() + REAL_GIT_TIMEOUT;
+        loop {
+            self.cx.run_until_parked();
+            if reached(self) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            let tick = self.cx.executor().timer(REAL_GIT_TICK);
+            tick.await;
+        }
+    }
+}
+
+#[gpui::test]
+async fn merging_a_tag_named_like_a_branch_merges_the_tag(cx: &mut TestAppContext) {
+    let directory = real_git_directory(cx, json!({ "project": {} }));
+    let root = directory.path().join("project");
+    initialize_repository(&root).await;
+    commit_file(&root, "base.txt", "base").await;
+    git(&root, &["switch", "-q", "-c", "release"]).await;
+    commit_file(&root, "branch.txt", "branch").await;
+    git(&root, &["switch", "-q", "-c", "tagged", "main"]).await;
+    commit_file(&root, "tag.txt", "tag").await;
+    git(&root, &["tag", "release"]).await;
+    git(&root, &["switch", "-q", "main"]).await;
+    git(&root, &["branch", "-q", "-D", "tagged"]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(|context, window, cx| {
+        integrate::merge_into_current(context, RefTarget::tag("release"), window, cx)
+    });
+    fixture
+        .wait_for("the merge", |fixture| {
+            fixture.reported("Merged release to main")
+        })
+        .await;
+
+    assert!(root.join("tag.txt").exists(), "the tag was not merged");
+    assert!(!root.join("branch.txt").exists(), "the branch was merged");
+}
+
+#[gpui::test]
+async fn checking_out_a_remote_branch_asks_before_dropping_commits_behind_a_same_named_tag(
+    cx: &mut TestAppContext,
+) {
+    let directory = real_git_directory(cx, json!({ "project": {} }));
+    let root = directory.path().join("project");
+    initialize_repository(&root).await;
+    commit_file(&root, "base.txt", "base").await;
+    git(
+        &root,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    )
+    .await;
+    git(&root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).await;
+    git(&root, &["tag", "topic"]).await;
+    git(&root, &["switch", "-q", "-c", "topic"]).await;
+    commit_file(&root, "local.txt", "local work").await;
+    let local_tip = git(&root, &["rev-parse", "HEAD"]).await;
+    git(&root, &["switch", "-q", "main"]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(|context, window, cx| {
+        checkout::checkout(context, RefTarget::remote("origin/topic"), window, cx)
+    });
+    fixture
+        .wait_for("the question about local commits", |fixture| {
+            fixture.cx.has_pending_prompt()
+                || fixture
+                    .context
+                    .repository
+                    .read_with(&fixture.cx, |repository, _| {
+                        repository
+                            .branch
+                            .as_ref()
+                            .is_some_and(|branch| branch.name() == "topic")
+                    })
+        })
+        .await;
+
+    assert!(
+        fixture.cx.has_pending_prompt(),
+        "the local branch was overwritten without asking"
+    );
+    fixture.cx.simulate_prompt_answer("Cancel");
+    fixture.cx.run_until_parked();
+    assert_eq!(
+        git(&root, &["rev-parse", "refs/heads/topic"]).await,
+        local_tip
+    );
+}
+
+#[gpui::test]
+async fn resetting_to_the_remote_branch_keeps_an_untracked_file_the_remote_adds(
+    cx: &mut TestAppContext,
+) {
+    let directory = real_git_directory(cx, json!({ "upstream": {} }));
+    let upstream = directory.path().join("upstream");
+    let root = directory.path().join("project");
+    initialize_repository(&upstream).await;
+    commit_file(&upstream, "base.txt", "base").await;
+    git(directory.path(), &["clone", "-q", "upstream", "project"]).await;
+    configure_identity(&root).await;
+    commit_file(&upstream, "notes.txt", "published").await;
+    std::fs::write(root.join("notes.txt"), "precious").expect("the file is written");
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(integrate::reset_to_remote_branch);
+    fixture
+        .wait_for("the confirmation", |fixture| {
+            fixture.cx.has_pending_prompt()
+        })
+        .await;
+    fixture.cx.simulate_prompt_answer("Reset");
+    fixture
+        .wait_for("the reset to finish", |fixture| {
+            fixture.reported("Untracked Files Prevent Reset")
+                || fixture.reported("Reset to the Remote Branch")
+        })
+        .await;
+
+    assert_eq!(read_file(root.join("notes.txt")), "precious");
+    assert!(fixture.reported("Untracked Files Prevent Reset"));
+}
+
+#[gpui::test]
+async fn a_rebase_with_nothing_to_stash_leaves_older_stashes_alone(cx: &mut TestAppContext) {
+    let directory = real_git_directory(cx, json!({ "project": {} }));
+    let root = directory.path().join("project");
+    initialize_repository(&root).await;
+    let library = root.join("library");
+    initialize_repository(&library).await;
+    commit_file(&library, "code.txt", "code").await;
+    git(&root, &["add", "library"]).await;
+    commit_file(&root, "base.txt", "base").await;
+    git(&root, &["switch", "-q", "-c", "other"]).await;
+    commit_file(&root, "other.txt", "other").await;
+    git(&root, &["switch", "-q", "main"]).await;
+    std::fs::write(root.join("base.txt"), "older work").expect("the file is written");
+    git(
+        &root,
+        &[
+            "stash",
+            "push",
+            "-q",
+            "-m",
+            "Uncommitted changes before Checkout at 1/1/26, 9:00 PM",
+        ],
+    )
+    .await;
+    std::fs::write(library.join("code.txt"), "unfinished").expect("the file is written");
+    let mut fixture = GitFixture::open(cx, directory).await;
+    fixture
+        .wait_for("the stash and the status", |fixture| {
+            fixture
+                .context
+                .repository
+                .read_with(&fixture.cx, |repository, _| {
+                    !repository.cached_stash().entries.is_empty()
+                        && repository.cached_status().next().is_some()
+                })
+        })
+        .await;
+
+    fixture.start(|context, window, cx| {
+        integrate::rebase_current_onto(context, RefTarget::local("other"), window, cx)
+    });
+    fixture
+        .wait_for("the rebase", |fixture| {
+            fixture.reported("Rebase successful")
+        })
+        .await;
+
+    assert_eq!(read_file(root.join("base.txt")), "base");
+    assert!(
+        git(&root, &["stash", "list"]).await.contains("9:00 PM"),
+        "the older stash was popped"
+    );
+}
+
+#[gpui::test]
+async fn the_push_dialog_lists_the_commits_of_a_branch_that_shares_its_name_with_a_tag(
+    cx: &mut TestAppContext,
+) {
+    let directory = real_git_directory(cx, json!({ "project": {} }));
+    let root = directory.path().join("project");
+    initialize_repository(&root).await;
+    commit_file(&root, "base.txt", "base").await;
+    git(
+        &root,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    )
+    .await;
+    git(&root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).await;
+    git(&root, &["tag", "topic"]).await;
+    git(&root, &["switch", "-q", "-c", "topic"]).await;
+    commit_file(&root, "local.txt", "local work").await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(|context, window, cx| {
+        manage::push_branch(context, RefTarget::local("topic"), window, cx)
+    });
+    let mut subjects = None;
+    fixture
+        .wait_for("the outgoing commits", |fixture| {
+            subjects = fixture
+                .workspace
+                .read_with(&fixture.cx, |workspace, cx| {
+                    workspace.active_modal::<PushDialog>(cx)
+                })
+                .and_then(|dialog| {
+                    dialog.read_with(&fixture.cx, |dialog, _| dialog.outgoing_subjects())
+                });
+            subjects.is_some()
+        })
+        .await;
+
+    assert_eq!(subjects, Some(vec!["local work".to_string()]));
+}
+
+#[gpui::test]
+async fn restoring_a_deleted_annotated_tag_brings_back_the_tag_object(cx: &mut TestAppContext) {
+    let directory = real_git_directory(cx, json!({ "project": {} }));
+    let root = directory.path().join("project");
+    initialize_repository(&root).await;
+    commit_file(&root, "base.txt", "base").await;
+    git(&root, &["tag", "-a", "v1", "-m", "release notes"]).await;
+    let tag_object = git(&root, &["rev-parse", "refs/tags/v1"]).await;
+    let tag_ref = root.join(".git/refs/tags/v1");
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture
+        .start(|context, window, cx| manage::delete_ref(context, RefTarget::tag("v1"), window, cx));
+    fixture
+        .wait_for("the deletion", |fixture| {
+            fixture.reported("Deleted Tag: v1")
+        })
+        .await;
+    assert!(!tag_ref.exists(), "the tag was not deleted");
+    fixture.click_action("Deleted Tag: v1", "Restore");
+    fixture.wait_for("the restore", |_| tag_ref.exists()).await;
+
+    assert_eq!(git(&root, &["rev-parse", "refs/tags/v1"]).await, tag_object);
+}
+
+#[gpui::test]
+async fn a_notice_action_runs_on_the_repository_the_notice_is_about(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.insert_branches(dot_git, &["feature", "origin/feature"]);
+    })
+    .await;
+    fixture
+        .fs
+        .insert_tree(
+            path!("/other"),
+            json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+    let project = fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, _| workspace.project().clone());
+    project
+        .update(&mut fixture.cx, |project, cx| {
+            project.find_or_create_worktree(path!("/other"), true, cx)
+        })
+        .await
+        .expect("the second worktree is added");
+    fixture.cx.run_until_parked();
+    let repository_at = |fixture: &mut Fixture, root: &str| {
+        project
+            .read_with(&fixture.cx, |project, cx| {
+                project
+                    .repositories(cx)
+                    .values()
+                    .find(|repository| {
+                        repository.read(cx).work_directory_abs_path.as_ref() == Path::new(root)
+                    })
+                    .cloned()
+            })
+            .expect("the repository is loaded")
+    };
+    let other = repository_at(&mut fixture, path!("/other"));
+    other.update(&mut fixture.cx, |repository, cx| {
+        repository.set_as_active_repository(cx)
+    });
+    fixture.cx.run_until_parked();
+
+    fixture.run(|context, window, cx| {
+        manage::push_branch(context, RefTarget::local("feature"), window, cx)
+    });
+    let dialog = fixture
+        .modal::<PushDialog>()
+        .expect("the push dialog is open");
+    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
+        dialog.submit(window, cx)
+    });
+    fixture.cx.run_until_parked();
+    let notification = fixture
+        .notifications()
+        .into_iter()
+        .next()
+        .expect("the push is reported");
+    notification.update_in(&mut fixture.cx, |notification, window, cx| {
+        notification.invoke_action(0, window, cx)
+    });
+    fixture.cx.run_until_parked();
+
+    let active = project
+        .read_with(&fixture.cx, |project, cx| project.active_repository(cx))
+        .expect("a repository is active");
+    assert_eq!(active.entity_id(), fixture.repository.entity_id());
+}
+
+#[gpui::test]
+async fn a_new_branch_from_a_branch_named_like_a_tag_starts_at_the_branch(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.set_ref_for_repo(dot_git, "HEAD", "c1");
+        fs.set_ref_for_repo(dot_git, "refs/heads/topic", "branch-tip");
+        fs.insert_tags(dot_git, &[("topic", "tag-tip")]);
+    })
+    .await;
+
+    fixture.run(|context, window, cx| {
+        checkout::new_branch_from(context, RefTarget::local("topic"), window, cx)
+    });
+    fixture.cx.simulate_input("copy");
+    fixture.cx.dispatch_action(menu::Confirm);
+    fixture.cx.run_until_parked();
+
+    let tip = fixture
+        .fs
+        .with_git_state(&fixture.dot_git, false, |state| {
+            state.refs.get("refs/heads/copy").cloned()
+        })
+        .expect("the repository exists");
+    assert_eq!(tip.as_deref(), Some("branch-tip"));
+    assert!(
+        fixture
+            .notice_texts()
+            .contains(&(None, "Checked out new branch copy from topic".to_string())),
+        "{:?}",
+        fixture.notice_texts()
+    );
+}
+
+#[gpui::test]
+async fn a_feature_branch_tracking_main_is_not_offered_a_push_into_main(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.insert_branches(dot_git, &["feature", "origin/main"]);
+        fs.set_upstream_for_repo(dot_git, "feature", "origin/main", tracked());
+    })
+    .await;
+
+    fixture.run(|context, window, cx| {
+        manage::push_branch(context, RefTarget::local("feature"), window, cx)
+    });
+    let dialog = fixture
+        .modal::<PushDialog>()
+        .expect("the push dialog is open");
+    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
+        dialog.submit(window, cx)
+    });
+    fixture.cx.run_until_parked();
+
+    let pushes = fixture
+        .fs
+        .with_git_state(&fixture.dot_git, false, |state| state.pushes.clone())
+        .expect("the repository exists");
+    assert_eq!(
+        pushes,
+        vec![FakePush {
+            branch: "feature".to_string(),
+            remote_branch: "feature".to_string(),
+            remote: "origin".to_string(),
+            options: None,
+        }]
     );
 }
 

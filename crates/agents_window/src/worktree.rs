@@ -1,15 +1,17 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
+use askpass::AskPassDelegate;
 use fs::Fs;
-use git::repository::GitRepository;
+use git::repository::{Branch, FetchOptions, GitRepository, Remote};
 use git_ui_core::worktree_dialog::{
-    NewWorktreeRequest, RepositoryRefs, WorktreeFormBackend, WorktreeFormRepository,
+    NewWorktreeRequest, RepositoryRefs, WorktreeBranch, WorktreeFormBackend, WorktreeFormRepository,
 };
-use gpui::{App, AppContext as _, Task};
+use git_ui_core::worktree_service::RemoteBranchName;
+use gpui::{App, AppContext as _, AsyncApp, Task};
 use util::ResultExt as _;
 
 /// Where an agent session runs: the folder itself, a fresh worktree from the
@@ -39,6 +41,20 @@ pub struct FolderRepository {
 /// Finds the repository that contains `folder`, using the user's own git
 /// like the rest of Flint does.
 pub async fn repository_for_folder(
+    fs: &dyn Fs,
+    folder: &Path,
+    git_binary: Option<&Path>,
+) -> Result<Option<FolderRepository>> {
+    if let Some(found) = repository_above(fs, folder, git_binary).await? {
+        return Ok(Some(found));
+    }
+    match fs.canonicalize(folder).await {
+        Ok(resolved) if resolved != folder => repository_above(fs, &resolved, git_binary).await,
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
+async fn repository_above(
     fs: &dyn Fs,
     folder: &Path,
     git_binary: Option<&Path>,
@@ -114,6 +130,59 @@ pub async fn list_worktrees(repository: &dyn GitRepository) -> Result<Vec<Worktr
         .collect())
 }
 
+pub async fn list_present_worktrees(
+    fs: &dyn Fs,
+    repository: &dyn GitRepository,
+) -> Result<Vec<WorktreeEntry>> {
+    let mut present = Vec::new();
+    for worktree in list_worktrees(repository).await? {
+        if fs.is_dir(&worktree.path).await {
+            present.push(worktree);
+        }
+    }
+    Ok(present)
+}
+
+pub async fn fetch_remote(
+    repository: &dyn GitRepository,
+    remote_branch: &RemoteBranchName,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let remote_branch = if remote_branch.is_ambiguous() {
+        let remotes = repository.get_all_remotes().await?;
+        remote_branch.clone().with_configured_remote(&remotes)
+    } else {
+        remote_branch.clone()
+    };
+    let declined_prompt = Arc::new(OnceLock::new());
+    let askpass = AskPassDelegate::new(cx, {
+        let declined_prompt = declined_prompt.clone();
+        move |prompt, _, _| {
+            declined_prompt.get_or_init(|| prompt);
+        }
+    });
+    let environment = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let fetch_options = FetchOptions::RemoteBranch {
+        remote: Remote {
+            name: remote_branch.remote_name.into(),
+        },
+        branch: remote_branch.branch_name.into(),
+    };
+    repository
+        .fetch(fetch_options, askpass, Arc::new(environment), cx.clone())
+        .await
+        .map_err(|error| match declined_prompt.get() {
+            Some(prompt) => anyhow!(
+                "git needs input the Agents Window cannot ask for: {}",
+                prompt.trim_end_matches('\0').trim()
+            ),
+            None => error,
+        })?;
+    Ok(())
+}
+
 /// Creates the worktree the New Worktree form asked for and returns its root.
 pub async fn create_worktree(
     folder_repository: &FolderRepository,
@@ -143,11 +212,99 @@ pub async fn create_worktree(
     Ok(request.path.clone())
 }
 
+pub async fn create_worktree_or_roll_back(
+    fs: &dyn Fs,
+    folder_repository: &FolderRepository,
+    request: &NewWorktreeRequest,
+) -> Result<PathBuf> {
+    let repository = folder_repository.repository.as_ref();
+    let was_listed = listed_worktree(fs, repository, &request.path)
+        .await?
+        .is_some();
+    let absent_branch = match &request.branch {
+        WorktreeBranch::New { .. } | WorktreeBranch::Tracking { .. } => {
+            let scan = repository.branches().await?;
+            let name = request.branch_name();
+            (scan.error.is_none() && !has_local_branch(&scan.branches, name)).then_some(name)
+        }
+        WorktreeBranch::Existing { .. } => None,
+    };
+    let created = create_worktree(folder_repository, request).await;
+    if created.is_err() {
+        if !was_listed
+            && let Some(path) = listed_worktree(fs, repository, &request.path)
+                .await
+                .log_err()
+                .flatten()
+        {
+            repository.remove_worktree(path, true).await.log_err();
+        }
+        if let Some(name) = absent_branch
+            && let Some(scan) = repository.branches().await.log_err()
+            && has_local_branch(&scan.branches, name)
+        {
+            repository
+                .delete_branch(false, name.to_string(), true)
+                .await
+                .log_err();
+        }
+    }
+    created
+}
+
+fn has_local_branch(branches: &[Branch], name: &str) -> bool {
+    branches
+        .iter()
+        .any(|branch| !branch.is_remote() && branch.name() == name)
+}
+
+async fn listed_worktree(
+    fs: &dyn Fs,
+    repository: &dyn GitRepository,
+    path: &Path,
+) -> Result<Option<PathBuf>> {
+    let path = resolve_symlinks(fs, path).await;
+    for worktree in list_worktrees(repository).await? {
+        if resolve_symlinks(fs, &worktree.path).await == path {
+            return Ok(Some(worktree.path));
+        }
+    }
+    Ok(None)
+}
+
+async fn resolve_symlinks(fs: &dyn Fs, path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(resolved) = fs.canonicalize(ancestor).await
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            return if rest.as_os_str().is_empty() {
+                resolved
+            } else {
+                resolved.join(rest)
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
 pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) -> PathBuf {
     if folder_repository.relative_folder.as_os_str().is_empty() {
         worktree.to_path_buf()
     } else {
         worktree.join(&folder_repository.relative_folder)
+    }
+}
+
+pub async fn present_session_directory(
+    fs: &dyn Fs,
+    folder_repository: &FolderRepository,
+    worktree: &Path,
+) -> PathBuf {
+    let directory = session_directory(folder_repository, worktree);
+    if fs.is_dir(&directory).await {
+        directory
+    } else {
+        worktree.to_path_buf()
     }
 }
 

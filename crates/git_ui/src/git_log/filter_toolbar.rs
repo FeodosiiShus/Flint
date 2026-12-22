@@ -36,8 +36,8 @@ use self::popup::{FavoriteHandler, FilterPopup, PopupAction, PopupHandler, Popup
 use super::log_dates;
 use super::log_tab::FocusTextFilter;
 use super::properties::{
-    GraphOptions, GraphSortType, HEAD_REVISION, LogAppProperties, LogTabProperties, USER_FILTER_ME,
-    USER_FILTER_ME_LABEL,
+    GraphOptions, GraphSortType, HEAD_REVISION, LogAppProperties, LogTabProperties,
+    REPOSITORY_ROOT_PATH, USER_FILTER_ME, USER_FILTER_ME_LABEL,
 };
 use crate::branch_refs::RefTarget;
 use crate::branches_popup::state::{self, PopupState, SavedPopupStates};
@@ -1277,7 +1277,8 @@ impl LogFilterToolbar {
 
     fn text_to_path(&self, text: &str, cx: &App) -> String {
         let text = text.replace('\\', "/");
-        if text.ends_with('/') {
+        let names_directory = text.ends_with('/');
+        if names_directory && !Path::new(&text).is_absolute() {
             return text;
         }
         let Some(repository) = &self.repository else {
@@ -1289,13 +1290,14 @@ impl LogFilterToolbar {
         } else {
             work_directory.join(&text)
         };
-        let is_directory = self.is_directory(&absolute, cx);
-        let value = absolute
-            .strip_prefix(&*work_directory)
-            .ok()
-            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
-            .filter(|relative| !relative.is_empty())
-            .unwrap_or(text);
+        let is_directory = names_directory || self.is_directory(&absolute, cx);
+        let value = match absolute.strip_prefix(&*work_directory) {
+            Ok(relative) if relative.as_os_str().is_empty() => {
+                return REPOSITORY_ROOT_PATH.to_string();
+            }
+            Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+            Err(_) => text,
+        };
         if is_directory && !value.ends_with('/') {
             format!("{value}/")
         } else {
@@ -1373,6 +1375,7 @@ impl LogFilterToolbar {
         let hover_background = cx.theme().colors().ghost_element_hover;
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .flex_none()
             .size(px(BUTTON_SIZE))
             .flex()

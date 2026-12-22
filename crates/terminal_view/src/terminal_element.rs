@@ -3,9 +3,10 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element,
     ElementId, Entity, FocusHandle, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId,
     HighlightStyle, Hitbox, Hsla, InputHandler, InteractiveElement, Interactivity, IntoElement,
-    LayoutId, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point as GpuiPoint,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, TextStyle, UTF16Selection,
-    UnderlineStyle, WeakEntity, WhiteSpace, Window, div, fill, point, px, relative, size,
+    LayoutId, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point as GpuiPoint, StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun,
+    TextStyle, UTF16Selection, UnderlineStyle, WeakEntity, WhiteSpace, Window, div, fill, point,
+    px, relative, size,
 };
 use itertools::Itertools;
 use language::CursorShape as EditorCursorShape;
@@ -968,6 +969,59 @@ impl TerminalElement {
 
         window.on_mouse_event({
             let terminal = self.terminal.clone();
+            move |e: &MouseDownEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Capture
+                    || !terminal.read(cx).is_mouse_button_pressed(e.button)
+                {
+                    return;
+                }
+
+                terminal.update(cx, |terminal, cx| {
+                    terminal.abandon_mouse_press(e.button, e.position, e.modifiers);
+                    cx.notify();
+                });
+            }
+        });
+
+        window.on_mouse_event({
+            let terminal = self.terminal.clone();
+            move |e: &MouseMoveEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Capture || e.pressed_button.is_some() {
+                    return;
+                }
+
+                for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                    if terminal.read(cx).is_mouse_button_pressed(button) {
+                        terminal.update(cx, |terminal, cx| {
+                            terminal.abandon_mouse_press(button, e.position, e.modifiers);
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+        });
+
+        window.on_mouse_event({
+            let terminal = self.terminal.clone();
+            let terminal_view = self.terminal_view.clone();
+            move |e: &MouseUpEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Capture
+                    || !terminal.read(cx).is_mouse_button_pressed(e.button)
+                {
+                    return;
+                }
+
+                let mut adjusted_event = e.clone();
+                adjusted_event.position.y += terminal_view.read(cx).scroll_top;
+                terminal.update(cx, |terminal, cx| {
+                    terminal.mouse_up(&adjusted_event, cx);
+                    cx.notify();
+                });
+            }
+        });
+
+        window.on_mouse_event({
+            let terminal = self.terminal.clone();
             let hitbox = hitbox.clone();
             let focus = focus.clone();
             move |e: &MouseMoveEvent, phase, window, cx| {
@@ -975,24 +1029,17 @@ impl TerminalElement {
                     return;
                 }
 
-                if e.pressed_button.is_some() && !cx.has_active_drag() && focus.is_focused(window) {
-                    let hovered = hitbox.is_hovered(window);
-
+                if e.pressed_button == Some(MouseButton::Left)
+                    && !cx.has_active_drag()
+                    && focus.is_focused(window)
+                    && terminal.read(cx).is_selecting_with_mouse()
+                {
                     let scroll_top = terminal_view.read(cx).scroll_top;
                     terminal.update(cx, |terminal, cx| {
-                        if terminal.selection_started() || hovered {
-                            let mut adjusted_event = e.clone();
-                            if scroll_top > Pixels::ZERO {
-                                adjusted_event.position.y += scroll_top;
-                            }
-                            terminal.mouse_drag(
-                                &adjusted_event,
-                                hitbox.bounds,
-                                mouse_input_mode,
-                                cx,
-                            );
-                            cx.notify();
-                        }
+                        let mut adjusted_event = e.clone();
+                        adjusted_event.position.y += scroll_top;
+                        terminal.mouse_drag(&adjusted_event, hitbox.bounds, cx);
+                        cx.notify();
                     })
                 }
 
@@ -1004,31 +1051,6 @@ impl TerminalElement {
             }
         });
 
-        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-            self.interactivity.on_mouse_up(button, {
-                let terminal = terminal.clone();
-                let focus = focus.clone();
-                move |event, window, cx| {
-                    if !focus.is_focused(window) {
-                        return;
-                    }
-                    if button != MouseButton::Left
-                        && (mouse_input_mode == MouseInputMode::LocalSelection
-                            || !terminal
-                                .read(cx)
-                                .last_content
-                                .mode
-                                .intersects(Modes::MOUSE_MODE))
-                    {
-                        return;
-                    }
-                    terminal.update(cx, |terminal, cx| {
-                        terminal.mouse_up(event, mouse_input_mode, cx);
-                        cx.notify();
-                    });
-                }
-            });
-        }
         for button in [MouseButton::Middle, MouseButton::Right] {
             self.interactivity.on_mouse_down(button, {
                 let terminal = terminal.clone();

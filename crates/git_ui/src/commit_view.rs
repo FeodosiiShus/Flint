@@ -9,7 +9,7 @@ use futures_lite::future::yield_now;
 use git::repository::{CommitDetails, RepoPath};
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use git::{
-    BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, ParsedGitRemote,
+    BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
 };
 use gpui::{
@@ -26,7 +26,7 @@ use markdown::{Markdown, MarkdownElement};
 use multi_buffer::PathKey;
 use project::{
     Project, ProjectPath, WorktreeId,
-    git_store::{CommitDiff, Repository, UnshallowState},
+    git_store::{CommitDiff, CommitFile, Repository, UnshallowState},
 };
 use settings::{DiffViewStyle, Settings};
 use std::{
@@ -46,7 +46,6 @@ use workspace::{
 };
 
 use crate::commit_tooltip::CommitAvatar;
-use crate::git_panel::GitPanel;
 
 actions!(
     git,
@@ -179,6 +178,47 @@ impl Addon for CommitDiffAddon {
 
 const FILE_NAMESPACE_SORT_PREFIX: u64 = 1;
 
+fn load_revision_diff(
+    repository: &mut Repository,
+    base: String,
+    head: Oid,
+    path: RepoPath,
+    cx: &mut Context<Repository>,
+) -> Task<Result<CommitDiff>> {
+    let contents = repository.load_revision_contents(
+        vec![
+            format!("{base}:{}", path.as_unix_str()),
+            format!("{head}:{}", path.as_unix_str()),
+        ],
+        cx,
+    );
+    cx.background_spawn(async move {
+        let mut contents = contents.await?.into_iter();
+        let old_content = contents.next().flatten();
+        let new_content = contents.next().flatten();
+        let is_binary = [&old_content, &new_content]
+            .into_iter()
+            .flatten()
+            .any(|content| content.contains(&0) || std::str::from_utf8(content).is_err());
+        let decode = |content: Vec<u8>| {
+            if is_binary {
+                String::new()
+            } else {
+                String::from_utf8_lossy(&content).into_owned()
+            }
+        };
+        Ok(CommitDiff {
+            files: vec![CommitFile {
+                path,
+                old_text: old_content.map(decode),
+                new_text: new_content.map(decode),
+                is_binary,
+            }],
+            is_shallow_boundary: false,
+        })
+    })
+}
+
 impl CommitView {
     pub fn open(
         commit_sha: String,
@@ -216,6 +256,54 @@ impl CommitView {
                 repo.load_commit_diff(commit_sha.clone(), ignore_shallow_boundary, cx)
             })
             .ok();
+        Self::open_loaded(
+            commit_sha,
+            commit_diff,
+            repo,
+            workspace,
+            stash,
+            file_filter,
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn open_revision_diff(
+        base: String,
+        head: Oid,
+        path: RepoPath,
+        repo: WeakEntity<Repository>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let commit_diff = repo
+            .update(cx, |repo, cx| {
+                load_revision_diff(repo, base, head, path.clone(), cx)
+            })
+            .ok();
+        Self::open_loaded(
+            head.to_string(),
+            commit_diff,
+            repo,
+            workspace,
+            None,
+            Some(path),
+            window,
+            cx,
+        )
+    }
+
+    fn open_loaded(
+        commit_sha: String,
+        commit_diff: Option<Task<Result<CommitDiff>>>,
+        repo: WeakEntity<Repository>,
+        workspace: WeakEntity<Workspace>,
+        stash: Option<usize>,
+        file_filter: Option<RepoPath>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let commit_details = repo
             .update(cx, |repo, cx| repo.show_commit(commit_sha.clone(), cx))
             .ok();
@@ -1011,6 +1099,7 @@ impl CommitView {
             return;
         };
         let sha = commit_view.read(cx).commit.sha.clone();
+        let repo = commit_view.read(cx).repository.clone();
         let answer = window.prompt(
             PromptLevel::Info,
             &format!("{} stash@{{{}}}?", str_action, stash),
@@ -1027,20 +1116,6 @@ impl CommitView {
                 if answer.await != Ok(0) {
                     return anyhow::Ok(());
                 }
-
-                let Some(workspace) = workspace_weak.upgrade() else {
-                    return Ok(());
-                };
-
-                let repo = workspace.update(cx, |workspace, cx| {
-                    workspace
-                        .panel::<GitPanel>(cx)
-                        .and_then(|p| p.read(cx).active_repository.clone())
-                });
-
-                let Some(repo) = repo else {
-                    return Ok(());
-                };
 
                 callback(repo, &sha, stash, commit_view_entity, workspace_weak, cx).await?;
                 anyhow::Ok(())
@@ -1530,7 +1605,7 @@ impl ToolbarItemView for CommitViewToolbar {
     }
 }
 
-fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool {
+pub(crate) fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool {
     repo.stash_entries
         .entries
         .get(stash_index)
@@ -1597,6 +1672,106 @@ mod tests {
                  Markdown-Inline grammar, but the buffer parsed with layers {layers:?}",
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_popping_a_viewed_stash_uses_its_own_repository(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/root"),
+            serde_json::json!({
+                "project-a": { ".git": {}, "file": "content" },
+                "project-b": { ".git": {}, "file": "content" },
+            }),
+        )
+        .await;
+        let dot_git_a = std::path::Path::new(util::path!("/root/project-a/.git"));
+        let oid = git::Oid::from_bytes(&[7; 20]).expect("a valid oid");
+        fs.with_git_state(dot_git_a, true, |state| {
+            state.stash_entries = git::stash::GitStash {
+                entries: vec![git::stash::StashEntry {
+                    index: 0,
+                    oid,
+                    message: "WIP on main: first".to_string(),
+                    branch: Some("main".to_string()),
+                    timestamp: 0,
+                }]
+                .into(),
+            };
+        })
+        .expect("the fake repository exists");
+        let project = Project::test(
+            fs.clone(),
+            [
+                std::path::Path::new(util::path!("/root/project-a")),
+                std::path::Path::new(util::path!("/root/project-b")),
+            ],
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let (repository_a, repository_b) = project.read_with(cx, |project, cx| {
+            let repository_at = |path: &str| {
+                project
+                    .git_store()
+                    .read(cx)
+                    .repositories()
+                    .values()
+                    .find(|repository| {
+                        repository.read(cx).work_directory_abs_path.as_ref()
+                            == std::path::Path::new(path)
+                    })
+                    .cloned()
+                    .expect("the repository exists")
+            };
+            (
+                repository_at(util::path!("/root/project-a")),
+                repository_at(util::path!("/root/project-b")),
+            )
+        });
+        let multi_workspace = cx.add_window(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window is open");
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = crate::git_panel::GitPanel::new_test(workspace, window, cx);
+            workspace.add_panel(panel, window, cx);
+            CommitView::open(
+                oid.to_string(),
+                repository_a.downgrade(),
+                workspace.weak_handle(),
+                Some(0),
+                None,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        repository_b.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            CommitView::pop_stash(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Pop");
+        cx.run_until_parked();
+
+        let remaining = fs
+            .with_git_state(dot_git_a, false, |state| state.stash_entries.entries.len())
+            .expect("the fake repository exists");
+        assert_eq!(remaining, 0);
     }
 
     fn markdown_inline_lang() -> Language {

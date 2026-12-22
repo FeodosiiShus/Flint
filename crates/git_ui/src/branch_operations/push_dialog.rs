@@ -82,6 +82,21 @@ pub fn push_options(upstream: Option<&Upstream>, force: bool) -> Option<PushOpti
     needs_upstream(upstream).then_some(PushOptions::SetUpstream)
 }
 
+pub(crate) fn push_target_branch(
+    branch: &str,
+    upstream: Option<&Upstream>,
+    protected_branches: &[String],
+) -> String {
+    upstream
+        .and_then(|upstream| upstream.branch_name())
+        .filter(|upstream_branch| {
+            *upstream_branch == branch
+                || !is_protected_branch_name(upstream_branch, protected_branches)
+        })
+        .unwrap_or(branch)
+        .to_string()
+}
+
 pub fn choose_default_remote(preferred: &[String], all: &[String]) -> Option<String> {
     if let [only] = preferred {
         return Some(only.clone());
@@ -406,11 +421,8 @@ impl PushDialog {
             .as_ref()
             .and_then(|upstream| upstream.remote_name())
             .map(|remote| SharedString::from(remote.to_string()));
-        let initial_remote_branch = upstream
-            .as_ref()
-            .and_then(|upstream| upstream.branch_name())
-            .map(str::to_string)
-            .unwrap_or_else(|| branch.to_string());
+        let initial_remote_branch =
+            push_target_branch(&branch, upstream.as_ref(), &protected_branch_patterns(cx));
 
         let remote_branch_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
@@ -504,7 +516,7 @@ impl PushDialog {
 
         let remote = remote.to_string();
         let remote_branch = self.remote_branch(cx);
-        let branch = self.branch.to_string();
+        let branch = RefTarget::local(self.branch.clone()).full_ref_name();
         let repository = self.context.repository.clone();
         let remote_branches: Vec<String> = self
             .context
@@ -660,6 +672,22 @@ impl PushDialog {
     #[cfg(test)]
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm(&Confirm, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outgoing_subjects(&self) -> Option<Vec<String>> {
+        match &self.outgoing {
+            OutgoingCommits::Loaded { commits, .. } => Some(
+                commits
+                    .iter()
+                    .map(|commit| commit.subject.to_string())
+                    .collect(),
+            ),
+            OutgoingCommits::Loading
+            | OutgoingCommits::NoRemote
+            | OutgoingCommits::UnknownBase
+            | OutgoingCommits::Failed(_) => None,
+        }
     }
 
     #[cfg(test)]

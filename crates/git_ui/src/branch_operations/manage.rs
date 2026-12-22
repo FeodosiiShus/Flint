@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use git::repository::{Branch, GitFailure, GitFailureKind, RemoteCommandOutput, RemoteTagTarget};
+use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{App, AsyncWindowContext, Entity, SharedString, Window};
 use project::git_store::Repository;
 use util::ResultExt as _;
@@ -9,7 +10,7 @@ use super::delete_dialogs::{DeleteRemoteBranchDialog, DeleteRemoteConfirm, Unmer
 use super::integrate::{
     is_protected_branch_name, is_protected_remote_reference, protected_branch_patterns,
 };
-use super::push_dialog::{PushDialog, force_push_prohibited_message};
+use super::push_dialog::{PushDialog, force_push_prohibited_message, push_target_branch};
 use super::rename_dialog::RenameBranchDialog;
 use super::{
     BranchContext, BranchNotice, deleting_progress_title, deleting_tag_on_remote_progress_title,
@@ -38,6 +39,7 @@ pub struct DeleteActionPlan {
 struct DeletedTag {
     name: SharedString,
     sha: SharedString,
+    object_sha: SharedString,
     remote_count: usize,
 }
 
@@ -318,13 +320,9 @@ pub fn force_push_current(context: BranchContext, window: &mut Window, cx: &mut 
         );
         return;
     };
-    let remote_branch = branch
-        .upstream
-        .as_ref()
-        .and_then(|upstream| upstream.branch_name())
-        .map(str::to_string)
-        .unwrap_or_else(|| name.to_string());
-    if is_protected_branch_name(&remote_branch, &protected_branch_patterns(cx)) {
+    let protected_branches = protected_branch_patterns(cx);
+    let remote_branch = push_target_branch(&name, branch.upstream.as_ref(), &protected_branches);
+    if is_protected_branch_name(&remote_branch, &protected_branches) {
         let target = match branch
             .upstream
             .as_ref()
@@ -736,7 +734,7 @@ async fn delete_remote_branch_flow(
     local_branches: &[SharedString],
     cx: &mut AsyncWindowContext,
 ) {
-    let Some(remote) = target.remote_name().map(str::to_string) else {
+    let Some(remote_branch) = RemoteBranchName::parse(&target.name) else {
         cx.update(|_window, cx| {
             context.notify(
                 BranchNotice::error(format!("{} is not a remote branch", target.name)),
@@ -746,8 +744,25 @@ async fn delete_remote_branch_flow(
         .log_err();
         return;
     };
-    let branch = target.name_without_remote().to_string();
-    match delete_remote_ref_task(context, &remote, &branch, cx).await {
+    let deletion = async {
+        let remote_branch = if remote_branch.is_ambiguous() {
+            let remotes = context
+                .repository
+                .update(cx, |repository, _| repository.get_remotes(None, false));
+            remote_branch.with_configured_remote(&settle(remotes).await?)
+        } else {
+            remote_branch
+        };
+        delete_remote_ref_task(
+            context,
+            &remote_branch.remote_name,
+            &remote_branch.branch_name,
+            cx,
+        )
+        .await
+    }
+    .await;
+    match deletion {
         Ok(()) => {
             let (deleted, failed) =
                 delete_tracking_branches(&context.repository, local_branches, cx).await;
@@ -845,6 +860,7 @@ async fn delete_tag_task(
     Ok(DeletedTag {
         name: SharedString::from(name.to_string()),
         sha: tag.commit_sha,
+        object_sha: tag.object_sha,
         remote_count: remotes.len(),
     })
 }
@@ -860,7 +876,7 @@ fn delete_tag_on_remotes_label(remote_count: usize) -> Option<&'static str> {
 fn deleted_tag_notice(context: &BranchContext, deleted: &DeletedTag) -> BranchNotice {
     let restore_context = context.clone();
     let restore_name = deleted.name.clone();
-    let restore_sha = deleted.sha.clone();
+    let restore_sha = deleted.object_sha.clone();
     let mut notice = BranchNotice::info(deleted_tag_message(&deleted.name)).action(
         "Restore",
         move |window, cx| {
@@ -901,10 +917,7 @@ fn restore_tag(
 ) {
     window
         .spawn(cx, async move |cx| {
-            let create = context.repository.update(cx, |repository, _| {
-                repository.create_tag(name.to_string(), sha.to_string())
-            });
-            let result = settle(create).await;
+            let result = restore_tag_task(&context.repository, &name, &sha, cx).await;
             if let Err(error) = result {
                 cx.update(|_window, cx| {
                     notify_failure(&context, format!("Could not Restore {name}"), error, cx)
@@ -913,6 +926,22 @@ fn restore_tag(
             }
         })
         .detach();
+}
+
+async fn restore_tag_task(
+    repository: &Entity<Repository>,
+    name: &str,
+    object_sha: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let tags = settle(repository.update(cx, |repository, _| repository.tags())).await?;
+    if tags.iter().any(|tag| &*tag.name == name) {
+        return Err(anyhow!("tag '{name}' already exists"));
+    }
+    let restore = repository.update(cx, |repository, _| {
+        repository.update_ref(format!("refs/tags/{name}"), object_sha.to_string())
+    });
+    settle(restore).await
 }
 
 fn delete_tag_on_remotes(

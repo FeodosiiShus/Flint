@@ -1,7 +1,7 @@
 use gpui::Context;
 use merge_diff::{Side, ThreeSide};
 
-use super::MergeConflictModel;
+use super::{MergeConflictModel, change::three_side_of, document_edit::PlannedEdit};
 
 const COMMAND_ACCEPT_CHANGE: &str = "Accept change";
 const COMMAND_IGNORE_CHANGE: &str = "Ignore change";
@@ -210,8 +210,15 @@ impl MergeConflictModel {
             |model, cx| {
                 model.reset_all_changes(cx);
                 model.replace_all_changes(side, cx);
+                model.replace_result_with_side_text(side, cx);
                 model.mark_reviewed();
             },
         )
+    }
+
+    fn replace_result_with_side_text(&mut self, side: Side, cx: &mut Context<Self>) {
+        let side_text = self.sides.side(three_side_of(side)).text().to_string();
+        let edit = PlannedEdit::replace(0..self.result.len(), side_text);
+        self.apply_planned_edit(&edit, cx);
     }
 }

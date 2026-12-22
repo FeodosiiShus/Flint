@@ -8,6 +8,8 @@ pub(crate) mod merge_ribbons;
 pub(crate) mod merge_viewer;
 pub(crate) mod merge_window;
 pub(crate) mod palette;
+#[cfg(test)]
+mod scenario_tests;
 pub(crate) mod single_file_merge;
 #[cfg(test)]
 mod tests;

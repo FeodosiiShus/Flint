@@ -2730,6 +2730,49 @@ fn worktree_prefill_for_remote_branch() {
     assert_eq!(prefill.git_ref.as_deref(), Some("origin/feature/x"));
 }
 
+#[gpui::test]
+async fn a_new_worktree_from_a_remote_branch_in_use_locally_starts_from_the_remote(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-worktree-remote"),
+        standard_repository,
+    )
+    .await;
+    let context = crate::branch_operations::BranchContext::new(
+        fixture.workspace.downgrade(),
+        fixture.repository.clone(),
+    );
+
+    fixture.cx.update(|window, cx| {
+        ref_menu::run_menu_action(
+            ref_menu::MenuAction::NewWorktreeFrom,
+            context,
+            crate::branch_refs::RefTarget::remote("origin/main"),
+            window,
+            cx,
+        )
+    });
+    fixture.cx.run_until_parked();
+
+    let form = fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, cx| {
+            workspace
+                .active_modal::<git_ui_core::worktree_dialog::NewWorktreeModal>(cx)
+                .map(|modal| modal.read(cx).form().clone())
+        })
+        .expect("the New Worktree dialog is open");
+    form.read_with(&fixture.cx, |form, _| {
+        assert_eq!(form.mode(), git_ui_core::worktree_dialog::BranchMode::New);
+        assert_eq!(
+            form.chosen().map(|entry| entry.name.as_ref()),
+            Some("origin/main")
+        );
+    });
+}
+
 #[test]
 fn worktree_prefill_for_tag_starts_new_branch() {
     let prefill = ref_menu::worktree_prefill(&crate::branch_refs::RefTarget::tag("v1.0"));

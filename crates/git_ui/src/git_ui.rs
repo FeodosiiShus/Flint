@@ -1158,6 +1158,8 @@ mod remote_button {
                 )
         }
 
+        let left_label: SharedString = left_label.into();
+        let label_selector = left_label.clone();
         let should_render_counts = left_icon.is_none() && (ahead_count > 0 || behind_count > 0);
         let is_in_progress = in_progress_operation.is_some();
         let icon_size = IconSize::XSmall;
@@ -1195,10 +1197,14 @@ mod remote_button {
                 })
             })
             .child(
-                Label::new(left_label)
-                    .size(LabelSize::Small)
-                    .when(is_in_progress, |this| this.color(Color::Disabled))
-                    .mr_0p5(),
+                div()
+                    .debug_selector(move || format!("remote-button-{label_selector}"))
+                    .child(
+                        Label::new(left_label)
+                            .size(LabelSize::Small)
+                            .when(is_in_progress, |this| this.color(Color::Disabled))
+                            .mr_0p5(),
+                    ),
             )
             .on_click(left_on_click)
             .tooltip(move |window, cx| {
@@ -1411,6 +1417,7 @@ impl ModalView for GitCloneModal {}
 #[cfg(test)]
 mod view_commit_tests {
     use super::*;
+
     use gpui::{TestAppContext, VisualTestContext, WindowHandle};
     use language::language_settings::AllLanguageSettings;
     use project::project_settings::ProjectSettings;
@@ -1422,6 +1429,18 @@ mod view_commit_tests {
     use theme::LoadThemes;
     use util::path;
     use workspace::WorkspaceSettings;
+
+    #[test]
+    fn cloned_directory_name_matches_git() {
+        for url in [
+            "https://example.com/owner/project.git",
+            "https://example.com/owner/project.git/",
+            "git@example.com:project.git",
+            "/srv/repositories/project/.git",
+        ] {
+            assert_eq!(clone::repository_directory_name(url), "project", "{url}");
+        }
+    }
 
     fn init_test(cx: &mut TestAppContext) {
         zlog::init_test();

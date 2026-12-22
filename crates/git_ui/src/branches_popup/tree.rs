@@ -841,6 +841,7 @@ mod tests {
         Tag {
             name: SharedString::from(name.to_string()),
             commit_sha: SharedString::from("0123456789abcdef".to_string()),
+            object_sha: SharedString::from("0123456789abcdef".to_string()),
         }
     }
 
