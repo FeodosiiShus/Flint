@@ -1,4 +1,4 @@
-use gpui::{Animation, AnimationExt as _, ElementId, RenderOnce, SharedString, Window, px};
+use gpui::{Animation, AnimationExt as _, ElementId, RenderOnce, Window, px};
 
 use crate::Indicator;
 use crate::prelude::*;
@@ -50,41 +50,36 @@ impl RenderOnce for ActivityIndicator {
                 let right_margin = side_f32 - max_diameter / 2.0 - amplitude_x;
                 let spacing = (right_margin - left_margin) / (dot_count - 1) as f32;
 
-                let mut container = div().relative().flex_none().size(side);
-
-                for index in 0..dot_count {
-                    let progress = index as f32 / (dot_count - 1) as f32;
-                    let diameter = min_diameter + (max_diameter - min_diameter) * progress;
-                    let center_x = left_margin + spacing * index as f32;
-                    let base_left = center_x - diameter / 2.0;
-                    let phase = index as f32 * 0.7;
-                    let animation_id = ElementId::from((
-                        self.id.clone(),
-                        SharedString::from(format!("snake-{index}")),
-                    ));
-
-                    let dot = div()
-                        .absolute()
-                        .size(px(diameter))
-                        .rounded_full()
-                        .bg(color)
-                        .with_animation(
-                            animation_id,
-                            Animation::new(std::time::Duration::from_millis(900))
-                                .repeat_synced()
-                                .with_max_fps(30.),
-                            move |dot, delta| {
-                                let angle = delta * std::f32::consts::TAU + phase;
-                                let left = base_left + angle.cos() * amplitude_x;
+                // One animation moves all the dots: one each would redraw the view once per dot.
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(side)
+                    .with_animation(
+                        self.id,
+                        Animation::new(std::time::Duration::from_millis(900))
+                            .repeat_synced()
+                            .with_max_fps(crate::SPINNER_MAX_FPS),
+                        move |container, delta| {
+                            container.children((0..dot_count).map(|index| {
+                                let progress = index as f32 / (dot_count - 1) as f32;
+                                let diameter =
+                                    min_diameter + (max_diameter - min_diameter) * progress;
+                                let center_x = left_margin + spacing * index as f32;
+                                let angle = delta * std::f32::consts::TAU + index as f32 * 0.7;
+                                let left = center_x - diameter / 2.0 + angle.cos() * amplitude_x;
                                 let top = (side_f32 - diameter) / 2.0 + angle.sin() * amplitude_y;
-                                dot.left(px(left)).top(px(top))
-                            },
-                        );
-
-                    container = container.child(dot);
-                }
-
-                container.into_any_element()
+                                div()
+                                    .absolute()
+                                    .left(px(left))
+                                    .top(px(top))
+                                    .size(px(diameter))
+                                    .rounded_full()
+                                    .bg(color)
+                            }))
+                        },
+                    )
+                    .into_any_element()
             }
             ActivityIndicatorKind::Completed => Icon::new(IconName::Check)
                 .size(self.size)

@@ -2,6 +2,8 @@ use crate::prelude::*;
 use gpui::{Animation, AnimationExt, FontWeight};
 use std::time::Duration;
 
+const DOT_STEPS_PER_SECOND: f32 = 4.;
+
 #[derive(IntoElement)]
 pub struct LoadingLabel {
     base: Label,
@@ -87,8 +89,10 @@ impl RenderOnce for LoadingLabel {
         self.base.color(Color::Muted).with_animations(
             "loading_label",
             vec![
-                Animation::new(Duration::from_secs(1)),
-                Animation::new(Duration::from_secs(1)).repeat(),
+                Animation::new(Duration::from_secs(1)).with_max_fps(crate::SPINNER_MAX_FPS),
+                Animation::new(Duration::from_secs(1))
+                    .repeat_synced()
+                    .with_max_fps(DOT_STEPS_PER_SECOND),
             ],
             move |mut label, animation_ix, delta| {
                 match animation_ix {

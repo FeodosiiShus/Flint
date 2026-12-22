@@ -18,7 +18,6 @@ pub const SEARCH_FIELD_DEBUG_SELECTOR: &str = "title_bar_search_field";
 const TOOLBAR_SEARCH_FIELD_WIDTH: Pixels = px(260.);
 const TOOLBAR_SEARCH_FIELD_PADDING: Pixels = px(8.);
 const TOOLBAR_SEARCH_FIELD_BORDER_WIDTH: Pixels = px(1.);
-const TOOLBAR_SPINNER_MAX_FPS: f32 = 30.;
 pub(crate) const TOOLBAR_CONTROL_GROUP: &str = "title_bar_control";
 
 fn toolbar_control_layer(border_width: Pixels, toggled: bool, cx: &App) -> impl IntoElement {
@@ -143,11 +142,7 @@ impl RenderOnce for ToolbarWidget {
                 Icon::new(IconName::LoadCircle)
                     .size(icon_size)
                     .color(Color::Muted)
-                    .with_keyed_rotate_animation_at_fps(
-                        (self.id.clone(), "loading"),
-                        2,
-                        TOOLBAR_SPINNER_MAX_FPS,
-                    )
+                    .with_keyed_rotate_animation((self.id.clone(), "loading"), 2)
                     .into_any_element(),
             )
         } else {
