@@ -26,15 +26,19 @@ env:
 jobs:
   build:
     name: Build aarch64-apple-darwin
-    runs-on: macos-26
+    # GitHub often cannot provide an Apple Silicon runner for hours, while Intel ones start at
+    # once. script/bundle-mac passes the target explicitly, so the app is still built for arm64.
+    runs-on: macos-26-intel
     timeout-minutes: 360
     steps:
-      - name: Check out repository
+      - &checkout
+        name: Check out repository
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Check Xcode and Metal toolchain
+      - &metal_toolchain
+        name: Check Xcode and Metal toolchain
         run: |
           xcode-select -p
           xcodebuild -version
@@ -49,7 +53,8 @@ jobs:
             probe_metal
           fi
 
-      - name: Install Rust toolchain from rust-toolchain.toml
+      - &rust_toolchain
+        name: Install Rust toolchain from rust-toolchain.toml
         run: |
           # rust-cache keys on every installed toolchain, so the runner image's own stable
           # would turn each image update into a cache miss.
@@ -59,36 +64,12 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Cache Rust build
+      - &rust_cache
+        name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run macOS-only tests
-        run: |
-          cargo test --locked --no-fail-fast --package gpui_apple --package gpui_macos --lib
-          cargo test --locked --no-fail-fast --package util --lib command::darwin
-          cargo test --locked --no-fail-fast --package gpui --lib test_wrap_shaped_line
-          cargo test --locked --no-fail-fast --package gpui --test rounded_content_mask
-          cargo test --locked --no-fail-fast --package ui --test glass_pixels --test islands_chrome_pixels --test popup_pixels
-          cargo test --locked --no-fail-fast --package platform_title_bar --lib traffic_light
-          cargo test --locked --no-fail-fast --package title_bar --lib title_bar_widgets_stay_visible_beside_the_traffic_lights_outside_full_screen
-          cargo test --locked --no-fail-fast --package workspace --lib test_close_window_platform_default_still_removes_from_session
-          cargo test --locked --no-fail-fast --package workspace --lib test_close_window_without_worktrees_prompts
-          cargo test --locked --no-fail-fast --package workspace --lib test_cancelled_close_window_resets_removing
-          cargo test --locked --no-fail-fast --package fs --features fs/test-support --lib watch_key_folds_unicode_normalization_on_macos
-          cargo test --locked --no-fail-fast --package search --lib test_cmd_e_then_cmd_g_uses_selection_for_find
-          cargo test --locked --no-fail-fast --package terminal --lib test_terminal_eof
-          cargo test --locked --no-fail-fast --package time_format --lib enhanced_absolute_today_and_yesterday_prefixes
-          cargo test --locked --no-fail-fast --package settings --lib base_keymap_asset_path
-          cargo test --locked --no-fail-fast --package settings --lib base_keymap_lookup_textmate
-          cargo test --locked --no-fail-fast --package project_panel --lib pixels_background_image_shows_through_the_project_panel_and_reaches_every_window_edge
-          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_renaming_case_only
-          cargo test --locked --no-fail-fast --package zed --bin flint test_base_keymap
-          cargo test --locked --no-fail-fast --package zed --bin flint test_disabled_keymap_binding
-          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_changes_inside_excluded_directories_are_reported_without_loading_them
-          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_the_first_install_into_a_fresh_checkout_is_reported
 
       - name: Bundle app
         run: script/bundle-mac
@@ -115,10 +96,45 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  test:
+    name: macOS-only tests
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    steps:
+      - *checkout
+      - *metal_toolchain
+      - *rust_toolchain
+      - *rust_cache
+
+      - name: Run macOS-only tests
+        run: |
+          cargo test --locked --no-fail-fast --package gpui_apple --package gpui_macos --lib
+          cargo test --locked --no-fail-fast --package util --lib command::darwin
+          cargo test --locked --no-fail-fast --package gpui --lib test_wrap_shaped_line
+          cargo test --locked --no-fail-fast --package gpui --test rounded_content_mask
+          cargo test --locked --no-fail-fast --package ui --test glass_pixels --test islands_chrome_pixels --test popup_pixels
+          cargo test --locked --no-fail-fast --package platform_title_bar --lib traffic_light
+          cargo test --locked --no-fail-fast --package title_bar --lib title_bar_widgets_stay_visible_beside_the_traffic_lights_outside_full_screen
+          cargo test --locked --no-fail-fast --package workspace --lib test_close_window_platform_default_still_removes_from_session
+          cargo test --locked --no-fail-fast --package workspace --lib test_close_window_without_worktrees_prompts
+          cargo test --locked --no-fail-fast --package workspace --lib test_cancelled_close_window_resets_removing
+          cargo test --locked --no-fail-fast --package fs --features fs/test-support --lib watch_key_folds_unicode_normalization_on_macos
+          cargo test --locked --no-fail-fast --package search --lib test_cmd_e_then_cmd_g_uses_selection_for_find
+          cargo test --locked --no-fail-fast --package terminal --lib test_terminal_eof
+          cargo test --locked --no-fail-fast --package time_format --lib enhanced_absolute_today_and_yesterday_prefixes
+          cargo test --locked --no-fail-fast --package settings --lib base_keymap_asset_path
+          cargo test --locked --no-fail-fast --package settings --lib base_keymap_lookup_textmate
+          cargo test --locked --no-fail-fast --package project_panel --lib pixels_background_image_shows_through_the_project_panel_and_reaches_every_window_edge
+          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_renaming_case_only
+          cargo test --locked --no-fail-fast --package zed --bin flint test_base_keymap
+          cargo test --locked --no-fail-fast --package zed --bin flint test_disabled_keymap_binding
+          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_changes_inside_excluded_directories_are_reported_without_loading_them
+          cargo test --locked --no-fail-fast --package worktree --features worktree/test-support --test integration test_the_first_install_into_a_fresh_checkout_is_reported
+
   nightly:
     name: Publish nightly release
     if: github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -153,7 +169,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
