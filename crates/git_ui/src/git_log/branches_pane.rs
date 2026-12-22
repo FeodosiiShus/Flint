@@ -17,7 +17,7 @@ use gpui::{
 use project::git_store::{Repository, RepositoryEvent};
 use ui::{
     CommonAnimationExt as _, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
-    IconButtonShape, PopoverMenu, TextSize, Tooltip, prelude::*,
+    IconButtonShape, LoadingGate, PopoverMenu, TextSize, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -133,7 +133,7 @@ pub(crate) struct BranchesPane {
     query: String,
     applied_query: String,
     no_hits: bool,
-    loading: bool,
+    loading: LoadingGate,
     fetching: bool,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     _filter_task: Task<()>,
@@ -192,7 +192,7 @@ impl BranchesPane {
             query: String::new(),
             applied_query: String::new(),
             no_hits: false,
-            loading: false,
+            loading: LoadingGate::new(),
             fetching: false,
             context_menu: None,
             _filter_task: Task::ready(()),
@@ -225,7 +225,7 @@ impl BranchesPane {
         self._repository_subscription = None;
         self._load_task = Task::ready(());
         self._state_task = Task::ready(());
-        self.loading = false;
+        self.loading.set_loading(false, cx);
         let Some(repository) = self.repository.clone() else {
             self.rebuild(cx);
             cx.notify();
@@ -339,7 +339,7 @@ impl BranchesPane {
             return;
         };
         self.refresh_snapshot(cx);
-        self.loading = true;
+        self.loading.set_loading(true, cx);
         let (tags, remotes) = repository.update(cx, |repository, _| {
             (repository.tags(), repository.get_remotes(None, false))
         });
@@ -354,7 +354,7 @@ impl BranchesPane {
                     this.data.remote_names =
                         remotes.into_iter().map(|remote| remote.name).collect();
                 }
-                this.loading = false;
+                this.loading.set_loading(false, cx);
                 this.rebuild(cx);
                 cx.notify();
             })
@@ -1618,7 +1618,7 @@ impl BranchesPane {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
-        let showing_progress = self.loading || self.fetching;
+        let showing_progress = self.loading.indicator_visible() || self.fetching;
         div()
             .id("git-log-branches-tree")
             .key_context(TREE_KEY_CONTEXT)
@@ -1658,8 +1658,10 @@ impl BranchesPane {
             })
             .map(|this| {
                 if self.rows.is_empty() {
-                    let text = if self.loading {
+                    let text = if self.loading.placeholder_visible() {
                         LOADING_TEXT
+                    } else if self.loading.is_loading() {
+                        ""
                     } else {
                         EMPTY_TEXT
                     };

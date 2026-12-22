@@ -11,7 +11,7 @@ use gpui::{
 use project::git_store::{Repository, RepositoryEvent};
 use std::sync::Arc;
 use time::{OffsetDateTime, UtcOffset};
-use ui::{Divider, ListItem, ListItemSpacing, WithScrollbar, prelude::*};
+use ui::{Divider, ListItem, ListItemSpacing, LoadingGate, WithScrollbar, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -166,6 +166,7 @@ pub struct CompareView {
     selected_only_changes: Entity<ChangesBrowser>,
     current_only_changes: Entity<ChangesBrowser>,
     focus_handle: FocusHandle,
+    loading: LoadingGate,
     _load_task: Task<()>,
     _repository_subscription: Subscription,
 }
@@ -202,6 +203,7 @@ impl CompareView {
             selected_only_changes,
             current_only_changes,
             focus_handle: cx.focus_handle(),
+            loading: LoadingGate::new(),
             _load_task: Task::ready(()),
             _repository_subscription: repository_subscription,
         };
@@ -230,11 +232,13 @@ impl CompareView {
         let current_only = self.repository.update(cx, |repository, _| {
             repository.commits_between(selected_revision, current_revision, COMPARE_COMMIT_LIMIT)
         });
+        self.loading.set_loading(true, cx);
         self._load_task = cx.spawn(async move |this, cx| {
             let (selected_only, current_only) = futures::join!(selected_only, current_only);
             let selected_only = CommitList::from_load_result(flatten_load(selected_only));
             let current_only = CommitList::from_load_result(flatten_load(current_only));
             this.update(cx, |this, cx| {
+                this.loading.set_loading(false, cx);
                 this.selected_only = selected_only;
                 this.current_only = current_only;
                 this.selected_only_selection = None;
@@ -382,7 +386,14 @@ impl CompareView {
                 .into_any_element()
         };
         match list {
-            CommitList::Loading => message("Loading commits…".into(), Color::Muted),
+            CommitList::Loading => {
+                let text = if self.loading.placeholder_visible() {
+                    "Loading commits…"
+                } else {
+                    ""
+                };
+                message(text.into(), Color::Muted)
+            }
             CommitList::Failed(error) => message(error.clone(), Color::Error),
             CommitList::Loaded(commits) if commits.is_empty() => message(empty_text, Color::Muted),
             CommitList::Loaded(commits) => {

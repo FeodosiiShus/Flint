@@ -3,7 +3,6 @@ mod model;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
@@ -18,10 +17,7 @@ use gpui::{
     anchored, deferred, px, uniform_list,
 };
 use project::git_store::{CommitDataState, Repository};
-use ui::{
-    CommonAnimationExt as _, ContextMenu, IconButton, IconButtonShape, PopoverMenu, Tooltip,
-    prelude::*,
-};
+use ui::{ContextMenu, IconButton, IconButtonShape, LoadingGate, PopoverMenu, Tooltip, prelude::*};
 use workspace::Workspace;
 
 use self::model::{
@@ -47,8 +43,6 @@ actions!(
 const KEY_CONTEXT: &str = "GitLogChanges";
 const TREE_KEY_CONTEXT: &str = "GitLogChangesTree menu";
 const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const LOADING_TEXT: &str = "Loading…";
-const LOADING_DELAY: Duration = Duration::from_millis(300);
 const ROW_HEIGHT: Pixels = px(24.);
 const TREE_LEFT_INSET: Pixels = px(12.);
 const TREE_INDENT: Pixels = px(18.);
@@ -87,10 +81,8 @@ pub(crate) struct ChangesBrowser {
     expanded: HashSet<SharedString>,
     selection: Vec<SharedString>,
     selection_anchor: Option<SharedString>,
-    loading: bool,
-    loading_visible: bool,
+    loading: LoadingGate,
     _load_task: Task<()>,
-    _loading_indicator_task: Task<()>,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
 }
 
@@ -119,10 +111,8 @@ impl ChangesBrowser {
             expanded: HashSet::default(),
             selection: Vec::new(),
             selection_anchor: None,
-            loading: false,
-            loading_visible: false,
+            loading: LoadingGate::new(),
             _load_task: Task::ready(()),
-            _loading_indicator_task: Task::ready(()),
             context_menu: None,
         }
     }
@@ -145,9 +135,18 @@ impl ChangesBrowser {
         self.repository = repository;
         self.commits = commits;
         self.show_anyway = false;
+        if !same_repository {
+            self.clear(ChangesState::Empty, cx);
+        }
+        self.load(cx);
+    }
+
+    fn clear(&mut self, state: ChangesState, cx: &mut Context<Self>) {
         self.loaded.clear();
         self.parent_labels.clear();
-        self.load(cx);
+        self.range_base = None;
+        self.state = state;
+        self.rebuild(true, cx);
     }
 
     pub(crate) fn set_properties(
@@ -254,7 +253,6 @@ impl ChangesBrowser {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.context_menu = None;
-        self.range_base = None;
         let repository = self
             .repository
             .as_ref()
@@ -262,33 +260,16 @@ impl ChangesBrowser {
             .map(Entity::downgrade);
         let Some(repository) = repository else {
             self._load_task = Task::ready(());
-            self._loading_indicator_task = Task::ready(());
-            self.loading = false;
-            self.loading_visible = false;
-            self.state = ChangesState::Changes(ChangesData::default());
-            self.rebuild(true, cx);
+            self.loading.set_loading(false, cx);
+            self.clear(ChangesState::Changes(ChangesData::default()), cx);
             return;
         };
-        self.state = ChangesState::Empty;
-        self.loading = true;
-        self.loading_visible = false;
-        self.rebuild(true, cx);
-        self._loading_indicator_task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOADING_DELAY).await;
-            this.update(cx, |this, cx| {
-                if this.loading {
-                    this.loading_visible = true;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
+        self.loading.set_loading(true, cx);
         let commits = self.commits.clone();
         self._load_task = cx.spawn(async move |this, cx| {
             let result = load_commit_changes(repository, commits, cx).await;
             this.update(cx, |this, cx| {
-                this.loading = false;
-                this.loading_visible = false;
+                this.loading.set_loading(false, cx);
                 match result {
                     Ok((loaded, parent_labels, range_base)) => {
                         this.loaded = loaded;
@@ -296,13 +277,13 @@ impl ChangesBrowser {
                         this.range_base = range_base;
                         this.state =
                             changes_state(&this.loaded, &this.parent_labels, this.show_anyway);
+                        this.rebuild(true, cx);
                     }
                     Err(error) => {
                         log::error!("error loading changes of the selected commits: {error:#}");
-                        this.state = ChangesState::Error;
+                        this.clear(ChangesState::Error, cx);
                     }
                 }
-                this.rebuild(true, cx);
             })
             .ok();
         });
@@ -825,7 +806,7 @@ impl ChangesBrowser {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.rows.is_empty() || self.loading_visible {
+        if !self.rows.is_empty() || self.loading.is_loading() {
             return None;
         }
         let status = status_text(
@@ -857,25 +838,6 @@ impl ChangesBrowser {
                 .child(div().flex_1())
                 .into_any_element(),
         )
-    }
-
-    fn render_loading(&self) -> Option<AnyElement> {
-        self.loading_visible.then(|| {
-            h_flex()
-                .absolute()
-                .size_full()
-                .justify_center()
-                .items_center()
-                .gap_1()
-                .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .size(IconSize::Medium)
-                        .color(Color::Muted)
-                        .with_rotate_animation(2),
-                )
-                .child(Label::new(LOADING_TEXT).color(Color::Muted))
-                .into_any_element()
-        })
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -924,7 +886,7 @@ impl ChangesBrowser {
                 )
             })
             .children(self.render_status(cx))
-            .children(self.render_loading())
+            .children(super::render_loading(&self.loading))
     }
 
     fn render_rows(
@@ -1465,6 +1427,76 @@ mod tests {
                 path
             ))
         );
+    }
+
+    #[gpui::test]
+    async fn the_changes_stay_until_those_of_the_next_commit_are_loaded(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            editor::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        for root in ["/first", "/second"] {
+            fs.insert_tree(
+                Path::new(root),
+                serde_json::json!({ ".git": {}, "file.txt": "content" }),
+            )
+            .await;
+        }
+        let roots = [Path::new("/first"), Path::new("/second")];
+        let project = project::Project::test(fs.clone(), roots, cx).await;
+        cx.run_until_parked();
+        let repositories: Vec<_> = project.read_with(cx, |project, cx| {
+            project.repositories(cx).values().cloned().collect()
+        });
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let browser = cx
+            .new_window_entity(|window, cx| ChangesBrowser::new(workspace.downgrade(), window, cx));
+        let show_change = |browser: &mut ChangesBrowser| {
+            browser.tree = vec![TreeNode {
+                id: "change".into(),
+                kind: NodeKind::Change {
+                    change: Change {
+                        path: git::repository::repo_path("file.txt"),
+                        kind: ChangeKind::Modified,
+                        commit: oid(7),
+                    },
+                    name: "file.txt".into(),
+                    parent_path: None,
+                },
+                children: Vec::new(),
+            }];
+            browser.rows = flatten(&browser.tree, &browser.expanded);
+            assert_eq!(browser.rows.len(), 1);
+        };
+
+        browser.update(cx, |browser, cx| {
+            browser.repository = Some(repositories[0].clone());
+            show_change(browser);
+            browser.set_commits(Some(repositories[0].clone()), vec![oid(8)], cx);
+            assert_eq!(
+                browser.rows.len(),
+                1,
+                "the tree does not go blank for a moment"
+            );
+            assert!(browser.loading.is_loading());
+        });
+        cx.run_until_parked();
+        browser.update(cx, |browser, cx| {
+            assert!(!browser.loading.is_loading());
+            assert!(browser.rows.is_empty(), "the unknown commit has no changes");
+
+            show_change(browser);
+            browser.set_commits(Some(repositories[1].clone()), vec![oid(8)], cx);
+            assert!(
+                browser.rows.is_empty(),
+                "files of another repository are not kept"
+            );
+        });
     }
 
     #[gpui::test]
