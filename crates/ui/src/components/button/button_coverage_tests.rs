@@ -246,6 +246,12 @@ impl Render for FilledButtons {
                     .style(ButtonStyle::Filled)
                     .on_click(|_, _, _| {}),
             )
+            .child(
+                Button::new("chosen", "Chosen")
+                    .toggle_state(true)
+                    .selected_style(ButtonStyle::Filled)
+                    .on_click(|_, _, _| {}),
+            )
     }
 }
 
@@ -264,15 +270,16 @@ fn filled_button_keeps_its_fill_on_glass_of_the_same_colour(cx: &mut TestAppCont
     let away = bounds.bottom_left() + gpui::point(px(0.), px(40.));
     cx.simulate_mouse_move(away, None, Modifiers::none());
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let painted = cx.update(|window, _| {
-        let position = (bounds.origin + gpui::point(px(4.), px(4.))).scale(window.scale_factor());
+    let filled = cx.update(|window, _| {
+        let surface = bounds.scale(window.scale_factor());
         window
             .painted_quads()
             .into_iter()
-            .filter(|quad| quad.bounds.contains(&position))
-            .any(|quad| quad.background.as_solid() == Some(fill))
+            .filter(|quad| surface.contains(&quad.bounds.center()))
+            .filter(|quad| quad.background.as_solid() == Some(fill))
+            .count()
     });
-    assert!(painted, "the button is still told from the glass");
+    assert_eq!(filled, 2, "both buttons are still told from the glass");
 }
 
 #[test]
