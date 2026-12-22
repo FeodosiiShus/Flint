@@ -1701,7 +1701,20 @@
       "cmd-shift-[": "agents_window::PreviousSession",
       "cmd-shift-o": "agents_window::OpenSessionFolder",
       "cmd-alt-j": "agents_window::ToggleSidebar",
-      "cmd-alt-;": "agents_window::FocusSessionFilter"
+      "cmd-alt-;": "agents_window::FocusSessionFilter",
+      "cmd-f": "agents_window::FocusSessionFilter",
+      "ctrl-tab": "agents_window::ToggleSessionSwitcher",
+      "ctrl-shift-tab": ["agents_window::ToggleSessionSwitcher", { "select_last": true }]
+    }
+  },
+  {
+    // Control is still held from opening it.
+    "context": "SessionSwitcher",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-up": "menu::SelectPrevious",
+      "ctrl-down": "menu::SelectNext",
+      "ctrl-enter": "menu::Confirm"
     }
   },
   {
@@ -1712,10 +1725,11 @@
     }
   },
   {
-    "context": "AgentsWindow > Editor",
+    // The start page's menus and pickers keep the keys of a list.
+    "context": "AgentsWindow > (menu || Picker)",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-enter": "agents_window::StartSession"
+      "cmd-enter": "menu::SecondaryConfirm"
     }
   },
   {
@@ -1728,14 +1742,6 @@
   },
   {
     "context": "AgentsSidebar",
-    "use_key_equivalents": true,
-    "bindings": {
-      "cmd-f": "agents_window::FocusSessionFilter",
-      "cmd-enter": "menu::Confirm"
-    }
-  },
-  {
-    "context": "AgentsSidebar > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "cmd-enter": "menu::Confirm"
@@ -1770,6 +1776,14 @@
       "cmd-enter": "menu::SecondaryConfirm",
       "shift-tab": "menu::SelectPrevious",
       "escape": "menu::Cancel"
+    }
+  },
+  {
+    // Editors take this key for code actions.
+    "context": "AgentsWindow > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-.": "agents_window::StopTurn"
     }
   },
   {

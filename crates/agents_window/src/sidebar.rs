@@ -18,9 +18,9 @@ use menu::{
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    GLASS_MOTION_LONG, GLASS_RADIUS_MEDIUM, HighlightedLabel, ScrollAxes, Scrollbars, ThreadItem,
-    ThreadItemWorktreeInfo, TintColor, Tooltip, WithScrollbar as _, WorktreeKind,
-    component_corner_radii, glass_motion_duration, prelude::*,
+    GLASS_MOTION_LONG, HighlightedLabel, ScrollAxes, Scrollbars, ThreadItem,
+    ThreadItemWorktreeInfo, TintColor, ToolbarWidgetColors, Tooltip, WithScrollbar as _,
+    WorktreeKind, component_corner_radii, glass_motion_duration, prelude::*,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -61,6 +61,35 @@ pub(crate) struct SessionSummary {
 pub(crate) struct SidebarSnapshot {
     pub sessions: Vec<SessionSummary>,
     pub active_session: Option<SessionId>,
+}
+
+impl SidebarSnapshot {
+    /// The projects of the sessions with what to call them: the folder's name, preceded by as
+    /// much of its path as tells it from the others.
+    pub(crate) fn project_labels(&self) -> Vec<(Arc<Path>, SharedString)> {
+        let mut projects: Vec<Arc<Path>> = Vec::new();
+        for session in &self.sessions {
+            if !projects.contains(&session.project) {
+                projects.push(session.project.clone());
+            }
+        }
+        let details =
+            util::disambiguate::compute_disambiguation_details(&projects, |project, detail| {
+                project::path_suffix(project, detail)
+            });
+        projects
+            .into_iter()
+            .zip(details)
+            .map(|(project, detail)| {
+                let label = match project::path_suffix(&project, detail) {
+                    // The root folder has no name of its own.
+                    suffix if suffix.is_empty() => project.to_string_lossy().into_owned(),
+                    suffix => suffix,
+                };
+                (project, label.into())
+            })
+            .collect()
+    }
 }
 
 /// What the user asked for. The window owns the sessions, and it may be updating the sidebar at
@@ -250,29 +279,13 @@ impl AgentsSidebar {
         let query = query.trim();
         let now = Utc::now();
 
-        let mut projects: Vec<Arc<Path>> = Vec::new();
-        for session in &self.snapshot.sessions {
-            if !projects.contains(&session.project) {
-                projects.push(session.project.clone());
-            }
-        }
-        let label_details =
-            util::disambiguate::compute_disambiguation_details(&projects, |project, detail| {
-                project::path_suffix(project, detail)
-            });
-
         let mut entries = Vec::new();
-        for (project, detail) in projects.into_iter().zip(label_details) {
+        for (project, label) in self.snapshot.project_labels() {
             let sessions = self
                 .snapshot
                 .sessions
                 .iter()
                 .filter(|session| session.project == project);
-            let label = match project::path_suffix(&project, detail) {
-                // The root folder has no name of its own.
-                suffix if suffix.is_empty() => project.to_string_lossy().into_owned(),
-                suffix => suffix,
-            };
             let header_match = fuzzy_match_positions(query, &label);
 
             let mut rows = Vec::new();
@@ -308,7 +321,7 @@ impl AgentsSidebar {
             }
 
             entries.push(ListEntry::ProjectHeader(ProjectHeader {
-                label: label.into(),
+                label,
                 highlight_positions: header_match.unwrap_or_default(),
                 has_running_sessions: sessions
                     .clone()
@@ -687,8 +700,7 @@ impl AgentsSidebar {
         } else {
             None
         };
-        let hover_background = colors.ghost_element_hover;
-        let active_background = colors.ghost_element_active;
+        let fills = row_fills(cx);
         let focus_border = colors.panel_focused_border;
 
         let row = h_flex()
@@ -703,7 +715,7 @@ impl AgentsSidebar {
             .pl_2()
             .pr_1()
             .gap_1()
-            .rounded(GLASS_RADIUS_MEDIUM)
+            .rounded(component_corner_radii(cx).selection)
             .border_1()
             .border_color(if has_keyboard_cursor {
                 focus_border
@@ -712,8 +724,8 @@ impl AgentsSidebar {
             })
             .when(!has_filter, |this| {
                 this.cursor_pointer()
-                    .hover(move |style| style.bg(hover_background))
-                    .active(move |style| style.bg(active_background))
+                    .hover(move |style| style.bg(fills.hover))
+                    .active(move |style| style.bg(fills.open))
             })
             .child(
                 h_flex()
@@ -843,51 +855,32 @@ impl AgentsSidebar {
         let id = summary.id;
         let selected = self.snapshot.active_session == Some(id);
         let is_hovered = self.hovered_session == Some(id);
-        let worktrees = summary
-            .worktree
-            .iter()
-            .map(|worktree| ThreadItemWorktreeInfo {
-                worktree_name: Some(worktree.name.clone()),
-                branch_name: worktree.branch.clone(),
-                full_path: worktree.full_path.clone(),
-                highlight_positions: session.worktree_highlight_positions.clone(),
-                kind: WorktreeKind::Linked,
-            })
-            .collect();
-
-        let item = ThreadItem::new(("agent-session", id), summary.title.clone())
-            .base_bg(cx.theme().colors().editor_background)
-            .rounded(true)
-            .icon(summary.harness.icon())
-            .status(summary.status)
-            .when_some(summary.activity, |this, activity| {
-                this.status_slot(render_activity(id, activity))
-            })
-            .worktrees(worktrees)
-            .timestamp(session.timestamp.clone())
-            .highlight_positions(session.highlight_positions.clone())
-            .when(
-                summary.lines_added > 0 || summary.lines_removed > 0,
-                |this| {
-                    this.added(summary.lines_added)
-                        .removed(summary.lines_removed)
-                },
-            )
-            .selected(selected)
-            .focused(has_keyboard_cursor)
-            .hovered(is_hovered)
-            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
-                if *is_hovered {
-                    this.hovered_session = Some(id);
-                } else if this.hovered_session == Some(id) {
-                    this.hovered_session = None;
-                }
-                cx.notify();
-            }))
-            .when(is_hovered, |this| {
-                this.action_slot(self.render_session_action(summary, cx))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)));
+        let item = session_item(
+            ("agent-session", id),
+            summary,
+            session.worktree_highlight_positions.clone(),
+        )
+        .fills(row_fills(cx))
+        .when_some(summary.activity, |this, activity| {
+            this.status_slot(render_activity(id, activity))
+        })
+        .timestamp(session.timestamp.clone())
+        .highlight_positions(session.highlight_positions.clone())
+        .selected(selected)
+        .focused(has_keyboard_cursor)
+        .hovered(is_hovered)
+        .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+            if *is_hovered {
+                this.hovered_session = Some(id);
+            } else if this.hovered_session == Some(id) {
+                this.hovered_session = None;
+            }
+            cx.notify();
+        }))
+        .when(is_hovered, |this| {
+            this.action_slot(self.render_session_action(summary, cx))
+        })
+        .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)));
 
         let row = div().px_2().pb_px().child(
             div()
@@ -1109,6 +1102,51 @@ impl Render for AgentsSidebar {
     }
 }
 
+/// The fills of the sidebar's rows. The active session is marked in the colour of a control in
+/// use rather than of a selection, since the keyboard is in the session and not in the list.
+fn row_fills(cx: &App) -> ToolbarWidgetColors {
+    if cx.theme().appearance().is_light() {
+        // A light island is as bright as the frame's white glass, which would not show on it.
+        ToolbarWidgetColors::current(cx)
+    } else {
+        ToolbarWidgetColors::on_frame(cx)
+    }
+}
+
+/// What every list of sessions shows about one of them.
+pub(crate) fn session_item(
+    id: impl Into<ElementId>,
+    session: &SessionSummary,
+    worktree_highlight_positions: Vec<usize>,
+) -> ThreadItem {
+    let worktrees = session
+        .worktree
+        .iter()
+        .map(|worktree| ThreadItemWorktreeInfo {
+            worktree_name: Some(worktree.name.clone()),
+            branch_name: worktree.branch.clone(),
+            full_path: worktree.full_path.clone(),
+            highlight_positions: worktree_highlight_positions.clone(),
+            kind: WorktreeKind::Linked,
+        })
+        .collect();
+    ThreadItem::new(id, session.title.clone())
+        .rounded(true)
+        // Rows lie on glass or over a picture, so a long title is cut short like the project
+        // panel's instead of fading into a solid colour.
+        .base_bg(gpui::transparent_black())
+        .icon(session.harness.icon())
+        .status(session.status)
+        .worktrees(worktrees)
+        .when(
+            session.lines_added > 0 || session.lines_removed > 0,
+            |this| {
+                this.added(session.lines_added)
+                    .removed(session.lines_removed)
+            },
+        )
+}
+
 /// The glyph the title bar's project tabs show for the same activity.
 fn render_activity(id: SessionId, activity: ActivityIndicatorKind) -> impl IntoElement {
     let label = match activity {
@@ -1143,7 +1181,7 @@ fn fuzzy_match_positions(query: &str, candidate: &str) -> Option<Vec<usize>> {
         .map(|window| window.iter().map(|(offset, _)| *offset).collect())
 }
 
-fn format_timestamp(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(crate) fn format_timestamp(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let duration = now.signed_duration_since(time);
     let minutes = duration.num_minutes();
     let hours = duration.num_hours();
@@ -1172,4 +1210,4 @@ impl Render for DraggedAgentsSidebar {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

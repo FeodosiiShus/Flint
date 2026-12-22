@@ -1,6 +1,7 @@
 mod acp;
 mod harness;
 mod inspector;
+mod session_switcher;
 mod sidebar;
 mod thread;
 mod thread_view;
@@ -42,10 +43,11 @@ use ui::{
 use util::ResultExt as _;
 use workspace::{AgentActivity, AgentActivityId, AppState, MultiWorkspace, OpenOptions, Workspace};
 
-pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow};
+pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow, ToggleSessionSwitcher};
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use harness::Harness;
+use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
     SidebarSnapshot,
@@ -370,6 +372,14 @@ fn forget(key: String, cx: &App) {
     db::write_and_log(cx, move || async move { store.delete_kvp(key).await });
 }
 
+struct OpenSessionSwitcher {
+    switcher: Entity<SessionSwitcher>,
+    /// What the window showed before, which comes back when no session is chosen.
+    previous_session: Option<SessionId>,
+    previous_focus: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
 pub struct AgentsWindow {
     app_state: Arc<AppState>,
     services: AgentsServices,
@@ -387,6 +397,9 @@ pub struct AgentsWindow {
     /// The projects with sessions, in the order they got their first one.
     projects: Vec<Arc<Path>>,
     active_session: Option<SessionId>,
+    /// Every session, the one the user opened last first.
+    recent_sessions: Vec<SessionId>,
+    session_switcher: Option<OpenSessionSwitcher>,
     next_session_id: SessionId,
     folders: Vec<PathBuf>,
     selected_folder: Option<PathBuf>,
@@ -522,6 +535,8 @@ impl AgentsWindow {
             sessions: Vec::new(),
             projects: Vec::new(),
             active_session: None,
+            recent_sessions: Vec::new(),
+            session_switcher: None,
             next_session_id: 0,
             folders: Vec::new(),
             selected_folder: None,
@@ -1187,16 +1202,20 @@ impl AgentsWindow {
         }
     }
 
-    /// Hands the sidebar what it draws. It ignores a snapshot equal to its last one.
-    fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
-        let snapshot = SidebarSnapshot {
+    fn sidebar_snapshot(&self, cx: &App) -> SidebarSnapshot {
+        SidebarSnapshot {
             sessions: self
                 .sessions_in_sidebar_order()
                 .into_iter()
                 .map(|session| Self::session_summary(session, cx))
                 .collect(),
             active_session: self.active_session,
-        };
+        }
+    }
+
+    /// Hands the sidebar what it draws. It ignores a snapshot equal to its last one.
+    fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.sidebar_snapshot(cx);
         let wants_attention = self.sidebar_hidden
             && snapshot.sessions.iter().any(|session| {
                 self.active_session != Some(session.id)
@@ -1211,6 +1230,9 @@ impl AgentsWindow {
         if self.hidden_sidebar_wants_attention != wants_attention {
             self.hidden_sidebar_wants_attention = wants_attention;
             cx.notify();
+        }
+        if let Some(OpenSessionSwitcher { switcher, .. }) = &self.session_switcher {
+            switcher.update(cx, |switcher, cx| switcher.refresh(&snapshot.sessions, cx));
         }
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_snapshot(snapshot, cx));
@@ -1342,12 +1364,100 @@ impl AgentsWindow {
             cx.update_default_global::<AgentActivity, _>(|activity, _| {
                 activity.visit_session(activity_id)
             });
+            self.recent_sessions.retain(|recent| *recent != id);
+            self.recent_sessions.insert(0, id);
         }
-        self.active_session = id;
-        self.sync_sidebar(cx);
+        self.session_switcher = None;
+        self.show_session(id, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
+    }
+
+    /// Shows the session without taking the focus there or counting it as visited, so what it
+    /// has to report stays marked.
+    fn show_session(&mut self, id: Option<SessionId>, cx: &mut Context<Self>) {
+        self.active_session = id;
+        self.sync_sidebar(cx);
         cx.notify();
+    }
+
+    fn toggle_session_switcher(
+        &mut self,
+        action: &ToggleSessionSwitcher,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session_switcher.is_some() {
+            return;
+        }
+        let snapshot = self.sidebar_snapshot(cx);
+        let project_labels = snapshot.project_labels();
+        let entries = self
+            .recent_sessions
+            .iter()
+            .filter_map(|id| {
+                let session = snapshot
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *id)?
+                    .clone();
+                let project_name = project_labels
+                    .iter()
+                    .find(|(project, _)| *project == session.project)
+                    .map(|(_, label)| label.clone())?;
+                Some(SwitcherEntry {
+                    session,
+                    project_name,
+                })
+            })
+            .collect::<Vec<_>>();
+        // The shown session leads the list, so the first step goes to the one before it. The
+        // start page is not in the list.
+        let first_step = usize::from(self.active_session.is_some());
+        let Some(last) = entries
+            .len()
+            .checked_sub(1)
+            .filter(|last| *last >= first_step)
+        else {
+            return;
+        };
+        let selected = if action.select_last { last } else { first_step };
+        let previous_focus = window.focused(cx);
+        let switcher = cx.new(|cx| SessionSwitcher::new(entries, selected, window, cx));
+        window.focus(&switcher.focus_handle(cx), cx);
+        self.session_switcher = Some(OpenSessionSwitcher {
+            _subscription: cx.subscribe_in(&switcher, window, Self::handle_session_switcher_event),
+            previous_session: self.active_session,
+            previous_focus,
+            switcher: switcher.clone(),
+        });
+        self.show_session(switcher.read(cx).selected_session(), cx);
+    }
+
+    fn handle_session_switcher_event(
+        &mut self,
+        _: &Entity<SessionSwitcher>,
+        event: &SessionSwitcherEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SessionSwitcherEvent::Preview(id) => self.show_session(Some(*id), cx),
+            SessionSwitcherEvent::Confirmed(id) => self.activate_session(Some(*id), window, cx),
+            SessionSwitcherEvent::Dismissed => {
+                let Some(open) = self.session_switcher.take() else {
+                    return;
+                };
+                self.show_session(open.previous_session, cx);
+                // What was focused in the session itself is not drawn while another one is
+                // previewed, and a menu is gone for good.
+                let focus_handle = open
+                    .previous_focus
+                    .filter(|previous| self.focus_handle.contains(previous, window))
+                    .unwrap_or_else(|| self.focus_handle(cx));
+                window.focus(&focus_handle, cx);
+            }
+        }
     }
 
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
@@ -1377,6 +1487,33 @@ impl AgentsWindow {
     fn close_session(&mut self, _: &CloseSession, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_session {
             self.archive_session(id, window, cx);
+        }
+    }
+
+    /// Reached while the keyboard is outside the session, as in the sidebar.
+    fn toggle_review(
+        &mut self,
+        action: &ToggleReview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.active_session() {
+            session
+                .view
+                .clone()
+                .update(cx, |view, cx| view.toggle_review(action, window, cx));
+        }
+    }
+
+    /// Reached while the keyboard is outside the session, as in the sidebar.
+    fn stop_turn(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.active_session()
+            && session.thread.read(cx).status.is_running()
+        {
+            session
+                .thread
+                .clone()
+                .update(cx, |thread, cx| thread.cancel(cx));
         }
     }
 
@@ -1470,6 +1607,12 @@ impl AgentsWindow {
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.remove_session(activity_id)
         });
+        self.recent_sessions.retain(|recent| *recent != id);
+        if let Some(open) = &mut self.session_switcher
+            && open.previous_session == Some(id)
+        {
+            open.previous_session = next;
+        }
         if self.active_session == Some(id) {
             self.activate_session(next, window, cx);
         }
@@ -2152,6 +2295,8 @@ impl AgentsWindow {
                         .color(color),
                 )
                 .toggle_state(selected)
+                .selected_style(ButtonStyle::Filled)
+                .selected_label_color(Color::Default)
                 .tab_index(0isize)
                 .when(missing, |this| {
                     this.tooltip(Tooltip::text(format!(
@@ -2394,21 +2539,24 @@ impl AgentsWindow {
                     .justify_between()
                     .child(h_flex().flex_wrap().gap_1().children(harness_buttons))
                     .child(
-                        Button::new(
-                            "start-agent-session",
-                            if starting { "Starting…" } else { "Start" },
-                        )
-                        .style(ButtonStyle::Filled)
-                        .disabled(starting)
-                        .tab_index(0isize)
-                        .key_binding(KeyBinding::for_action_in(
-                            &StartSession,
-                            &self.focus_handle,
-                            cx,
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.start_session(&StartSession, window, cx)
-                        })),
+                        div().debug_selector(|| "start-agent-session".into()).child(
+                            Button::new(
+                                "start-agent-session",
+                                if starting { "Starting…" } else { "Start" },
+                            )
+                            .style(ButtonStyle::Filled)
+                            .size(ButtonSize::Medium)
+                            .disabled(starting)
+                            .tab_index(0isize)
+                            .key_binding(KeyBinding::for_action_in(
+                                &StartSession,
+                                &self.focus_handle,
+                                cx,
+                            ))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.start_session(&StartSession, window, cx),
+                            )),
+                        ),
                     ),
             );
 
@@ -2417,10 +2565,18 @@ impl AgentsWindow {
             .px_1()
             .gap_1()
             .child(model_picker)
-            .child(folder_chip)
-            .children(checkout_chip);
+            .child(
+                div()
+                    .debug_selector(|| "agent-folder".into())
+                    .child(folder_chip),
+            )
+            .children(
+                checkout_chip
+                    .map(|chip| div().debug_selector(|| "agent-checkout".into()).child(chip)),
+            );
         let worktree_card = worktree_form.map(|form| {
             composer_card(cx)
+                .debug_selector(|| "agent-new-worktree".into())
                 .id("agent-new-worktree")
                 .px_4()
                 .py_3()
@@ -2910,6 +3066,9 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::retry_session))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::focus_session_filter))
+            .on_action(cx.listener(Self::toggle_session_switcher))
+            .on_action(cx.listener(Self::toggle_review))
+            .on_action(cx.listener(Self::stop_turn))
             .on_action(cx.listener(|this, _: &ToggleAgentsWindow, window, cx| {
                 this.show_code_window(window, cx)
             }))
@@ -2944,6 +3103,16 @@ impl Render for AgentsWindow {
                             .cached(StyleRefinement::default().size_full()),
                     ),
             )
+            .children(self.session_switcher.as_ref().map(|open| {
+                deferred(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .child(open.switcher.clone()),
+                )
+                .with_priority(1)
+            }))
     }
 }
 

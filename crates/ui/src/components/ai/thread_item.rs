@@ -1,6 +1,6 @@
 use crate::{
-    BackgroundImageTarget, CommonAnimationExt, DiffStat, GLASS_RADIUS_MEDIUM, GradientFade,
-    HighlightedLabel, Tooltip, has_background_image, prelude::*,
+    BackgroundImageTarget, CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel,
+    ToolbarWidgetColors, Tooltip, component_corner_radii, has_background_image, prelude::*,
 };
 
 use gpui::{
@@ -73,6 +73,7 @@ pub struct ThreadItem {
     on_hover: Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>,
     action_slot: Option<AnyElement>,
     base_bg: Option<Hsla>,
+    fills: Option<ToolbarWidgetColors>,
 }
 
 impl ThreadItem {
@@ -109,6 +110,7 @@ impl ThreadItem {
             on_hover: Box::new(|_, _, _| {}),
             action_slot: None,
             base_bg: None,
+            fills: None,
         }
     }
 
@@ -262,6 +264,12 @@ impl ThreadItem {
         self.base_bg = Some(color);
         self
     }
+
+    /// Marks hover, press and selection with these fills instead of the theme's list colours.
+    pub fn fills(mut self, fills: ToolbarWidgetColors) -> Self {
+        self.fills = Some(fills);
+        self
+    }
 }
 
 impl RenderOnce for ThreadItem {
@@ -293,14 +301,29 @@ impl RenderOnce for ThreadItem {
             && !shows_background_image;
         let apparent_bg = color.background.blend(raw_bg);
 
+        let (hover_fill, active_fill, selected_fill) = match self.fills {
+            Some(fills) => (fills.hover, fills.open, fills.open),
+            None => (
+                color.ghost_element_hover,
+                color.ghost_element_active,
+                color.ghost_element_selected,
+            ),
+        };
+        // The pointer does not change the fill of the selected row.
+        let hover_fill = if self.selected {
+            selected_fill
+        } else {
+            hover_fill
+        };
+
         let base_bg = if self.selected {
-            apparent_bg.blend(color.ghost_element_selected)
+            apparent_bg.blend(selected_fill)
         } else {
             apparent_bg
         };
 
-        let hover_bg = apparent_bg.blend(color.ghost_element_hover);
-        let active_bg = apparent_bg.blend(color.ghost_element_active);
+        let hover_bg = apparent_bg.blend(hover_fill);
+        let active_bg = apparent_bg.blend(active_fill);
 
         let gradient_overlay = GradientFade::new(base_bg, hover_bg, active_bg)
             .width(px(64.0))
@@ -463,19 +486,19 @@ impl RenderOnce for ThreadItem {
             .w_full()
             .py_1()
             .px_1p5()
-            .when(self.selected, |s| s.bg(color.ghost_element_selected))
+            .when(self.selected, |s| s.bg(selected_fill))
             .border_1()
             .map(|s| {
                 if self.rounded {
-                    s.rounded(GLASS_RADIUS_MEDIUM)
+                    s.rounded(component_corner_radii(cx).selection)
                 } else {
                     s.border_r_2()
                 }
             })
             .border_color(gpui::transparent_black())
             .when(self.focused, |s| s.border_color(color.panel_focused_border))
-            .hover(|s| s.bg(color.ghost_element_hover))
-            .active(|s| s.bg(color.ghost_element_active))
+            .hover(|s| s.bg(hover_fill))
+            .active(|s| s.bg(active_fill))
             .on_hover(self.on_hover)
             .child(
                 h_flex()

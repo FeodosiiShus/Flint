@@ -15,11 +15,11 @@ use crate::{
     thread::StartOptions,
 };
 
-struct TestWindow {
-    app_state: Arc<AppState>,
-    view: Entity<AgentsWindow>,
-    launcher: Arc<FakeLauncher>,
-    cx: VisualTestContext,
+pub(crate) struct TestWindow {
+    pub(crate) app_state: Arc<AppState>,
+    pub(crate) view: Entity<AgentsWindow>,
+    pub(crate) launcher: Arc<FakeLauncher>,
+    pub(crate) cx: VisualTestContext,
 }
 
 /// An agent that takes prompts and leaves them unanswered, so that its turns end when a test
@@ -35,11 +35,11 @@ fn silent_agent() -> Arc<FakeLauncher> {
 }
 
 impl TestWindow {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         Self::open(init(cx), cx)
     }
 
-    fn open(app_state: Arc<AppState>, cx: &mut TestAppContext) -> Self {
+    pub(crate) fn open(app_state: Arc<AppState>, cx: &mut TestAppContext) -> Self {
         let launcher = silent_agent();
         let (view, cx) = open(
             app_state.clone(),
@@ -58,7 +58,7 @@ impl TestWindow {
         this
     }
 
-    fn draw(&mut self) {
+    pub(crate) fn draw(&mut self) {
         for _ in 0..2 {
             self.cx.update(|window, cx| {
                 window.refresh();
@@ -68,11 +68,11 @@ impl TestWindow {
         }
     }
 
-    fn add(&mut self, project: &str, prompt: &str) -> SessionId {
+    pub(crate) fn add(&mut self, project: &str, prompt: &str) -> SessionId {
         self.add_in(project, project, None, prompt)
     }
 
-    fn add_in(
+    pub(crate) fn add_in(
         &mut self,
         project: &str,
         directory: &str,
@@ -114,7 +114,7 @@ impl TestWindow {
     }
 
     /// Ends the turn of the `index`th agent that was started.
-    fn finish_turn(&mut self, index: usize) {
+    pub(crate) fn finish_turn(&mut self, index: usize) {
         let agent = self
             .launcher
             .agents
@@ -134,7 +134,7 @@ impl TestWindow {
         self.cx.run_until_parked();
     }
 
-    fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+    pub(crate) fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
         self.cx
             .debug_bounds_with_prefix(selector)
             .into_iter()
@@ -142,12 +142,12 @@ impl TestWindow {
             .map(|(_, bounds)| bounds)
     }
 
-    fn expect_bounds(&mut self, selector: &str) -> Bounds<Pixels> {
+    pub(crate) fn expect_bounds(&mut self, selector: &str) -> Bounds<Pixels> {
         self.bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
     }
 
-    fn hover(&mut self, selector: &str) {
+    pub(crate) fn hover(&mut self, selector: &str) {
         self.draw();
         let position = self.expect_bounds(selector).center();
         self.cx
@@ -155,30 +155,37 @@ impl TestWindow {
         self.draw();
     }
 
-    fn click(&mut self, selector: &str) {
+    pub(crate) fn click(&mut self, selector: &str) {
         self.hover(selector);
         let position = self.expect_bounds(selector).center();
         self.cx.simulate_click(position, Modifiers::none());
         self.draw();
     }
 
-    fn press(&mut self, keystrokes: &str) {
+    pub(crate) fn press(&mut self, keystrokes: &str) {
         self.cx.simulate_keystrokes(keystrokes);
         self.draw();
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub(crate) fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(text);
         self.draw();
     }
 
-    fn sidebar(&self) -> Entity<AgentsSidebar> {
+    pub(crate) fn type_text_in_prompt(&mut self, text: &str) {
+        self.view.update_in(&mut self.cx, |this, window, cx| {
+            window.focus(&this.prompt_editor.focus_handle(cx), cx)
+        });
+        self.type_text(text);
+    }
+
+    pub(crate) fn sidebar(&self) -> Entity<AgentsSidebar> {
         self.view
             .read_with(&self.cx, |this, _| this.sidebar.clone())
     }
 
     /// The list's rows as text: projects as they are, sessions indented.
-    fn rows(&self) -> Vec<String> {
+    pub(crate) fn rows(&self) -> Vec<String> {
         self.sidebar().read_with(&self.cx, |sidebar, _| {
             sidebar
                 .entries
@@ -191,24 +198,24 @@ impl TestWindow {
         })
     }
 
-    fn selected_row(&self) -> Option<String> {
+    pub(crate) fn selected_row(&self) -> Option<String> {
         let index = self
             .sidebar()
             .read_with(&self.cx, |sidebar, _| sidebar.selected_index())?;
         self.rows().get(index).cloned()
     }
 
-    fn active(&self) -> Option<SessionId> {
+    pub(crate) fn active(&self) -> Option<SessionId> {
         self.view.read_with(&self.cx, |this, _| this.active_session)
     }
 
-    fn filter_text(&self) -> String {
+    pub(crate) fn filter_text(&self) -> String {
         self.sidebar().read_with(&self.cx, |sidebar, cx| {
             sidebar.filter_editor.read(cx).text(cx)
         })
     }
 
-    fn filter_is_focused(&mut self) -> bool {
+    pub(crate) fn filter_is_focused(&mut self) -> bool {
         let sidebar = self.sidebar();
         self.cx.update(|window, cx| {
             sidebar
@@ -219,17 +226,17 @@ impl TestWindow {
         })
     }
 
-    fn render_count(&self) -> usize {
+    pub(crate) fn render_count(&self) -> usize {
         self.sidebar()
             .read_with(&self.cx, |sidebar, _| sidebar.render_count)
     }
 
-    fn sidebar_width(&mut self) -> Pixels {
+    pub(crate) fn sidebar_width(&mut self) -> Pixels {
         self.draw();
         self.expect_bounds("agents-window-sidebar").size.width
     }
 
-    fn drag_sidebar_edge_to(&mut self, x: Pixels) {
+    pub(crate) fn drag_sidebar_edge_to(&mut self, x: Pixels) {
         self.draw();
         let start = self.expect_bounds("agents-sidebar-resize-handle").center();
         self.cx
@@ -243,7 +250,7 @@ impl TestWindow {
     }
 
     /// Reads a value once every write queued before the call has landed.
-    fn stored(&mut self, key: &str) -> Option<String> {
+    pub(crate) fn stored(&mut self, key: &str) -> Option<String> {
         self.cx.run_until_parked();
         let store = self.cx.update(|_, cx| db::kvp::KeyValueStore::global(cx));
         futures::executor::block_on(
