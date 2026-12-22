@@ -27,8 +27,6 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       dylint: ${{ steps.plan.outputs.dylint }}
       shards: ${{ steps.plan.outputs.shards }}
-      macos_packages: ${{ steps.plan.outputs.macos_packages }}
-      macos_features: ${{ steps.plan.outputs.macos_features }}
       has_previous_timings: ${{ steps.plan.outputs.has_previous_timings }}
     steps:
       - name: Check out repository
@@ -266,46 +264,6 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  test-macos:
-    name: macOS tests
-    needs: plan
-    if: needs.plan.outputs.macos_packages != ''
-    runs-on: macos-26
-    timeout-minutes: 90
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: macos-tests
-          test-environment: "true"
-
-      - name: Run macOS tests
-        env:
-          MACOS_PACKAGES: ${{ needs.plan.outputs.macos_packages }}
-          MACOS_FEATURES: ${{ needs.plan.outputs.macos_features }}
-        run: |
-          set -o pipefail
-          arguments=(nextest run --locked --profile macos --tests --no-tests=warn)
-          for package in ${MACOS_PACKAGES}; do
-            arguments+=(--package "${package}")
-          done
-          if [ -n "${MACOS_FEATURES}" ]; then
-            arguments+=(--features "${MACOS_FEATURES}")
-          fi
-          cargo "${arguments[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: macOS tests
-          SUMMARY_LOG_NAME: nextest.log
-        run: python3 script/ci-failure-summary.py
-
   result:
     name: Checks result
     needs:
@@ -315,13 +273,12 @@ jobs:
       - dylint
       - audit
       - test
-      - test-macos
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Fail when a needed job failed or was cancelled
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
         run: exit 1
 
       - name: Check out repository

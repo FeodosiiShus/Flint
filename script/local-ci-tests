@@ -202,6 +202,11 @@ Usage:
       Run tests for packages affected by changed files (tracked changes
       relative to HEAD plus untracked files), including reverse dependents.
 
+  local-ci-tests --macos [--base <ref> | --all]
+      Run the tests that need macOS, which CI does not run, for packages
+      affected since the merge-base with <ref> (default: origin/main).
+      --all runs them for every package.
+
 Options for --affected:
   --base <ref>      Compare against merge-base(<ref>, HEAD) instead of HEAD
   --no-dependents   Select only directly changed packages
@@ -209,6 +214,48 @@ Options for --affected:
   --list            Print selected package names, one per line, and exit
   -h, --help        Show this help
 EOF
+}
+
+run_macos_tests() {
+    local base_reference="origin/main"
+    local plan_arguments=(macos-packages)
+    local package_arguments=()
+    local packages=""
+    local package=""
+    local features=""
+
+    if [[ "$(uname -s)" != "Darwin" ]]; then
+        echo "Error: --macos needs macOS" >&2
+        exit 1
+    fi
+    if ! cargo nextest --version >/dev/null 2>&1; then
+        echo "cargo-nextest is needed for --macos: cargo install --locked cargo-nextest" >&2
+        exit 1
+    fi
+
+    if [[ $# -eq 2 && "$1" == "--base" ]]; then
+        base_reference="$2"
+    elif [[ $# -ne 0 && "$*" != "--all" ]]; then
+        usage >&2
+        exit 2
+    fi
+    if [[ "$*" != "--all" ]]; then
+        plan_arguments+=(--base "$(git merge-base "$base_reference" HEAD)")
+    fi
+
+    packages="$(script/ci-plan "${plan_arguments[@]}")"
+    if [[ -z "$packages" ]]; then
+        echo "No changed package has tests that need macOS." >&2
+        exit 0
+    fi
+    for package in $packages; do
+        package_arguments+=(--package "$package")
+    done
+    features="$(features_for_args "${package_arguments[@]}")"
+    if [[ -n "$features" ]]; then
+        package_arguments+=(--features "$features")
+    fi
+    exec cargo "+${nightly}" nextest run --locked --profile macos --tests "${package_arguments[@]}"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -224,6 +271,10 @@ case "$1" in
         ;;
     --affected)
         shift
+        ;;
+    --macos)
+        shift
+        run_macos_tests "$@"
         ;;
     *)
         passthrough_features="$(features_for_args "$@")"

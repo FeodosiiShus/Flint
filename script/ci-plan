@@ -158,8 +158,9 @@ def load_workspace() -> Workspace:
 
 
 def changed_paths(base: str) -> list[str]:
-    output = command_output("git", "diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--")
-    return [os.fsdecode(path) for path in output.split(b"\0") if path]
+    tracked = command_output("git", "diff", "--name-only", "-z", "--no-renames", base, "--")
+    untracked = command_output("git", "ls-files", "-z", "--others", "--exclude-standard")
+    return [os.fsdecode(path) for path in (tracked + untracked).split(b"\0") if path]
 
 
 def is_unchecked(path: str) -> bool:
@@ -329,20 +330,32 @@ def macos_filter_packages(workspace: Workspace) -> set[str]:
     return names
 
 
+def changes_since(base: str | None, workspace: Workspace) -> ChangeSet:
+    if base is None:
+        return ChangeSet(full_run_reason="no --base revision")
+    return classify(changed_paths(base), workspace)
+
+
+def affected_packages(changes: ChangeSet, workspace: Workspace) -> set[str]:
+    if changes.full_run_reason is not None:
+        return set(workspace.directories)
+    return workspace.with_dependents(changes.packages)
+
+
+def list_macos_packages(base: str | None) -> None:
+    workspace = load_workspace()
+    affected = affected_packages(changes_since(base, workspace), workspace)
+    for name in sorted(macos_filter_packages(workspace) & affected):
+        print(name)
+
+
 def plan(base: str | None, timings_path: Path | None) -> None:
     workspace = load_workspace()
-    if base is None:
-        changes = ChangeSet(full_run_reason="no --base revision")
-    else:
-        changes = classify(changed_paths(base), workspace)
+    changes = changes_since(base, workspace)
     full = changes.full_run_reason is not None
-    if full:
-        affected = set(workspace.directories)
-    else:
-        affected = workspace.with_dependents(changes.packages)
+    affected = affected_packages(changes, workspace)
     tested = affected | changes.packages_tested_without_dependents
     shards = build_shards(package_costs(workspace, tested, load_timings(timings_path)))
-    macos_packages = sorted(macos_filter_packages(workspace) & affected)
 
     if full:
         report(f"full run: {changes.full_run_reason}")
@@ -353,14 +366,11 @@ def plan(base: str | None, timings_path: Path | None) -> None:
     report(f"tested packages: {len(tested)}")
     for shard in shards:
         report(f"shard {shard.name} (~{shard.seconds:.0f}s): {' '.join(shard.packages)}")
-    report(f"macOS packages: {' '.join(macos_packages) or 'none'}")
 
     matrix = json.dumps([shard.matrix_entry() for shard in shards], separators=(",", ":"))
     print(f"rust={json.dumps(full or bool(affected))}")
     print(f"dylint={json.dumps(full or changes.lints or DYLINT_PACKAGE in affected)}")
     print(f"shards={matrix}")
-    print(f"macos_packages={' '.join(macos_packages)}")
-    print(f"macos_features={test_support_features(macos_packages)}")
 
 
 def junit_test_seconds(directory: Path) -> dict[str, float]:
@@ -384,6 +394,8 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--base")
     plan_parser.add_argument("--timings", type=Path)
+    macos_parser = commands.add_parser("macos-packages")
+    macos_parser.add_argument("--base")
     timings_parser = commands.add_parser("timings")
     timings_parser.add_argument("--junit", type=Path, required=True)
     timings_parser.add_argument("--previous", type=Path)
@@ -395,6 +407,8 @@ def main() -> None:
     arguments = parse_arguments()
     if arguments.command == "plan":
         plan(arguments.base, arguments.timings)
+    elif arguments.command == "macos-packages":
+        list_macos_packages(arguments.base)
     else:
         merge_timings(arguments.junit, arguments.previous, arguments.output)
 
