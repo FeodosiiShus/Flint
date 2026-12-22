@@ -1654,7 +1654,10 @@ async fn a_staged_only_stash_leaves_unstaged_changes_in_place(cx: &mut TestAppCo
     assert_eq!(read(&main, "file.txt"), "base\n");
     assert_eq!(read(&main, "other.txt"), "unstaged\n");
 
-    repository.stash_pop(None, environment()).await.unwrap();
+    repository
+        .stash_pop(None, false, environment())
+        .await
+        .unwrap();
     assert_eq!(read(&main, "file.txt"), "staged\n");
     assert_eq!(read(&main, "other.txt"), "unstaged\n");
 }
@@ -1687,7 +1690,10 @@ async fn popping_an_older_stash_restores_exactly_that_one(cx: &mut TestAppContex
     stash_three(&main);
     let repository = open(&main, cx);
 
-    repository.stash_pop(Some(1), environment()).await.unwrap();
+    repository
+        .stash_pop(Some(1), false, environment())
+        .await
+        .unwrap();
 
     assert!(main.join("two").exists());
     assert!(!main.join("one").exists());
@@ -1728,7 +1734,10 @@ async fn a_conflicting_pop_keeps_the_stash_and_marks_the_conflict(cx: &mut TestA
     commit_file(&main, "file.txt", "committed\n", "committed");
     let repository = open(&main, cx);
 
-    repository.stash_pop(None, environment()).await.unwrap_err();
+    repository
+        .stash_pop(None, false, environment())
+        .await
+        .unwrap_err();
 
     assert!(repository.has_unmerged_paths().await.unwrap());
     assert!(read(&main, "file.txt").contains("stashed"));
@@ -1745,7 +1754,10 @@ async fn a_pop_over_local_changes_fails_without_losing_either(cx: &mut TestAppCo
     write(&main, "file.txt", "local\n");
     let repository = open(&main, cx);
 
-    repository.stash_pop(None, environment()).await.unwrap_err();
+    repository
+        .stash_pop(None, false, environment())
+        .await
+        .unwrap_err();
 
     assert_eq!(read(&main, "file.txt"), "local\n");
     assert_eq!(git(&main, &["show", "stash@{0}:file.txt"]), "stashed");
@@ -1770,7 +1782,10 @@ async fn a_stash_made_in_a_linked_worktree_can_be_applied_in_the_main_one(cx: &m
     let repository = open(&main, cx);
     let stash = repository.stash_entries().await.unwrap();
     assert_eq!(stash.entries[0].branch.as_deref(), Some("topic"));
-    repository.stash_pop(None, environment()).await.unwrap();
+    repository
+        .stash_pop(None, false, environment())
+        .await
+        .unwrap();
 
     assert_eq!(read(&main, "file.txt"), "from linked\n");
     assert_eq!(read(&linked, "file.txt"), "base\n");

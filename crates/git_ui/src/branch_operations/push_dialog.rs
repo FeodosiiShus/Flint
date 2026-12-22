@@ -169,9 +169,12 @@ pub(crate) struct PushRequest {
 
 /// What became of a push the remote rejected because the target has commits the pushed branch
 /// lacks.
-enum RejectedPushOutcome {
+pub(super) enum RejectedPushOutcome {
     /// The update finished, so the push can be repeated.
     PushAgain,
+    /// The update finished after its conflicts were resolved, so the user has to check the result
+    /// before pushing it.
+    ConflictsResolved,
     /// The update ran and reported its own result, or stopped at something left to resolve.
     Updated,
     /// Nothing was updated: the dialog was cancelled, or it does not apply to this push.
@@ -246,7 +249,7 @@ pub(crate) async fn after_failed_push(
                 return true;
             }
             RejectedPushOutcome::Updated => return false,
-            RejectedPushOutcome::NotUpdated => {}
+            RejectedPushOutcome::ConflictsResolved | RejectedPushOutcome::NotUpdated => {}
         }
     }
     cx.update(|_, cx| {
@@ -328,8 +331,7 @@ async fn update_after_rejection(
         _ => return RejectedPushOutcome::NotUpdated,
     };
     match integrate::update_after_rejected_push(context, rebase, cx).await {
-        Ok(true) => RejectedPushOutcome::PushAgain,
-        Ok(false) => RejectedPushOutcome::Updated,
+        Ok(outcome) => outcome,
         Err(error) => {
             cx.update(|_, cx| notify_failure(context, "Update failed", error, cx))
                 .log_err();

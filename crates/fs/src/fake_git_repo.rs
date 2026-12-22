@@ -569,6 +569,40 @@ fn note_checkout(state: &mut FakeGitRepositoryState, destination: Option<&str>) 
     }
 }
 
+fn push_stash_entry(state: &mut FakeGitRepositoryState, message: Option<String>) -> Result<()> {
+    let branch = state.current_branch_name.clone();
+    let message = message.unwrap_or_else(|| "WIP".to_string());
+    let label = match &branch {
+        Some(branch) => format!("On {branch}: {message}"),
+        None => format!("On (no branch): {message}"),
+    };
+    let mut entries = state
+        .stash_entries
+        .entries
+        .iter()
+        .cloned()
+        .map(|mut entry| {
+            entry.index += 1;
+            entry
+        })
+        .collect::<Vec<_>>();
+    let marker = u8::try_from(entries.len() % 255).unwrap_or_default() + 1;
+    entries.insert(
+        0,
+        git::stash::StashEntry {
+            index: 0,
+            oid: Oid::from_bytes(&[marker; 20])?,
+            message: label,
+            branch,
+            timestamp: 0,
+        },
+    );
+    state.stash_entries = git::stash::GitStash {
+        entries: entries.into(),
+    };
+    Ok(())
+}
+
 fn upstream_remote(state: &FakeGitRepositoryState, branch: &str) -> Option<Remote> {
     let upstream = state.upstreams.get(branch)?;
     let configured_remote = upstream.stripped_ref_name().and_then(|stripped| {
@@ -3015,6 +3049,34 @@ impl GitRepository for FakeGitRepository {
         })
     }
 
+    fn reset_and_checkout_ignoring_other_worktrees(
+        &self,
+        name: String,
+        start_point: String,
+        force: bool,
+    ) -> BoxFuture<'_, Result<()>> {
+        self.with_state_async(true, move |state| {
+            simulated_failure(state, FakeGitOperation::CheckoutIgnoringOtherWorktrees)?;
+            let Some(start_sha) = revision_sha(state, &start_point) else {
+                return Err(git_failure(
+                    GitFailureKind::Other,
+                    format!("fatal: not a valid object name: '{start_point}'"),
+                ));
+            };
+            let history = ref_history(state, &start_point);
+            if local_branch_key(state, &name).is_none() {
+                state.branches.insert(local_branch_storage_key(&name));
+            }
+            state.refs.insert(format!("refs/heads/{name}"), start_sha);
+            state.ref_histories.insert(name.clone(), history);
+            switch_to_branch(state, &name);
+            if force {
+                state.index_contents = state.head_contents.clone();
+            }
+            Ok(())
+        })
+    }
+
     fn checkout_ignoring_other_worktrees(
         &self,
         name: String,
@@ -3635,36 +3697,10 @@ impl GitRepository for FakeGitRepository {
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
-            let branch = state.current_branch_name.clone();
-            let message = message.unwrap_or_else(|| "WIP".to_string());
-            let label = match &branch {
-                Some(branch) => format!("On {branch}: {message}"),
-                None => format!("On (no branch): {message}"),
-            };
-            let mut entries = state
-                .stash_entries
-                .entries
-                .iter()
-                .cloned()
-                .map(|mut entry| {
-                    entry.index += 1;
-                    entry
-                })
-                .collect::<Vec<_>>();
-            let marker = u8::try_from(entries.len() % 255).unwrap_or_default() + 1;
-            entries.insert(
-                0,
-                git::stash::StashEntry {
-                    index: 0,
-                    oid: Oid::from_bytes(&[marker; 20])?,
-                    message: label,
-                    branch,
-                    timestamp: 0,
-                },
-            );
-            state.stash_entries = git::stash::GitStash {
-                entries: entries.into(),
-            };
+            push_stash_entry(state, message)?;
+            if paths.is_empty() {
+                state.index_contents = state.head_contents.clone();
+            }
             for path in paths {
                 match state.head_contents.get(&path).cloned() {
                     Some(head) => {
@@ -3675,6 +3711,18 @@ impl GitRepository for FakeGitRepository {
                     }
                 }
             }
+            Ok(())
+        })
+    }
+
+    fn stash_all_except_untracked(
+        &self,
+        message: Option<String>,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        self.with_state_async(true, move |state| {
+            push_stash_entry(state, message)?;
+            state.index_contents = state.head_contents.clone();
             Ok(())
         })
     }
@@ -3690,6 +3738,7 @@ impl GitRepository for FakeGitRepository {
     fn stash_pop(
         &self,
         index: Option<usize>,
+        _restore_index: bool,
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {

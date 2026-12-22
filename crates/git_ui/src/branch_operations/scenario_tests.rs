@@ -1318,6 +1318,100 @@ async fn updating_by_rebase_keeps_staged_work(cx: &mut TestAppContext) {
     assert_eq!(stashes(&root).await, "");
 }
 
+async fn partly_staged_work(root: &Path) -> String {
+    write(root, "file.txt", FIRST_LINE_CHANGED);
+    git(root, &["add", "file.txt"]).await;
+    write(root, "file.txt", BOTH_ENDS_CHANGED);
+    write(root, "new.txt", "new\n");
+    git(root, &["add", "new.txt"]).await;
+    git(root, &["rm", "-q", "local.txt"]).await;
+    write(root, "untracked.txt", "untracked\n");
+    git(root, &["status", "--porcelain"]).await
+}
+
+#[gpui::test]
+async fn an_update_gives_back_what_was_staged_as_staged(cx: &mut TestAppContext) {
+    for method in [UpdateMethod::Merge, UpdateMethod::Rebase] {
+        let RemoteSandbox {
+            directory, root, ..
+        } = diverged_main(cx).await;
+        let status = partly_staged_work(&root).await;
+        let mut fixture = GitFixture::open(cx, directory).await;
+
+        update_current(&mut fixture, method).await;
+        reported(&mut fixture, "Updated main from origin/main").await;
+
+        assert_eq!(
+            git(&root, &["status", "--porcelain"]).await,
+            status,
+            "{method:?}"
+        );
+        assert_eq!(read_file(root.join("file.txt")), BOTH_ENDS_CHANGED);
+        assert_eq!(
+            git(&root, &["show", ":file.txt"]).await,
+            FIRST_LINE_CHANGED.trim()
+        );
+        assert_eq!(stashes(&root).await, "");
+    }
+}
+
+#[gpui::test]
+async fn work_whose_staged_part_no_longer_applies_is_restored_with_a_warning(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = remote_sandbox(cx).await;
+    commit_content(&sandbox.other, "file.txt", FIRST_LINE_OTHER, "theirs").await;
+    git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
+    let RemoteSandbox {
+        directory, root, ..
+    } = sandbox;
+    write(&root, "file.txt", FIRST_LINE_CHANGED);
+    git(&root, &["add", "file.txt"]).await;
+    write(&root, "file.txt", LAST_LINE_CHANGED);
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    update_current(&mut fixture, UpdateMethod::Merge).await;
+    reported(&mut fixture, "Staged changes were not restored").await;
+
+    assert_eq!(
+        read_file(root.join("file.txt")),
+        LAST_LINE_CHANGED.replace("one", "uno")
+    );
+    assert_eq!(stashes(&root).await, "");
+}
+
+#[gpui::test]
+async fn a_rejected_push_is_not_repeated_after_resolved_conflicts(cx: &mut TestAppContext) {
+    for button in ["Merge", "Rebase"] {
+        let sandbox = remote_sandbox(cx).await;
+        commit_content(&sandbox.root, "file.txt", FIRST_LINE_OTHER, "ours").await;
+        commit_content(&sandbox.other, "file.txt", FIRST_LINE_CHANGED, "theirs").await;
+        git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
+        let RemoteSandbox {
+            directory,
+            root,
+            origin,
+            ..
+        } = sandbox;
+        let remote_tip = tip(&origin, "main").await;
+        let mut fixture = GitFixture::open(cx, directory).await;
+
+        let dialog = push_dialog_ready(&mut fixture, "main").await;
+        submit_push(&mut fixture, &dialog);
+        answer(&mut fixture, button).await;
+        accept_every_conflict(&mut fixture, Side::Left).await;
+        close_conflicts(&mut fixture).await;
+        reported(&mut fixture, "Updated main from origin/main").await;
+        reported(&mut fixture, "Push rejected").await;
+
+        assert_eq!(tip(&origin, "main").await, remote_tip, "{button}");
+        assert_eq!(
+            git(&root, &["rev-list", "--count", "HEAD..origin/main"]).await,
+            "0"
+        );
+    }
+}
+
 async fn pull_unfetched_topic_into_main(
     cx: &mut TestAppContext,
     action: MenuAction,

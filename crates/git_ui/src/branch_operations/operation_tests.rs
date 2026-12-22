@@ -735,6 +735,51 @@ async fn a_branch_used_by_another_worktree_can_be_checked_out_anyway(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_remote_branch_whose_local_twin_another_worktree_uses_can_be_checked_out_anyway(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.insert_branches(dot_git, &["feature", "origin/feature"]);
+        fs.set_ref_for_repo(dot_git, "HEAD", "c1");
+        fs.set_ref_for_repo(dot_git, "refs/heads/feature", "c1");
+        fs.set_ref_for_repo(dot_git, "refs/remotes/origin/feature", "c2");
+        fs.set_ref_history_for_repo(dot_git, "feature", vec![commit("c1")]);
+        fs.set_ref_history_for_repo(dot_git, "origin/feature", vec![commit("c2"), commit("c1")]);
+        fs.set_upstream_for_repo(dot_git, "feature", "origin/feature", tracked());
+        fs.set_simulated_git_failure_for_repo(
+            dot_git,
+            FakeGitOperation::Checkout,
+            Some((
+                GitFailureKind::BranchCheckedOutInWorktree {
+                    path: "/worktrees/feature".to_string(),
+                },
+                "fatal: 'feature' is already used by worktree at '/worktrees/feature'",
+            )),
+        );
+    })
+    .await;
+
+    fixture.run(|context, window, cx| {
+        checkout::checkout(context, RefTarget::remote("origin/feature"), window, cx)
+    });
+    assert_eq!(
+        fixture.cx.pending_prompt(),
+        Some((
+            "Worktree Conflict".to_string(),
+            "Branch 'feature' is already checked out in a worktree at:\n/worktrees/feature"
+                .to_string()
+        )),
+        "{:?}",
+        fixture.notice_texts()
+    );
+    fixture.cx.simulate_prompt_answer("Checkout Anyway");
+    fixture.cx.run_until_parked();
+
+    assert_eq!(fixture.current_branch().as_deref(), Some("feature"));
+    assert_eq!(fixture.head().as_deref(), Some("c2"));
+}
+
+#[gpui::test]
 async fn open_existing_worktree_adds_a_project_tab_instead_of_opening_a_window(
     cx: &mut TestAppContext,
 ) {
@@ -972,6 +1017,7 @@ async fn updating_several_branches_reports_one_fetch(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext) {
     const FOREIGN_STASH: &str = "On main: Uncommitted changes before Checkout at 10/20/26, 3:45 PM";
+    const OTHER_WORKTREE_STASH: &str = "On topic: made in another worktree";
     let mut fixture = Fixture::open(cx, |fs, dot_git| {
         fs.set_operation_in_progress_for_repo(dot_git, Some(RepositoryOperation::Merge));
         fs.with_git_state(dot_git, true, |state| {
@@ -1031,6 +1077,25 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
     assert_eq!(stash_messages(&mut fixture).len(), 2);
     fixture
         .fs
+        .with_git_state(&fixture.dot_git, true, |state| {
+            let entries = std::iter::once(git::stash::StashEntry {
+                index: 0,
+                oid: git::Oid::from_bytes(&[0xdd; 20]).expect("a valid commit id"),
+                message: OTHER_WORKTREE_STASH.to_string(),
+                branch: Some("topic".to_string()),
+                timestamp: 0,
+            })
+            .chain(state.stash_entries.entries.iter().cloned())
+            .enumerate()
+            .map(|(index, entry)| git::stash::StashEntry { index, ..entry })
+            .collect::<Vec<_>>();
+            state.stash_entries = git::stash::GitStash {
+                entries: entries.into(),
+            };
+        })
+        .expect("the repository exists");
+    fixture
+        .fs
         .set_operation_in_progress_for_repo(&fixture.dot_git, Some(RepositoryOperation::Merge));
     fixture.cx.run_until_parked();
 
@@ -1041,8 +1106,8 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
     fixture.cx.run_until_parked();
     assert_eq!(
         stash_messages(&mut fixture),
-        vec![FOREIGN_STASH.to_string()],
-        "the stash Flint made for the merge is restored"
+        vec![OTHER_WORKTREE_STASH.to_string(), FOREIGN_STASH.to_string()],
+        "the stash Flint made for the merge is restored from below a newer one"
     );
 }
 

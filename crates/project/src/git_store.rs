@@ -4149,6 +4149,14 @@ impl GitStore {
                 .await?;
             return Ok(proto::Ack {});
         }
+        if envelope.payload.all_except_untracked.unwrap_or(false) {
+            repository_handle
+                .update(&mut cx, |repository_handle, cx| {
+                    repository_handle.stash_all_except_untracked(message, cx)
+                })
+                .await?;
+            return Ok(proto::Ack {});
+        }
 
         let entries = envelope
             .payload
@@ -4174,10 +4182,15 @@ impl GitStore {
         let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
         let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
         let stash_index = envelope.payload.stash_index.map(|i| i as usize);
+        let restore_index = envelope.payload.restore_index;
 
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
-                repository_handle.stash_pop(stash_index, cx)
+                if restore_index {
+                    repository_handle.stash_pop_with_index(stash_index, cx)
+                } else {
+                    repository_handle.stash_pop(stash_index, cx)
+                }
             })
             .await?;
 
@@ -9216,9 +9229,8 @@ impl Repository {
         message: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
-        let to_stash = self.cached_status().map(|entry| entry.repo_path).collect();
-
-        self.stash_entries(to_stash, message, cx)
+        // Without paths git stashes everything, however many files have changed.
+        self.stash_entries(Vec::new(), message, cx)
     }
 
     pub fn stash_tracked(
@@ -9238,6 +9250,12 @@ impl Repository {
         // An empty pathspec would make `git stash push` stash everything.
         if to_stash.is_empty() {
             return Task::ready(Ok(()));
+        }
+        let has_staged_new_files = self
+            .cached_status()
+            .any(|entry| entry.status.is_created() && !entry.status.is_untracked());
+        if !has_staged_new_files {
+            return self.stash_all_except_untracked(message, cx);
         }
         self.stash_entries(to_stash, message, cx)
     }
@@ -9269,12 +9287,61 @@ impl Repository {
                                     .collect(),
                                 message,
                                 staged: None,
+                                all_except_untracked: None,
                             })
                             .await?;
                         Ok(())
                     }
                 }
             });
+        cx.background_spawn(async move { stashed.await? })
+    }
+
+    pub fn stash_all_except_untracked(
+        &mut self,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
+        let id = self.id;
+        let paths: Vec<_> = self
+            .cached_status()
+            .filter(|entry| !entry.status.is_untracked())
+            .map(|entry| entry.repo_path)
+            .collect();
+
+        let stashed: oneshot::Receiver<Result<()>> = self.send_git_operation(
+            "stash_all_except_untracked",
+            None,
+            move |git_repo, _cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .stash_all_except_untracked(message, environment)
+                            .await
+                    }
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::Stash {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                paths: paths
+                                    .into_iter()
+                                    .map(|repo_path| repo_path.as_unix_str().to_owned())
+                                    .collect(),
+                                message,
+                                staged: None,
+                                all_except_untracked: Some(true),
+                            })
+                            .await?;
+                        Ok(())
+                    }
+                }
+            },
+        );
         cx.background_spawn(async move { stashed.await? })
     }
 
@@ -9301,6 +9368,7 @@ impl Repository {
                                 paths: Vec::new(),
                                 message,
                                 staged: Some(true),
+                                all_except_untracked: None,
                             })
                             .await?;
                         Ok(())
@@ -9315,6 +9383,25 @@ impl Repository {
         index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
+        self.pop_stash(index, false, cx)
+    }
+
+    /// Like `stash_pop`, but also stages again what was staged. Fails without changing anything
+    /// when that part no longer applies.
+    pub fn stash_pop_with_index(
+        &mut self,
+        index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
+        self.pop_stash(index, true, cx)
+    }
+
+    fn pop_stash(
+        &mut self,
+        index: Option<usize>,
+        restore_index: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
         let id = self.id;
         let popped: oneshot::Receiver<Result<()>> =
             self.send_git_operation("stash_pop", None, move |git_repo, _cx| async move {
@@ -9323,13 +9410,14 @@ impl Repository {
                         backend,
                         environment,
                         ..
-                    }) => backend.stash_pop(index, environment).await,
+                    }) => backend.stash_pop(index, restore_index, environment).await,
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
                         client
                             .request(proto::StashPop {
                                 project_id: project_id.0,
                                 repository_id: id.to_proto(),
                                 stash_index: index.map(|i| i as u64),
+                                restore_index,
                             })
                             .await
                             .context("sending stash pop request")?;
@@ -11386,6 +11474,36 @@ impl Repository {
                     }
                     RepositoryState::Remote(_) => Err(anyhow!(
                         "deleting a remote tag is not supported for remote repositories"
+                    )),
+                }
+            },
+        )
+    }
+
+    pub fn reset_and_checkout_ignoring_other_worktrees(
+        &mut self,
+        name: String,
+        start_point: String,
+        force: bool,
+    ) -> oneshot::Receiver<Result<()>> {
+        let force_flag = if force { "--force " } else { "" };
+        self.send_git_operation(
+            "reset_and_checkout_ignoring_other_worktrees",
+            Some(
+                format!(
+                    "git checkout {force_flag}--ignore-other-worktrees -B {name} {start_point}"
+                )
+                .into(),
+            ),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend
+                            .reset_and_checkout_ignoring_other_worktrees(name, start_point, force)
+                            .await
+                    }
+                    RepositoryState::Remote(_) => Err(anyhow!(
+                        "checking out a branch used by another worktree is not supported for remote repositories"
                     )),
                 }
             },
