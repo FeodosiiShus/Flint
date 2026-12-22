@@ -1900,6 +1900,7 @@ fn delete_enabled(refs: &[RefInfo], protected_branches: &[String]) -> bool {
                 && !(info.target.kind == RefKind::Remote
                     && integrate::is_protected_remote_reference(
                         &info.target.name,
+                        info.remote.as_slice(),
                         protected_branches,
                     ))
         })

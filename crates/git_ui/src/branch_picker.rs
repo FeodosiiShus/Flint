@@ -2108,9 +2108,11 @@ mod tests {
         };
 
         Branch {
+            slashed_remote: None,
             is_head,
             ref_name: ref_name.into(),
             upstream: upstream_ref_name.map(|ref_name| Upstream {
+                slashed_remote: None,
                 ref_name: ref_name.into(),
                 tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                     ahead: 0,

@@ -2488,6 +2488,7 @@ impl FakeFs {
             state.upstreams.insert(
                 branch.to_string(),
                 git::repository::Upstream {
+                    slashed_remote: None,
                     ref_name: SharedString::from(fake_git_repo::full_ref_name(upstream)),
                     tracking,
                 },

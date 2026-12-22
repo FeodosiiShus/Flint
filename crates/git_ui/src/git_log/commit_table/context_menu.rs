@@ -15,7 +15,7 @@ use super::{
     new_tag_dialog, operations, reset_dialog,
 };
 use crate::branch_operations::{BranchContext, checkout, quoted_ref_label, ref_diff};
-use crate::branch_refs::{RefKind, RefTarget};
+use crate::branch_refs::{RefKind, RefTarget, remote_names};
 use crate::branches_popup::ref_menu::{self, MenuContext, MenuItem, MenuItemPlan};
 use crate::git_log::ref_labels::{RefLabel, RefLabelKind};
 use crate::merge_tool::conflict_resolution::labels::short_hash;
@@ -355,14 +355,6 @@ struct RepositoryFacts {
 
 impl RepositoryFacts {
     fn read(repository: &Repository, protected_branches: Vec<String>) -> Self {
-        let mut remote_names: Vec<SharedString> = Vec::new();
-        for branch in repository.branch_list.iter() {
-            if let Some(remote) = branch.remote_name()
-                && !remote_names.iter().any(|known| known.as_ref() == remote)
-            {
-                remote_names.push(SharedString::from(remote.to_string()));
-            }
-        }
         Self {
             current_branch: repository
                 .branch
@@ -373,7 +365,7 @@ impl RepositoryFacts {
                 .as_ref()
                 .map(|commit| commit.sha.to_string()),
             branches: repository.branch_list.clone(),
-            remote_names,
+            remote_names: remote_names(&repository.branch_list),
             default_remote_url: repository.default_remote_url(),
             protected_branches,
         }
@@ -799,6 +791,7 @@ mod tests {
 
     fn branch(ref_name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(ref_name.to_string()),
             upstream: None,

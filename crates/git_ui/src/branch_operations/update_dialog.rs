@@ -1,5 +1,7 @@
 use editor::Editor;
 use git::repository::Branch;
+
+use crate::branch_refs::remote_names;
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString};
 use menu::{Cancel, Confirm};
 use ui::{
@@ -196,18 +198,6 @@ pub fn initial_tracked_branch(
             String::new(),
         ),
     }
-}
-
-fn remote_names(remote_branches: &[Branch]) -> Vec<SharedString> {
-    let mut names: Vec<SharedString> = Vec::new();
-    for branch in remote_branches {
-        if let Some(remote) = branch.remote_name()
-            && !names.iter().any(|known| known.as_ref() == remote)
-        {
-            names.push(SharedString::from(remote.to_string()));
-        }
-    }
-    names
 }
 
 pub struct FixTrackedBranchDialog {
@@ -434,6 +424,7 @@ mod tests {
 
     fn remote_branch(name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(format!("refs/remotes/{name}")),
             upstream: None,

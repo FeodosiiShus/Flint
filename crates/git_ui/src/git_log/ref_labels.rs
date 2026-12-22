@@ -1,3 +1,5 @@
+use crate::branch_refs::is_branch_of_known_remote;
+use git::repository::split_remote_branch;
 use std::{cmp::Ordering, ops::Range};
 
 use collections::HashMap;
@@ -114,11 +116,7 @@ fn ref_label_kind(name: &str, remote_names: &[SharedString]) -> RefLabelKind {
         RefLabelKind::Head
     } else if name.starts_with(OTHER_REF_PREFIX) {
         RefLabelKind::Other
-    } else if name.split_once(SEPARATOR).is_some_and(|(remote, _)| {
-        remote_names
-            .iter()
-            .any(|remote_name| remote_name.as_ref() == remote)
-    }) {
+    } else if is_branch_of_known_remote(name, remote_names) {
         RefLabelKind::RemoteBranch
     } else {
         RefLabelKind::LocalBranch
@@ -378,7 +376,7 @@ fn tracked_group(
 ) -> Option<RefLabelGroup> {
     if let Some(upstream) = context.upstreams.get(&local.name)
         && let Some(tracked) = remotes.iter().find(|remote| remote.name == *upstream)
-        && let Some((remote_name, _)) = upstream.split_once(SEPARATOR)
+        && let Some((remote_name, _)) = split_remote_branch(upstream, &context.remote_names)
     {
         return Some(tracked_pair(remote_name, local, tracked));
     }

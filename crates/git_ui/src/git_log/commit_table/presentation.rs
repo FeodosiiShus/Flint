@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
+use crate::branch_refs::remote_names;
 use collections::{HashMap, HashSet};
 use git::{
     Oid,
@@ -290,18 +291,12 @@ pub(super) fn branch_names(snapshot: &RepositorySnapshot) -> Vec<SharedString> {
 
 pub(super) fn ref_grouping_context(snapshot: &RepositorySnapshot) -> RefGroupingContext {
     let mut upstreams = HashMap::default();
-    let mut remote_names: Vec<SharedString> = Vec::new();
     for branch in snapshot.branch_list.iter() {
-        if branch.is_remote() {
-            if let Some(remote_name) = branch.remote_name()
-                && !remote_names.iter().any(|name| name.as_ref() == remote_name)
-            {
-                remote_names.push(SharedString::from(remote_name.to_string()));
-            }
-        } else if let Some(upstream) = branch
-            .upstream
-            .as_ref()
-            .and_then(|upstream| upstream.stripped_ref_name())
+        if !branch.is_remote()
+            && let Some(upstream) = branch
+                .upstream
+                .as_ref()
+                .and_then(|upstream| upstream.stripped_ref_name())
         {
             upstreams.insert(
                 SharedString::from(branch.name().to_string()),
@@ -315,7 +310,7 @@ pub(super) fn ref_grouping_context(snapshot: &RepositorySnapshot) -> RefGrouping
             .as_ref()
             .map(|branch| SharedString::from(branch.name().to_string())),
         upstreams,
-        remote_names,
+        remote_names: remote_names(&snapshot.branch_list),
     }
 }
 

@@ -29,6 +29,7 @@ fn make_branch(
     commit: Option<CommitSummary>,
 ) -> Branch {
     Branch {
+        slashed_remote: None,
         is_head,
         ref_name: ss(ref_name),
         upstream,
@@ -52,6 +53,7 @@ fn tracked_status(ahead: u32, behind: u32) -> UpstreamTracking {
 
 fn upstream_with(ref_name: &str, tracking: UpstreamTracking) -> Upstream {
     Upstream {
+        slashed_remote: None,
         ref_name: ss(ref_name),
         tracking,
     }

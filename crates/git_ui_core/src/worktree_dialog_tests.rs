@@ -13,6 +13,7 @@ use workspace::WorkspaceSettings;
 
 fn branch(ref_name: &str, is_head: bool, commit_timestamp: i64) -> GitBranch {
     GitBranch {
+        slashed_remote: None,
         is_head,
         ref_name: ref_name.to_string().into(),
         upstream: None,

@@ -104,9 +104,11 @@ fn find(plan: &[MenuItemPlan], action: &MenuAction) -> MenuItem {
 
 fn branch(upstream: Option<(&str, UpstreamTracking)>) -> Branch {
     Branch {
+        slashed_remote: None,
         is_head: false,
         ref_name: SharedString::from("refs/heads/topic"),
         upstream: upstream.map(|(name, tracking)| Upstream {
+            slashed_remote: None,
             ref_name: SharedString::from(name.to_string()),
             tracking,
         }),

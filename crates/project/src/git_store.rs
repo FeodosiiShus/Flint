@@ -12990,12 +12990,14 @@ fn branch_to_proto(branch: &git::repository::Branch) -> proto::Branch {
     proto::Branch {
         is_head: branch.is_head,
         ref_name: branch.ref_name.to_string(),
+        slashed_remote: branch.slashed_remote.as_ref().map(ToString::to_string),
         unix_timestamp: branch
             .most_recent_commit
             .as_ref()
             .map(|commit| commit.commit_timestamp as u64),
         upstream: branch.upstream.as_ref().map(|upstream| proto::GitUpstream {
             ref_name: upstream.ref_name.to_string(),
+            slashed_remote: upstream.slashed_remote.as_ref().map(ToString::to_string),
             tracking: upstream
                 .tracking
                 .status()
@@ -13046,12 +13048,14 @@ fn proto_to_worktree(proto: &proto::Worktree) -> git::repository::Worktree {
 
 fn proto_to_branch(proto: &proto::Branch) -> git::repository::Branch {
     git::repository::Branch {
+        slashed_remote: proto.slashed_remote.clone().map(Into::into),
         is_head: proto.is_head,
         ref_name: proto.ref_name.clone().into(),
         upstream: proto
             .upstream
             .as_ref()
             .map(|upstream| git::repository::Upstream {
+                slashed_remote: upstream.slashed_remote.clone().map(Into::into),
                 ref_name: upstream.ref_name.to_string().into(),
                 tracking: upstream
                     .tracking

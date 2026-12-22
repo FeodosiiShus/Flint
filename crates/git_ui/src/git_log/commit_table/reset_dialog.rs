@@ -1,3 +1,4 @@
+use crate::branch_refs::remote_names;
 use anyhow::Result;
 use db::kvp::KeyValueStore;
 use git::Oid;
@@ -309,12 +310,13 @@ fn pushed_to_protected_branch_message(branch: &str) -> String {
 
 fn find_protected_remote_branch(
     remote_branches: &[SharedString],
+    remotes: &[SharedString],
     containing_branches: &[SharedString],
     patterns: &[String],
 ) -> Option<SharedString> {
     remote_branches
         .iter()
-        .filter(|branch| is_protected_remote_reference(branch, patterns))
+        .filter(|branch| is_protected_remote_reference(branch, remotes, patterns))
         .find(|branch| containing_branches.contains(branch))
         .cloned()
 }
@@ -502,15 +504,16 @@ async fn undo_commit_check(
         Ok(branches) => branches,
         Err(error) => return Some(format!("{error:#}")),
     };
-    let (remote_branches, patterns) = cx
+    let (remote_branches, remotes, patterns) = cx
         .update(|_, app| {
             (
                 remote_branch_names(context, app),
+                remote_names(&context.repository.read(app).branch_list),
                 protected_branch_patterns(app),
             )
         })
         .log_err()?;
-    find_protected_remote_branch(&remote_branches, &containing_branches, &patterns)
+    find_protected_remote_branch(&remote_branches, &remotes, &containing_branches, &patterns)
         .map(|branch| pushed_to_protected_branch_message(&branch))
 }
 
@@ -852,7 +855,7 @@ mod tests {
         let containing: [SharedString; 3] =
             ["main".into(), "origin/main".into(), "upstream/main".into()];
         let patterns = vec!["master".to_string(), "main".to_string()];
-        let found = find_protected_remote_branch(&remote_branches, &containing, &patterns);
+        let found = find_protected_remote_branch(&remote_branches, &[], &containing, &patterns);
         assert_eq!(found.as_deref(), Some("upstream/main"));
         assert_eq!(
             pushed_to_protected_branch_message("upstream/main"),
@@ -860,7 +863,7 @@ mod tests {
         );
         let unpublished: [SharedString; 2] = ["main".into(), "origin/feature".into()];
         assert_eq!(
-            find_protected_remote_branch(&remote_branches, &unpublished, &patterns),
+            find_protected_remote_branch(&remote_branches, &[], &unpublished, &patterns),
             None
         );
     }

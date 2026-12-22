@@ -16,7 +16,7 @@ use super::{
     BranchContext, BranchNotice, deleting_progress_title, deleting_tag_on_remote_progress_title,
     error_notice, renaming_progress_title,
 };
-use crate::branch_refs::{RefKind, RefTarget};
+use crate::branch_refs::{RefKind, RefTarget, remote_names};
 
 const UNMERGED_COMMIT_LIMIT: usize = 200;
 
@@ -114,15 +114,15 @@ pub fn capture_delete_details(
 pub fn plan_delete_actions(
     details: &DeleteDetails,
     forced: bool,
+    remotes: &[SharedString],
     protected_branches: &[String],
 ) -> DeleteActionPlan {
     DeleteActionPlan {
         restore: details.tip.is_some(),
         view_commits: forced && details.tip.is_some(),
-        delete_tracked: details
-            .orphaned_upstream
-            .as_ref()
-            .is_some_and(|upstream| !is_protected_remote_reference(upstream, protected_branches)),
+        delete_tracked: details.orphaned_upstream.as_ref().is_some_and(|upstream| {
+            !is_protected_remote_reference(upstream, remotes, protected_branches)
+        }),
     }
 }
 
@@ -477,16 +477,18 @@ async fn delete_local_branch_flow(
         let current_branch = snapshot.branch.as_ref().map(|branch| branch.name());
         Some((
             capture_delete_details(&branch, &snapshot.branch_list, current_branch),
+            remote_names(&snapshot.branch_list),
             protected_branch_patterns(cx),
         ))
     });
-    let Ok(Some((details, protected_branches))) = prepared else {
+    let Ok(Some((details, remotes, protected_branches))) = prepared else {
         return;
     };
     let outcome = delete_local_branch_with_fallback(&context.repository, &details.name, cx).await;
     cx.update(|_window, cx| match outcome {
         Ok(forced) => {
-            let notice = deleted_branch_notice(context, &details, forced, &protected_branches);
+            let notice =
+                deleted_branch_notice(context, &details, forced, &remotes, &protected_branches);
             context.notify(notice, cx);
         }
         Err(error) => notify_failure(
@@ -524,9 +526,10 @@ fn deleted_branch_notice(
     context: &BranchContext,
     details: &DeleteDetails,
     forced: bool,
+    remotes: &[SharedString],
     protected_branches: &[String],
 ) -> BranchNotice {
-    let plan = plan_delete_actions(details, forced, protected_branches);
+    let plan = plan_delete_actions(details, forced, remotes, protected_branches);
     let mut notice = BranchNotice::info(deleted_branch_message(&details.name, forced));
 
     if plan.restore {
@@ -1099,9 +1102,11 @@ mod tests {
 
     fn local(name: &str, upstream: Option<&str>, tip: Option<&str>, is_head: bool) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head,
             ref_name: SharedString::from(format!("refs/heads/{name}")),
             upstream: upstream.map(|upstream| Upstream {
+                slashed_remote: None,
                 ref_name: SharedString::from(format!("refs/remotes/{upstream}")),
                 tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {
                     ahead: 0,
@@ -1118,6 +1123,7 @@ mod tests {
 
     fn remote(name: &str) -> Branch {
         Branch {
+            slashed_remote: None,
             is_head: false,
             ref_name: SharedString::from(format!("refs/remotes/{name}")),
             upstream: None,
@@ -1206,7 +1212,7 @@ mod tests {
             Some("main"),
         );
         assert_eq!(
-            plan_delete_actions(&details, false, &protected()),
+            plan_delete_actions(&details, false, &[], &protected()),
             DeleteActionPlan {
                 restore: true,
                 view_commits: false,
@@ -1214,7 +1220,7 @@ mod tests {
             }
         );
         assert_eq!(
-            plan_delete_actions(&details, true, &protected()),
+            plan_delete_actions(&details, true, &[], &protected()),
             DeleteActionPlan {
                 restore: true,
                 view_commits: true,
@@ -1223,7 +1229,7 @@ mod tests {
         );
         details.tip = None;
         assert_eq!(
-            plan_delete_actions(&details, true, &protected()),
+            plan_delete_actions(&details, true, &[], &protected()),
             DeleteActionPlan {
                 restore: false,
                 view_commits: false,
@@ -1237,7 +1243,7 @@ mod tests {
         let branch = local("feature", Some("origin/feature"), Some("abc"), false);
         let list = [branch.clone(), remote("origin/feature")];
         let details = capture_delete_details(&branch, &list, Some("main"));
-        assert!(plan_delete_actions(&details, false, &protected()).delete_tracked);
+        assert!(plan_delete_actions(&details, false, &[], &protected()).delete_tracked);
     }
 
     #[test]
@@ -1246,8 +1252,8 @@ mod tests {
         let list = [branch.clone(), remote("origin/main")];
         let details = capture_delete_details(&branch, &list, Some("feature"));
         assert_eq!(details.orphaned_upstream.as_deref(), Some("origin/main"));
-        assert!(!plan_delete_actions(&details, false, &protected()).delete_tracked);
-        assert!(plan_delete_actions(&details, false, &[]).delete_tracked);
+        assert!(!plan_delete_actions(&details, false, &[], &protected()).delete_tracked);
+        assert!(plan_delete_actions(&details, false, &[], &[]).delete_tracked);
     }
 
     #[test]
