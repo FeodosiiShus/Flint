@@ -15,7 +15,8 @@ use regex::Regex;
 use settings::Settings as _;
 use util::{ResultExt as _, rel_path::RelPath};
 
-use super::ongoing::{self, RebaseReport, UpdateProgress};
+use super::ongoing::{self, RebaseReport, UpdateConflicts, UpdateProgress};
+use super::push_dialog::RejectedPushOutcome;
 use super::smart_operation::{
     RestoreLabels, SmartChoice, SmartOperation, UPDATE_OPERATION_TITLE, confirm_smart_operation,
     local_changes_not_restored_notice, restore_local_changes, stash_local_changes,
@@ -1114,7 +1115,8 @@ async fn rebase_flow(
         stash: None,
         update: None,
     };
-    ongoing::start_rebase(context, upstream, report, cx).await
+    ongoing::start_rebase(context, upstream, report, cx).await?;
+    Ok(())
 }
 
 /// The checks IntelliJ's `GitRebaseProcess` runs before every rebase: no
@@ -1161,7 +1163,8 @@ async fn pull_flow(
         remote: remote.to_string(),
         rebase,
     };
-    update_from(context, request, cx).await
+    update_from(context, request, cx).await?;
+    Ok(())
 }
 
 async fn update_current_flow(
@@ -1189,23 +1192,24 @@ async fn update_current_flow(
         remote: tracked.remote,
         rebase,
     };
-    update_from(context, request, cx).await
+    update_from(context, request, cx).await?;
+    Ok(())
 }
 
 /// The update of IntelliJ's "Push Rejected" dialog (`GitPushOperation.update`): the tracked
 /// branch is merged or rebased in like Update Project, which reports its own result. The push
 /// is worth repeating only when the update left nothing unfinished and the branch now contains
-/// the remote branch.
+/// the remote branch. After resolved conflicts the user checks the result before pushing it.
 pub(super) async fn update_after_rejected_push(
     context: &BranchContext,
     rebase: bool,
     cx: &mut AsyncWindowContext,
-) -> Result<bool> {
+) -> Result<RejectedPushOutcome> {
     let Some(branch) = cx.update(|_, app| context.current_branch(app))? else {
-        return Ok(false);
+        return Ok(RejectedPushOutcome::Updated);
     };
     let Some(tracked) = tracked_upstream(&branch) else {
-        return Ok(false);
+        return Ok(RejectedPushOutcome::Updated);
     };
     let saving = cx.update(|_, app| context.save_documents(app))?;
     saving.await;
@@ -1219,11 +1223,17 @@ pub(super) async fn update_after_rejected_push(
     };
     let updated = update_from(context, request, cx).await;
     drop(progress);
-    updated?;
+    let conflicts = updated?;
     if unfinished_operation(context, cx).await.is_some() {
-        return Ok(false);
+        return Ok(RejectedPushOutcome::Updated);
     }
-    Ok(count_commits(context, "HEAD", &upstream_ref, cx).await? == 0)
+    if count_commits(context, "HEAD", &upstream_ref, cx).await? != 0 {
+        return Ok(RejectedPushOutcome::Updated);
+    }
+    Ok(match conflicts {
+        UpdateConflicts::None => RejectedPushOutcome::PushAgain,
+        UpdateConflicts::Encountered => RejectedPushOutcome::ConflictsResolved,
+    })
 }
 
 fn no_tracked_branch_message(branch: &str) -> String {
@@ -1275,7 +1285,8 @@ async fn update_from_choice(
         remote: choice.remote.to_string(),
         rebase: choice.method == UpdateMethod::Rebase,
     };
-    update_from(context, request, cx).await
+    update_from(context, request, cx).await?;
+    Ok(())
 }
 
 async fn resolve_update_blockers(
@@ -1320,9 +1331,9 @@ async fn update_from(
     context: &BranchContext,
     request: UpdateRequest,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<UpdateConflicts> {
     if !resolve_update_blockers(context, cx).await? {
-        return Ok(());
+        return Ok(UpdateConflicts::None);
     }
 
     fetch_remote(context, &request.remote, cx).await?;
@@ -1331,7 +1342,7 @@ async fn update_from(
     let incoming = count_commits(context, "HEAD", &upstream_ref, cx).await?;
     if incoming == 0 {
         notify(context, BranchNotice::info("Already up to date"), cx);
-        return Ok(());
+        return Ok(UpdateConflicts::None);
     }
     let progress = UpdateProgress {
         head_before: head_sha(context, cx).await?,
@@ -1351,9 +1362,9 @@ async fn rebase_update(
     upstream_ref: String,
     progress: UpdateProgress,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<UpdateConflicts> {
     if !confirm_published_rebase(context, &upstream_ref, "HEAD", cx).await? {
-        return Ok(());
+        return Ok(UpdateConflicts::None);
     }
     let report = RebaseReport {
         branch: Some(request.branch.clone()),
@@ -1425,7 +1436,7 @@ async fn merge_update(
     upstream_ref: &str,
     progress: UpdateProgress,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<UpdateConflicts> {
     let stash = if merge_update_save_needed(context, upstream_ref, cx).await {
         let message = stash_message_now(UPDATE_OPERATION_TITLE);
         cx.update(|_, app| stash_local_changes(context, message, app))?
@@ -1438,6 +1449,15 @@ async fn merge_update(
         Err(error) => {
             restore_stash(context, stash, RestoreLabels::update(), cx).await;
             MergeAttempt::Failed(error)
+        }
+    };
+    let conflicts = match &attempt {
+        MergeAttempt::Finished {
+            outcome: MergeOutcome::Conflicted { .. },
+            ..
+        } => UpdateConflicts::Encountered,
+        MergeAttempt::Finished { .. } | MergeAttempt::Failed(_) | MergeAttempt::Cancelled => {
+            UpdateConflicts::None
         }
     };
     match attempt {
@@ -1494,7 +1514,7 @@ async fn merge_update(
             }
         },
     }
-    Ok(())
+    Ok(conflicts)
 }
 
 async fn fast_forward_branches(

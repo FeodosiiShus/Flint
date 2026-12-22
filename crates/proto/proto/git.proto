@@ -396,12 +396,15 @@ message Stash {
   optional string message = 4;
   // When set, stash the index only (`git stash push --staged`) and ignore `paths`.
   optional bool staged = 5;
+  // When set, stash everything except untracked files; `paths` lists the same files.
+  optional bool all_except_untracked = 6;
 }
 
 message StashPop {
   uint64 project_id = 1;
   uint64 repository_id = 2;
   optional uint64 stash_index = 3;
+  bool restore_index = 4;
 }
 
 message StashApply {

@@ -274,6 +274,7 @@ enum CheckoutStep {
         start_point: String,
         checkout: bool,
         overwrite: bool,
+        ignore_other_worktrees: bool,
     },
     RebaseOnto {
         upstream: String,
@@ -373,6 +374,7 @@ impl StepRun {
                 start_point: request.git_start_point(),
                 checkout: request.checkout,
                 overwrite: request.overwrite,
+                ignore_other_worktrees: false,
             },
             completion,
             failure_title: if request.checks_out_remote_branch() {
@@ -388,6 +390,10 @@ impl StepRun {
     fn ignoring_other_worktrees(&self) -> Self {
         let mut run = self.clone();
         if let CheckoutStep::SwitchBranch {
+            ignore_other_worktrees,
+            ..
+        }
+        | CheckoutStep::CreateBranch {
             ignore_other_worktrees,
             ..
         } = &mut run.step
@@ -419,6 +425,7 @@ impl StepRun {
                 start_point: start.to_string(),
                 checkout: false,
                 overwrite,
+                ignore_other_worktrees: false,
             },
             completion: Completion::Silent,
             failure_title: CHECKOUT_AND_REBASE_FAILED.to_string(),
@@ -881,8 +888,18 @@ async fn execute_step(
             start_point,
             checkout,
             overwrite,
+            ignore_other_worktrees,
         } => {
-            if force && *checkout {
+            if *ignore_other_worktrees {
+                let receiver = repository.update(cx, |repository, _| {
+                    repository.reset_and_checkout_ignoring_other_worktrees(
+                        name.clone(),
+                        start_point.clone(),
+                        force,
+                    )
+                });
+                receive(receiver).await?;
+            } else if force && *checkout {
                 let current = repository.read_with(cx, |repository, _| {
                     repository
                         .branch
@@ -1028,6 +1045,11 @@ async fn recover(
             if matches!(
                 run.step,
                 CheckoutStep::SwitchBranch {
+                    ignore_other_worktrees: false,
+                    ..
+                } | CheckoutStep::CreateBranch {
+                    checkout: true,
+                    overwrite: true,
                     ignore_other_worktrees: false,
                     ..
                 }
@@ -1492,6 +1514,7 @@ mod tests {
                 start_point: "origin/main".to_string(),
                 checkout: true,
                 overwrite: true,
+                ignore_other_worktrees: false,
             }
         );
         assert_eq!(
@@ -1606,6 +1629,7 @@ mod tests {
                 start_point: "origin/feature".to_string(),
                 checkout: false,
                 overwrite: true,
+                ignore_other_worktrees: false,
             }
         );
         assert_eq!(run.completion, Completion::Silent);
@@ -1655,6 +1679,7 @@ mod tests {
                 start_point: "origin/main^0".to_string(),
                 checkout: true,
                 overwrite: false,
+                ignore_other_worktrees: false,
             }
         );
         assert_eq!(
@@ -1698,6 +1723,7 @@ mod tests {
             start_point: "main".to_string(),
             checkout: false,
             overwrite: false,
+            ignore_other_worktrees: false,
         }));
     }
 

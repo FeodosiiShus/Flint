@@ -823,7 +823,8 @@ async fn has_unmerged_files(git: &GitBinary, env: &HashMap<String, String>) -> R
 }
 
 const LITERAL_PATHSPECS_ENV: &str = "GIT_LITERAL_PATHSPECS";
-const MAX_PATHSPEC_ARGUMENT_BYTES: usize = 100_000;
+// Windows limits the whole command line to 32767 characters.
+const MAX_PATHSPEC_ARGUMENT_BYTES: usize = if cfg!(windows) { 24_000 } else { 100_000 };
 const MERGE_MESSAGE_FILE: &str = "MERGE_MSG";
 const SPARSE_CONFLICT_STAGING_MIN_VERSION: (u32, u32) = (2, 34);
 const REBASE_ORIGINAL_COMMIT_FILE: &str = "original-commit";
@@ -2492,6 +2493,13 @@ pub trait GitRepository: Send + Sync {
         name: String,
         force: bool,
     ) -> BoxFuture<'_, Result<()>>;
+    /// Runs `git checkout --ignore-other-worktrees -B`, with `--force` when `force` is set.
+    fn reset_and_checkout_ignoring_other_worktrees(
+        &self,
+        name: String,
+        start_point: String,
+        force: bool,
+    ) -> BoxFuture<'_, Result<()>>;
     /// Runs `git cherry-pick --abort` or `git revert --abort`.
     fn abort_operation(
         &self,
@@ -2661,15 +2669,26 @@ pub trait GitRepository: Send + Sync {
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
+    /// Stashes every change except untracked files. It takes no paths, so neither their number
+    /// nor a staged deletion can make it fail or lose what is staged.
+    fn stash_all_except_untracked(
+        &self,
+        message: Option<String>,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>>;
+
     fn stash_staged(
         &self,
         message: Option<String>,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
+    /// With `restore_index`, what was staged is staged again; git refuses to pop when that part
+    /// no longer applies.
     fn stash_pop(
         &self,
         index: Option<usize>,
+        restore_index: bool,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
@@ -4623,6 +4642,31 @@ impl GitRepository for RealGitRepository {
         .boxed()
     }
 
+    fn reset_and_checkout_ignoring_other_worktrees(
+        &self,
+        name: String,
+        start_point: String,
+        force: bool,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git = self.git_binary_in_worktree();
+        classify_task(self.executor.spawn(async move {
+            let git = git?;
+            let mut args = vec!["checkout"];
+            if force {
+                args.push("--force");
+            }
+            args.extend([
+                "--ignore-other-worktrees",
+                "-B",
+                name.as_str(),
+                start_point.as_str(),
+                "--",
+            ]);
+            ensure_git_success(git.build_stable_command(&args).output().await?)?;
+            anyhow::Ok(())
+        }))
+    }
+
     fn checkout_ignoring_other_worktrees(
         &self,
         name: String,
@@ -5139,6 +5183,31 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn stash_all_except_untracked(
+        &self,
+        message: Option<String>,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                let mut args = vec!["stash", "push", "--quiet"];
+                if let Some(message) = message.as_deref() {
+                    args.extend_from_slice(&["--message", message]);
+                }
+                let output = git.build_command(&args).envs(env.iter()).output().await?;
+
+                anyhow::ensure!(
+                    output.status.success(),
+                    "Failed to stash:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(())
+            })
+            .boxed()
+    }
+
     fn stash_staged(
         &self,
         message: Option<String>,
@@ -5169,6 +5238,7 @@ impl GitRepository for RealGitRepository {
     fn stash_pop(
         &self,
         index: Option<usize>,
+        restore_index: bool,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
         let git = self.git_binary_in_worktree();
@@ -5176,6 +5246,9 @@ impl GitRepository for RealGitRepository {
             .spawn(async move {
                 let git = git?;
                 let mut args = vec!["stash".to_string(), "pop".to_string()];
+                if restore_index {
+                    args.push("--index".to_string());
+                }
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
@@ -11927,7 +12000,7 @@ exit 2
             .unwrap();
         assert_eq!(git_command_output(path, ["status", "--porcelain"]), "");
 
-        repository.stash_pop(None, env).await.unwrap();
+        repository.stash_pop(None, false, env).await.unwrap();
         assert!(!path.join("renamed").exists());
         assert!(!path.join("deleted").exists());
         assert!(path.join("target").exists());
@@ -12005,6 +12078,38 @@ exit 2
                 .iter()
                 .any(|branch| branch.ref_name.starts_with("refs/heads/fork/"))
         );
+    }
+
+    #[gpui::test]
+    async fn test_stashing_more_paths_than_a_command_line_holds(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        const FILE_COUNT: usize = 2500;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path();
+        git_init_repo(path);
+        let directory = path.join(vec!["d".repeat(230); 4].join("/"));
+        fs::create_dir_all(&directory).unwrap();
+        let write_all = |content: &str| {
+            for index in 0..FILE_COUNT {
+                fs::write(directory.join(index.to_string()), content).unwrap();
+            }
+        };
+        write_all("one");
+        git_command(path, ["add", "."]);
+        git_command(path, ["commit", "-q", "-m", "base"]);
+        let repository = open_real_repository(path, cx);
+        let environment = Arc::new(HashMap::default());
+
+        write_all("two");
+        repository
+            .stash_all_except_untracked(None, environment.clone())
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(directory.join("0")).unwrap(), "one");
+        repository.stash_pop(None, true, environment).await.unwrap();
+        assert_eq!(fs::read_to_string(directory.join("0")).unwrap(), "two");
     }
 
     #[gpui::test]

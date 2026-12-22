@@ -118,9 +118,13 @@ fn abort_failed_title(operation: RepositoryOperation) -> String {
 
 fn operation_stash(context: &BranchContext, cx: &App) -> Option<Oid> {
     let repository = context.repository.read(cx);
-    let stash = repository.cached_stash();
-    let entry = stash.entries.first()?;
-    super::smart_operation::is_operation_stash(repository, entry, cx).then_some(entry.oid)
+    // Another worktree shares the stash list and can put its own stash on top.
+    repository
+        .cached_stash()
+        .entries
+        .iter()
+        .find(|entry| super::smart_operation::is_operation_stash(repository, entry, cx))
+        .map(|entry| entry.oid)
 }
 
 pub fn run_ongoing_action(
@@ -333,12 +337,19 @@ pub(super) async fn rebase_once(
     receiver.await?
 }
 
+/// Whether the incoming changes conflicted, even if the conflicts have been resolved since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UpdateConflicts {
+    None,
+    Encountered,
+}
+
 pub(super) async fn start_rebase(
     context: &BranchContext,
     upstream: String,
     mut report: RebaseReport,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<UpdateConflicts> {
     report.stash = cx
         .update(|_, app| stash_local_changes(context, rebase_stash_message(), app))?
         .await?;
@@ -347,12 +358,19 @@ pub(super) async fn start_rebase(
         branch: None,
     };
     match rebase_once(context, action, cx).await {
-        Ok(outcome) => finish_rebase(context, &report, outcome, cx).await,
+        Ok(outcome) => {
+            let conflicts = match &outcome {
+                RebaseOutcome::Conflicted { .. } => UpdateConflicts::Encountered,
+                RebaseOutcome::Completed { .. } | RebaseOutcome::Aborted => UpdateConflicts::None,
+            };
+            finish_rebase(context, &report, outcome, cx).await?;
+            Ok(conflicts)
+        }
         Err(error) => {
             integrate::restore_stash(context, report.stash, rebase_restore_labels(&report), cx)
                 .await;
             report_rebase_failure(context, &error, cx);
-            Ok(())
+            Ok(UpdateConflicts::None)
         }
     }
 }

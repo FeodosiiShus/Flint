@@ -35,6 +35,7 @@ const FALLBACK_PRODUCT_NAME: &str = "Flint";
 pub(crate) const STASH_MESSAGE: &str = "Uncommitted changes before ";
 const REBASE_OPERATION_NAME: &str = "rebase";
 const OPERATION_STASH_KEY_PREFIX: &str = "branch-operation-stash";
+const INDEX_DOES_NOT_APPLY_MARKER: &str = "try without --index";
 const STASH_KEPT_MARKER: &str = "kept in case you need it again";
 const CONFLICT_MARKER: &str = "conflict";
 const OVERWRITTEN_MARKER: &str = "would be overwritten";
@@ -164,13 +165,11 @@ pub fn stash_local_changes(
     cx: &mut App,
 ) -> Task<Result<Option<Oid>>> {
     let repository = context.repository.clone();
-    let paths: Vec<_> = repository
+    let has_tracked_changes = repository
         .read(cx)
         .cached_status()
-        .filter(|entry| !entry.status.is_untracked())
-        .map(|entry| entry.repo_path)
-        .collect();
-    if paths.is_empty() {
+        .any(|entry| !entry.status.is_untracked());
+    if !has_tracked_changes {
         return Task::ready(Ok(None));
     }
     let mut older_stashes: Vec<Oid> = repository
@@ -182,7 +181,7 @@ pub fn stash_local_changes(
         .collect();
     let (newest_before, stash) = repository.update(cx, |repository, cx| {
         let newest_before = repository.show(stash_revision(0));
-        let stash = repository.stash_entries(paths, Some(message.clone()), cx);
+        let stash = repository.stash_all_except_untracked(Some(message.clone()), cx);
         (newest_before, stash)
     });
     cx.spawn(async move |cx| {
@@ -273,6 +272,12 @@ fn remember_operation_stash(repository: &Entity<Repository>, oid: Oid, cx: &App)
     db::write_and_log(cx, move || async move { store.write_kvp(key, oid).await });
 }
 
+fn forget_operation_stash(repository: &Entity<Repository>, cx: &App) {
+    let key = operation_stash_key(repository.read(cx));
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move { store.delete_kvp(key).await });
+}
+
 pub(crate) fn is_operation_stash(repository: &Repository, entry: &StashEntry, cx: &App) -> bool {
     entry.message.contains(STASH_MESSAGE)
         && KeyValueStore::global(cx)
@@ -325,13 +330,29 @@ pub fn restore_local_changes(
             });
         };
         let pop = cx.update(|_, cx| {
-            context
-                .repository
-                .update(cx, |repository, cx| repository.stash_pop(Some(index), cx))
+            context.repository.update(cx, |repository, cx| {
+                repository.stash_pop_with_index(Some(index), cx)
+            })
         })?;
-        match pop.await {
+        let mut popped = pop.await;
+        let index_does_not_apply = popped.as_ref().is_err_and(stash_index_does_not_apply);
+        if index_does_not_apply {
+            let pop = cx.update(|_, cx| {
+                context
+                    .repository
+                    .update(cx, |repository, cx| repository.stash_pop(Some(index), cx))
+            })?;
+            popped = pop.await;
+        }
+        match popped {
+            Ok(()) if index_does_not_apply => {
+                cx.update(|_, cx| context.notify(staged_changes_not_restored_notice(), cx))
+            }
             Ok(()) => Ok(()),
             Err(error) if stash_pop_left_conflicts(&error) => {
+                // Git keeps the stash, but its changes are in the working tree now: a later Abort
+                // or Continue must not apply them again.
+                cx.update(|_, cx| forget_operation_stash(&context.repository, cx))?;
                 resolve_restore_conflicts(&context, &labels, cx).await
             }
             Err(error) => Err(error),
@@ -358,6 +379,13 @@ pub(super) fn local_changes_not_restored_notice(operation: &str) -> BranchNotice
     notice
 }
 
+fn staged_changes_not_restored_notice() -> BranchNotice {
+    BranchNotice::warning(
+        "Your uncommitted changes were restored, but what was staged could not be staged again.",
+    )
+    .title("Staged changes were not restored")
+}
+
 async fn resolve_restore_conflicts(
     context: &BranchContext,
     labels: &RestoreLabels,
@@ -379,6 +407,12 @@ async fn resolve_restore_conflicts(
     })?;
     resolution.await;
     Ok(())
+}
+
+fn stash_index_does_not_apply(error: &anyhow::Error) -> bool {
+    format!("{error:#}")
+        .to_lowercase()
+        .contains(INDEX_DOES_NOT_APPLY_MARKER)
 }
 
 pub fn stash_pop_left_conflicts(error: &anyhow::Error) -> bool {
