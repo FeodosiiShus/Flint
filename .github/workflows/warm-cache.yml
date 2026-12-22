@@ -1,0 +1,157 @@
+name: Warm Rust cache
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - rust-toolchain.toml
+      - tooling/lints/rust-toolchain.toml
+      - .cargo/config.toml
+      - .github/actions/setup-rust/action.yml
+      - .github/workflows/warm-cache.yml
+  schedule:
+    - cron: "17 3 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux-tests:
+    name: linux-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          test-environment: "true"
+
+      - name: Compile the test targets
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: cargo nextest run --no-run --locked --workspace --tests --features fs/test-support,project/test-support,worktree/test-support
+
+  linux-clippy:
+    name: linux-clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-clippy
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run clippy
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: cargo clippy --locked --workspace --all-targets
+
+  linux-app:
+    name: linux-app
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-app
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check app crates compile
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: cargo check --locked --package zed --package cli
+
+  linux-dylint:
+    name: linux-dylint
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-dylint
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install dylint tools and pinned nightly
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
+          toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --component rustc-dev,rust-src,llvm-tools-preview --profile minimal
+
+      - name: Run dylint once
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: cargo dylint --all -- --locked -p title_bar
+
+  macos-tests:
+    name: macos-tests
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: macos-tests
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          test-environment: "true"
+
+      - name: Compile the macOS test targets
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: |
+          plan="$(script/ci-plan plan)"
+          packages="$(sed -n 's/^macos_packages=//p' <<< "$plan")"
+          features="$(sed -n 's/^macos_features=//p' <<< "$plan")"
+          if [ -z "$packages" ]; then
+            exit 0
+          fi
+          arguments=(nextest run --no-run --locked --tests)
+          for package in ${packages}; do
+            arguments+=(--package "${package}")
+          done
+          if [ -n "$features" ]; then
+            arguments+=(--features "$features")
+          fi
+          cargo "${arguments[@]}"

@@ -1,0 +1,113 @@
+name: Set up Rust
+description: Install the system dependencies and Rust toolchains, and optionally restore the Rust cache.
+
+inputs:
+  cache-key:
+    description: Shared key of the Rust cache; empty disables the cache.
+    default: ""
+  save-cache:
+    description: Whether to save the Rust cache after the job.
+    default: "false"
+  test-environment:
+    description: Whether to prepare nightly cargo with workspace feature unification, cargo-nextest and the graphics drivers.
+    default: "false"
+
+outputs:
+  cache-hit:
+    description: Whether the Rust cache matched its key exactly.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        TEST_ENVIRONMENT: ${{ inputs.test-environment }}
+      run: |
+        packages=(
+          libfontconfig1-dev
+          libfreetype-dev
+          libxkbcommon-dev
+          libxkbcommon-x11-dev
+          pkg-config
+        )
+        if [ "$TEST_ENVIRONMENT" = "true" ]; then
+          packages+=(libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers)
+        fi
+        apt_options=(
+          -o Acquire::Retries=5
+          -o Acquire::http::Timeout=15
+          -o Acquire::https::Timeout=15
+        )
+        sudo apt-get "${apt_options[@]}" update
+        sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"
+
+    - name: Check Xcode and Metal toolchain
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        xcode-select -p
+        xcodebuild -version
+        xcrun --sdk macosx --show-sdk-version
+        probe_metal() {
+          printf 'kernel void probe(device float *out [[buffer(0)]]) { out[0] = 1.0; }\n' > "${RUNNER_TEMP}/probe.metal"
+          xcrun -sdk macosx metal -c "${RUNNER_TEMP}/probe.metal" -o "${RUNNER_TEMP}/probe.air" &&
+            xcrun -sdk macosx metallib "${RUNNER_TEMP}/probe.air" -o "${RUNNER_TEMP}/probe.metallib"
+        }
+        if ! probe_metal; then
+          xcodebuild -downloadComponent metalToolchain
+          probe_metal
+        fi
+
+    - name: Install Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        # rust-cache keys on every installed toolchain, so the runner image's own stable
+        # would turn each image update into a cache miss.
+        rustup toolchain uninstall stable || true
+        rustup toolchain install
+        rustup show active-toolchain
+        rustc --version
+        cargo --version
+
+    - name: Export the Cargo environment
+      shell: bash
+      env:
+        TEST_ENVIRONMENT: ${{ inputs.test-environment }}
+      run: |
+        {
+          echo "CARGO_INCREMENTAL=0"
+          echo "CARGO_TERM_COLOR=always"
+          echo "RUST_BACKTRACE=1"
+          echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+        } >> "$GITHUB_ENV"
+        if [ "$TEST_ENVIRONMENT" = "true" ]; then
+          nightly="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+          rustup toolchain install "$nightly" --profile minimal
+          stable_rustc="$(rustup which rustc)"
+          stable_rustdoc="$(rustup which rustdoc)"
+          {
+            echo "CARGO_UNSTABLE_FEATURE_UNIFICATION=true"
+            echo "CARGO_RESOLVER_FEATURE_UNIFICATION=workspace"
+            echo "RUSTC=${stable_rustc}"
+            echo "RUSTDOC=${stable_rustdoc}"
+            echo "RUSTUP_TOOLCHAIN=${nightly}"
+          } >> "$GITHUB_ENV"
+        fi
+
+    - name: Install cargo-nextest
+      if: inputs.test-environment == 'true'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
+
+    - name: Cache Rust build
+      id: cache
+      if: inputs.cache-key != ''
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache }}
+        cache-on-failure: "false"
