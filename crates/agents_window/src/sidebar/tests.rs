@@ -304,6 +304,28 @@ async fn hovering_a_working_row_offers_stop_and_an_idle_one_archive(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn resting_on_a_row_shows_its_whole_title(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let id = window.add(
+        "/code/app",
+        "explain how the renderer batches glyphs across every window",
+    );
+    window.hover(&format!("agent-session-row-{id}"));
+    window
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    window.cx.run_until_parked();
+    window.draw();
+    let tooltip = window.expect_bounds("thread-item-tooltip");
+    let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+    assert!(
+        tooltip.size.width > row.size.width,
+        "the tooltip does not cut the title: {tooltip:?}, {row:?}"
+    );
+}
+
+#[gpui::test]
 async fn a_click_on_a_row_action_does_not_open_the_row(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     let first = window.add("/code/app", "first");
@@ -325,7 +347,7 @@ async fn archiving_moves_to_the_nearest_session_of_the_project(cx: &mut TestAppC
         ["lib", "  other", "app", "  newest", "  middle", "  oldest"]
     );
 
-    let mut close_active = |window: &mut TestWindow| {
+    let close_active = |window: &mut TestWindow| {
         window.press("cmd-w");
         window.cx.simulate_prompt_answer("Stop Agent");
         window.cx.run_until_parked();
@@ -735,12 +757,33 @@ async fn a_scrolled_project_keeps_its_header_in_view(cx: &mut TestAppContext) {
     assert_eq!(window.rows(), ["app"], "the sticky header folds too");
 }
 
+/// Counts what the sidebar asks for as well as what is drawn: `Markdown` refreshes every window
+/// after each parse, which redraws all cached views whether or not they asked for it.
 #[gpui::test]
-async fn streamed_text_does_not_redraw_the_sidebar(cx: &mut TestAppContext) {
+async fn streamed_text_does_not_invalidate_the_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
+    // The working session's spinner redraws the sidebar on its own clock, which would hide
+    // what the stream does.
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
     let id = window.add("/code/app", "work");
     window.draw();
-    let before = window.render_count();
+    // The scrollbar of the new list shows and hides.
+    window
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    window.cx.run_until_parked();
+
+    let sidebar = window.sidebar();
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _subscription = window.cx.update({
+        let notifications = notifications.clone();
+        |_, cx| {
+            cx.observe(&sidebar, move |_, _| {
+                notifications.set(notifications.get() + 1)
+            })
+        }
+    });
     for index in 0..5 {
         window.launcher.agent().update(
             "s",
@@ -753,16 +796,31 @@ async fn streamed_text_does_not_redraw_the_sidebar(cx: &mut TestAppContext) {
             .advance_clock(std::time::Duration::from_millis(50));
         window.cx.run_until_parked();
     }
-    window.view.read_with(&window.cx, |this, cx| {
+    let (thread, view) = window.view.read_with(&window.cx, |this, cx| {
         let session = this.active_session().expect("the session is active");
         assert!(session.thread.read(cx).entries.iter().any(|entry| matches!(
             entry,
             crate::thread::ThreadEntry::Assistant { text, .. } if text.contains("line 4")
         )));
+        (session.thread.clone(), session.view.clone())
     });
-    assert_eq!(window.render_count(), before);
+    assert_eq!(notifications.get(), 0);
+
+    let before = window.render_count();
+    thread.update(&mut window.cx, |_, cx| cx.notify());
+    window.cx.run_until_parked();
+    view.update(&mut window.cx, |_, cx| cx.notify());
+    window.cx.run_until_parked();
+    window.view.update(&mut window.cx, |_, cx| cx.notify());
+    window.cx.run_until_parked();
+    assert_eq!(
+        window.render_count(),
+        before,
+        "the session and the window around it redraw without the sidebar"
+    );
 
     window.finish_turn(0);
+    assert_eq!(notifications.get(), 1);
     assert_eq!(
         window.render_count(),
         before + 1,

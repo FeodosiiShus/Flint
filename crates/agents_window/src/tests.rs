@@ -295,6 +295,105 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn no_harness_is_reported_missing_before_detection_ends(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        view.update_in(&mut cx, |this, window, cx| {
+            this.harnesses_detected = false;
+            this.start_session(&StartSession, window, cx);
+            assert_eq!(this.error, None);
+            assert!(this.start_when_detected);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("missing-harness"), None);
+
+        view.update(&mut cx, |this, cx| this.detect_harnesses(cx));
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        assert!(cx.debug_bounds("missing-harness").is_some());
+        view.read_with(&cx, |this, _| {
+            assert!(this.harnesses_detected);
+            assert!(!this.start_when_detected);
+            assert_eq!(
+                this.error,
+                Some(missing_harness_message(this.selected_harness)),
+                "the start that waited goes ahead and says why it cannot"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn tab_reaches_every_control_of_the_start_page(cx: &mut TestAppContext) {
+        // A button is pressed when the key comes back up.
+        fn press_enter(cx: &mut VisualTestContext) {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").expect("the key is known"),
+            });
+        }
+
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            for (_, command) in &mut this.installed {
+                *command = Some(kiro_command());
+            }
+            this.select_harness(Harness::KiroCli, cx);
+            window.focus(&this.focus_handle(cx), cx);
+        });
+        draw_agents_window(&mut cx);
+
+        for harness in Harness::ALL {
+            cx.simulate_keystrokes("tab");
+            draw_agents_window(&mut cx);
+            press_enter(&mut cx);
+            draw_agents_window(&mut cx);
+            assert_eq!(
+                view.read_with(&cx, |this, _| this.selected_harness),
+                harness,
+                "Enter chooses the focused harness"
+            );
+        }
+        for _ in Harness::ALL {
+            cx.simulate_keystrokes("shift-tab");
+            draw_agents_window(&mut cx);
+        }
+        cx.simulate_input("typed");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(
+                this.prompt_editor.read(cx).text(cx),
+                "typed",
+                "Shift+Tab goes back to the prompt, which Tab left untouched"
+            );
+        });
+
+        for _ in Harness::ALL {
+            cx.simulate_keystrokes("tab");
+            draw_agents_window(&mut cx);
+        }
+        cx.simulate_keystrokes("tab");
+        press_enter(&mut cx);
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.sessions.len(), 1, "Enter on Start starts the session");
+        });
+    }
+
+    #[gpui::test]
     async fn a_missing_harness_is_explained_instead_of_started(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let launcher = echo_agent();

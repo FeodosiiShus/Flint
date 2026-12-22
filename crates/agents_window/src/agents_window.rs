@@ -2465,6 +2465,7 @@ impl AgentsWindow {
                     .when_some(missing_harness, |this, warning| {
                         this.child(
                             h_flex()
+                                .debug_selector(|| "missing-harness".into())
                                 .px_1()
                                 .gap_2()
                                 .child(
