@@ -177,7 +177,19 @@ pub struct ResetAllZoom {
 }
 
 pub mod agents_window {
-    use gpui::actions;
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    /// Switches between sessions, the one used last first, for as long as the keys are held.
+    #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
+    #[action(namespace = agents_window)]
+    #[serde(deny_unknown_fields)]
+    pub struct ToggleSessionSwitcher {
+        /// Starts from the session used longest ago.
+        #[serde(default)]
+        pub select_last: bool,
+    }
 
     actions!(
         agents_window,

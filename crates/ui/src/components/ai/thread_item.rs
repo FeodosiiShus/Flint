@@ -1,6 +1,6 @@
 use crate::{
-    BackgroundImageTarget, CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel, Tooltip,
-    has_background_image, prelude::*,
+    BackgroundImageTarget, CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel,
+    ToolbarWidgetColors, Tooltip, component_corner_radii, has_background_image, prelude::*,
 };
 
 use gpui::{
@@ -35,6 +35,11 @@ pub struct ThreadItemWorktreeInfo {
     pub kind: WorktreeKind,
 }
 
+struct ThreadTooltipState {
+    title: SharedString,
+    status: AgentThreadStatus,
+}
+
 #[derive(IntoElement, RegisterComponent)]
 pub struct ThreadItem {
     id: ElementId,
@@ -51,6 +56,7 @@ pub struct ThreadItem {
     timestamp: SharedString,
     notified: bool,
     status: AgentThreadStatus,
+    status_slot: Option<AnyElement>,
     selected: bool,
     focused: bool,
     hovered: bool,
@@ -67,6 +73,7 @@ pub struct ThreadItem {
     on_hover: Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>,
     action_slot: Option<AnyElement>,
     base_bg: Option<Hsla>,
+    fills: Option<ToolbarWidgetColors>,
 }
 
 impl ThreadItem {
@@ -86,6 +93,7 @@ impl ThreadItem {
             timestamp: SharedString::new_static(""),
             notified: false,
             status: AgentThreadStatus::default(),
+            status_slot: None,
             selected: false,
             focused: false,
             hovered: false,
@@ -102,6 +110,7 @@ impl ThreadItem {
             on_hover: Box::new(|_, _, _| {}),
             action_slot: None,
             base_bg: None,
+            fills: None,
         }
     }
 
@@ -144,6 +153,12 @@ impl ThreadItem {
 
     pub fn status(mut self, status: AgentThreadStatus) -> Self {
         self.status = status;
+        self
+    }
+
+    /// Shows `element` in place of the icon and of the icon [`Self::status`] would draw there.
+    pub fn status_slot(mut self, element: impl IntoElement) -> Self {
+        self.status_slot = Some(element.into_any_element());
         self
     }
 
@@ -249,10 +264,30 @@ impl ThreadItem {
         self.base_bg = Some(color);
         self
     }
+
+    /// Marks hover, press and selection with these fills instead of the theme's list colours.
+    pub fn fills(mut self, fills: ToolbarWidgetColors) -> Self {
+        self.fills = Some(fills);
+        self
+    }
 }
 
 impl RenderOnce for ThreadItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let title = self.title;
+        let has_title_slot = self.title_slot.is_some();
+        let status = self.status;
+
+        let tooltip_state =
+            window.use_keyed_state(self.id.clone(), cx, |_, _| ThreadTooltipState {
+                title: title.clone(),
+                status,
+            });
+        tooltip_state.update(cx, |state, _| {
+            state.title = title.clone();
+            state.status = status;
+        });
+
         let color = cx.theme().colors();
         let raw_bg = self.base_bg.unwrap_or(color.surface_background);
         let shows_background_image =
@@ -266,14 +301,29 @@ impl RenderOnce for ThreadItem {
             && !shows_background_image;
         let apparent_bg = color.background.blend(raw_bg);
 
+        let (hover_fill, active_fill, selected_fill) = match self.fills {
+            Some(fills) => (fills.hover, fills.open, fills.open),
+            None => (
+                color.ghost_element_hover,
+                color.ghost_element_active,
+                color.ghost_element_selected,
+            ),
+        };
+        // The pointer does not change the fill of the selected row.
+        let hover_fill = if self.selected {
+            selected_fill
+        } else {
+            hover_fill
+        };
+
         let base_bg = if self.selected {
-            apparent_bg.blend(color.ghost_element_selected)
+            apparent_bg.blend(selected_fill)
         } else {
             apparent_bg
         };
 
-        let hover_bg = apparent_bg.blend(color.ghost_element_hover);
-        let active_bg = apparent_bg.blend(color.ghost_element_active);
+        let hover_bg = apparent_bg.blend(hover_fill);
+        let active_bg = apparent_bg.blend(active_fill);
 
         let gradient_overlay = GradientFade::new(base_bg, hover_bg, active_bg)
             .width(px(64.0))
@@ -338,7 +388,9 @@ impl RenderOnce for ThreadItem {
             None
         };
 
-        let icon = if self.status == AgentThreadStatus::Running {
+        let icon = if let Some(status_slot) = self.status_slot {
+            icon_container().child(status_slot).into_any_element()
+        } else if self.status == AgentThreadStatus::Running {
             icon_container()
                 .child(
                     Icon::new(IconName::LoadCircle)
@@ -357,7 +409,6 @@ impl RenderOnce for ThreadItem {
             icon_container().child(agent_icon).into_any_element()
         };
 
-        let title = self.title;
         let highlight_positions = self.highlight_positions;
 
         let title_label = if let Some(title_slot) = self.title_slot {
@@ -410,11 +461,6 @@ impl RenderOnce for ThreadItem {
         let has_timestamp = !self.timestamp.is_empty();
         let timestamp = self.timestamp;
 
-        let show_tooltip = matches!(
-            self.status,
-            AgentThreadStatus::Error | AgentThreadStatus::WaitingForConfirmation
-        );
-
         let linked_worktrees: Vec<ThreadItemWorktreeInfo> = self
             .worktrees
             .into_iter()
@@ -440,14 +486,19 @@ impl RenderOnce for ThreadItem {
             .w_full()
             .py_1()
             .px_1p5()
-            .when(self.selected, |s| s.bg(color.ghost_element_selected))
+            .when(self.selected, |s| s.bg(selected_fill))
             .border_1()
-            .border_r_2()
+            .map(|s| {
+                if self.rounded {
+                    s.rounded(component_corner_radii(cx).selection)
+                } else {
+                    s.border_r_2()
+                }
+            })
             .border_color(gpui::transparent_black())
             .when(self.focused, |s| s.border_color(color.panel_focused_border))
-            .when(self.rounded, |s| s.rounded_sm())
-            .hover(|s| s.bg(color.ghost_element_hover))
-            .active(|s| s.bg(color.ghost_element_active))
+            .hover(|s| s.bg(hover_fill))
+            .active(|s| s.bg(active_fill))
             .on_hover(self.on_hover)
             .child(
                 h_flex()
@@ -617,28 +668,38 @@ impl RenderOnce for ThreadItem {
                         }),
                 )
             })
-            .when(show_tooltip, |this| {
-                let status = self.status;
-                this.tooltip(Tooltip::element(move |_, _| match status {
-                    AgentThreadStatus::Error => h_flex()
+            .when(!has_title_slot, |this| {
+                this.tooltip(Tooltip::element(move |_, cx| {
+                    let state = tooltip_state.read(cx);
+                    let status = match state.status {
+                        AgentThreadStatus::Error => Some(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Icon::new(IconName::Close)
+                                        .size(IconSize::Small)
+                                        .color(Color::Error),
+                                )
+                                .child(Label::new("Thread has an Error")),
+                        ),
+                        AgentThreadStatus::WaitingForConfirmation => Some(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Icon::new(IconName::Warning)
+                                        .size(IconSize::Small)
+                                        .color(Color::Warning),
+                                )
+                                .child(Label::new("Waiting for Confirmation")),
+                        ),
+                        AgentThreadStatus::Completed | AgentThreadStatus::Running => None,
+                    };
+                    v_flex()
+                        .debug_selector(|| "thread-item-tooltip".into())
                         .gap_1()
-                        .child(
-                            Icon::new(IconName::Close)
-                                .size(IconSize::Small)
-                                .color(Color::Error),
-                        )
-                        .child(Label::new("Thread has an Error"))
-                        .into_any_element(),
-                    AgentThreadStatus::WaitingForConfirmation => h_flex()
-                        .gap_1()
-                        .child(
-                            Icon::new(IconName::Warning)
-                                .size(IconSize::Small)
-                                .color(Color::Warning),
-                        )
-                        .child(Label::new("Waiting for Confirmation"))
-                        .into_any_element(),
-                    _ => gpui::Empty.into_any_element(),
+                        .children(status)
+                        .child(Label::new(state.title.clone()))
+                        .into_any_element()
                 }))
             })
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))

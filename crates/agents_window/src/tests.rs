@@ -80,13 +80,13 @@ fn diffs_list_changed_lines_by_hunk() {
     assert_eq!(new_file.line_counts(), (1, 0));
 }
 
-mod window {
+pub(crate) mod window {
     use super::super::*;
     use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
 
-    fn init(cx: &mut TestAppContext) -> Arc<AppState> {
+    pub(crate) fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
             let app_state = AppState::test(cx);
             cx.set_global(db::AppDatabase::test_new());
@@ -109,7 +109,7 @@ mod window {
     }
 
     /// An agent that replies to every prompt with what it was asked.
-    fn echo_agent() -> Arc<FakeLauncher> {
+    pub(crate) fn echo_agent() -> Arc<FakeLauncher> {
         Arc::new(FakeLauncher::new(
             |message: &Value, agent: &FakeAgentHandle| {
                 let id = &message["id"];
@@ -141,7 +141,7 @@ mod window {
         ))
     }
 
-    fn open(
+    pub(crate) fn open(
         app_state: Arc<AppState>,
         folders: Vec<PathBuf>,
         launcher: Arc<FakeLauncher>,
@@ -177,7 +177,7 @@ mod window {
         }
     }
 
-    fn add_session(
+    pub(crate) fn add_session(
         view: &Entity<AgentsWindow>,
         harness: Harness,
         prompt: &str,
@@ -292,6 +292,105 @@ mod window {
         view.read_with(&cx, |this, _| {
             assert!(!this.checkouts.is_repository);
             assert_eq!(this.checkout_mode, CheckoutMode::Local);
+        });
+    }
+
+    #[gpui::test]
+    async fn no_harness_is_reported_missing_before_detection_ends(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        view.update_in(&mut cx, |this, window, cx| {
+            this.harnesses_detected = false;
+            this.start_session(&StartSession, window, cx);
+            assert_eq!(this.error, None);
+            assert!(this.start_when_detected);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("missing-harness"), None);
+
+        view.update(&mut cx, |this, cx| this.detect_harnesses(cx));
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        assert!(cx.debug_bounds("missing-harness").is_some());
+        view.read_with(&cx, |this, _| {
+            assert!(this.harnesses_detected);
+            assert!(!this.start_when_detected);
+            assert_eq!(
+                this.error,
+                Some(missing_harness_message(this.selected_harness)),
+                "the start that waited goes ahead and says why it cannot"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn tab_reaches_every_control_of_the_start_page(cx: &mut TestAppContext) {
+        // A button is pressed when the key comes back up.
+        fn press_enter(cx: &mut VisualTestContext) {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").expect("the key is known"),
+            });
+        }
+
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            for (_, command) in &mut this.installed {
+                *command = Some(kiro_command());
+            }
+            this.select_harness(Harness::KiroCli, cx);
+            window.focus(&this.focus_handle(cx), cx);
+        });
+        draw_agents_window(&mut cx);
+
+        for harness in Harness::ALL {
+            cx.simulate_keystrokes("tab");
+            draw_agents_window(&mut cx);
+            press_enter(&mut cx);
+            draw_agents_window(&mut cx);
+            assert_eq!(
+                view.read_with(&cx, |this, _| this.selected_harness),
+                harness,
+                "Enter chooses the focused harness"
+            );
+        }
+        for _ in Harness::ALL {
+            cx.simulate_keystrokes("shift-tab");
+            draw_agents_window(&mut cx);
+        }
+        cx.simulate_input("typed");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(
+                this.prompt_editor.read(cx).text(cx),
+                "typed",
+                "Shift+Tab goes back to the prompt, which Tab left untouched"
+            );
+        });
+
+        for _ in Harness::ALL {
+            cx.simulate_keystrokes("tab");
+            draw_agents_window(&mut cx);
+        }
+        cx.simulate_keystrokes("tab");
+        press_enter(&mut cx);
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.sessions.len(), 1, "Enter on Start starts the session");
         });
     }
 
@@ -2945,7 +3044,7 @@ mod window {
             assert_eq!(this.active_session, Some(spawned.id));
             assert_eq!(spawned.harness, Harness::KiroCli);
             assert_eq!(spawned.directory, PathBuf::from("/code/app"));
-            assert_eq!(spawned.project, PathBuf::from("/code/app"));
+            assert_eq!(spawned.project.as_ref(), Path::new("/code/app"));
             let thread = spawned.thread.read(cx);
             assert_eq!(thread.title.as_ref(), "reviewer");
             assert!(matches!(
@@ -4494,7 +4593,7 @@ mod keyboard {
             assert_eq!(this.error, None);
             let session = this.active_session().expect("a session started");
             assert_eq!(session.branch.as_deref(), Some("agent-one"));
-            assert_eq!(session.project, PathBuf::from("/code/app"));
+            assert_eq!(session.project.as_ref(), Path::new("/code/app"));
             assert_ne!(session.directory, PathBuf::from("/code/app"));
             assert_eq!(session_subtitle(session), "app · agent-one");
         });
@@ -4872,6 +4971,334 @@ mod keyboard {
             read(agents, cx, |this, cx| this.prompt_editor.read(cx).text(cx)),
             "start draft"
         );
+    }
+}
+
+mod shell {
+    use gpui::{Modifiers, TestAppContext};
+    use serde_json::json;
+
+    use super::*;
+    use crate::sidebar::tests::TestWindow;
+
+    fn install_every_harness(window: &mut TestWindow) {
+        window.view.update(&mut window.cx, |this, cx| {
+            this.installed = Harness::ALL
+                .iter()
+                .map(|harness| {
+                    let command = AgentCommand {
+                        program: PathBuf::from("/bin").join(harness.program()),
+                        arguments: Vec::new(),
+                        environment: Vec::new(),
+                    };
+                    (*harness, Some(command))
+                })
+                .collect();
+            this.harnesses_detected = true;
+            cx.notify();
+        });
+        window.draw();
+    }
+
+    fn active_thread_entries(window: &TestWindow) -> usize {
+        window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session().expect("a session is active");
+            session.thread.read(cx).entries.len()
+        })
+    }
+
+    #[gpui::test]
+    async fn a_click_on_a_harness_chooses_and_remembers_it(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        for harness in Harness::ALL {
+            window.click(&format!("harness-pill-{}", harness.program()));
+            assert_eq!(
+                window
+                    .view
+                    .read_with(&window.cx, |this, _| this.selected_harness),
+                harness
+            );
+            assert_eq!(
+                window.stored(LAST_HARNESS_KEY).as_deref(),
+                Some(harness.program())
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_click_on_start_sends_the_task_to_the_chosen_harness(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        window.click("harness-pill-omp");
+        window.type_text_in_prompt("fix the build");
+        window.click("start-agent-session");
+        window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is shown");
+            assert_eq!(session.harness, Harness::Omp);
+            assert_eq!(session.project.as_ref(), Path::new("/code/app"));
+            assert_eq!(session.thread.read(cx).title.as_ref(), "fix the build");
+            assert_eq!(
+                this.prompt_editor.read(cx).text(cx),
+                "",
+                "the next session starts empty"
+            );
+        });
+        assert_eq!(window.launcher.agents.lock().len(), 1);
+    }
+
+    #[gpui::test]
+    async fn the_folder_menu_changes_and_adds_folders(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        window.view.update(&mut window.cx, |this, cx| {
+            this.add_folders(
+                vec![PathBuf::from("/code/app"), PathBuf::from("/code/web")],
+                cx,
+            )
+        });
+        let folder = |window: &TestWindow| {
+            window
+                .view
+                .read_with(&window.cx, |this, _| this.selected_folder.clone())
+        };
+        window.click("agent-folder");
+        window.click("MENU_ITEM-/code/web");
+        assert_eq!(folder(&window), Some(PathBuf::from("/code/web")));
+
+        window.click("agent-folder");
+        window.click("MENU_ITEM-Choose Folder…");
+        window.cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files && !options.multiple);
+            Some(vec![PathBuf::from("/code/new")])
+        });
+        window.cx.run_until_parked();
+        assert_eq!(folder(&window), Some(PathBuf::from("/code/new")));
+        window.view.read_with(&window.cx, |this, _| {
+            assert!(this.folders.contains(&PathBuf::from("/code/new")));
+        });
+    }
+
+    #[gpui::test]
+    async fn the_checkout_menu_changes_where_the_agent_works(cx: &mut TestAppContext) {
+        let app_state = window::init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({".git": {}, "a.rs": "a\n"}))
+            .await;
+        let mut window = TestWindow::open(app_state, cx);
+        let mode = |window: &TestWindow| {
+            window
+                .view
+                .read_with(&window.cx, |this, _| this.checkout_mode)
+        };
+        window.click("agent-checkout");
+        window.click("MENU_ITEM-New worktree");
+        assert_eq!(mode(&window), CheckoutMode::NewWorktree);
+        assert!(window.bounds("agent-new-worktree").is_some());
+        window.click("agent-checkout");
+        window.click("MENU_ITEM-Work in the folder");
+        assert_eq!(mode(&window), CheckoutMode::Local);
+        assert!(window.bounds("agent-new-worktree").is_none());
+    }
+
+    #[gpui::test]
+    async fn cmd_enter_starts_only_from_the_start_page_itself(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        let sessions = |window: &TestWindow| {
+            window
+                .view
+                .read_with(&window.cx, |this, _| this.sessions.len())
+        };
+        window.type_text_in_prompt("a task");
+
+        for menu in ["start-page-model-picker", "agent-folder"] {
+            window.click(menu);
+            // An opened menu takes the focus with one of the next frames.
+            for _ in 0..8 {
+                window
+                    .cx
+                    .update(|window, cx| window.simulate_next_frame(cx));
+                window.draw();
+            }
+            window.view.update_in(&mut window.cx, |this, window, cx| {
+                assert!(
+                    this.model_menu.is_focused(window, cx)
+                        || this.folder_menu.is_focused(window, cx),
+                    "{menu} is open"
+                );
+            });
+            window.press("cmd-enter");
+            assert_eq!(
+                sessions(&window),
+                0,
+                "{menu} keeps the key for its own list"
+            );
+            window.press("escape");
+        }
+
+        window.view.update_in(&mut window.cx, |this, window, cx| {
+            window.focus(&this.prompt_editor.focus_handle(cx), cx)
+        });
+        window.press("cmd-enter");
+        assert_eq!(sessions(&window), 1);
+    }
+
+    #[gpui::test]
+    async fn the_window_keys_work_from_every_editor(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        let first = window.add("/code/app", "one");
+        let second = window.add("/code/app", "two");
+
+        window.press("cmd-shift-]");
+        assert_eq!(window.active(), Some(first), "from a session's composer");
+        window.press("cmd-f");
+        assert!(window.filter_is_focused());
+        window.press("cmd-shift-[");
+        assert_eq!(window.active(), Some(second), "from the search");
+
+        window.press("cmd-f cmd-n");
+        assert_eq!(window.active(), None);
+        window.press("cmd-f");
+        assert!(window.filter_is_focused(), "from the start page's prompt");
+        window.press("cmd-alt-j");
+        assert_eq!(window.bounds("agents-window-sidebar"), None);
+        window.press("cmd-alt-j");
+        assert!(window.bounds("agents-window-sidebar").is_some());
+        window.press("cmd-f cmd-shift-]");
+        assert_eq!(window.active(), Some(second));
+
+        let session = window
+            .view
+            .read_with(&window.cx, |this, _| {
+                this.active_session().map(|session| session.view.clone())
+            })
+            .expect("a session is shown");
+        window.press("cmd-shift-r");
+        assert!(session.read_with(&window.cx, |view, _| view.review_open));
+        window.press("cmd-f cmd-shift-r");
+        assert!(!session.read_with(&window.cx, |view, _| view.review_open));
+
+        window.press("cmd-.");
+        let agent = window.launcher.agents.lock()[1].clone();
+        assert!(
+            agent
+                .received
+                .lock()
+                .iter()
+                .any(|message| message["method"] == "session/cancel"),
+            "Stop reaches the shown session from the search"
+        );
+
+        window.press("cmd-w");
+        assert!(window.cx.has_pending_prompt());
+        window.cx.simulate_prompt_answer("Cancel");
+        window.cx.run_until_parked();
+        assert_eq!(window.active(), Some(second), "Cancel keeps the session");
+        window.click("CLOSE_BUTTON-close-session");
+        window.cx.simulate_prompt_answer("Stop Agent");
+        window.cx.run_until_parked();
+        assert_eq!(window.active(), Some(first));
+    }
+
+    #[gpui::test]
+    async fn cmd_shift_o_opens_the_session_folder(cx: &mut TestAppContext) {
+        let app_state = window::init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"a.rs": "a\n"}))
+            .await;
+        let mut window = TestWindow::open(app_state, cx);
+        window.add("/code/app", "one");
+        for open in [
+            |window: &mut TestWindow| window.press("cmd-shift-o"),
+            |window: &mut TestWindow| window.click("open-session-folder"),
+        ] {
+            open(&mut window);
+            let opened = window.cx.update(|_, cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|handle| handle.downcast::<MultiWorkspace>())
+                    .collect::<Vec<_>>()
+            });
+            let [opened] = opened.as_slice() else {
+                panic!("one code window shows the folder, not {}", opened.len());
+            };
+            opened
+                .update(&mut window.cx, |multi_workspace, _, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    let folders = workspace
+                        .visible_worktrees(cx)
+                        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                        .collect::<Vec<_>>();
+                    assert_eq!(folders, [PathBuf::from("/code/app")]);
+                })
+                .expect("the code window is open");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_failed_session_starts_again(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        let failed = window.add("/code/app", "one");
+        window.view.update(&mut window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is shown");
+            session.thread.update(cx, |thread, cx| {
+                thread.status = ThreadStatus::Failed("the agent went away".into());
+                cx.emit(ThreadEvent::StatusChanged);
+                cx.notify();
+            });
+        });
+        window.draw();
+        window.cx.dispatch_action(RetrySession);
+        window.draw();
+        let retried = window.active().expect("the new session is shown");
+        assert_ne!(retried, failed);
+        assert_eq!(window.rows(), ["app", "  one"]);
+        assert_eq!(window.launcher.agents.lock().len(), 2);
+        assert_eq!(active_thread_entries(&window), 1, "the task is sent again");
+    }
+
+    #[gpui::test]
+    async fn a_narrow_window_keeps_every_shell_control_in_reach(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        window.add("/code/app", "one");
+        window
+            .cx
+            .simulate_resize(gpui::size(gpui::px(720.), gpui::px(440.)));
+        window.draw();
+        let content = window.expect_bounds("agents-window-content");
+        for selector in [
+            "toggle-review",
+            "browse-session-files",
+            "open-session-folder",
+            "CLOSE_BUTTON-close-session",
+        ] {
+            let bounds = window.expect_bounds(selector);
+            assert!(
+                content.contains(&bounds.origin) && content.contains(&bounds.bottom_right()),
+                "{selector} at {bounds:?} is outside {content:?}"
+            );
+        }
+        window.click("new-agent-session");
+        let content = window.expect_bounds("agents-window-content");
+        for selector in [
+            "start-agent-session",
+            "start-page-model-picker",
+            "agent-folder",
+        ] {
+            let bounds = window.expect_bounds(selector);
+            assert!(
+                bounds.left() >= content.left() && bounds.right() <= content.right(),
+                "{selector} at {bounds:?} is outside {content:?}"
+            );
+        }
+        window
+            .cx
+            .simulate_mouse_move(content.center(), None, Modifiers::none());
     }
 }
 
