@@ -233,7 +233,7 @@ impl Harness {
         let workspace =
             multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
         let cx = VisualTestContext::from_window(window.into(), cx);
-        let mut harness = Self {
+        let harness = Self {
             multi_workspace,
             workspace,
             project,
@@ -956,6 +956,41 @@ async fn create_now_from_a_local_default_behind_its_upstream_detaches_at_the_rem
     let worktrees = linked_worktrees(&clones.app);
     assert_eq!(worktrees.len(), 1);
     assert_eq!(checkout(&worktrees[0]), detached(&remote_tip));
+}
+
+#[gpui::test]
+async fn create_now_from_a_local_default_ignores_a_tag_of_the_same_name(cx: &mut TestAppContext) {
+    let clones = Clones::new();
+    git(&clones.app, &["tag", "main"]);
+    let branch_tip = commit(&clones.app, "after the tag");
+    git(&clones.app, &["remote", "remove", "origin"]);
+    let mut harness = Harness::open(&[&clones.app], cx).await;
+    let picker = harness.picker().await;
+
+    harness.select(&picker, |entry| {
+        matches!(entry, WorktreeEntry::CreateFromDefaultBranch { .. })
+    });
+    harness.create_now().await;
+
+    let worktrees = linked_worktrees(&clones.app);
+    assert_eq!(worktrees.len(), 1);
+    assert_eq!(checkout(&worktrees[0]), detached(&branch_tip));
+}
+
+#[gpui::test]
+async fn a_local_main_tracking_a_remote_with_a_slash_in_its_name_starts_at_the_remote_tip(
+    cx: &mut TestAppContext,
+) {
+    let clones = Clones::new();
+    git(&clones.app, &["remote", "rename", "origin", "team/fork"]);
+    let remote_tip = clones.advance();
+    let mut harness = Harness::open(&[&clones.app], cx).await;
+    let form = harness.dialog(NewWorktreePrefill::default()).await;
+    harness.choose(&form, "main");
+
+    let path = harness.create(&form, "task").await;
+
+    assert_eq!(checkout(&path), on_branch(&remote_tip, "task", None));
 }
 
 #[gpui::test]

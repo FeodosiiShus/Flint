@@ -61,6 +61,27 @@ impl RemoteBranchName {
     pub fn display_name(&self) -> String {
         format!("{}/{}", self.remote_name, self.branch_name)
     }
+
+    /// Whether the ref alone does not tell the remote's name from the branch's: both can contain
+    /// slashes, as in `team/fork/main` of a remote named `team/fork`.
+    pub fn is_ambiguous(&self) -> bool {
+        self.branch_name.contains('/')
+    }
+
+    pub fn with_configured_remote(self, remotes: &[Remote]) -> Self {
+        let name = self.display_name();
+        remotes
+            .iter()
+            .filter_map(|remote| {
+                let branch_name = name.strip_prefix(&*remote.name)?.strip_prefix('/')?;
+                (!branch_name.is_empty()).then(|| Self {
+                    remote_name: remote.name.to_string(),
+                    branch_name: branch_name.to_string(),
+                })
+            })
+            .max_by_key(|candidate| candidate.remote_name.len())
+            .unwrap_or(self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -486,19 +507,36 @@ async fn fetch_remote_for_worktree_base(
         ));
     }
 
+    let mut remotes = Vec::with_capacity(git_repos.len());
+    for repository in git_repos {
+        let remote = remote.clone();
+        remotes.push(if remote.is_ambiguous() {
+            let configured_remotes = cx
+                .update(|_, cx| {
+                    repository.update(cx, |repository, _| repository.get_remotes(None, false))
+                })?
+                .await
+                .context("reading the remotes was canceled")??;
+            remote.with_configured_remote(&configured_remotes)
+        } else {
+            remote
+        });
+    }
+
     let fetches = cx.update(|_, cx| {
         git_repos
             .iter()
             .cloned()
+            .zip(remotes)
             .zip(askpass_delegates)
-            .map(|(repo, askpass)| {
+            .map(|((repo, remote), askpass)| {
                 repo.update(cx, |repo, cx| {
                     repo.fetch(
                         FetchOptions::RemoteBranch {
                             remote: Remote {
-                                name: remote.remote_name.clone().into(),
+                                name: remote.remote_name.into(),
                             },
-                            branch: remote.branch_name.clone().into(),
+                            branch: remote.branch_name.into(),
                         },
                         askpass,
                         cx,
@@ -580,7 +618,14 @@ async fn fresh_local_base(
         fetch_worktree_base(std::slice::from_ref(repository), &remote, vec![askpass], cx).await?;
         branches = read_branches_for_base(repository, &local_ref, cx).await?;
     }
-    Ok(upstream_ahead_of(&branches, &local_ref))
+    if let Some(upstream) = upstream_ahead_of(&branches, &local_ref) {
+        return Ok(Some(upstream));
+    }
+    // A tag of the same name wins over the branch when git resolves the short name.
+    let is_local_branch = branches
+        .iter()
+        .any(|branch| branch.ref_name.as_ref() == local_ref);
+    Ok(is_local_branch.then_some(local_ref))
 }
 
 async fn local_branch_exists(
@@ -1287,11 +1332,11 @@ async fn do_create_worktree(
     if !check_out_branch
         && let NewWorktreeBranchTarget::ExistingBranch { name } = &branch_target
         && let [repository] = git_repos.as_slice()
-        && let Some(upstream) =
+        && let Some(base_ref) =
             fresh_local_base(repository, name, remote_branch_fetch_mode, &workspace, cx).await?
     {
         target = git::repository::CreateWorktreeTarget::Detached {
-            base_sha: Some(upstream),
+            base_sha: Some(base_ref),
         };
     }
 

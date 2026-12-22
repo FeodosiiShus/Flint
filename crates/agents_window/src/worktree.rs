@@ -148,6 +148,12 @@ pub async fn fetch_remote(
     remote_branch: &RemoteBranchName,
     cx: &mut AsyncApp,
 ) -> Result<()> {
+    let remote_branch = if remote_branch.is_ambiguous() {
+        let remotes = repository.get_all_remotes().await?;
+        remote_branch.clone().with_configured_remote(&remotes)
+    } else {
+        remote_branch.clone()
+    };
     let declined_prompt = Arc::new(OnceLock::new());
     let askpass = AskPassDelegate::new(cx, {
         let declined_prompt = declined_prompt.clone();
@@ -160,9 +166,9 @@ pub async fn fetch_remote(
         .collect();
     let fetch_options = FetchOptions::RemoteBranch {
         remote: Remote {
-            name: remote_branch.remote_name.clone().into(),
+            name: remote_branch.remote_name.into(),
         },
-        branch: remote_branch.branch_name.clone().into(),
+        branch: remote_branch.branch_name.into(),
     };
     repository
         .fetch(fetch_options, askpass, Arc::new(environment), cx.clone())

@@ -1480,6 +1480,7 @@ impl AgentsWindow {
                         && let Some(form) = this.worktree_form.clone()
                     {
                         form.update(cx, |form, cx| form.start_over(window, cx));
+                        this.base_fetch_failed = false;
                     }
                 })?;
                 anyhow::Ok(())

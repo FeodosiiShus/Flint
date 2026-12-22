@@ -1047,6 +1047,39 @@ async fn accepting_theirs_of_a_mode_conflict_stages_their_mode(cx: &mut TestAppC
 
 #[cfg(unix)]
 #[gpui::test]
+async fn accepting_theirs_of_a_mode_conflict_in_the_merge_window_stages_their_mode(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_directory(cx);
+    initialize(&root).await;
+    write(&root, "base.txt", "base\n");
+    commit_all(&root, "base").await;
+    git(&root, &["switch", "-q", "-c", "feature"]).await;
+    write(&root, "tool", "feature\n");
+    make_executable(&root, "tool");
+    commit_all(&root, "feature").await;
+    git(&root, &["switch", "-q", "main"]).await;
+    write(&root, "tool", "main\n");
+    commit_all(&root, "main").await;
+    git_stops_with_conflicts(&root, &["merge", "feature"]).await;
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+
+    let merge_window = scenario.open_manual_merge(&mut dialog).await;
+    scenario.dispatch_in(merge_window, AcceptRight);
+    scenario
+        .wait_until("the dialog to close", |scenario| {
+            scenario.dialog_windows() == 0
+        })
+        .await;
+    scenario.wait_until_nothing_is_unmerged().await;
+
+    assert_resolved(&root, "tool", "feature\n").await;
+    assert!(index_entry(&root, "tool").await.starts_with("100755 "));
+}
+
+#[cfg(unix)]
+#[gpui::test]
 async fn resolve_all_merges_word_level_conflicts_and_leaves_the_rest_to_the_user(
     cx: &mut TestAppContext,
 ) {

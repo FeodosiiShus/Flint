@@ -7,7 +7,7 @@ use crate::branch_operations::push_result::{
     PushTarget, commit_failed_notice, push_not_started_notice, upstream_ahead_count,
 };
 use crate::branch_operations::{BranchContext, BranchNotice};
-use crate::commit_modal::CommitModal;
+use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
@@ -313,6 +313,7 @@ pub struct GitPanel {
     pub(crate) project: Entity<Project>,
     update_status_entries_task: Task<()>,
     reopen_commit_buffer_task: Task<()>,
+    pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
     tool_window: Entity<GitToolWindow>,
@@ -485,6 +486,7 @@ impl GitPanel {
                 project,
                 update_status_entries_task: Task::ready(()),
                 reopen_commit_buffer_task: Task::ready(()),
+                pending_commit_modal: None,
                 workspace: workspace_handle,
                 commit_template: None,
                 tool_window,
@@ -639,22 +641,46 @@ impl GitPanel {
         );
     }
 
-    pub(crate) fn switch_repository_and_dispatch(
+    pub(crate) fn open_commit_modal_for_repository(
         &mut self,
         repository: Entity<Repository>,
-        action: Box<dyn Action>,
+        force_mode: ForceMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_commit_modal = None;
+        if self.active_repository.as_ref() == Some(&repository)
+            && self.project.read(cx).active_repository(cx).as_ref() == Some(&repository)
+            && repository.read(cx).commit_message_buffer() == Some(&self.commit_message_buffer(cx))
+        {
+            self.open_commit_modal(force_mode, window, cx);
+            return;
+        }
+
         repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
-        self.schedule_update(window, cx);
-        let commit_buffer_reopened =
-            std::mem::replace(&mut self.reopen_commit_buffer_task, Task::ready(()));
-        cx.spawn_in(window, async move |_, cx| {
-            commit_buffer_reopened.await;
-            cx.update(|window, cx| window.dispatch_action(action, cx))
-        })
-        .detach_and_log_err(cx);
+        if self.project.read(cx).active_repository(cx).as_ref() != Some(&repository) {
+            self.show_error_toast(
+                "commit",
+                anyhow::anyhow!("This repository is no longer open in the project"),
+                cx,
+            );
+            return;
+        }
+        // The `ActiveRepositoryChanged` event emitted above reopens the commit buffer, which then
+        // opens the modal. Reopening it here as well could create two buffers for one repository.
+        self.pending_commit_modal = Some((repository, force_mode));
+    }
+
+    fn open_commit_modal(&self, force_mode: ForceMode, window: &Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        // Opening the modal updates the workspace and this panel, which may both be in use here.
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    CommitModal::toggle(workspace, Some(force_mode), window, cx)
+                })
+                .log_err();
+        });
     }
 
     pub(crate) fn change_repository_stage(
@@ -1973,8 +1999,9 @@ impl GitPanel {
     }
 
     fn reopen_commit_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_repo) = self.active_repository.as_ref() else {
+        let Some(active_repo) = self.active_repository.clone() else {
             self.reopen_commit_buffer_task = Task::ready(());
+            self.pending_commit_modal = None;
             return;
         };
         let active_repository_abs_path = active_repo
@@ -2054,6 +2081,14 @@ impl GitPanel {
                     }
                 })?;
 
+                git_panel.update_in(cx, |git_panel, window, cx| {
+                    if let Some((repository, force_mode)) = git_panel.pending_commit_modal.take()
+                        && repository == active_repo
+                    {
+                        git_panel.open_commit_modal(force_mode, window, cx);
+                    }
+                })?;
+
                 // Only apply the template if it's non-empty and the buffer has no
                 // content, so we never override a commit message that was already
                 // in progress.
@@ -2075,7 +2110,16 @@ impl GitPanel {
             }
             .await;
 
-            result.log_err();
+            if let Err(error) = result {
+                log::error!("failed to reopen the commit buffer: {error:#}");
+                git_panel
+                    .update(cx, |git_panel, cx| {
+                        if git_panel.pending_commit_modal.take().is_some() {
+                            git_panel.show_error_toast("commit", error, cx);
+                        }
+                    })
+                    .log_err();
+            }
         });
     }
 

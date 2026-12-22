@@ -1075,7 +1075,32 @@ fn refspecs_fetch_branch(refspecs: &str, branch: &str) -> bool {
     fetched
 }
 
-async fn verify_fetched_branch(git: &GitBinary, remote: &str, branch: &str) -> Result<()> {
+/// Points `origin/HEAD` at the branch the remote uses by default now. The credentials entered for
+/// the fetch are gone by this point, and asking for them again would be a surprise, so this never
+/// prompts.
+async fn update_remote_head(
+    git: &GitBinary,
+    remote: &str,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let output = git
+        .build_stable_command_with_env(&["remote", "set-head", remote, "--auto"], env)
+        .env("GIT_ASKPASS", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    ensure_git_success(output)?;
+    Ok(())
+}
+
+async fn verify_fetched_branch(
+    git: &GitBinary,
+    remote: &str,
+    branch: &str,
+    env: &HashMap<String, String>,
+) -> Result<()> {
     let fetch_head = smol::fs::read(git.git_directory.join("FETCH_HEAD"))
         .await
         .context("reading FETCH_HEAD")?;
@@ -1105,7 +1130,11 @@ async fn verify_fetched_branch(git: &GitBinary, remote: &str, branch: &str) -> R
             .build_stable_command(&["symbolic-ref", "--quiet", &head_ref])
             .output()
             .await?;
-        if head.status.success() && String::from_utf8_lossy(&head.stdout).trim() == tracking_ref {
+        if head.status.success()
+            && String::from_utf8_lossy(&head.stdout).trim() == tracking_ref
+            && let Err(error) = update_remote_head(git, remote, env).await
+        {
+            log::info!("could not read the default branch of {remote}: {error:#}");
             ensure_git_success(
                 git.build_stable_command(&["remote", "set-head", remote, "--delete"])
                     .output()
@@ -3923,7 +3952,16 @@ impl GitRepository for RealGitRepository {
                 branch_name,
                 base_sha: start_point,
             } => {
-                args.push(OsString::from("--no-track"));
+                let checks_out_remote_branch = start_point
+                    .as_deref()
+                    .and_then(|start_point| start_point.strip_prefix("refs/remotes/"))
+                    .and_then(|remote_branch| remote_branch.split_once('/'))
+                    .is_some_and(|(_, remote_branch)| remote_branch == branch_name);
+                args.push(OsString::from(if checks_out_remote_branch {
+                    "--track"
+                } else {
+                    "--no-track"
+                }));
                 args.push(OsString::from("-b"));
                 args.push(OsString::from(branch_name));
                 args.push(OsString::from("--"));
@@ -5362,9 +5400,9 @@ impl GitRepository for RealGitRepository {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
-            let output = run_git_command(env, ask_pass, command, executor).await?;
+            let output = run_git_command(env.clone(), ask_pass, command, executor).await?;
             if let FetchOptions::RemoteBranch { remote, branch } = fetch_options {
-                verify_fetched_branch(&git, &remote.name, &branch).await?;
+                verify_fetched_branch(&git, &remote.name, &branch, &env).await?;
             }
             Ok(output)
         }

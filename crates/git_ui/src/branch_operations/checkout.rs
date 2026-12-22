@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use futures::future;
+use git::Oid;
 use git::repository::{Branch, GitFailure, GitFailureKind, RebaseAction, RebaseOutcome};
 use gpui::{App, AsyncWindowContext, Entity, PromptButton, PromptLevel, Window};
 use project::git_store::{Repository, RepositoryEvent};
@@ -822,7 +823,7 @@ async fn run_step(context: BranchContext, run: StepRun, cx: &mut AsyncWindowCont
     }
     match execute_step(&context.repository, &run.step, false, cx).await {
         Ok(outcome) => {
-            announce(&context, &run, outcome, None, false, cx).await == StepOutcome::Completed
+            announce(&context, &run, outcome, None, None, cx).await == StepOutcome::Completed
         }
         Err(error) => recover(context, run, error, cx).await,
     }
@@ -944,7 +945,7 @@ async fn announce(
     run: &StepRun,
     outcome: StepOutcome,
     initial_branch: Option<String>,
-    stashed: bool,
+    stash: Option<Oid>,
     cx: &mut AsyncWindowContext,
 ) -> StepOutcome {
     match outcome {
@@ -953,7 +954,7 @@ async fn announce(
             StepOutcome::Completed
         }
         StepOutcome::RebaseStopped => {
-            resolve_stopped_checkout_rebase(context, run, initial_branch, stashed, cx).await
+            resolve_stopped_checkout_rebase(context, run, initial_branch, stash, cx).await
         }
     }
 }
@@ -968,7 +969,7 @@ async fn resolve_stopped_checkout_rebase(
     context: &BranchContext,
     run: &StepRun,
     initial_branch: Option<String>,
-    stashed: bool,
+    stash: Option<Oid>,
     cx: &mut AsyncWindowContext,
 ) -> StepOutcome {
     let CheckoutStep::RebaseOnto { upstream, branch } = &run.step else {
@@ -1003,7 +1004,7 @@ async fn resolve_stopped_checkout_rebase(
         let report = RebaseReport {
             branch: Some(branch.clone()),
             onto: Some(upstream.clone()),
-            stashed,
+            stash,
             ..RebaseReport::default()
         };
         cx.update(|_, app| context.notify(rebase_conflict_notice(context, &report), app))
@@ -1113,7 +1114,7 @@ async fn force_step(context: &BranchContext, run: &StepRun, cx: &mut AsyncWindow
     }
     match execute_step(&context.repository, &run.step, true, cx).await {
         Ok(outcome) => {
-            announce(context, run, outcome, None, false, cx).await == StepOutcome::Completed
+            announce(context, run, outcome, None, None, cx).await == StepOutcome::Completed
         }
         Err(error) => {
             report_failure(context, run, &error, cx);
@@ -1131,8 +1132,8 @@ async fn stash_and_retry(
     let Ok(stashing) = cx.update(|_, cx| stash_local_changes(context, message, cx)) else {
         return false;
     };
-    let stashed = match stashing.await {
-        Ok(stashed) => stashed,
+    let stash = match stashing.await {
+        Ok(stash) => stash,
         Err(error) => {
             integrate::notify_failure(context, stash_failure_title(run.operation), &error, cx);
             return false;
@@ -1144,7 +1145,7 @@ async fn stash_and_retry(
         .flatten()
         .map(|name| name.to_string());
     let outcome = match execute_step(&context.repository, &run.step, false, cx).await {
-        Ok(outcome) => Some(announce(context, run, outcome, initial_branch, stashed, cx).await),
+        Ok(outcome) => Some(announce(context, run, outcome, initial_branch, stash, cx).await),
         Err(error) => {
             report_failure(context, run, &error, cx);
             None
@@ -1152,7 +1153,7 @@ async fn stash_and_retry(
     };
     if outcome != Some(StepOutcome::RebaseStopped) {
         let labels = RestoreLabels::new(run.operation.verb(), run.ref_name.clone());
-        restore_stashed_changes(context, stashed, labels, cx).await;
+        restore_stashed_changes(context, stash, labels, cx).await;
     }
     outcome == Some(StepOutcome::Completed)
 }
@@ -1166,12 +1167,12 @@ fn stash_failure_title(operation: SmartOperation) -> String {
 
 async fn restore_stashed_changes(
     context: &BranchContext,
-    stashed: bool,
+    stash: Option<Oid>,
     labels: RestoreLabels,
     cx: &mut AsyncWindowContext,
 ) {
     let Ok(restoring) =
-        cx.update(|window, cx| restore_local_changes(context, stashed, labels, window, cx))
+        cx.update(|window, cx| restore_local_changes(context, stash, labels, window, cx))
     else {
         return;
     };

@@ -6,6 +6,8 @@ use anyhow::Result;
 use db::kvp::KeyValueStore;
 use futures::channel::oneshot;
 use futures::future::{self, Either};
+use git::Oid;
+use git::repository::CommitDetails;
 use git::stash::StashEntry;
 use gpui::{
     Action as _, App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
@@ -154,11 +156,13 @@ impl SmartOperation {
     }
 }
 
+/// Resolves to the commit of the stash holding the local changes, or `None` if there was nothing
+/// to stash.
 pub fn stash_local_changes(
     context: &BranchContext,
     message: String,
     cx: &mut App,
-) -> Task<Result<bool>> {
+) -> Task<Result<Option<Oid>>> {
     let repository = context.repository.clone();
     let paths: Vec<_> = repository
         .read(cx)
@@ -167,22 +171,89 @@ pub fn stash_local_changes(
         .map(|entry| entry.repo_path)
         .collect();
     if paths.is_empty() {
-        return Task::ready(Ok(false));
+        return Task::ready(Ok(None));
     }
-    let existing = our_stash_count(&repository.read(cx).cached_stash().entries);
-    let stash = repository.update(cx, |repository, cx| {
-        repository.stash_entries(paths, Some(message), cx)
+    let mut older_stashes: Vec<Oid> = repository
+        .read(cx)
+        .cached_stash()
+        .entries
+        .iter()
+        .map(|entry| entry.oid)
+        .collect();
+    let (newest_before, stash) = repository.update(cx, |repository, cx| {
+        let newest_before = repository.show(stash_revision(0));
+        let stash = repository.stash_entries(paths, Some(message.clone()), cx);
+        (newest_before, stash)
     });
     cx.spawn(async move |cx| {
+        let newest_before = shown_stash(newest_before.await.map_err(anyhow::Error::from).flatten());
+        older_stashes.extend(newest_before.map(|stash| stash.oid));
         stash.await?;
-        // Before the new stash shows up, the newest entry may be someone else's stash, which a
-        // later Abort or Continue must never pop.
-        if wait_for_our_stashes(&repository, existing + 1, cx).await {
-            cx.update(|cx| remember_operation_stash(&repository, cx));
-            return anyhow::Ok(true);
+
+        // `git stash push` succeeds without stashing anything when git sees no changes, and the
+        // cached stash list can lag far behind, so only git's own newest stash tells whether one
+        // was made.
+        let newest = stash_at(&repository, 0, cx).await;
+        let made = match &newest {
+            Some(newest) if older_stashes.contains(&newest.oid) => return anyhow::Ok(None),
+            Some(newest) if newest.message.contains(&message) => Some(newest.oid),
+            Some(_) | None => {
+                let older_stashes = older_stashes.clone();
+                wait_for_stash(
+                    &repository,
+                    move |entry| {
+                        entry.message.contains(&message) && !older_stashes.contains(&entry.oid)
+                    },
+                    cx,
+                )
+                .await
+                .map(|entry| entry.oid)
+            }
+        };
+        if let Some(oid) = made {
+            cx.update(|cx| remember_operation_stash(&repository, oid, cx));
+        } else {
+            anyhow::ensure!(
+                newest.is_none() && older_stashes.is_empty(),
+                "Could not find the stash with your local changes. Check the stash list."
+            );
         }
-        anyhow::Ok(existing == 0)
+        anyhow::Ok(made)
     })
+}
+
+struct ShownStash {
+    oid: Oid,
+    message: SharedString,
+}
+
+fn stash_revision(index: usize) -> String {
+    format!("stash@{{{index}}}")
+}
+
+fn shown_stash(shown: Result<CommitDetails>) -> Option<ShownStash> {
+    let stash = shown.and_then(|commit| {
+        Ok(ShownStash {
+            oid: commit.sha.parse()?,
+            message: commit.message,
+        })
+    });
+    match stash {
+        Ok(stash) => Some(stash),
+        Err(error) => {
+            log::debug!("no stash to show: {error:#}");
+            None
+        }
+    }
+}
+
+async fn stash_at(
+    repository: &Entity<Repository>,
+    index: usize,
+    cx: &mut AsyncApp,
+) -> Option<ShownStash> {
+    let shown = repository.update(cx, |repository, _| repository.show(stash_revision(index)));
+    shown_stash(shown.await.map_err(anyhow::Error::from).flatten())
 }
 
 fn operation_stash_key(repository: &Repository) -> String {
@@ -195,18 +266,9 @@ fn operation_stash_key(repository: &Repository) -> String {
 /// The message is IntelliJ's, so IntelliJ's own leftover stashes look the same; the stash's
 /// commit is what tells the one this operation made apart when a later Abort or Continue
 /// restores it.
-fn remember_operation_stash(repository: &Entity<Repository>, cx: &App) {
-    let repository = repository.read(cx);
-    let stash = repository.cached_stash();
-    let Some(entry) = stash
-        .entries
-        .iter()
-        .find(|entry| entry.index == 0 && entry.message.contains(STASH_MESSAGE))
-    else {
-        return;
-    };
-    let key = operation_stash_key(repository);
-    let oid = entry.oid.to_string();
+fn remember_operation_stash(repository: &Entity<Repository>, oid: Oid, cx: &App) {
+    let key = operation_stash_key(repository.read(cx));
+    let oid = oid.to_string();
     let store = KeyValueStore::global(cx);
     db::write_and_log(cx, move || async move { store.write_kvp(key, oid).await });
 }
@@ -244,18 +306,23 @@ impl RestoreLabels {
 
 pub fn restore_local_changes(
     context: &BranchContext,
-    stashed: bool,
+    stash: Option<Oid>,
     labels: RestoreLabels,
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Result<()>> {
-    if !stashed {
+    let Some(oid) = stash else {
         return Task::ready(Ok(()));
-    }
+    };
     let context = context.clone();
     window.spawn(cx, async move |cx| {
-        let Some(index) = find_our_stash(&context.repository, cx).await else {
-            return Ok(());
+        let Some(index) = locate_stash(&context.repository, oid, cx).await else {
+            return cx.update(|_, cx| {
+                context.notify(
+                    local_changes_not_restored_notice(&labels.operation_title),
+                    cx,
+                )
+            });
         };
         let pop = cx.update(|_, cx| {
             context
@@ -322,58 +389,61 @@ pub fn stash_pop_left_conflicts(error: &anyhow::Error) -> bool {
     message.contains(CONFLICT_MARKER) || message.contains(STASH_KEPT_MARKER)
 }
 
-fn our_stash_count(entries: &[StashEntry]) -> usize {
-    entries
-        .iter()
-        .filter(|entry| entry.message.contains(STASH_MESSAGE))
-        .count()
-}
-
-fn our_stash_index(entries: &[StashEntry]) -> Option<usize> {
-    entries
-        .iter()
-        .filter(|entry| entry.message.contains(STASH_MESSAGE))
-        .map(|entry| entry.index)
-        .min()
-}
-
-async fn find_our_stash(repository: &Entity<Repository>, cx: &mut AsyncApp) -> Option<usize> {
-    wait_for_our_stashes(repository, 1, cx).await;
-    cx.update(|cx| our_stash_index(&repository.read(cx).cached_stash().entries))
-}
-
-async fn wait_for_our_stashes(
+/// `git stash pop` takes only an index, and the index of a stash moves whenever another one is
+/// made or dropped.
+async fn locate_stash(
     repository: &Entity<Repository>,
-    at_least: usize,
+    oid: Oid,
     cx: &mut AsyncApp,
-) -> bool {
-    let (sender, receiver) = async_channel::unbounded::<()>();
+) -> Option<usize> {
+    let mut index = 0;
+    while let Some(stash) = stash_at(repository, index, cx).await {
+        if stash.oid == oid {
+            return Some(index);
+        }
+        index += 1;
+    }
+    if index > 0 {
+        return None;
+    }
+    wait_for_stash(repository, move |entry| entry.oid == oid, cx)
+        .await
+        .map(|entry| entry.index)
+}
+
+async fn wait_for_stash(
+    repository: &Entity<Repository>,
+    matches: impl Fn(&StashEntry) -> bool + 'static,
+    cx: &mut AsyncApp,
+) -> Option<StashEntry> {
+    let find = move |repository: &Repository| {
+        let stash = repository.cached_stash();
+        stash.entries.iter().find(|entry| matches(entry)).cloned()
+    };
+    if let Some(entry) = cx.update(|cx| find(repository.read(cx))) {
+        return Some(entry);
+    }
+    let (sender, receiver) = async_channel::unbounded::<StashEntry>();
     let subscription = cx.update(|cx| {
-        let notify_sender = sender.clone();
-        let subscription = cx.subscribe(
+        cx.subscribe(
             repository,
             move |repository, event: &RepositoryEvent, cx| {
-                let stash = repository.read(cx).cached_stash();
                 if matches!(event, RepositoryEvent::StashEntriesChanged)
-                    && our_stash_count(&stash.entries) >= at_least
+                    && let Some(entry) = find(repository.read(cx))
                 {
-                    notify_sender.try_send(()).log_err();
+                    sender.try_send(entry).log_err();
                 }
             },
-        );
-        if our_stash_count(&repository.read(cx).cached_stash().entries) >= at_least {
-            sender.try_send(()).log_err();
-        }
-        subscription
+        )
     });
     let received = pin!(receiver.recv());
     let timeout = pin!(cx.background_executor().timer(STASH_SETTLE_TIMEOUT));
-    let settled = matches!(
-        future::select(received, timeout).await,
-        Either::Left((Ok(()), _))
-    );
+    let found = match future::select(received, timeout).await {
+        Either::Left((received, _)) => received.log_err(),
+        Either::Right(_) => None,
+    };
     drop(subscription);
-    settled
+    found
 }
 
 pub(crate) struct SmartOperationDialog {
@@ -511,12 +581,6 @@ mod tests {
             "Uncommitted changes before Checkout at 10/20/26, 3:04 PM"
         );
         assert_eq!(rebase_stash_message(), "Uncommitted changes before rebase");
-        assert!(
-            our_stash_count(&[stash_entry(
-                0,
-                &format!("On main: {}", rebase_stash_message())
-            )]) == 1
-        );
     }
 
     #[gpui::test]
@@ -629,39 +693,5 @@ mod tests {
         );
         assert!(!stash_pop_left_conflicts(&overwritten));
         assert!(!stash_pop_left_conflicts(&untracked));
-    }
-
-    fn stash_entry(index: usize, message: &str) -> StashEntry {
-        StashEntry {
-            index,
-            oid: "a".repeat(40).parse().expect("valid object id"),
-            message: message.to_string(),
-            branch: None,
-            timestamp: 0,
-        }
-    }
-
-    #[test]
-    fn only_stash_entries_created_by_a_smart_operation_are_counted() {
-        let entries = vec![
-            stash_entry(0, STASH_MESSAGE),
-            stash_entry(1, "work in progress"),
-            stash_entry(2, STASH_MESSAGE),
-        ];
-        assert_eq!(our_stash_count(&entries), 2);
-        assert_eq!(our_stash_count(&[]), 0);
-        assert_eq!(our_stash_count(&entries[1..2]), 0);
-    }
-
-    #[test]
-    fn the_stash_to_restore_is_the_newest_entry_with_the_smart_operation_message() {
-        let entries = vec![
-            stash_entry(0, "user stash"),
-            stash_entry(1, STASH_MESSAGE),
-            stash_entry(2, STASH_MESSAGE),
-        ];
-        assert_eq!(our_stash_index(&entries), Some(1));
-        assert_eq!(our_stash_index(&entries[..1]), None);
-        assert_eq!(our_stash_index(&[]), None);
     }
 }

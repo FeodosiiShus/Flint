@@ -28,7 +28,7 @@ use project::{
     git_store::{GitStoreEvent, Repository, RepositoryEvent},
 };
 use tempfile::TempDir;
-use worktree::{Worktree, WorktreeModelHandle as _};
+use worktree::WorktreeModelHandle as _;
 
 const UNTOUCHED: &str = "one\ntwo\nthree\nfour\nfive\n";
 const FIRST_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\n";
@@ -158,17 +158,15 @@ fn publish_from_other(setup: &RemoteSetup, file: &str, contents: &str) -> String
 
 struct Checkout {
     project: Entity<Project>,
-    tree: Entity<Worktree>,
     repository: Entity<Repository>,
 }
 
 async fn open(directory: &Path, cx: &mut TestAppContext) -> Checkout {
     crate::init_test(cx);
     cx.executor().allow_parking();
-    let (project, tree, repository) = crate::open_real_git_project(directory, cx).await;
+    let (project, _tree, repository) = crate::open_real_git_project(directory, cx).await;
     Checkout {
         project,
-        tree,
         repository,
     }
 }
@@ -2504,14 +2502,17 @@ async fn a_submodule_commit_made_in_the_app_can_be_staged_in_the_superproject(
         .unwrap();
 
     assert_eq!(git(&submodule, &["show", "HEAD:lib.txt"]), "changed");
-    for _ in 0..200 {
-        refresh_project(&project, cx).await;
-        drain(&outer, cx).await;
-        if outer.read_with(cx, |repository, _| status(repository, "lib").is_some()) {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(50)).await;
-    }
+    let outer_checkout = Checkout {
+        project,
+        repository: outer.clone(),
+    };
+    wait_until(
+        &outer_checkout,
+        cx,
+        "the new submodule commit",
+        |repository| status(repository, "lib").is_some(),
+    )
+    .await;
     outer
         .update(cx, |repository, cx| {
             repository.stage_entries(vec![repo_path("lib")], cx)

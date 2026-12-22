@@ -31,15 +31,17 @@ impl ModalContainerProperties {
     pub fn new(window: &Window, preferred_char_width: usize) -> Self {
         let container_padding = 5.0;
 
-        // Calculate width based on character width
-        let mut modal_width = 460.0;
+        // A narrow font must not make the dialog narrower than its row of buttons.
+        let minimum_width = f32::from(rems(28.75).to_pixels(window.rem_size()));
+        let mut modal_width = minimum_width;
         let style = window.text_style();
         let font_id = window.text_system().resolve_font(&style.font());
         let font_size = style.font_size.to_pixels(window.rem_size());
 
         if let Ok(em_width) = window.text_system().em_width(font_id, font_size) {
             modal_width =
-                f32::from(preferred_char_width as f32 * em_width + px(container_padding * 2.0));
+                f32::from(preferred_char_width as f32 * em_width + px(container_padding * 2.0))
+                    .max(minimum_width);
         }
 
         Self {
@@ -158,6 +160,8 @@ impl CommitModal {
         };
 
         git_panel.update(cx, |git_panel, cx| {
+            // A request still waiting for its commit buffer would toggle this modal closed.
+            git_panel.pending_commit_modal = None;
             if let Some(force_mode) = force_mode {
                 match force_mode {
                     ForceMode::Amend => {

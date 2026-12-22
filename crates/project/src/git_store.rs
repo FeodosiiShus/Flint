@@ -30,7 +30,7 @@ use futures::{
         mpsc,
         oneshot::{self, Canceled},
     },
-    future::{self, BoxFuture, Shared},
+    future::{self, BoxFuture, LocalBoxFuture, Shared},
     stream::{FuturesOrdered, FuturesUnordered},
 };
 use git::{
@@ -161,7 +161,19 @@ struct SharedDiffs {
     uncommitted: Option<Entity<BufferDiff>>,
 }
 
-type DeferredHunkWrite = Box<dyn FnOnce(&mut GitStore, &mut Context<GitStore>) -> Result<()>>;
+struct IndexTextWrite {
+    path: RepoPath,
+    content: Option<String>,
+    encoding: &'static encoding_rs::Encoding,
+    has_bom: bool,
+    line_ending: text::LineEnding,
+    hunk_staging_operation_count: Option<usize>,
+}
+
+struct QueuedIndexWrite {
+    finished: Shared<oneshot::Receiver<()>>,
+    whole_file: bool,
+}
 
 struct BufferGitState {
     unstaged_diff: Option<WeakEntity<BufferDiff>>,
@@ -187,9 +199,11 @@ struct BufferGitState {
     hunk_staging_operation_count: usize,
     hunk_staging_operation_count_as_of_write: usize,
 
-    whole_file_write: Option<Shared<oneshot::Receiver<()>>>,
-    deferred_hunk_writes: Vec<DeferredHunkWrite>,
-    deferred_hunk_writes_task: Option<Task<()>>,
+    /// The last whole file write, or hunk write queued behind one. Until its
+    /// result is loaded, `index_text` is stale and must not be the base of
+    /// another index write.
+    queued_index_write: Option<QueuedIndexWrite>,
+    index_written_since_load: bool,
 
     head_text: Option<Arc<str>>,
     index_text: Option<Arc<str>>,
@@ -935,6 +949,26 @@ enum GitJobKey {
     ReloadGitState,
 }
 
+impl GitJob {
+    fn is_superseded_by(&self, later_jobs: &VecDeque<GitJob>) -> bool {
+        match &self.key {
+            None => false,
+            // An unkeyed job, such as a commit, may read the index, so it must see this write.
+            Some(key @ GitJobKey::WriteIndex(_)) => later_jobs
+                .iter()
+                .map_while(|later_job| later_job.key.as_ref())
+                .any(|later_key| later_key == key),
+            Some(
+                key @ (GitJobKey::ReloadBufferDiffBases
+                | GitJobKey::RefreshStatuses
+                | GitJobKey::ReloadGitState),
+            ) => later_jobs
+                .iter()
+                .any(|later_job| later_job.key.as_ref() == Some(key)),
+        }
+    }
+}
+
 impl GitStore {
     pub fn local(
         worktree_store: &Entity<WorktreeStore>,
@@ -1529,15 +1563,23 @@ impl GitStore {
         if worktree_ranges.is_empty() {
             return Ok(());
         }
+        let buffer_id = buffer.read(cx).remote_id();
+        self.write_hunks(
+            buffer_id,
+            move |this, cx| this.prepare_stage_hunks(buffer, unstaged_diff, worktree_ranges, cx),
+            cx,
+        )
+    }
+
+    fn prepare_stage_hunks(
+        &mut self,
+        buffer: Entity<Buffer>,
+        unstaged_diff: Entity<BufferDiff>,
+        worktree_ranges: Vec<Range<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>> {
         let buffer_snapshot = buffer.read(cx).snapshot();
         let buffer_id = buffer_snapshot.remote_id();
-        if self.awaits_whole_file_write(buffer_id, cx) {
-            return self.defer_hunk_write(
-                buffer_id,
-                move |this, cx| this.stage_hunks(buffer, unstaged_diff, worktree_ranges, cx),
-                cx,
-            );
-        }
         let file_exists = buffer_snapshot
             .file()
             .is_some_and(|file| file.disk_state().exists());
@@ -1633,8 +1675,7 @@ impl GitStore {
             diff.set_pending_hunks(&unstaged_pending, &buffer_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
-        Ok(())
+        Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
     /// Unstages the worktree changes covered by `worktree_ranges`, acting on the
@@ -1651,17 +1692,30 @@ impl GitStore {
         if worktree_ranges.is_empty() {
             return Ok(());
         }
+        let buffer_id = buffer.read(cx).remote_id();
+        self.write_hunks(
+            buffer_id,
+            move |this, cx| {
+                this.prepare_unstage_uncommitted_hunks(
+                    buffer,
+                    uncommitted_diff,
+                    worktree_ranges,
+                    cx,
+                )
+            },
+            cx,
+        )
+    }
+
+    fn prepare_unstage_uncommitted_hunks(
+        &mut self,
+        buffer: Entity<Buffer>,
+        uncommitted_diff: Entity<BufferDiff>,
+        worktree_ranges: Vec<Range<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>> {
         let buffer_snapshot = buffer.read(cx).snapshot();
         let buffer_id = buffer_snapshot.remote_id();
-        if self.awaits_whole_file_write(buffer_id, cx) {
-            return self.defer_hunk_write(
-                buffer_id,
-                move |this, cx| {
-                    this.unstage_uncommitted_hunks(buffer, uncommitted_diff, worktree_ranges, cx)
-                },
-                cx,
-            );
-        }
         let file_exists = buffer_snapshot
             .file()
             .is_some_and(|file| file.disk_state().exists());
@@ -1702,8 +1756,7 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &buffer_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
-        Ok(())
+        Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
     /// Unstages staged (HEAD-vs-index) hunks covered by `index_ranges` (in the
@@ -1725,13 +1778,22 @@ impl GitStore {
             .buffer_ids_by_index_text_buffer_id
             .get(&index_buffer_id)
             .context("failed to find git state for index text buffer")?;
-        if self.awaits_whole_file_write(buffer_id, cx) {
-            return self.defer_hunk_write(
-                buffer_id,
-                move |this, cx| this.unstage_staged_hunks(staged_diff, index_ranges, cx),
-                cx,
-            );
-        }
+        self.write_hunks(
+            buffer_id,
+            move |this, cx| {
+                this.prepare_unstage_staged_hunks(buffer_id, staged_diff, index_ranges, cx)
+            },
+            cx,
+        )
+    }
+
+    fn prepare_unstage_staged_hunks(
+        &mut self,
+        buffer_id: BufferId,
+        staged_diff: Entity<BufferDiff>,
+        index_ranges: Vec<Range<Anchor>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>> {
         let diff_state = self
             .diffs
             .get(&buffer_id)
@@ -1765,8 +1827,7 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &index_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
-        Ok(())
+        Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
     fn index_line_ending(&self, buffer_id: BufferId, cx: &App) -> text::LineEnding {
@@ -1782,16 +1843,41 @@ impl GitStore {
             .unwrap_or(text::LineEnding::Unix)
     }
 
-    fn awaits_whole_file_write(&self, buffer_id: BufferId, cx: &App) -> bool {
-        self.diffs
+    fn write_hunks(
+        &mut self,
+        buffer_id: BufferId,
+        prepare: impl FnOnce(
+            &mut Self,
+            &mut Context<Self>,
+        ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>>
+        + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let index_is_stale = self
+            .diffs
             .get(&buffer_id)
-            .is_some_and(|diff_state| diff_state.read(cx).whole_file_write.is_some())
+            .is_some_and(|diff_state| diff_state.read(cx).queued_index_write.is_some());
+        if index_is_stale {
+            return self.defer_hunk_write(buffer_id, prepare, cx);
+        }
+        if let Some((repository, index_write)) = prepare(self, cx)? {
+            let written = repository.update(cx, |repository, cx| {
+                repository.spawn_set_index_text_job(index_write, cx)
+            });
+            self.report_index_write(buffer_id, written, cx);
+        }
+        Ok(())
     }
 
+    /// Queues a hunk write whose base is the index as the jobs queued before it leave it.
     fn defer_hunk_write(
         &mut self,
         buffer_id: BufferId,
-        hunk_write: impl FnOnce(&mut Self, &mut Context<Self>) -> Result<()> + 'static,
+        prepare: impl FnOnce(
+            &mut Self,
+            &mut Context<Self>,
+        ) -> Result<Option<(Entity<Repository>, IndexTextWrite)>>
+        + 'static,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let diff_state = self
@@ -1799,86 +1885,106 @@ impl GitStore {
             .get(&buffer_id)
             .cloned()
             .context("failed to find git state for buffer")?;
-        let already_waiting = diff_state.update(cx, |diff_state, _| {
-            diff_state.deferred_hunk_writes.push(Box::new(hunk_write));
-            diff_state.deferred_hunk_writes_task.is_some()
+        let (repository, repo_path) = self
+            .repository_and_path_for_buffer_id(buffer_id, cx)
+            .context("buffer is no longer in a git repository")?;
+        let is_symlink = self
+            .buffer_store
+            .read(cx)
+            .get(buffer_id)
+            .is_some_and(|buffer| Self::buffer_is_symlink(&buffer, cx));
+        let (finished_sender, finished) = oneshot::channel::<()>();
+        diff_state.update(cx, |diff_state, _| {
+            diff_state.queued_index_write = Some(QueuedIndexWrite {
+                finished: finished.shared(),
+                whole_file: false,
+            });
         });
-        if !already_waiting {
-            let task = cx.spawn(async move |this, cx| {
-                let reload =
-                    Self::reload_diff_bases_after_whole_file_write(this.clone(), buffer_id, cx)
-                        .await;
-                this.update(cx, |this, cx| {
-                    this.apply_deferred_hunk_writes(buffer_id, reload, cx)
-                })
-                .log_err();
-            });
-            diff_state.update(cx, |diff_state, _| {
-                diff_state.deferred_hunk_writes_task = Some(task);
-            });
-        }
+
+        let this = cx.weak_entity();
+        // Everything runs inside this one job, because a job queued from here would land behind
+        // a commit the user requested in the meantime.
+        let written = repository.update(cx, |repository, _| {
+            repository.send_job(
+                "deferred_hunk_write",
+                None,
+                move |state, mut cx| async move {
+                    let result: Result<()> = async {
+                        let diff_bases = if is_symlink {
+                            DiffBasesChange::SetBoth(None)
+                        } else {
+                            Repository::load_diff_bases(state.clone(), buffer_id, repo_path).await?
+                        };
+                        Self::apply_loaded_diff_bases(&this, buffer_id, diff_bases, &mut cx)
+                            .await?;
+                        let prepared = this.update(&mut cx, prepare)??;
+                        if let Some((repository, index_write)) = prepared {
+                            let write = repository.update(&mut cx, |repository, cx| {
+                                repository.index_text_write_job(index_write, cx)
+                            });
+                            write(state, cx.clone()).await?;
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    drop(finished_sender);
+                    result
+                },
+            )
+        });
+        self.report_index_write(buffer_id, written, cx);
         Ok(())
     }
 
-    async fn reload_diff_bases_after_whole_file_write(
-        this: WeakEntity<Self>,
+    async fn apply_loaded_diff_bases(
+        this: &WeakEntity<Self>,
         buffer_id: BufferId,
+        diff_bases: DiffBasesChange,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let (diff_state, whole_file_write) = this
-            .update(cx, |this, cx| {
-                let diff_state = this.diffs.get(&buffer_id)?.clone();
-                let whole_file_write = diff_state.read(cx).whole_file_write.clone()?;
-                Some((diff_state, whole_file_write))
-            })?
-            .context("failed to find the pending whole file write")?;
-        whole_file_write.await.ok();
-
-        let (buffer, diff_bases) = this
-            .update(cx, |this, cx| {
-                let buffer = this.buffer_store.read(cx).get(buffer_id)?;
-                let (repository, repo_path) =
-                    this.repository_and_path_for_buffer_id(buffer_id, cx)?;
-                let diff_bases = repository.update(cx, |repository, cx| {
-                    repository.load_committed_text(buffer_id, repo_path, cx)
-                });
-                Some((buffer, diff_bases))
-            })?
-            .context("buffer is no longer in a git repository")?;
-        let diff_bases = diff_bases.await?;
-        this.update(cx, |this, cx| {
-            this.apply_diff_bases_change(&buffer, Some(diff_bases), cx)
-        })?;
-        if let Some(recalculation) =
-            diff_state.update(cx, |diff_state, _| diff_state.wait_for_recalculation())
-        {
+        let recalculation = this.update(cx, |this, cx| {
+            let buffer = this
+                .buffer_store
+                .read(cx)
+                .get(buffer_id)
+                .context("buffer was closed")?;
+            this.apply_diff_bases_change(&buffer, Some(diff_bases), cx);
+            let diff_state = this
+                .diffs
+                .get(&buffer_id)
+                .context("failed to find git state for buffer")?;
+            anyhow::Ok(diff_state.update(cx, |diff_state, _| diff_state.wait_for_recalculation()))
+        })??;
+        if let Some(recalculation) = recalculation {
             recalculation.await;
         }
         Ok(())
     }
 
-    fn apply_deferred_hunk_writes(
-        &mut self,
+    async fn reload_stale_diff_bases(
+        this: &Entity<Self>,
         buffer_id: BufferId,
-        diff_bases_reload: Result<()>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(diff_state) = self.diffs.get(&buffer_id).cloned() else {
-            return;
-        };
-        let hunk_writes = diff_state.update(cx, |diff_state, _| {
-            diff_state.whole_file_write = None;
-            diff_state.deferred_hunk_writes_task = None;
-            mem::take(&mut diff_state.deferred_hunk_writes)
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let diff_bases = this.update(cx, |this, cx| {
+            let diff_state = this.diffs.get(&buffer_id)?;
+            if !diff_state.read(cx).index_written_since_load {
+                return None;
+            }
+            let buffer = this.buffer_store.read(cx).get(buffer_id)?;
+            if Self::buffer_is_symlink(&buffer, cx) {
+                return Some(Task::ready(Ok(DiffBasesChange::SetBoth(None))));
+            }
+            let (repository, repo_path) = this.repository_and_path_for_buffer_id(buffer_id, cx)?;
+            Some(repository.update(cx, |repository, cx| {
+                repository.load_committed_text(buffer_id, repo_path, cx)
+            }))
         });
-        let result = diff_bases_reload.and_then(|()| {
-            hunk_writes
-                .into_iter()
-                .try_for_each(|hunk_write| hunk_write(self, cx))
-        });
-        if let Err(error) = result {
-            cx.emit(GitStoreEvent::IndexWriteError(error));
+        if let Some(diff_bases) = diff_bases {
+            Self::apply_loaded_diff_bases(&this.downgrade(), buffer_id, diff_bases.await?, cx)
+                .await?;
         }
+        Ok(())
     }
 
     fn apply_diff_bases_change(
@@ -1922,17 +2028,45 @@ impl GitStore {
         });
     }
 
-    /// Derives the desired index text from the buffer's optimistic patch and
-    /// schedules the write.
-    fn write_optimistic_index(&mut self, buffer_id: BufferId, cx: &mut Context<Self>) {
-        let Some(diff_state) = self.diffs.get(&buffer_id) else {
-            return;
-        };
-        let new_index_text = diff_state
+    /// Derives the desired index text from the buffer's optimistic patch. The
+    /// caller must perform the returned write.
+    fn prepare_optimistic_index_write(
+        &mut self,
+        buffer_id: BufferId,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Repository>, IndexTextWrite)> {
+        let diff_state = self.diffs.get(&buffer_id)?;
+        let content = diff_state
             .read(cx)
             .pending_index_text(cx)
             .map(|rope| rope.to_string());
-        self.write_index_text_for_buffer_id(buffer_id, new_index_text, cx);
+        let hunk_staging_operation_count = diff_state.update(cx, |diff_state, _| {
+            diff_state.hunk_staging_operation_count += 1;
+            diff_state.hunk_staging_operation_count
+        });
+        let (repository, path) = self.repository_and_path_for_buffer_id(buffer_id, cx)?;
+        let (encoding, has_bom) = self
+            .buffer_store
+            .read(cx)
+            .get(buffer_id)
+            .map(|buffer| {
+                let buffer = buffer.read(cx);
+                (buffer.encoding(), buffer.has_bom())
+            })
+            .unwrap_or((encoding_rs::UTF_8, false));
+        let line_ending = self.index_line_ending(buffer_id, cx);
+        log::debug!("hunks changed for {}", path.as_unix_str());
+        Some((
+            repository,
+            IndexTextWrite {
+                path,
+                content,
+                encoding,
+                has_bom,
+                line_ending,
+                hunk_staging_operation_count: Some(hunk_staging_operation_count),
+            },
+        ))
     }
 
     pub fn open_diff_since(
@@ -2742,8 +2876,31 @@ impl GitStore {
                     let downstream = downstream
                         .as_ref()
                         .map(|downstream| downstream.updates_tx.clone());
-                    cx.spawn(async move |_, cx| {
-                        let paths_by_git_repo = paths_by_git_repo.await;
+                    cx.spawn(async move |this, cx| {
+                        let mut paths_by_git_repo = paths_by_git_repo.await;
+                        let changed_repositories = paths_by_git_repo
+                            .iter()
+                            .filter(|(_, paths)| !paths.is_empty())
+                            .map(|(repository, _)| repository.clone())
+                            .collect::<Vec<_>>();
+                        let Ok(enclosing_repositories) = this.read_with(cx, |this, cx| {
+                            changed_repositories
+                                .iter()
+                                .flat_map(|repository| {
+                                    let work_directory =
+                                        repository.read(cx).work_directory_abs_path.clone();
+                                    this.enclosing_repositories(&work_directory, cx)
+                                })
+                                .collect::<Vec<_>>()
+                        }) else {
+                            return;
+                        };
+                        for (repository, nested_path) in enclosing_repositories {
+                            paths_by_git_repo
+                                .entry(repository)
+                                .or_default()
+                                .push(nested_path);
+                        }
                         for (repo, paths) in paths_by_git_repo {
                             repo.update(cx, |repo, cx| {
                                 repo.paths_changed(paths, downstream.clone(), cx);
@@ -2881,6 +3038,35 @@ impl GitStore {
     }
 
     /// Update our list of repositories and schedule git scans in response to a notification from a worktree,
+    /// The repositories `work_directory` is nested in, each with the path it has there. A commit or
+    /// an edit in a submodule changes the submodule's own status in every one of them.
+    fn enclosing_repositories(
+        &self,
+        work_directory: &Path,
+        cx: &App,
+    ) -> Vec<(Entity<Repository>, RepoPath)> {
+        let mut enclosing = Vec::new();
+        let mut nested: Arc<Path> = work_directory.into();
+        while let Some((repository, outer, path)) = self
+            .repositories
+            .values()
+            .filter_map(|repository| {
+                let snapshot = &repository.read(cx).snapshot;
+                let outer = snapshot.work_directory_abs_path.clone();
+                if outer == nested {
+                    return None;
+                }
+                let path = snapshot.abs_path_to_repo_path(&nested)?;
+                Some((repository.clone(), outer, path))
+            })
+            .max_by_key(|(_, outer, _)| outer.components().count())
+        {
+            enclosing.push((repository, path));
+            nested = outer;
+        }
+        enclosing
+    }
+
     fn update_repositories_from_worktree(
         &mut self,
         worktree_id: WorktreeId,
@@ -2999,6 +3185,17 @@ impl GitStore {
                 } else {
                     self.register_local_repository(parked_repository, cx);
                 }
+            }
+        }
+
+        for update in updated_git_repositories.iter() {
+            let Some(work_directory) = &update.new_work_directory_abs_path else {
+                continue;
+            };
+            for (repository, nested_path) in self.enclosing_repositories(work_directory, cx) {
+                repository.update(cx, |repository, cx| {
+                    repository.paths_changed(vec![nested_path], updates_tx.clone(), cx)
+                });
             }
         }
 
@@ -3429,46 +3626,14 @@ impl GitStore {
         }
     }
 
-    fn write_index_text_for_buffer_id(
+    fn report_index_write(
         &mut self,
         buffer_id: BufferId,
-        new_index_text: Option<String>,
+        written: oneshot::Receiver<Result<()>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(diff_state) = self.diffs.get(&buffer_id) else {
-            return;
-        };
-        let hunk_staging_operation_count = diff_state.update(cx, |diff_state, _| {
-            diff_state.hunk_staging_operation_count += 1;
-            diff_state.hunk_staging_operation_count
-        });
-        let Some((repo, path)) = self.repository_and_path_for_buffer_id(buffer_id, cx) else {
-            return;
-        };
-        let (encoding, has_bom) = self
-            .buffer_store
-            .read(cx)
-            .get(buffer_id)
-            .map(|buffer| {
-                let buffer = buffer.read(cx);
-                (buffer.encoding(), buffer.has_bom())
-            })
-            .unwrap_or((encoding_rs::UTF_8, false));
-        let line_ending = self.index_line_ending(buffer_id, cx);
-        let recv = repo.update(cx, |repo, cx| {
-            log::debug!("hunks changed for {}", path.as_unix_str());
-            repo.spawn_set_index_text_job(
-                path,
-                new_index_text,
-                encoding,
-                has_bom,
-                line_ending,
-                Some(hunk_staging_operation_count),
-                cx,
-            )
-        });
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(error)) = cx.background_spawn(recv).await {
+            if let Ok(Err(error)) = cx.background_spawn(written).await {
                 this.update(cx, |this, cx| {
                     if let Some(diff_state) = this.diffs.get(&buffer_id).cloned() {
                         diff_state.update(cx, |diff_state, cx| {
@@ -4085,12 +4250,14 @@ impl GitStore {
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
                 repository_handle.spawn_set_index_text_job(
-                    repo_path,
-                    envelope.payload.text,
-                    encoding,
-                    has_bom,
-                    line_ending,
-                    None,
+                    IndexTextWrite {
+                        path: repo_path,
+                        content: envelope.payload.text,
+                        encoding,
+                        has_bom,
+                        line_ending,
+                        hunk_staging_operation_count: None,
+                    },
                     cx,
                 )
             })
@@ -5186,6 +5353,7 @@ impl GitStore {
             })
             .context("missing buffer")?
             .await?;
+        Self::reload_stale_diff_bases(&this, buffer_id, &mut cx).await?;
         this.update(&mut cx, |this, _| {
             let shared_diffs = this
                 .shared_diffs
@@ -5210,6 +5378,7 @@ impl GitStore {
             })
             .context("missing buffer")?
             .await?;
+        Self::reload_stale_diff_bases(&this, buffer_id, &mut cx).await?;
         this.update(&mut cx, |this, _| {
             let shared_diffs = this
                 .shared_diffs
@@ -5649,22 +5818,19 @@ impl GitStore {
 }
 
 impl BufferGitState {
-    fn begin_whole_file_write(&mut self, whole_file_write: Shared<oneshot::Receiver<()>>) {
-        self.whole_file_write = Some(whole_file_write);
-        self.deferred_hunk_writes.clear();
-        self.deferred_hunk_writes_task = None;
+    fn queued_index_write_finished(&self) -> bool {
+        self.queued_index_write
+            .as_ref()
+            .is_some_and(|index_write| index_write.finished.clone().now_or_never().is_some())
     }
 
-    fn whole_file_write_finished(&self) -> bool {
-        self.whole_file_write
-            .clone()
-            .is_some_and(|whole_file_write| whole_file_write.now_or_never().is_some())
-    }
-
-    fn record_index_write(&mut self, hunk_staging_operation_count: usize) {
-        self.hunk_staging_operation_count_as_of_write = self
-            .hunk_staging_operation_count_as_of_write
-            .max(hunk_staging_operation_count);
+    fn record_index_write(&mut self, hunk_staging_operation_count: Option<usize>) {
+        self.index_written_since_load = true;
+        if let Some(hunk_staging_operation_count) = hunk_staging_operation_count {
+            self.hunk_staging_operation_count_as_of_write = self
+                .hunk_staging_operation_count_as_of_write
+                .max(hunk_staging_operation_count);
+        }
     }
 
     fn new(_git_store: WeakEntity<GitStore>, _cx: &mut Context<Self>) -> Self {
@@ -5679,9 +5845,8 @@ impl BufferGitState {
             recalculating_tx: postage::watch::channel_with(false).0,
             hunk_staging_operation_count: 0,
             hunk_staging_operation_count_as_of_write: 0,
-            whole_file_write: Default::default(),
-            deferred_hunk_writes: Default::default(),
-            deferred_hunk_writes_task: Default::default(),
+            queued_index_write: None,
+            index_written_since_load: false,
             head_text: Default::default(),
             index_text: Default::default(),
             index_line_ending: None,
@@ -5972,6 +6137,7 @@ impl BufferGitState {
         diff_bases_change: Option<DiffBasesChange>,
         cx: &mut Context<Self>,
     ) {
+        self.index_written_since_load = false;
         match diff_bases_change {
             Some(DiffBasesChange::SetIndex(index)) => {
                 self.index_line_ending = index.as_deref().and_then(first_line_ending);
@@ -6036,7 +6202,6 @@ impl BufferGitState {
         let head_changed = self.head_changed;
         let language_changed = self.language_changed;
         let prev_hunk_staging_operation_count = self.hunk_staging_operation_count_as_of_write;
-        let whole_file_write_landed = self.whole_file_write_finished();
         let index_matches_head = self.index_matches_head();
 
         let oid_diffs: Vec<(
@@ -6257,12 +6422,14 @@ impl BufferGitState {
             }
 
             this.update(cx, |this, cx| {
-                this.clear_pending_index_edits();
-                if whole_file_write_landed
-                    && this.deferred_hunk_writes.is_empty()
-                    && this.whole_file_write_finished()
-                {
-                    this.whole_file_write = None;
+                // An edit recalculates the diffs against the index loaded before the last write, which
+                // lacks the written hunks: the next write has to add them again.
+                let clear_pending_hunks = !this.index_written_since_load;
+                if clear_pending_hunks {
+                    this.clear_pending_index_edits();
+                    if this.queued_index_write_finished() {
+                        this.queued_index_write = None;
+                    }
                 }
 
                 if let (Some(staged_diff), Some(new_staged_diff)) =
@@ -6283,7 +6450,12 @@ impl BufferGitState {
                                 head_text_buffer.fast_forward(edited_head_text, cx)
                             });
                         }
-                        diff.set_snapshot_with_secondary(new_staged_diff, None, true, cx)
+                        diff.set_snapshot_with_secondary(
+                            new_staged_diff,
+                            None,
+                            clear_pending_hunks,
+                            cx,
+                        )
                     });
                 }
 
@@ -6298,7 +6470,12 @@ impl BufferGitState {
                                 index_text_buffer.fast_forward(edited_index_text, cx)
                             });
                         }
-                        diff.set_snapshot_with_secondary(new_unstaged_diff, None, true, cx)
+                        diff.set_snapshot_with_secondary(
+                            new_unstaged_diff,
+                            None,
+                            clear_pending_hunks,
+                            cx,
+                        )
                     }))
                 } else {
                     None
@@ -6318,7 +6495,7 @@ impl BufferGitState {
                         diff.set_snapshot_with_secondary(
                             new_uncommitted_diff,
                             unstaged_changed_range.flatten(),
-                            true,
+                            clear_pending_hunks,
                             cx,
                         )
                     });
@@ -8764,11 +8941,14 @@ impl Repository {
             format!("git reset {paths}")
         };
         let job_key = GitJobKey::WriteIndex(entries.clone());
-        let (whole_file_write_sender, whole_file_write) = oneshot::channel::<()>();
-        let whole_file_write = whole_file_write.shared();
+        let (finished_sender, finished) = oneshot::channel::<()>();
+        let finished = finished.shared();
         for (_, diff_state) in self.open_buffer_git_states(&entries, &git_store, cx) {
             diff_state.update(cx, |diff_state, _| {
-                diff_state.begin_whole_file_write(whole_file_write.clone())
+                diff_state.queued_index_write = Some(QueuedIndexWrite {
+                    finished: finished.clone(),
+                    whole_file: true,
+                });
             });
         }
 
@@ -8868,7 +9048,7 @@ impl Repository {
                 for (diff_state, hunk_staging_operation_count) in hunk_staging_operation_counts {
                     diff_state
                         .update(&mut cx, |diff_state, cx| {
-                            diff_state.record_index_write(hunk_staging_operation_count);
+                            diff_state.record_index_write(Some(hunk_staging_operation_count));
                             if result.is_err() {
                                 diff_state.clear_pending_hunks(cx);
                             }
@@ -8876,7 +9056,7 @@ impl Repository {
                         .ok();
                 }
 
-                drop(whole_file_write_sender);
+                drop(finished_sender);
                 result
             },
         );
@@ -8905,6 +9085,10 @@ impl Repository {
                 let diff_state = diff_state.read(cx);
                 diff_state.hunk_staging_operation_count
                     > diff_state.hunk_staging_operation_count_as_of_write
+                    || diff_state
+                        .queued_index_write
+                        .as_ref()
+                        .is_some_and(|index_write| !index_write.whole_file)
             })
             .filter_map(|(buffer_id, _)| {
                 let project_path = git_store
@@ -9680,24 +9864,34 @@ impl Repository {
 
     fn spawn_set_index_text_job(
         &mut self,
-        path: RepoPath,
-        content: Option<String>,
-        encoding: &'static encoding_rs::Encoding,
-        has_bom: bool,
-        line_ending: text::LineEnding,
-        hunk_staging_operation_count: Option<usize>,
+        write: IndexTextWrite,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<anyhow::Result<()>> {
+        let job_key = GitJobKey::WriteIndex(vec![write.path.clone()]);
+        let job = self.index_text_write_job(write, cx);
+        self.send_keyed_job("spawn_set_index_text_job", Some(job_key), None, false, job)
+    }
+
+    fn index_text_write_job(
+        &self,
+        write: IndexTextWrite,
+        cx: &mut Context<Self>,
+    ) -> impl FnOnce(RepositoryState, AsyncApp) -> LocalBoxFuture<'static, Result<()>> + 'static + use<>
+    {
+        let IndexTextWrite {
+            path,
+            content,
+            encoding,
+            has_bom,
+            line_ending,
+            hunk_staging_operation_count,
+        } = write;
         let id = self.id;
         let this = cx.weak_entity();
         let git_store = self.git_store.clone();
         let abs_path = self.snapshot.repo_path_to_abs_path(&path);
-        self.send_keyed_job(
-            "spawn_set_index_text_job",
-            Some(GitJobKey::WriteIndex(vec![path.clone()])),
-            None,
-            false,
-            move |git_repo, mut cx| async move {
+        move |git_repo, mut cx| {
+            async move {
                 log::debug!(
                     "start updating index text for buffer {}",
                     path.as_unix_str()
@@ -9737,30 +9931,29 @@ impl Repository {
                     path.as_unix_str()
                 );
 
-                if let Some(hunk_staging_operation_count) = hunk_staging_operation_count {
-                    let project_path = this
-                        .read_with(&cx, |this, cx| this.repo_path_to_project_path(&path, cx))
-                        .ok()
-                        .flatten();
-                    git_store
-                        .update(&mut cx, |git_store, cx| {
-                            let buffer_id = git_store
-                                .buffer_store
-                                .read(cx)
-                                .get_by_path(&project_path?)?
-                                .read(cx)
-                                .remote_id();
-                            let diff_state = git_store.diffs.get(&buffer_id)?;
-                            diff_state.update(cx, |diff_state, _| {
-                                diff_state.record_index_write(hunk_staging_operation_count);
-                            });
-                            Some(())
-                        })
-                        .context("Git store dropped")?;
-                }
+                let project_path = this
+                    .read_with(&cx, |this, cx| this.repo_path_to_project_path(&path, cx))
+                    .ok()
+                    .flatten();
+                git_store
+                    .update(&mut cx, |git_store, cx| {
+                        let buffer_id = git_store
+                            .buffer_store
+                            .read(cx)
+                            .get_by_path(&project_path?)?
+                            .read(cx)
+                            .remote_id();
+                        let diff_state = git_store.diffs.get(&buffer_id)?;
+                        diff_state.update(cx, |diff_state, _| {
+                            diff_state.record_index_write(hunk_staging_operation_count);
+                        });
+                        Some(())
+                    })
+                    .context("Git store dropped")?;
                 result
-            },
-        )
+            }
+            .boxed_local()
+        }
     }
 
     pub fn create_remote(
@@ -11558,11 +11751,7 @@ impl Repository {
                 }
 
                 if let Some(job) = jobs.pop_front() {
-                    if let Some(current_key) = &job.key
-                        && jobs
-                            .iter()
-                            .any(|other_job| other_job.key.as_ref() == Some(current_key))
-                    {
+                    if job.is_superseded_by(&jobs) {
                         let skipped_job_id = job.id;
                         this.update(cx, |repo, _| {
                             repo.job_debug_queue.mark_complete(
@@ -11601,11 +11790,7 @@ impl Repository {
                     }
 
                     if let Some(job) = jobs.pop_front() {
-                        if let Some(current_key) = &job.key
-                            && jobs
-                                .iter()
-                                .any(|other_job| other_job.key.as_ref() == Some(current_key))
-                        {
+                        if job.is_superseded_by(&jobs) {
                             let skipped_job_id = job.id;
                             this.update(cx, |repo, _| {
                                 repo.job_debug_queue.mark_complete(
@@ -11665,57 +11850,65 @@ impl Repository {
         repo_path: RepoPath,
         cx: &App,
     ) -> Task<Result<DiffBasesChange>> {
-        let rx = self.send_job("load_committed_text", None, move |state, _| async move {
-            match state {
-                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                    let revisions = vec![
-                        format!("HEAD:{}", repo_path.as_unix_str()),
-                        format!(":{}", repo_path.as_unix_str()),
-                    ];
-                    let mut loaded_revisions = backend.load_revisions(revisions).await?.into_iter();
-                    let committed_text = loaded_revisions
-                        .next()
-                        .flatten()
-                        .map(decode_git_text)
-                        .transpose()?;
-                    let staged_text = loaded_revisions
-                        .next()
-                        .flatten()
-                        .map(decode_git_text)
-                        .transpose()?;
-                    let diff_bases_change = if committed_text == staged_text {
-                        DiffBasesChange::SetBoth(committed_text)
-                    } else {
-                        DiffBasesChange::SetEach {
-                            index: staged_text,
-                            head: committed_text,
-                        }
-                    };
-                    anyhow::Ok(diff_bases_change)
-                }
-                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                    use proto::open_uncommitted_diff_response::Mode;
-
-                    let response = client
-                        .request(proto::OpenUncommittedDiff {
-                            project_id: project_id.to_proto(),
-                            buffer_id: buffer_id.to_proto(),
-                        })
-                        .await?;
-                    let mode = Mode::try_from(response.mode).ok().context("Invalid mode")?;
-                    let bases = match mode {
-                        Mode::IndexMatchesHead => DiffBasesChange::SetBoth(response.committed_text),
-                        Mode::IndexAndHead => DiffBasesChange::SetEach {
-                            head: response.committed_text,
-                            index: response.staged_text,
-                        },
-                    };
-                    Ok(bases)
-                }
-            }
+        let rx = self.send_job("load_committed_text", None, move |state, _| {
+            Self::load_diff_bases(state, buffer_id, repo_path)
         });
 
         cx.spawn(|_: &mut AsyncApp| async move { rx.await? })
+    }
+
+    async fn load_diff_bases(
+        state: RepositoryState,
+        buffer_id: BufferId,
+        repo_path: RepoPath,
+    ) -> Result<DiffBasesChange> {
+        match state {
+            RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                let revisions = vec![
+                    format!("HEAD:{}", repo_path.as_unix_str()),
+                    format!(":{}", repo_path.as_unix_str()),
+                ];
+                let mut loaded_revisions = backend.load_revisions(revisions).await?.into_iter();
+                let committed_text = loaded_revisions
+                    .next()
+                    .flatten()
+                    .map(decode_git_text)
+                    .transpose()?;
+                let staged_text = loaded_revisions
+                    .next()
+                    .flatten()
+                    .map(decode_git_text)
+                    .transpose()?;
+                let diff_bases_change = if committed_text == staged_text {
+                    DiffBasesChange::SetBoth(committed_text)
+                } else {
+                    DiffBasesChange::SetEach {
+                        index: staged_text,
+                        head: committed_text,
+                    }
+                };
+                anyhow::Ok(diff_bases_change)
+            }
+            RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                use proto::open_uncommitted_diff_response::Mode;
+
+                let response = client
+                    .request(proto::OpenUncommittedDiff {
+                        project_id: project_id.to_proto(),
+                        buffer_id: buffer_id.to_proto(),
+                    })
+                    .await?;
+                let mode = Mode::try_from(response.mode).ok().context("Invalid mode")?;
+                let bases = match mode {
+                    Mode::IndexMatchesHead => DiffBasesChange::SetBoth(response.committed_text),
+                    Mode::IndexAndHead => DiffBasesChange::SetEach {
+                        head: response.committed_text,
+                        index: response.staged_text,
+                    },
+                };
+                Ok(bases)
+            }
+        }
     }
 
     pub fn load_commit_template_text(

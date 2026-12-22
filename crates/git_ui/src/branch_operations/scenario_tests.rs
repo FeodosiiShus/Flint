@@ -1107,6 +1107,33 @@ async fn deleting_a_remote_branch_can_delete_its_tracking_branch(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn deleting_a_branch_of_a_remote_with_a_slash_in_its_name_deletes_it_there(
+    cx: &mut TestAppContext,
+) {
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = tracked_topic(cx).await;
+    git(&root, &["remote", "rename", "origin", "team/fork"]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::Delete,
+        RefTarget::remote("team/fork/topic"),
+    );
+    let dialog = modal::<DeleteRemoteBranchDialog>(&mut fixture).await;
+    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
+        dialog.submit(window, cx);
+    });
+    reported(&mut fixture, "Deleted remote branch team/fork/topic").await;
+
+    assert_eq!(refs(&origin, "refs/heads/topic").await, "");
+}
+
+#[gpui::test]
 async fn pushing_a_tag_sends_the_annotated_tag_to_the_chosen_remote(cx: &mut TestAppContext) {
     let RemoteSandbox {
         directory,

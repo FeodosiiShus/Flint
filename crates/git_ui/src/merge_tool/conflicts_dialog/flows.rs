@@ -901,6 +901,10 @@ impl ConflictsDialog {
                 model.is_fully_resolved(),
             )
         });
+        // Writing the text of a side cannot carry its file mode; checking the side out can.
+        let accept_whole_side = self.mode_conflicts.contains(&file)
+            && matches!(result, MergeResult::Left | MergeResult::Right);
+        let resolved = resolved && !accept_whole_side;
         let write_needed = (result != MergeResult::Cancel || content_modified)
             && (resolved || !matches!(result, MergeResult::Left | MergeResult::Right));
         let chosen_side = chosen_side_after_merge(result, previous_side);

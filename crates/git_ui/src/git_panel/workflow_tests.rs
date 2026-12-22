@@ -614,8 +614,9 @@ async fn stage_all_leaves_the_other_repository_of_the_project_alone(cx: &mut Tes
     assert_eq!(status(&second), [" M file.txt"]);
 }
 
-#[gpui::test]
-async fn committing_from_a_diff_commits_the_repository_the_diff_shows(cx: &mut TestAppContext) {
+async fn open_diff_of_inactive_repository(
+    cx: &mut TestAppContext,
+) -> (Harness, Entity<Repository>) {
     let (directory, root) = new_repository(cx);
     let second = directory.path().join("second");
     initialize(&second);
@@ -623,7 +624,6 @@ async fn committing_from_a_diff_commits_the_repository_the_diff_shows(cx: &mut T
     commit_file(&second, "other.txt", "base\n", "base");
     write(&root, "file.txt", "changed\n");
     write(&second, "other.txt", "changed\n");
-    let second_head = head(&second);
     let mut harness = Harness::open_roots(cx, directory, &["project", "second"]).await;
     harness.wait_for_changes(1).await;
     harness.show_uncommitted_changes(&["file.txt"]).await;
@@ -654,6 +654,94 @@ async fn committing_from_a_diff_commits_the_repository_the_diff_shows(cx: &mut T
             })
         })
         .await;
+    (harness, second_repository)
+}
+
+#[gpui::test]
+async fn committing_from_the_branches_popup_ignores_the_repository_of_the_focused_diff(
+    cx: &mut TestAppContext,
+) {
+    let (mut harness, second_repository) = open_diff_of_inactive_repository(cx).await;
+    let context = BranchContext::new(harness.workspace.downgrade(), second_repository.clone());
+
+    harness
+        .cx
+        .update(|window, cx| context.commit_changes(window, cx));
+    harness.wait_for_button(COMMIT_BUTTON).await;
+
+    assert_eq!(harness.repository(), second_repository);
+    assert!(harness.commit_buffer_is_loaded());
+}
+
+#[gpui::test]
+async fn committing_from_a_diff_of_a_removed_repository_opens_no_dialog(cx: &mut TestAppContext) {
+    let (mut harness, second_repository) = open_diff_of_inactive_repository(cx).await;
+    let root = harness.path("project");
+    harness.project.update(&mut harness.cx, |project, cx| {
+        let worktree = project
+            .worktrees(cx)
+            .find(|worktree| worktree.read(cx).abs_path().as_ref() == root)
+            .expect("the first root is open");
+        let worktree_id = worktree.read(cx).id();
+        project.remove_worktree(worktree_id, cx);
+    });
+    harness.cx.run_until_parked();
+    harness
+        .workspace
+        .update_in(&mut harness.cx, |workspace, window, cx| {
+            let item = workspace.active_item(cx).expect("the diff is open");
+            item.item_focus_handle(cx).focus(window, cx);
+        });
+    harness.cx.run_until_parked();
+    let toast_count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _toast_subscription = harness.cx.update(|_, cx| {
+        let toast_count = toast_count.clone();
+        cx.observe_new::<StatusToast>(move |_, _, _| toast_count.set(toast_count.get() + 1))
+    });
+
+    harness.cx.dispatch_action(git::Commit);
+    harness.cx.run_until_parked();
+
+    assert_eq!(toast_count.get(), 1, "the user is told why nothing opened");
+    assert_eq!(harness.repository(), second_repository);
+    harness.workspace.read_with(&harness.cx, |workspace, cx| {
+        assert!(workspace.active_modal::<CommitModal>(cx).is_none());
+    });
+}
+
+#[gpui::test]
+async fn the_commit_dialog_opens_while_another_git_job_is_running(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "base\n", "base");
+    let mut harness = Harness::open(cx, directory).await;
+    let repository = harness.repository();
+    let (finish_job, job_finished) = futures::channel::oneshot::channel::<()>();
+    let running_job = repository.update(&mut harness.cx, |repository, _| {
+        repository.send_job("blocked", None, move |_, _| job_finished)
+    });
+    let context = BranchContext::new(harness.workspace.downgrade(), repository);
+
+    harness
+        .cx
+        .update(|window, cx| context.commit_changes(window, cx));
+    harness.cx.run_until_parked();
+
+    harness.workspace.read_with(&harness.cx, |workspace, cx| {
+        assert!(workspace.active_modal::<CommitModal>(cx).is_some());
+    });
+    finish_job.send(()).expect("the job is still running");
+    running_job
+        .await
+        .expect("the job completes")
+        .expect("the job is not cancelled");
+}
+
+#[gpui::test]
+async fn committing_from_a_diff_commits_the_repository_the_diff_shows(cx: &mut TestAppContext) {
+    let (mut harness, _) = open_diff_of_inactive_repository(cx).await;
+    let root = harness.path("project");
+    let second = harness.path("second");
+    let second_head = head(&second);
 
     harness.cx.dispatch_action(git::Commit);
     harness.wait_for_button(COMMIT_BUTTON).await;

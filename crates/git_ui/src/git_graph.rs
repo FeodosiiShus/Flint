@@ -2168,6 +2168,8 @@ impl GitGraph {
         scroll_strategy: ScrollStrategy,
         cx: &mut Context<Self>,
     ) {
+        self.pending_select_sha = None;
+
         if self.selected_entry_idx == Some(idx) || idx >= self.graph_data.commits.len() {
             debug_assert!(
                 idx < self.graph_data.commits.len(),
@@ -6169,6 +6171,70 @@ mod tests {
                 .and_then(|index| graph.graph_data.commits.get(index))
                 .map(|commit| commit.data.sha);
             assert_eq!(selected, Some(selected_sha));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_new_selection_survives_the_rest_of_the_history_loading(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            json!({
+                ".git": {},
+                "file.txt": "content",
+            }),
+        )
+        .await;
+
+        let commits = generate_random_commit_dag(&mut StdRng::seed_from_u64(7), 10, false);
+        fs.set_graph_commits(Path::new("/project/.git"), commits.clone());
+
+        let project = Project::test(fs.clone(), [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("should have a repository")
+        });
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().downgrade());
+        let git_graph = cx.new_window_entity(|window, cx| {
+            GitGraph::new(
+                repository.read(cx).id,
+                project.read(cx).git_store().clone(),
+                workspace,
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let source = git_graph.update(cx, |graph, cx| {
+            assert_eq!(graph.graph_data.commits.len(), 10);
+            graph.select_entry(7, ScrollStrategy::Nearest, cx);
+            graph.reload_keeping_selection(cx);
+            graph.graph_data.add_commits(&commits[..5]);
+            graph.select_entry(1, ScrollStrategy::Nearest, cx);
+            (graph.log_source.clone(), graph.log_order)
+        });
+        repository.update(cx, |_, cx| {
+            cx.emit(RepositoryEvent::GraphEvent(
+                source,
+                GitGraphEvent::CountUpdated(10),
+            ))
+        });
+        cx.run_until_parked();
+
+        git_graph.read_with(&*cx, |graph, _| {
+            assert_eq!(graph.graph_data.commits.len(), 10);
+            assert_eq!(graph.selected_entry_idx, Some(1));
         });
     }
 

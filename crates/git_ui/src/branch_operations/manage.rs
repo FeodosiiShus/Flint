@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use git::repository::{Branch, GitFailure, GitFailureKind, RemoteCommandOutput, RemoteTagTarget};
+use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{App, AsyncWindowContext, Entity, SharedString, Window};
 use project::git_store::Repository;
 use util::ResultExt as _;
@@ -733,7 +734,7 @@ async fn delete_remote_branch_flow(
     local_branches: &[SharedString],
     cx: &mut AsyncWindowContext,
 ) {
-    let Some(remote) = target.remote_name().map(str::to_string) else {
+    let Some(remote_branch) = RemoteBranchName::parse(&target.name) else {
         cx.update(|_window, cx| {
             context.notify(
                 BranchNotice::error(format!("{} is not a remote branch", target.name)),
@@ -743,8 +744,25 @@ async fn delete_remote_branch_flow(
         .log_err();
         return;
     };
-    let branch = target.name_without_remote().to_string();
-    match delete_remote_ref_task(context, &remote, &branch, cx).await {
+    let deletion = async {
+        let remote_branch = if remote_branch.is_ambiguous() {
+            let remotes = context
+                .repository
+                .update(cx, |repository, _| repository.get_remotes(None, false));
+            remote_branch.with_configured_remote(&settle(remotes).await?)
+        } else {
+            remote_branch
+        };
+        delete_remote_ref_task(
+            context,
+            &remote_branch.remote_name,
+            &remote_branch.branch_name,
+            cx,
+        )
+        .await
+    }
+    .await;
+    match deletion {
         Ok(()) => {
             let (deleted, failed) =
                 delete_tracking_branches(&context.repository, local_branches, cx).await;

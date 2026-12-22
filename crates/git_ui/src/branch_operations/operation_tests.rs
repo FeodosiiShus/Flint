@@ -1026,7 +1026,7 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
             cx,
         )
     });
-    assert!(stashing.await.expect("the changes are stashed"));
+    assert!(stashing.await.expect("the changes are stashed").is_some());
     fixture.cx.run_until_parked();
     assert_eq!(stash_messages(&mut fixture).len(), 2);
     fixture
@@ -1043,6 +1043,116 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
         stash_messages(&mut fixture),
         vec![FOREIGN_STASH.to_string()],
         "the stash Flint made for the merge is restored"
+    );
+}
+
+#[gpui::test]
+async fn a_stash_made_during_a_slow_scan_is_restored_by_its_commit(cx: &mut TestAppContext) {
+    fn operation_stash(marker: u8) -> git::stash::StashEntry {
+        git::stash::StashEntry {
+            index: 0,
+            oid: git::Oid::from_bytes(&[marker; 20]).expect("a valid commit id"),
+            message: "On main: Uncommitted changes before rebase".to_string(),
+            branch: Some("main".to_string()),
+            timestamp: 0,
+        }
+    }
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.with_git_state(dot_git, true, |state| {
+            state.stash_entries = git::stash::GitStash {
+                entries: vec![operation_stash(0xee)].into(),
+            };
+        })
+        .expect("the repository exists");
+    })
+    .await;
+    let stashes = |fixture: &Fixture| {
+        fixture
+            .fs
+            .with_git_state(&fixture.dot_git, false, |state| {
+                state
+                    .stash_entries
+                    .entries
+                    .iter()
+                    .map(|entry| entry.oid)
+                    .collect::<Vec<_>>()
+            })
+            .expect("the repository exists")
+    };
+    fixture
+        .fs
+        .insert_file(Path::new(ROOT).join("a.txt"), b"changed".to_vec())
+        .await;
+    fixture.cx.run_until_parked();
+
+    let stashing = fixture.cx.update(|_, cx| {
+        smart_operation::stash_local_changes(
+            &fixture.context,
+            smart_operation::rebase_stash_message(),
+            cx,
+        )
+    });
+    let _slow_job = fixture.repository.update(&mut fixture.cx, |repository, _| {
+        repository.send_job("slow job", None, |_, cx| async move {
+            cx.background_executor()
+                .timer(Duration::from_secs(30))
+                .await
+        })
+    });
+    fixture.cx.executor().advance_clock(Duration::from_secs(31));
+    let stash = stashing
+        .await
+        .expect("the changes are stashed")
+        .expect("the stash is reported");
+    fixture.cx.run_until_parked();
+
+    let older = operation_stash(0xee).oid;
+    let newer = operation_stash(0xdd).oid;
+    fixture
+        .fs
+        .with_git_state(&fixture.dot_git, true, |state| {
+            let entries = std::iter::once(operation_stash(0xdd))
+                .chain(state.stash_entries.entries.iter().cloned())
+                .enumerate()
+                .map(|(index, entry)| git::stash::StashEntry { index, ..entry })
+                .collect::<Vec<_>>();
+            state.stash_entries = git::stash::GitStash {
+                entries: entries.into(),
+            };
+        })
+        .expect("the repository exists");
+    fixture.cx.run_until_parked();
+    assert_eq!(stashes(&fixture), vec![newer, stash, older]);
+
+    let restore = |fixture: &mut Fixture| {
+        let context = fixture.context.clone();
+        fixture.cx.update(|window, cx| {
+            smart_operation::restore_local_changes(
+                &context,
+                Some(stash),
+                smart_operation::RestoreLabels::update(),
+                window,
+                cx,
+            )
+        })
+    };
+    let restoring = restore(&mut fixture);
+    restoring.await.expect("the changes are restored");
+    fixture.cx.run_until_parked();
+    assert_eq!(stashes(&fixture), vec![newer, older]);
+
+    let restoring = restore(&mut fixture);
+    fixture.cx.executor().advance_clock(Duration::from_secs(6));
+    restoring.await.expect("the missing stash is reported");
+    fixture.cx.run_until_parked();
+    assert_eq!(stashes(&fixture), vec![newer, older]);
+    assert!(
+        fixture
+            .notices()
+            .iter()
+            .any(|notice| notice.title.as_deref() == Some("Local changes were not restored")),
+        "{:?}",
+        fixture.notice_texts()
     );
 }
 

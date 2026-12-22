@@ -126,10 +126,19 @@ async fn run_git_blame(
     let write_stdin = async move {
         if let BlameSource::Contents(contents, line_ending) = source {
             let mut stdin = stdin.context("failed to get pipe to stdin of git blame command")?;
-            for chunk in text::chunks_with_line_ending(contents, line_ending) {
-                stdin.write_all(chunk.as_bytes()).await?;
+            let written = async {
+                for chunk in text::chunks_with_line_ending(contents, line_ending) {
+                    stdin.write_all(chunk.as_bytes()).await?;
+                }
+                stdin.flush().await
             }
-            stdin.flush().await?;
+            .await;
+            match written {
+                // Git exits without reading its input when it has nothing to blame, and its exit
+                // status and stderr tell why.
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+                written => written?,
+            }
         }
         anyhow::Ok(())
     };

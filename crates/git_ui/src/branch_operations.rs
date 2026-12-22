@@ -44,6 +44,7 @@ use workspace::{BackgroundTaskProgress, ModalView, Workspace, notifications::Not
 
 use self::branch_notification::BranchNotification;
 use crate::branch_refs::{RefKind, RefTarget};
+use crate::commit_modal::ForceMode;
 use crate::git_panel::GitPanel;
 use crate::merge_tool;
 use crate::merge_tool::conflict_resolution::{
@@ -256,9 +257,9 @@ impl BranchContext {
             return;
         };
         panel.update(cx, |panel, cx| {
-            panel.switch_repository_and_dispatch(
+            panel.open_commit_modal_for_repository(
                 self.repository.clone(),
-                git::Commit.boxed_clone(),
+                ForceMode::Commit,
                 window,
                 cx,
             );

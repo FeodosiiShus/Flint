@@ -1216,7 +1216,7 @@ async fn fetching_a_live_branch_brings_its_newest_commit(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn fetching_a_renamed_default_branch_fails_and_stops_treating_it_as_default(
+async fn fetching_a_renamed_default_branch_fails_and_makes_the_new_name_the_default(
     cx: &mut TestAppContext,
 ) {
     let sandbox = Sandbox::new(cx);
@@ -1225,7 +1225,7 @@ async fn fetching_a_renamed_default_branch_fails_and_stops_treating_it_as_defaul
     git(&sandbox.root, &["clone", "remote.git", "cloned"]);
     let cloned = sandbox.path("cloned");
     let stale = tip(&cloned, "refs/remotes/origin/master");
-    rename_on_the_remote(&remotes, "master", "main");
+    rename_on_the_remote(&remotes, "master", "develop");
     let repository = open(&cloned, cx);
 
     let error = fetch_branch(&repository, "master", cx).await.unwrap_err();
@@ -1234,12 +1234,76 @@ async fn fetching_a_renamed_default_branch_fails_and_stops_treating_it_as_defaul
         error.to_string(),
         "origin no longer has a branch named master"
     );
-    git_refuses(&cloned, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
+    assert_eq!(
+        git(&cloned, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/develop"
+    );
     assert_eq!(tip(&cloned, "refs/remotes/origin/master"), stale);
     assert_eq!(
         repository.default_branch(true).await.unwrap().as_deref(),
-        Some("origin/main")
+        Some("origin/develop")
     );
+}
+
+#[gpui::test]
+async fn fetching_a_default_branch_deleted_on_the_remote_stops_treating_it_as_default(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = Sandbox::new(cx);
+    let remotes = sandbox.remotes();
+    git(&remotes.remote, &["branch", "develop", "main"]);
+    git(&remotes.remote, &["branch", "-D", "main"]);
+
+    fetch_branch(&open(&remotes.local, cx), "main", cx)
+        .await
+        .unwrap_err();
+
+    git_refuses(
+        &remotes.local,
+        &["symbolic-ref", "refs/remotes/origin/HEAD"],
+    );
+}
+
+#[gpui::test]
+async fn a_worktree_tracks_a_remote_branch_only_when_it_checks_that_branch_out(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = Sandbox::new(cx);
+    let remotes = sandbox.remotes();
+    git(&remotes.teammate, &["push", "origin", "main:team/review"]);
+    git(&remotes.local, &["fetch", "origin"]);
+    let repository = open(&remotes.local, cx);
+
+    for (name, start_point, upstream) in [
+        (
+            "team/review",
+            "refs/remotes/origin/team/review",
+            "refs/remotes/origin/team/review",
+        ),
+        ("review", "refs/remotes/origin/team/review", ""),
+        ("task", "refs/remotes/origin/main", ""),
+    ] {
+        repository
+            .create_worktree(
+                new_branch(name, Some(start_point)),
+                sandbox.path(&name.replace('/', "-")),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            git(
+                &remotes.local,
+                &[
+                    "for-each-ref",
+                    "--format=%(upstream)",
+                    &format!("refs/heads/{name}"),
+                ],
+            ),
+            upstream,
+            "{name}"
+        );
+    }
 }
 
 #[gpui::test]

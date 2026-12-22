@@ -1,4 +1,7 @@
-use crate::{conflict_view, git_panel::GitPanel, git_panel_settings::GitPanelSettings};
+use crate::{
+    commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
+    git_panel_settings::GitPanelSettings,
+};
 use anyhow::Result;
 use buffer_diff::BufferDiff;
 use collections::{HashMap, HashSet};
@@ -10,8 +13,8 @@ use futures::{FutureExt as _, StreamExt as _, stream};
 use futures_lite::future::yield_now;
 use git::{Amend, Commit, StageAll, UnstageAll, repository::RepoPath, status::FileStatus};
 use gpui::{
-    Action, App, AppContext as _, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
-    Render, SharedString, Subscription, Task, WeakEntity,
+    App, AppContext as _, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable, Render,
+    SharedString, Subscription, Task, WeakEntity,
 };
 use language::{Anchor, Buffer, BufferId, Capability, OffsetRangeExt};
 use multi_buffer::{MultiBuffer, PathKey};
@@ -201,9 +204,9 @@ impl DiffMultibuffer {
             .log_err();
     }
 
-    fn act_in_shown_repository(
+    fn commit_in_shown_repository(
         &mut self,
-        action: &dyn Action,
+        force_mode: ForceMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -212,11 +215,11 @@ impl DiffMultibuffer {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx));
         if let Some((panel, repository)) = panel.zip(self.repo(cx))
-            && panel.read(cx).active_repository.as_ref() != Some(&repository)
+            && (panel.read(cx).active_repository.as_ref() != Some(&repository)
+                || panel.read(cx).pending_commit_modal.is_some())
         {
-            let action = action.boxed_clone();
             panel.update(cx, |panel, cx| {
-                panel.switch_repository_and_dispatch(repository, action, window, cx);
+                panel.open_commit_modal_for_repository(repository, force_mode, window, cx);
             });
         } else {
             cx.propagate();
@@ -905,11 +908,11 @@ impl Render for DiffMultibuffer {
             .on_action(cx.listener(|this, _: &UnstageAll, _, cx| {
                 this.change_all_files_stage(false, cx);
             }))
-            .on_action(cx.listener(|this, action: &Commit, window, cx| {
-                this.act_in_shown_repository(action, window, cx);
+            .on_action(cx.listener(|this, _: &Commit, window, cx| {
+                this.commit_in_shown_repository(ForceMode::Commit, window, cx);
             }))
-            .on_action(cx.listener(|this, action: &Amend, window, cx| {
-                this.act_in_shown_repository(action, window, cx);
+            .on_action(cx.listener(|this, _: &Amend, window, cx| {
+                this.commit_in_shown_repository(ForceMode::Amend, window, cx);
             }))
             .bg(cx.theme().colors().editor_background)
             .child(ui::background_image_layer(
