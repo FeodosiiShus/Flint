@@ -1697,6 +1697,8 @@
     "bindings": {
       "cmd-n": "agents_window::NewSession",
       "cmd-w": "agents_window::CloseSession",
+      "fn-f": "zed::ToggleFullScreen",
+      "ctrl-cmd-f": "zed::ToggleFullScreen",
       "cmd-shift-]": "agents_window::NextSession",
       "cmd-shift-[": "agents_window::PreviousSession",
       "cmd-shift-o": "agents_window::OpenSessionFolder",

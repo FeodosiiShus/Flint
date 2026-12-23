@@ -243,6 +243,37 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &About, cx| {
         open_about_window(cx);
+    })
+    .on_action(|_: &Minimize, cx| {
+        update_active_window(cx, |window, _| window.minimize_window());
+    })
+    .on_action(|_: &Zoom, cx| {
+        update_active_window(cx, |window, _| window.zoom_window());
+    })
+    .on_action(|_: &ToggleFullScreen, cx| {
+        update_active_window(cx, |window, cx| {
+            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
+                && (window.is_simple_fullscreen()
+                    || (!window.is_fullscreen()
+                        && WorkspaceSettings::get_global(cx).fullscreen_mode
+                            == settings::FullscreenMode::Simple));
+            if use_simple_fullscreen {
+                window.toggle_simple_fullscreen();
+            } else {
+                window.toggle_fullscreen();
+            }
+        });
+    });
+}
+
+fn update_active_window(cx: &mut App, update: impl FnOnce(&mut Window, &mut App) + 'static) {
+    // Deferred because the window is taken out while its action runs.
+    cx.defer(move |cx| {
+        if let Some(window) = cx.active_window() {
+            window
+                .update(cx, |_, window, cx| update(window, cx))
+                .log_err();
+        }
     });
 }
 
@@ -640,24 +671,6 @@ fn register_actions(
                 cx.write_to_clipboard(ClipboardItem::new_string(json));
             },
         )
-        .register_action(|_, _: &Minimize, window, _| {
-            window.minimize_window();
-        })
-        .register_action(|_, _: &Zoom, window, _| {
-            window.zoom_window();
-        })
-        .register_action(|_, _: &ToggleFullScreen, window, cx| {
-            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
-                && (window.is_simple_fullscreen()
-                    || (!window.is_fullscreen()
-                        && WorkspaceSettings::get_global(cx).fullscreen_mode
-                            == settings::FullscreenMode::Simple));
-            if use_simple_fullscreen {
-                window.toggle_simple_fullscreen();
-            } else {
-                window.toggle_fullscreen();
-            }
-        })
         .register_action(|_, _: &zed_actions::dev::ToggleFpsOverlay, window, _| {
             window.cycle_debug_frame_overlay_mode();
         })
@@ -5067,6 +5080,39 @@ mod tests {
             // Make sure it doesn't panic.
             KeymapFile::generate_json_schema_for_registered_actions(cx);
         });
+    }
+
+    #[gpui::test]
+    async fn test_window_actions_work_in_the_agents_window(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            init(cx);
+            agents_window::init(cx);
+            load_default_keymap(cx);
+            cx.dispatch_action(&zed_actions::agents_window::OpenAgentsWindow);
+        });
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.active_window())
+            .expect("the agents window is active");
+        assert!(window.downcast::<MultiWorkspace>().is_none());
+        let window_cx = &mut VisualTestContext::from_window(window, cx);
+
+        for keystrokes in ["ctrl-cmd-f", "fn-f"] {
+            window_cx.simulate_keystrokes(keystrokes);
+            assert!(window_cx.update(|window, _| window.is_fullscreen()));
+            window_cx.simulate_keystrokes(keystrokes);
+            assert!(!window_cx.update(|window, _| window.is_fullscreen()));
+        }
+        for action in [&Minimize as &dyn Action, &Zoom, &ToggleFullScreen] {
+            assert!(
+                window_cx.update(|_, cx| cx.is_action_available(action)),
+                "{} is enabled in the menu",
+                action.name()
+            );
+        }
+        window_cx.simulate_keystrokes("cmd-m");
+        assert!(cx.is_window_minimized(window));
     }
 
     /// Checks that action namespaces are the expected set. The purpose of this is to prevent typos
