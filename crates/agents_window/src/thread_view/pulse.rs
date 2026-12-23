@@ -140,7 +140,7 @@ impl Pulses {
             )
         };
         for placed in shapes.iter() {
-            window.with_content_mask(Some(placed.mask.clone()), |window| match &placed.shape {
+            window.with_content_mask(Some(placed.mask), |window| match &placed.shape {
                 PulseShape::Icon { path, color } => {
                     window
                         .paint_svg(
