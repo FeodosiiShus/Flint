@@ -1561,3 +1561,41 @@ async fn a_changed_files_diff_can_be_copied(cx: &mut TestAppContext) {
         .expect("the diff is copied");
     assert!(copied.contains("-old\n+new\n"), "{copied}");
 }
+
+#[gpui::test]
+async fn a_folder_that_takes_long_to_read_says_so_and_a_quick_one_does_not(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    let read_again = |cx: &mut VisualTestContext| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.listings.insert(root(), Listing::Loading);
+            inspector.tree_rows = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    read_again(cx);
+    assert_eq!(
+        cx.debug_bounds("inspector-tree-loading"),
+        None,
+        "nothing says that it loads until that takes a while"
+    );
+    cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("inspector-tree-loading").is_some());
+
+    inspector.update(cx, |inspector, cx| {
+        inspector
+            .listings
+            .insert(root(), Listing::Loaded(Vec::new()));
+        inspector.tree_rows = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("inspector-tree-loading"), None);
+}

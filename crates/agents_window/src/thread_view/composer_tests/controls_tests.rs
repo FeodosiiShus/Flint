@@ -1038,6 +1038,79 @@ async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
     assert_eq!(kiro_tab(&view, cx), None);
 }
 
+fn settle_motion(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    draw(cx);
+}
+
+#[gpui::test]
+async fn kiros_panel_fades_out_over_the_transcript(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    draw(cx);
+    let composer = assert_bounds(cx, "thread-composer");
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+
+    click_at(cx, "kiro-panel-toggle");
+    draw(cx);
+    let entering = assert_bounds(cx, "kiro-tab-Context");
+    settle_motion(cx);
+    let settled = assert_bounds(cx, "kiro-tab-Context");
+    assert!(
+        entering.top() > settled.top(),
+        "the panel rises into place: {entering:?} then {settled:?}"
+    );
+
+    click_at(cx, "kiro-panel-close");
+    assert_eq!(kiro_tab(&view, cx), None);
+    draw(cx);
+    assert_eq!(
+        assert_bounds(cx, "kiro-tab-Context"),
+        settled,
+        "the closed panel fades where it stood"
+    );
+    assert_eq!(assert_bounds(cx, "thread-composer"), composer);
+    settle_motion(cx);
+    assert!(!has_bounds(cx, "kiro-tab-Context"));
+}
+
+#[gpui::test]
+async fn a_card_above_the_composer_rises_into_place_and_goes_once_answered(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = careful_agent(Value::Null);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let entering = assert_bounds(cx, "permission-card-0");
+    let composer = assert_bounds(cx, "thread-composer");
+    settle_motion(cx);
+    let settled = assert_bounds(cx, "permission-card-0");
+    assert_eq!(entering.size, settled.size);
+    assert!(entering.top() > settled.top());
+    assert_eq!(assert_bounds(cx, "thread-composer"), composer);
+
+    click_at(cx, "permission-option-0-2");
+    assert_eq!(chosen(&launcher), [json!("no")]);
+    draw(cx);
+    assert!(!has_bounds(cx, "permission-card-0"));
+}
+
 /// Opens the panel on `tab` and returns the requests of `name` once the tab has read its own.
 fn open_kiro(tab: KiroTab, cx: &mut VisualTestContext) {
     click_at(cx, "kiro-panel-toggle");

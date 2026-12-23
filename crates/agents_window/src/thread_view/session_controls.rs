@@ -11,7 +11,7 @@ use gpui::{
     actions,
 };
 use picker::{Picker, PickerDelegate};
-use ui::{ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*};
+use ui::{ListItem, ListItemSpacing, LoadingGate, PopoverMenu, Tooltip, prelude::*};
 
 use super::{
     composer::{ComposerArea, ComposerEvent},
@@ -218,6 +218,7 @@ pub(crate) struct SessionPickerDelegate {
     pub(crate) rows: Vec<SessionRow>,
     query: String,
     selected_index: usize,
+    loading: LoadingGate,
     _load: Task<()>,
 }
 
@@ -233,6 +234,7 @@ impl SessionPickerDelegate {
             rows: vec![SessionRow::NewConversation],
             query: String::new(),
             selected_index: 0,
+            loading: LoadingGate::new(),
             _load: Task::ready(()),
         }
     }
@@ -324,7 +326,8 @@ impl PickerDelegate for SessionPickerDelegate {
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(match &self.sessions {
-            None => "Loading past conversations…".into(),
+            None if self.loading.placeholder_visible() => "Loading past conversations…".into(),
+            None => return None,
             Some(Err(error)) => error.clone(),
             Some(Ok(_)) => "No matches".into(),
         })
@@ -344,6 +347,7 @@ impl PickerDelegate for SessionPickerDelegate {
             else {
                 return Task::ready(());
             };
+            self.loading.set_loading(true, cx);
             // Stored on the delegate, so typing doesn't cancel the listing.
             self._load = cx.spawn_in(window, async move |picker, cx| {
                 let sessions = list.await.map_err(|error| {
@@ -352,6 +356,7 @@ impl PickerDelegate for SessionPickerDelegate {
                 picker
                     .update(cx, |picker, cx| {
                         picker.delegate.sessions = Some(sessions);
+                        picker.delegate.loading.set_loading(false, cx);
                         picker.delegate.filter();
                         cx.notify();
                     })
@@ -494,6 +499,7 @@ mod tests {
             rows: Vec::new(),
             query: query.to_string(),
             selected_index: 0,
+            loading: LoadingGate::new(),
             _load: Task::ready(()),
         };
         delegate.filter();

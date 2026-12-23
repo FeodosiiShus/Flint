@@ -345,7 +345,7 @@ impl ComposerArea {
     pub(super) fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggestions = self.suggestions.as_ref()?;
         if suggestions.items.is_empty() {
-            return suggestions.searching.then(|| {
+            return self.suggestions_loading.placeholder_visible().then(|| {
                 div()
                     .id("composer-suggestions")
                     .popup_surface(cx)

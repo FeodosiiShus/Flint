@@ -9,7 +9,9 @@ use gpui::{
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
-use ui::{GLASS_RADIUS_MEDIUM, IslandMetrics, prelude::*};
+use ui::{
+    GLASS_RADIUS_MEDIUM, IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*,
+};
 use workspace::AppState;
 
 use crate::{
@@ -111,6 +113,7 @@ pub struct ThreadView {
     inspector: Option<Entity<Inspector>>,
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
+    review_presence: SurfacePresence,
     focus_handle: FocusHandle,
     /// Takes the focus from the composer when the transcript is clicked, so that keys scroll it.
     transcript_focus: FocusHandle,
@@ -192,6 +195,7 @@ impl ThreadView {
             inspector: None,
             _inspector_events: None,
             review_open: false,
+            review_presence: SurfacePresence::new(),
             focus_handle: cx.focus_handle(),
             transcript_focus: cx.focus_handle(),
             #[cfg(test)]
@@ -372,14 +376,34 @@ impl Render for ThreadView {
             pulses: self.pulses.clone(),
         };
         let panel_width = inspector::panel_width(window.viewport_size().width);
-        let review = self.review_panel().map(|inspector| {
-            inspector.clone().cached(
-                StyleRefinement::default()
-                    .w(panel_width)
+        let review_open = self.review_panel().is_some();
+        self.review_presence
+            .sync(review_open, SurfaceMotion::side_panel(PanelEdge::Right), cx);
+        let review = self
+            .inspector
+            .as_ref()
+            .filter(|_| self.review_presence.is_mounted())
+            .map(|inspector| {
+                div()
                     .h_full()
-                    .flex_none(),
-            )
-        });
+                    .map(|slot| {
+                        if review_open {
+                            slot.flex_none().w(panel_width)
+                        } else {
+                            slot.absolute().top_0().right_0()
+                        }
+                    })
+                    .child(
+                        self.review_presence.present_side_panel(
+                            "review-panel",
+                            PanelEdge::Right,
+                            inspector
+                                .clone()
+                                .cached(StyleRefinement::default().size_full()),
+                            cx,
+                        ),
+                    )
+            });
         h_flex()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::stop))
@@ -393,6 +417,7 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &RejectOnce, _, cx| {
                 this.answer_permission(PermissionOptionKind::RejectOnce, cx)
             }))
+            .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
