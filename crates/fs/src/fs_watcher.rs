@@ -731,11 +731,15 @@ fn push_notify_event(
         // A rescan event names the subtrees that lost sync (FSEvents
         // `MustScanSubDirs`); only a pathless one (inotify queue overflow) means
         // the whole watched root is suspect.
-        if path_events.is_empty() {
-            path_events.push(PathEvent {
+        let covers_whole_root = event.paths.is_empty()
+            || event.paths.iter().any(|event_path| {
+                path_is_under(root_path, SanitizedPath::new(event_path), case_insensitive)
+            });
+        if covers_whole_root {
+            path_events = vec![PathEvent {
                 path: watched_root.to_path_buf(),
                 kind: Some(PathEventKind::Rescan),
-            });
+            }];
         } else {
             for path_event in &mut path_events {
                 path_event.kind = Some(PathEventKind::Rescan);
@@ -2758,10 +2762,10 @@ mod tests {
     }
 
     #[test]
-    fn extra_push_notify_outside_rescan_uses_watched_root() {
+    fn extra_push_notify_rescan_of_a_parent_uses_watched_root() {
         let event = Event::new(EventKind::Other)
             .set_flag(notify::event::Flag::Rescan)
-            .add_path(PathBuf::from("/other/sub"));
+            .add_path(PathBuf::from("/"));
         let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
         assert_eq!(
             pending,
