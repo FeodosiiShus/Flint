@@ -1,6 +1,6 @@
 name = "XML"
 grammar = "builtin-xml"
-path_suffixes = ["xml", "xsd", "xsl", "xslt", "svg", "plist", "wsdl", "rss", "atom", "xaml", "axaml", "csproj", "fsproj", "vbproj", "vcxproj", "props", "targets", "nuspec", "resx", "config.xml", "pom", "storyboard", "xib", "xcscheme", "xcworkspacedata", "entitlements", "iml", "xlf", "xliff", "kml", "gpx", "dtd", "rng", "jelly"]
+path_suffixes = ["xml", "xsd", "xsl", "xslt", "svg", "plist", "wsdl", "rss", "atom", "xaml", "axaml", "csproj", "fsproj", "vbproj", "vcxproj", "props", "targets", "nuspec", "resx", "config.xml", "pom", "storyboard", "xib", "xcscheme", "xcworkspacedata", "entitlements", "iml", "xlf", "xliff", "kml", "gpx", "rng", "jelly"]
 first_line_pattern = '^<\?xml'
 block_comment = { start = "<!-- ", prefix = "", end = " -->", tab_size = 1 }
 autoclose_before = ";:.,=}])>"

@@ -1,5 +1,7 @@
 ((style_element
+  (start_tag) @_tag
   (raw_text) @injection.content)
+  (#not-match? @_tag "\\slang\\s*=\\s*[\"'][^\"']")
   (#set! injection.language "css"))
 
 ((style_element

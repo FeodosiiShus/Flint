@@ -657,11 +657,12 @@ impl ImageStoreImpl for Entity<LocalImageStore> {
         let load_file = worktree.update(cx, |worktree, cx| {
             worktree.load_binary_file(path.as_ref(), cx)
         });
-        cx.spawn(async move |image_store, cx| {
+        let load_image = cx.background_spawn(async move {
             let LoadedBinaryFile { file, content } = load_file.await?;
-            let image = cx
-                .background_spawn(async move { create_gpui_image(content) })
-                .await?;
+            anyhow::Ok((file, create_gpui_image(content)?))
+        });
+        cx.spawn(async move |image_store, cx| {
+            let (file, image) = load_image.await?;
 
             let entity = cx.new(|cx| ImageItem {
                 id: cx.entity_id().as_non_zero_u64().into(),

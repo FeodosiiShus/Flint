@@ -60,6 +60,7 @@ impl ExtensionLanguageProxy for LanguageServerRegistryProxy {
         self.language_registry
             .available_language_for_name(language.0.as_ref())
             .is_some()
+            && !self.language_registry.is_highlight_only(language)
     }
 
     fn remove_languages(

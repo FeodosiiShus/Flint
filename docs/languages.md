@@ -16,7 +16,7 @@ Flint highlights many languages. Completion, navigation and problems come from l
 | oxlint                 | `oxlint`                                | oxlint is installed, and configured or listed as a dependency                                |
 | Biome                  | `biome`                                 | Biome is configured or listed as a dependency                                                |
 
-Every other language in [Highlighting only](#highlighting-only) has no server unless an extension brings one.
+Biome also checks Svelte and GraphQL files, and ESLint and oxlint check Svelte files. Apart from that, the languages in [Highlighting only](#highlighting-only) have no server unless an extension brings one.
 
 Servers are downloaded the first time they are needed, so that first start needs a network connection. ESLint, oxlint and Biome run from the version installed in your project.
 
@@ -81,6 +81,7 @@ To use your own build of `tsgo`, set its arguments as well:
 
 - ESLint checks a file when you pause typing. To check only on save, set `lsp.eslint.settings.run` to `"onSave"`.
 - If a project uses Biome and doesn't install Prettier, Flint formats with Biome.
+- Saving doesn't reformat the languages in [Highlighting only](#highlighting-only). To format one with Prettier, name it as the formatter: `"languages": { "HTML": { "formatter": "prettier" } }`.
 - oxlint and Biome take their options from `lsp.oxlint.settings` and `lsp.biome.settings`.
 
 ## Java and C#

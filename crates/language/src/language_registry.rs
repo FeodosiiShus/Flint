@@ -681,6 +681,10 @@ impl LanguageRegistry {
         async move { rx.await? }
     }
 
+    pub fn is_highlight_only(&self, name: &LanguageName) -> bool {
+        self.state.read().available_languages.origin(name) == Some(LanguageOrigin::Replaceable)
+    }
+
     pub fn available_language_for_name(self: &Arc<Self>, name: &str) -> Option<AvailableLanguage> {
         let state = self.state.read();
         state.available_languages.find_by_exact_name(name)

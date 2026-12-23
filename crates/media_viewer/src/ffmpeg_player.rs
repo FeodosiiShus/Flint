@@ -8,6 +8,7 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
+    ptr::{self, NonNull},
     sync::{Arc, Once},
     thread,
     time::{Duration, Instant},
@@ -39,6 +40,8 @@ const MAX_CONSECUTIVE_READ_ERRORS: usize = 100;
 /// A codec without a software decoder, such as AV1, only shows by never giving a frame. This many
 /// packets settle it, so that a long video isn't read to its end first.
 const MAX_PACKETS_BEFORE_FIRST_FRAME: usize = 500;
+const MAX_CONSECUTIVE_LATE_FRAMES: usize = 8;
+const RESIZING_THREADS: i32 = 4;
 const OUTPUT_CHANNELS: usize = 2;
 
 pub(crate) struct FfmpegVideoBackend {
@@ -412,7 +415,11 @@ fn decode(path: &Path, shared: &Arc<Shared>) -> Result<()> {
                 }
             }
             Work::DecodeVideo => {
-                let decoded = decoder.next_video()?;
+                let playing_position = {
+                    let state = shared.state.lock();
+                    state.clock.running_since.map(|_| state.clock.now())
+                };
+                let decoded = decoder.next_video(playing_position)?;
                 let mut state = shared.state.lock();
                 if state.requested_seek.is_some() {
                     continue;
@@ -627,9 +634,10 @@ impl MediaDecoder {
         false
     }
 
-    fn next_video(&mut self) -> Result<Option<TimedFrame>> {
+    fn next_video(&mut self, playing_position: Option<f64>) -> Result<Option<TimedFrame>> {
         let mut decoded = frame::Video::empty();
         let mut skipped = None;
+        let mut late_frames = 0;
         let mut sent_packets = 0;
         loop {
             match self.video.decoder.receive_frame(&mut decoded) {
@@ -638,7 +646,12 @@ impl MediaDecoder {
                         timestamp as f64 * self.video.time_base - self.start
                     });
                     self.video_end = time + self.video_frame_seconds;
-                    if self.video_end <= self.seek_target {
+                    let is_late = late_frames < MAX_CONSECUTIVE_LATE_FRAMES
+                        && playing_position.is_some_and(|position| self.video_end <= position);
+                    if is_late {
+                        late_frames += 1;
+                    }
+                    if is_late || self.video_end <= self.seek_target {
                         skipped =
                             Some((time, std::mem::replace(&mut decoded, frame::Video::empty())));
                         continue;
@@ -761,9 +774,11 @@ struct ScalerKey {
 
 struct Scaler {
     key: ScalerKey,
-    context: scaling::Context,
+    context: ScalingContext,
     output: frame::Video,
 }
+
+struct ScalingContext(NonNull<ffmpeg_sys_next::SwsContext>);
 
 impl ScalerKey {
     fn new(frame: &frame::Video) -> Self {
@@ -802,24 +817,37 @@ impl ScalerKey {
     }
 }
 
-impl Scaler {
-    fn new(key: ScalerKey) -> Result<Self> {
+impl ScalingContext {
+    fn new(key: &ScalerKey) -> Result<Self> {
         let (width, height) = key.output_size();
-        let mut context = scaling::Context::get(
-            key.format,
-            key.width,
-            key.height,
-            format::Pixel::BGRA,
-            width,
-            height,
-            scaling::Flags::BILINEAR,
-        )?;
+        let is_resized = (width, height) != (key.width, key.height);
         let full_range = i32::from(key.color_range == color::Range::JPEG);
         unsafe {
+            let context = Self(
+                NonNull::new(ffmpeg_sys_next::sws_alloc_context())
+                    .context("allocating a video scaler")?,
+            );
+            let options = &mut *context.0.as_ptr();
+            options.flags = scaling::Flags::BILINEAR.bits() as _;
+            options.threads = if is_resized { RESIZING_THREADS } else { 1 };
+            options.src_format = ffmpeg_sys_next::AVPixelFormat::from(key.format) as i32;
+            options.src_w = i32::try_from(key.width)?;
+            options.src_h = i32::try_from(key.height)?;
+            options.dst_format = ffmpeg_sys_next::AVPixelFormat::from(format::Pixel::BGRA) as i32;
+            options.dst_w = i32::try_from(width)?;
+            options.dst_h = i32::try_from(height)?;
+            let status = ffmpeg_sys_next::sws_init_context(
+                context.0.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            if status < 0 {
+                return Err(FfmpegError::from(status)).context("preparing a video scaler");
+            }
             let coefficients = ffmpeg_sys_next::sws_getCoefficients(key.conversion_coefficients());
             // Fails for formats that need no color conversion, which is fine to ignore.
             ffmpeg_sys_next::sws_setColorspaceDetails(
-                context.as_mut_ptr(),
+                context.0.as_ptr(),
                 coefficients,
                 full_range,
                 coefficients,
@@ -828,10 +856,32 @@ impl Scaler {
                 1 << 16,
                 1 << 16,
             );
+            Ok(context)
         }
+    }
+
+    fn run(&mut self, input: &frame::Video, output: &mut frame::Video) -> Result<()> {
+        let status = unsafe {
+            ffmpeg_sys_next::sws_scale_frame(self.0.as_ptr(), output.as_mut_ptr(), input.as_ptr())
+        };
+        if status < 0 {
+            return Err(FfmpegError::from(status)).context("scaling a video frame");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScalingContext {
+    fn drop(&mut self) {
+        unsafe { ffmpeg_sys_next::sws_freeContext(self.0.as_ptr()) };
+    }
+}
+
+impl Scaler {
+    fn new(key: ScalerKey) -> Result<Self> {
         Ok(Self {
+            context: ScalingContext::new(&key)?,
             key,
-            context,
             output: frame::Video::empty(),
         })
     }
@@ -1017,6 +1067,54 @@ mod tests {
         assert_eq!(audio.seconds(), 0.4);
         audio.push(0.5, std::iter::repeat_n(0.5, 40));
         assert_eq!(audio.seconds(), 0.7);
+    }
+
+    #[test]
+    fn late_frames_are_skipped_without_freezing_the_picture() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data/red_then_blue.webm");
+        let mut decoder = MediaDecoder::open(&path)?;
+        let frame_seconds = decoder.video_frame_seconds;
+        let mut next_time = |playing_position| {
+            anyhow::Ok(
+                decoder
+                    .next_video(playing_position)?
+                    .context("no frame")?
+                    .time,
+            )
+        };
+
+        let first = next_time(None)?;
+        let position = first + frame_seconds * 3.5;
+        let due = next_time(Some(position))?;
+        assert!(
+            due <= position && position < due + frame_seconds,
+            "the frame of {position} is shown instead of {due}"
+        );
+
+        let overloaded = next_time(Some(f64::MAX))?;
+        let skipped_seconds = MAX_CONSECUTIVE_LATE_FRAMES as f64 * frame_seconds;
+        assert!(
+            (overloaded - due - skipped_seconds - frame_seconds).abs() < frame_seconds / 2.0,
+            "a frame is still shown when decoding can't keep up: {overloaded} after {due}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn large_frames_are_scaled_down_completely() -> Result<()> {
+        let mut frame = frame::Video::new(format::Pixel::YUV420P, 3840, 2160);
+        for (plane, value) in [(0, 235), (1, 128), (2, 128)] {
+            frame.data_mut(plane).fill(value);
+        }
+        let image = Scaler::new(ScalerKey::new(&frame))?.convert(&frame)?;
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (2560, 1440));
+        let pixels = image.as_bytes(0).context("no pixels")?;
+        assert!(
+            pixels.iter().all(|channel| *channel >= 250),
+            "every row is converted to white"
+        );
+        Ok(())
     }
 
     #[test]

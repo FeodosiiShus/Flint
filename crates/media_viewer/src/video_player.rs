@@ -22,6 +22,16 @@ pub enum VideoFrame {
     Image(Arc<RenderImage>),
 }
 
+impl VideoFrame {
+    pub fn address(&self) -> usize {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Surface(surface) => surface.as_concrete_TypeRef() as usize,
+            Self::Image(image) => Arc::as_ptr(image) as usize,
+        }
+    }
+}
+
 pub trait VideoBackend {
     fn status(&self) -> PlaybackStatus;
     fn duration(&self) -> Option<f64>;

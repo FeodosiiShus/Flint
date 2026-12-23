@@ -18,7 +18,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "awk",
             language: arborium_awk::language().into(),
-            highlights: &[arborium_awk::HIGHLIGHTS_QUERY],
+            highlights: &[],
             injections: arborium_awk::INJECTIONS_QUERY,
         },
         HighlightOnlyGrammar {
@@ -141,7 +141,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "jq",
             language: arborium_jq::language().into(),
-            highlights: &[arborium_jq::HIGHLIGHTS_QUERY],
+            highlights: &[],
             injections: arborium_jq::INJECTIONS_QUERY,
         },
         HighlightOnlyGrammar {
@@ -154,7 +154,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
             name: "kdl",
             language: arborium_kdl::language().into(),
             highlights: &[arborium_kdl::HIGHLIGHTS_QUERY],
-            injections: arborium_kdl::INJECTIONS_QUERY,
+            injections: "",
         },
         HighlightOnlyGrammar {
             name: "kotlin",
@@ -201,7 +201,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "nix",
             language: arborium_nix::language().into(),
-            highlights: &[arborium_nix::HIGHLIGHTS_QUERY],
+            highlights: &[],
             injections: arborium_nix::INJECTIONS_QUERY,
         },
         HighlightOnlyGrammar {
@@ -223,7 +223,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
             name: "php",
             language: arborium_php::language().into(),
             highlights: &[arborium_php::HIGHLIGHTS_QUERY],
-            injections: arborium_php::INJECTIONS_QUERY,
+            injections: "",
         },
         HighlightOnlyGrammar {
             name: "powershell",
@@ -252,7 +252,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "rego",
             language: arborium_rego::language().into(),
-            highlights: &[arborium_rego::HIGHLIGHTS_QUERY],
+            highlights: &[],
             injections: arborium_rego::INJECTIONS_QUERY,
         },
         HighlightOnlyGrammar {
@@ -288,7 +288,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "sql",
             language: arborium_sql::language().into(),
-            highlights: &[arborium_sql::HIGHLIGHTS_QUERY],
+            highlights: &[],
             injections: arborium_sql::INJECTIONS_QUERY,
         },
         HighlightOnlyGrammar {
@@ -300,8 +300,8 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "starlark",
             language: arborium_starlark::language().into(),
-            highlights: &[arborium_starlark::HIGHLIGHTS_QUERY],
-            injections: arborium_starlark::INJECTIONS_QUERY,
+            highlights: &[],
+            injections: "",
         },
         HighlightOnlyGrammar {
             name: "svelte",
@@ -325,7 +325,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
             name: "thrift",
             language: arborium_thrift::language().into(),
             highlights: &[arborium_thrift::HIGHLIGHTS_QUERY],
-            injections: arborium_thrift::INJECTIONS_QUERY,
+            injections: "",
         },
         HighlightOnlyGrammar {
             name: "toml",
@@ -336,7 +336,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
         HighlightOnlyGrammar {
             name: "typst",
             language: arborium_typst::language().into(),
-            highlights: &[arborium_typst::HIGHLIGHTS_QUERY],
+            highlights: &[],
             injections: arborium_typst::INJECTIONS_QUERY,
         },
         HighlightOnlyGrammar {
@@ -367,7 +367,7 @@ static GRAMMARS: LazyLock<Vec<HighlightOnlyGrammar>> = LazyLock::new(|| {
             name: "zig",
             language: arborium_zig::language().into(),
             highlights: &[arborium_zig::HIGHLIGHTS_QUERY],
-            injections: arborium_zig::INJECTIONS_QUERY,
+            injections: "",
         },
     ]
 });
@@ -498,6 +498,9 @@ fn has_unsupported_predicate(pattern: &str) -> bool {
 
 fn is_identifier_fallback(pattern: &str) -> bool {
     pattern
+        .split_once(';')
+        .map_or(pattern, |(code, _)| code)
+        .trim_end()
         .strip_prefix('(')
         .and_then(|pattern| pattern.strip_suffix(") @variable"))
         .is_some_and(|kind| {

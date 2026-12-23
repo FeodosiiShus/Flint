@@ -22,6 +22,8 @@ use crate::{
     video_player::{PlaybackStatus, VideoBackend, VideoFrame, create_video_backend},
 };
 
+const PROGRESS_UPDATES_PER_SECOND: f64 = 10.0;
+
 pub struct VideoView {
     item: Entity<VideoItem>,
     focus_handle: FocusHandle,
@@ -29,6 +31,16 @@ pub struct VideoView {
     seek_preview: Option<f32>,
     /// The image of the last rendered frame, which stays in the sprite atlas until it is dropped.
     displayed_image: Option<Arc<RenderImage>>,
+    rendered_playback: Option<PlaybackSnapshot>,
+    is_polling: bool,
+}
+
+#[derive(PartialEq)]
+struct PlaybackSnapshot {
+    status: PlaybackStatus,
+    is_playing: bool,
+    progress_step: u64,
+    frame_address: Option<usize>,
 }
 
 impl VideoView {
@@ -55,7 +67,37 @@ impl VideoView {
             player,
             seek_preview: None,
             displayed_image: None,
+            rendered_playback: None,
+            is_polling: false,
         }
+    }
+
+    fn playback_snapshot(&self) -> PlaybackSnapshot {
+        PlaybackSnapshot {
+            status: self.player.status(),
+            is_playing: self.player.is_playing(),
+            progress_step: (self.player.current_time() * PROGRESS_UPDATES_PER_SECOND) as u64,
+            frame_address: self.player.frame().map(|frame| frame.address()),
+        }
+    }
+
+    fn poll_on_next_frame(&mut self, window: &Window, cx: &Context<Self>) {
+        if std::mem::replace(&mut self.is_polling, true) {
+            return;
+        }
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            view.update(cx, |view, cx| {
+                view.is_polling = false;
+                view.player.poll();
+                if view.rendered_playback != Some(view.playback_snapshot()) {
+                    cx.notify();
+                } else if view.player.needs_animation_frame() {
+                    view.poll_on_next_frame(window, cx);
+                }
+            })
+            .ok();
+        });
     }
 
     #[cfg(test)]
@@ -268,8 +310,9 @@ impl Render for VideoView {
         {
             self.player = fallback;
         }
+        self.rendered_playback = Some(self.playback_snapshot());
         if self.player.needs_animation_frame() {
-            window.request_animation_frame();
+            self.poll_on_next_frame(window, cx);
         }
 
         let background = cx.theme().colors().editor_background;

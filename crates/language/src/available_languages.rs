@@ -150,6 +150,13 @@ impl AvailableLanguages {
             .map(|language| language.name.clone())
     }
 
+    pub(super) fn origin(&self, name: &LanguageName) -> Option<LanguageOrigin> {
+        self.0
+            .iter()
+            .find(|language| &language.name == name)
+            .map(|language| language.origin)
+    }
+
     pub(super) fn find_by_exact_name(&self, name: &str) -> Option<AvailableLanguage> {
         self.0
             .iter()
