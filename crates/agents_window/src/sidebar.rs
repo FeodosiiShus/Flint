@@ -8,9 +8,9 @@ use std::{
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    Animation, AnimationExt as _, App, Context, Empty, Entity, EventEmitter, FocusHandle,
-    Focusable, KeyContext, ListAlignment, ListState, MouseButton, Render, SharedString, Task,
-    Window, ease_out_quint, list,
+    Animation, AnimationExt as _, App, ClickEvent, Context, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, KeyContext, ListAlignment, ListState, MouseButton, Render,
+    SharedString, Subscription, Task, Window, ease_out_quint, list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -25,8 +25,12 @@ use ui::{
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    ArchiveSelectedSession, NewSession, SessionId, ToggleSidebar, harness::Harness, title_strip,
-    window_controls_inset,
+    ArchiveSelectedSession, NewSession, RenameSelectedSession, ToggleHistory, ToggleSidebar,
+    harness::Harness,
+    history::{HistoryEvent, HistoryView},
+    session_worktree,
+    thread_store::{ThreadId, ThreadMetadata, ThreadStore},
+    title_strip, window_controls_inset,
 };
 
 const LIST_OVERDRAW: Pixels = px(400.);
@@ -44,7 +48,7 @@ pub(crate) struct SessionWorktree {
 /// Everything the sidebar draws about one session, compared to decide whether to redraw.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SessionSummary {
-    pub id: SessionId,
+    pub id: ThreadId,
     pub project: Arc<Path>,
     pub harness: Harness,
     pub title: SharedString,
@@ -56,11 +60,31 @@ pub(crate) struct SessionSummary {
     pub last_interaction: DateTime<Utc>,
 }
 
+impl SessionSummary {
+    /// A session whose agent is not running.
+    pub(crate) fn stored(thread: &ThreadMetadata) -> Self {
+        Self {
+            id: thread.id,
+            project: thread.project.clone(),
+            harness: thread.harness,
+            title: thread.display_title(),
+            status: AgentThreadStatus::Completed,
+            activity: None,
+            worktree: thread
+                .is_linked_worktree
+                .then(|| session_worktree(&thread.directory, thread.branch.as_ref())),
+            lines_added: 0,
+            lines_removed: 0,
+            last_interaction: thread.interacted_at,
+        }
+    }
+}
+
 /// The sessions the sidebar lists, in its order: grouped by project, newest interaction first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SidebarSnapshot {
     pub sessions: Vec<SessionSummary>,
-    pub active_session: Option<SessionId>,
+    pub active_session: Option<ThreadId>,
 }
 
 impl SidebarSnapshot {
@@ -96,17 +120,21 @@ impl SidebarSnapshot {
 /// that moment, so the sidebar emits requests instead of calling it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AgentsSidebarEvent {
-    Activate(SessionId),
-    Stop(SessionId),
-    Archive(SessionId),
+    Activate(ThreadId),
+    Stop(ThreadId),
+    Archive(ThreadId),
+    Restore(ThreadId),
+    Delete(ThreadId),
+    Rename { id: ThreadId, title: SharedString },
     NewSession { project: Option<Arc<Path>> },
+    ToggleHistory,
     Hide,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EntryId {
     Project(Arc<Path>),
-    Session(SessionId),
+    Session(ThreadId),
 }
 
 struct ProjectHeader {
@@ -140,6 +168,14 @@ impl ListEntry {
     }
 }
 
+/// The title of a session being edited in its row.
+struct Renaming {
+    id: ThreadId,
+    editor: Entity<Editor>,
+    previous_focus: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
 /// The list of sessions beside the active one.
 ///
 /// It derives its whole list from the snapshot, the filter and the collapsed projects on every
@@ -152,10 +188,13 @@ pub(crate) struct AgentsSidebar {
     snapshot: SidebarSnapshot,
     entries: Vec<ListEntry>,
     selection: Option<EntryId>,
-    hovered_session: Option<SessionId>,
+    hovered_session: Option<ThreadId>,
     collapsed_projects: HashSet<Arc<Path>>,
+    renaming: Option<Renaming>,
+    /// The past sessions, while they are shown in place of the list.
+    history: Option<(Entity<HistoryView>, Subscription)>,
     /// When each session that joined an already filled list appeared, for its fade-in.
-    appeared: HashMap<SessionId, Instant>,
+    appeared: HashMap<ThreadId, Instant>,
     reveal_active_session: bool,
     update_task: Option<Task<()>>,
     #[cfg(test)]
@@ -200,6 +239,8 @@ impl AgentsSidebar {
             selection: None,
             hovered_session: None,
             collapsed_projects: HashSet::new(),
+            renaming: None,
+            history: None,
             appeared: HashMap::new(),
             reveal_active_session: false,
             update_task: None,
@@ -208,7 +249,7 @@ impl AgentsSidebar {
         }
     }
 
-    pub(crate) fn summary(&self, id: SessionId) -> Option<&SessionSummary> {
+    pub(crate) fn summary(&self, id: ThreadId) -> Option<&SessionSummary> {
         self.snapshot
             .sessions
             .iter()
@@ -235,6 +276,11 @@ impl AgentsSidebar {
             self.reveal_active_session = snapshot.active_session.is_some();
         }
         self.snapshot = snapshot;
+        if let Some(Renaming { id, .. }) = self.renaming
+            && self.summary(id).is_none()
+        {
+            self.renaming = None;
+        }
         self.schedule_update_entries(cx);
     }
 
@@ -257,7 +303,8 @@ impl AgentsSidebar {
         let previous_selection = self.selected_index();
         self.rebuild_entries(cx);
         // Preserve measurements for unchanged entries so sticky headers do not flicker.
-        self.apply_list_state_diff(&previous_ids);
+        let ids = self.entries.iter().map(ListEntry::id).collect::<Vec<_>>();
+        splice_changed_items(&self.list_state, &previous_ids, &ids);
 
         if self.selection.is_some() && self.selected_index().is_none() {
             // The selected row is gone, so the row that took its place is selected.
@@ -343,32 +390,11 @@ impl AgentsSidebar {
         self.entries = entries;
     }
 
-    /// Splices only the changed entry range, leaving unchanged item measurements intact.
-    fn apply_list_state_diff(&self, previous_ids: &[EntryId]) {
-        let ids = self.entries.iter().map(ListEntry::id).collect::<Vec<_>>();
-        let prefix_length = previous_ids
-            .iter()
-            .zip(&ids)
-            .take_while(|(previous, next)| previous == next)
-            .count();
-        if prefix_length == previous_ids.len() && prefix_length == ids.len() {
-            return;
-        }
-        let suffix_length = previous_ids
-            .iter()
-            .skip(prefix_length)
-            .rev()
-            .zip(ids.iter().skip(prefix_length).rev())
-            .take_while(|(previous, next)| previous == next)
-            .count();
-        self.list_state.splice(
-            prefix_length..previous_ids.len() - suffix_length,
-            ids.len() - suffix_length - prefix_length,
-        );
-    }
-
     /// Brings the rows' relative times up to date, redrawing only when one reads differently.
     pub(crate) fn refresh_timestamps(&mut self, now: DateTime<Utc>, cx: &mut Context<Self>) {
+        if let Some((history, _)) = &self.history {
+            history.update(cx, |history, cx| history.refresh_timestamps(now, cx));
+        }
         let mut changed = false;
         for entry in &mut self.entries {
             if let ListEntry::Session(session) = entry {
@@ -449,6 +475,10 @@ impl AgentsSidebar {
     }
 
     pub(crate) fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((history, _)) = &self.history {
+            history.update(cx, |history, cx| history.focus_filter(window, cx));
+            return;
+        }
         self.selection = None;
         window.focus(&self.filter_editor.focus_handle(cx), cx);
         cx.notify();
@@ -456,7 +486,7 @@ impl AgentsSidebar {
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_handle.is_focused(window) && self.selection.is_none() {
-            window.focus(&self.filter_editor.focus_handle(cx), cx);
+            self.focus_filter(window, cx);
         }
     }
 
@@ -538,7 +568,7 @@ impl AgentsSidebar {
         }
     }
 
-    fn activate(&mut self, id: SessionId, cx: &mut Context<Self>) {
+    fn activate(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         self.selection = None;
         cx.emit(AgentsSidebarEvent::Activate(id));
         cx.notify();
@@ -586,6 +616,115 @@ impl AgentsSidebar {
         }
     }
 
+    fn rename_selected_session(
+        &mut self,
+        _: &RenameSelectedSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(EntryId::Session(id)) = self.selection {
+            self.start_renaming(id, window, cx);
+        }
+    }
+
+    fn start_renaming(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.summary(id).map(|session| session.title.clone()) else {
+            return;
+        };
+        let previous_focus = window.focused(cx);
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(title, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::Blurred) {
+                    this.finish_renaming(true, window, cx);
+                }
+            },
+        );
+        self.renaming = Some(Renaming {
+            id,
+            editor,
+            previous_focus,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Ends editing a title, which is kept as it was if `accept` is false or nothing is left of
+    /// it. The keyboard goes back to where it was, unless it has already moved on.
+    fn finish_renaming(&mut self, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let title = renaming.editor.read(cx).text(cx).trim().to_string();
+        let is_changed = self
+            .summary(renaming.id)
+            .is_some_and(|session| session.title != title);
+        if accept && is_changed && !title.is_empty() {
+            cx.emit(AgentsSidebarEvent::Rename {
+                id: renaming.id,
+                title: title.into(),
+            });
+        }
+        if renaming.editor.focus_handle(cx).is_focused(window) {
+            window.focus(
+                &renaming
+                    .previous_focus
+                    .unwrap_or_else(|| self.focus_handle.clone()),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Shows the past sessions in place of the list, or the list again. Returns whether they
+    /// are shown now.
+    pub(crate) fn toggle_history(
+        &mut self,
+        store: &Entity<ThreadStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        cx.notify();
+        if self.history.take().is_some() {
+            return false;
+        }
+        self.finish_renaming(true, window, cx);
+        let history = cx.new(|cx| HistoryView::new(store, window, cx));
+        history.update(cx, |history, cx| history.focus_filter(window, cx));
+        let subscription = cx.subscribe(&history, |_, _, event: &HistoryEvent, cx| {
+            cx.emit(match event {
+                HistoryEvent::Open(id) => AgentsSidebarEvent::Activate(*id),
+                HistoryEvent::Archive(id) => AgentsSidebarEvent::Archive(*id),
+                HistoryEvent::Restore(id) => AgentsSidebarEvent::Restore(*id),
+                HistoryEvent::Delete(id) => AgentsSidebarEvent::Delete(*id),
+                HistoryEvent::Closed => AgentsSidebarEvent::ToggleHistory,
+            })
+        });
+        self.history = Some((history, subscription));
+        true
+    }
+
+    pub(crate) fn close_history(&mut self, cx: &mut Context<Self>) {
+        if self.history.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Says in the history, where the user asked for it, what went wrong.
+    pub(crate) fn report_history_problem(&mut self, problem: SharedString, cx: &mut Context<Self>) {
+        if let Some((history, _)) = &self.history {
+            history.update(cx, |history, cx| history.report_problem(problem, cx));
+        }
+    }
+
     fn new_session_in(&mut self, project: Arc<Path>, cx: &mut Context<Self>) {
         self.selection = None;
         self.set_project_collapsed(&project, false, cx);
@@ -598,7 +737,9 @@ impl AgentsSidebar {
         let mut context = KeyContext::new_with_defaults();
         context.add("AgentsSidebar");
         context.add("menu");
-        context.add(if self.filter_editor.focus_handle(cx).is_focused(window) {
+        context.add(if self.renaming.is_some() {
+            "renaming"
+        } else if self.filter_editor.focus_handle(cx).is_focused(window) {
             "searching"
         } else {
             "not_searching"
@@ -855,8 +996,9 @@ impl AgentsSidebar {
         let id = summary.id;
         let selected = self.snapshot.active_session == Some(id);
         let is_hovered = self.hovered_session == Some(id);
+        let renaming = self.renaming.as_ref().filter(|renaming| renaming.id == id);
         let item = session_item(
-            ("agent-session", id),
+            id.element("agent-session"),
             summary,
             session.worktree_highlight_positions.clone(),
         )
@@ -877,10 +1019,19 @@ impl AgentsSidebar {
             }
             cx.notify();
         }))
-        .when(is_hovered, |this| {
+        .when(is_hovered && renaming.is_none(), |this| {
             this.action_slot(self.render_session_action(summary, cx))
         })
-        .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)));
+        .when_some(renaming, |this, renaming| {
+            this.title_slot(self.render_title_editor(&renaming.editor, cx))
+        })
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.click_count() == 2 {
+                this.start_renaming(id, window, cx);
+            } else {
+                this.activate(id, cx);
+            }
+        }));
 
         let row = div().px_2().pb_px().child(
             div()
@@ -896,11 +1047,31 @@ impl AgentsSidebar {
             return row.into_any_element();
         }
         row.with_animation(
-            ("agent-session-appear", id),
+            id.element("agent-session-appear"),
             Animation::new(appear).with_easing(ease_out_quint()),
             |row, delta| row.opacity(delta),
         )
         .into_any_element()
+    }
+
+    fn render_title_editor(
+        &self,
+        editor: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .debug_selector(|| "agent-session-title-editor".into())
+            .flex_1()
+            .min_w_0()
+            .on_action(
+                cx.listener(|this, _: &Confirm, window, cx| this.finish_renaming(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Cancel, window, cx| this.finish_renaming(false, window, cx)),
+            )
+            // A click in the title places the cursor instead of opening the session.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(editor.clone())
     }
 
     fn render_session_action(
@@ -913,7 +1084,7 @@ impl AgentsSidebar {
             AgentThreadStatus::Running | AgentThreadStatus::WaitingForConfirmation => div()
                 .debug_selector(move || format!("agent-session-stop-{id}"))
                 .child(
-                    IconButton::new(("stop-agent-session", id), IconName::Stop)
+                    IconButton::new(id.element("stop-agent-session"), IconName::Stop)
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Error)
                         .style(ButtonStyle::Tinted(TintColor::Error))
@@ -927,7 +1098,7 @@ impl AgentsSidebar {
                 div()
                     .debug_selector(move || format!("agent-session-archive-{id}"))
                     .child(
-                        IconButton::new(("archive-agent-session", id), IconName::Archive)
+                        IconButton::new(id.element("archive-agent-session"), IconName::Archive)
                             .icon_size(IconSize::Small)
                             .tooltip(Tooltip::for_action_title_in(
                                 "Archive Session",
@@ -968,40 +1139,71 @@ impl AgentsSidebar {
     }
 
     fn render_filter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let is_focused = self.filter_editor.focus_handle(cx).is_focused(window);
-        h_flex()
+        let clear = CloseButton::new("clear-session-filter", CloseButtonSize::Inline)
+            .aria_label("Clear search")
+            .tooltip(Tooltip::text("Clear Search"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.clear_filter(window, cx);
+                this.focus_filter(window, cx);
+            }));
+        search_field(&self.filter_editor, clear, window, cx)
             .debug_selector(|| "agents-sidebar-filter".into())
-            .flex_none()
-            .h_7()
-            .mx_2()
-            .mb_1()
-            .px_1p5()
-            .gap_1p5()
-            .rounded(component_corner_radii(cx).input)
-            .border_1()
-            .border_color(if is_focused {
-                colors.border_focused
-            } else {
-                colors.border_variant
-            })
+    }
+
+    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shows_history = self.history.is_some();
+        h_flex().flex_none().px_2().pb_2().pt_1().child(
+            div()
+                .debug_selector(|| "toggle-agents-history".into())
+                .child(
+                    IconButton::new("toggle-agents-history", IconName::Clock)
+                        .icon_size(IconSize::Small)
+                        .toggle_state(shows_history)
+                        .aria_label("History")
+                        .tooltip(Tooltip::for_action_title(
+                            if shows_history {
+                                "Hide History"
+                            } else {
+                                "Show History"
+                            },
+                            &ToggleHistory,
+                        ))
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(AgentsSidebarEvent::ToggleHistory)),
+                        ),
+                ),
+        )
+    }
+
+    fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_filter(window, cx))
             .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        list(
+                            self.list_state.clone(),
+                            cx.processor(Self::render_list_entry),
+                        )
+                        .size_full()
+                        .pb_2(),
+                    )
+                    .children(self.render_message(cx))
+                    .children(self.render_sticky_header(window, cx))
+                    .custom_scrollbars(
+                        Scrollbars::new(ScrollAxes::Vertical)
+                            .tracked_scroll_handle(&self.list_state),
+                        window,
+                        cx,
+                    ),
             )
-            .child(div().min_w_0().flex_1().child(self.filter_editor.clone()))
-            .when(self.has_filter_query(cx), |this| {
-                this.child(
-                    CloseButton::new("clear-session-filter", CloseButtonSize::Inline)
-                        .aria_label("Clear search")
-                        .tooltip(Tooltip::text("Clear Search"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_filter(window, cx);
-                            this.focus_filter(window, cx);
-                        })),
-                )
-            })
     }
 
     fn render_message(&self, cx: &App) -> Option<AnyElement> {
@@ -1049,62 +1251,110 @@ impl Render for AgentsSidebar {
             self.project_header_height = project_header_height;
             self.list_state.remeasure();
         }
-        // Leaves out the title strip: a click there moves the window, which a focusable
-        // element under the pointer would prevent.
-        let sessions = v_flex()
-            .id("agents-sidebar")
-            .key_context(self.dispatch_context(window, cx))
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
-            .on_action(cx.listener(Self::select_first))
-            .on_action(cx.listener(Self::select_last))
-            .on_action(cx.listener(Self::editor_move_down))
-            .on_action(cx.listener(Self::editor_move_up))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::expand_selected_entry))
-            .on_action(cx.listener(Self::collapse_selected_entry))
-            .on_action(cx.listener(Self::archive_selected_session))
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .child(self.render_filter(window, cx))
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        list(
-                            self.list_state.clone(),
-                            cx.processor(Self::render_list_entry),
-                        )
-                        .size_full()
-                        .pb_2(),
-                    )
-                    .children(self.render_message(cx))
-                    .children(self.render_sticky_header(window, cx))
-                    .custom_scrollbars(
-                        Scrollbars::new(ScrollAxes::Vertical)
-                            .tracked_scroll_handle(&self.list_state),
-                        window,
-                        cx,
-                    ),
-            );
+        let list = match &self.history {
+            Some((history, _)) => history.clone().into_any_element(),
+            None => self.render_list(window, cx).into_any_element(),
+        };
         let content = v_flex()
             .size_full()
             .uncovered_surface(cx)
             .child(self.render_title_strip(window, cx))
-            .child(sessions);
+            // Leaves out the title strip: a click there moves the window, which a focusable
+            // element under the pointer would prevent.
+            .child(
+                v_flex()
+                    .id("agents-sidebar")
+                    .track_focus(&self.focus_handle)
+                    .when(self.history.is_none(), |this| {
+                        this.key_context(self.dispatch_context(window, cx))
+                            .on_action(cx.listener(Self::select_next))
+                            .on_action(cx.listener(Self::select_previous))
+                            .on_action(cx.listener(Self::select_first))
+                            .on_action(cx.listener(Self::select_last))
+                            .on_action(cx.listener(Self::editor_move_down))
+                            .on_action(cx.listener(Self::editor_move_up))
+                            .on_action(cx.listener(Self::confirm))
+                            .on_action(cx.listener(Self::cancel))
+                            .on_action(cx.listener(Self::expand_selected_entry))
+                            .on_action(cx.listener(Self::collapse_selected_entry))
+                            .on_action(cx.listener(Self::archive_selected_session))
+                            .on_action(cx.listener(Self::rename_selected_session))
+                    })
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(self.render_bottom_bar(cx)),
+            );
         ui::island(content, cx)
     }
 }
 
+/// Splices only the range of a list that changed, so that the rows around it keep their
+/// measurements and do not flicker.
+pub(crate) fn splice_changed_items<Id: PartialEq>(
+    list_state: &ListState,
+    previous: &[Id],
+    current: &[Id],
+) {
+    let prefix_length = previous
+        .iter()
+        .zip(current)
+        .take_while(|(previous, current)| previous == current)
+        .count();
+    if prefix_length == previous.len() && prefix_length == current.len() {
+        return;
+    }
+    let suffix_length = previous
+        .iter()
+        .skip(prefix_length)
+        .rev()
+        .zip(current.iter().skip(prefix_length).rev())
+        .take_while(|(previous, current)| previous == current)
+        .count();
+    list_state.splice(
+        prefix_length..previous.len() - suffix_length,
+        current.len() - suffix_length - prefix_length,
+    );
+}
+
+/// The field above a list that searches it. `clear` shows while something is typed.
+pub(crate) fn search_field(
+    editor: &Entity<Editor>,
+    clear: CloseButton,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let colors = cx.theme().colors();
+    let is_focused = editor.focus_handle(cx).is_focused(window);
+    h_flex()
+        .flex_none()
+        .h_7()
+        .mx_2()
+        .mb_1()
+        .px_1p5()
+        .gap_1p5()
+        .rounded(component_corner_radii(cx).input)
+        .border_1()
+        .border_color(if is_focused {
+            colors.border_focused
+        } else {
+            colors.border_variant
+        })
+        .child(
+            Icon::new(IconName::MagnifyingGlass)
+                .size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(div().min_w_0().flex_1().child(editor.clone()))
+        .when(!editor.read(cx).text(cx).trim().is_empty(), |this| {
+            this.child(clear)
+        })
+}
+
 /// The fills of the sidebar's rows. The active session is marked in the colour of a control in
 /// use rather than of a selection, since the keyboard is in the session and not in the list.
-fn row_fills(cx: &App) -> ToolbarWidgetColors {
+pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
     if cx.theme().appearance().is_light() {
         // A light island is as bright as the frame's white glass, which would not show on it.
         ToolbarWidgetColors::current(cx)
@@ -1148,7 +1398,7 @@ pub(crate) fn session_item(
 }
 
 /// The glyph the title bar's project tabs show for the same activity.
-fn render_activity(id: SessionId, activity: ActivityIndicatorKind) -> impl IntoElement {
+fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoElement {
     let label = match activity {
         ActivityIndicatorKind::Running => "snake",
         ActivityIndicatorKind::Completed => "completed",
@@ -1159,12 +1409,13 @@ fn render_activity(id: SessionId, activity: ActivityIndicatorKind) -> impl IntoE
     div()
         .debug_selector(move || format!("agent-session-{label}-{id}"))
         .child(
-            ActivityIndicator::new(("agent-session-activity", id), activity).size(IconSize::XSmall),
+            ActivityIndicator::new(id.element("agent-session-activity"), activity)
+                .size(IconSize::XSmall),
         )
 }
 
 /// The byte offsets in `candidate` of the first case-insensitive occurrence of `query`.
-fn fuzzy_match_positions(query: &str, candidate: &str) -> Option<Vec<usize>> {
+pub(crate) fn fuzzy_match_positions(query: &str, candidate: &str) -> Option<Vec<usize>> {
     let query = query.chars().collect::<Vec<_>>();
     if query.is_empty() {
         return Some(Vec::new());

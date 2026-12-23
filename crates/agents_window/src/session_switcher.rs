@@ -8,8 +8,8 @@ use ui::{ActivityIndicator, SurfaceKind, WithScrollbar as _, prelude::*};
 use zed_actions::agents_window::ToggleSessionSwitcher;
 
 use crate::{
-    SessionId,
     sidebar::{SessionSummary, format_timestamp, session_item},
+    thread_store::ThreadId,
 };
 
 const SWITCHER_WIDTH: Rems = rems(27.5);
@@ -24,8 +24,8 @@ pub(crate) struct SwitcherEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionSwitcherEvent {
     /// Shows the session while the user is still choosing.
-    Preview(SessionId),
-    Confirmed(SessionId),
+    Preview(ThreadId),
+    Confirmed(ThreadId),
     Dismissed,
 }
 
@@ -75,7 +75,7 @@ impl SessionSwitcher {
         }
     }
 
-    pub(crate) fn selected_session(&self) -> Option<SessionId> {
+    pub(crate) fn selected_session(&self) -> Option<ThreadId> {
         self.entries
             .get(self.selected_index)
             .map(|entry| entry.session.id)
@@ -204,18 +204,21 @@ impl SessionSwitcher {
             this.confirm_selected(cx);
         };
         div()
-            .id(("session-switcher-entry", id))
+            .id(id.element("session-switcher-entry"))
             .debug_selector(move || format!("session-switcher-entry-{id}"))
             // macOS reports a click with control held, as it is here, as a right click.
             .on_aux_click(cx.listener(move |this, _, _, cx| choose(this, cx)))
             .child(
-                session_item(("session-switcher-item", id), session, Vec::new())
+                session_item(id.element("session-switcher-item"), session, Vec::new())
                     .project_name(entry.project_name.clone())
                     .timestamp(format_timestamp(session.last_interaction, Utc::now()))
                     .when_some(session.activity, |this, activity| {
                         this.status_slot(
-                            ActivityIndicator::new(("session-switcher-activity", id), activity)
-                                .size(IconSize::XSmall),
+                            ActivityIndicator::new(
+                                id.element("session-switcher-activity"),
+                                activity,
+                            )
+                            .size(IconSize::XSmall),
                         )
                     })
                     .selected(index == self.selected_index)

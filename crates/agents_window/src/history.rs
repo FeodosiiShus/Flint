@@ -1,0 +1,642 @@
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc};
+use editor::{Editor, EditorEvent};
+use gpui::{
+    App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment,
+    ListState, Render, SharedString, Subscription, Window, list,
+};
+use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
+use ui::{
+    CloseButton, CloseButtonSize, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _, prelude::*,
+};
+use zed_actions::editor::{MoveDown, MoveUp};
+
+use crate::{
+    ArchiveSelectedSession, DeleteSelectedSession, RestoreSelectedSession, folder_name,
+    sidebar::{
+        SessionSummary, format_timestamp, fuzzy_match_positions, row_fills, search_field,
+        session_item, splice_changed_items,
+    },
+    thread_store::{ThreadId, ThreadStore},
+};
+
+const LIST_OVERDRAW: Pixels = px(400.);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimeBucket {
+    Today,
+    Yesterday,
+    ThisWeek,
+    PastWeek,
+    Older,
+}
+
+impl TimeBucket {
+    fn of(date: NaiveDate, today: NaiveDate) -> Self {
+        if date >= today {
+            return Self::Today;
+        }
+        if date == today - TimeDelta::days(1) {
+            return Self::Yesterday;
+        }
+        let week = date.iso_week();
+        if week == today.iso_week() {
+            Self::ThisWeek
+        } else if week == (today - TimeDelta::days(7)).iso_week() {
+            Self::PastWeek
+        } else {
+            Self::Older
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::ThisWeek => "This Week",
+            Self::PastWeek => "Past Week",
+            Self::Older => "Older",
+        }
+    }
+}
+
+struct HistoryRow {
+    summary: SessionSummary,
+    is_archived: bool,
+    project_name: SharedString,
+    timestamp: SharedString,
+    highlight_positions: Vec<usize>,
+}
+
+enum HistoryItem {
+    Bucket(TimeBucket),
+    Session(Box<HistoryRow>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemId {
+    Bucket(TimeBucket),
+    Session(ThreadId),
+}
+
+impl HistoryItem {
+    fn id(&self) -> ItemId {
+        match self {
+            Self::Bucket(bucket) => ItemId::Bucket(*bucket),
+            Self::Session(row) => ItemId::Session(row.summary.id),
+        }
+    }
+
+    fn session(&self) -> Option<&HistoryRow> {
+        match self {
+            Self::Bucket(_) => None,
+            Self::Session(row) => Some(row),
+        }
+    }
+}
+
+/// What the user asked for. The window owns the sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryEvent {
+    Open(ThreadId),
+    Archive(ThreadId),
+    Restore(ThreadId),
+    Delete(ThreadId),
+    Closed,
+}
+
+/// Every session the user has written in, the archived ones included, latest first.
+pub(crate) struct HistoryView {
+    focus_handle: FocusHandle,
+    filter_editor: Entity<Editor>,
+    store: Entity<ThreadStore>,
+    list_state: ListState,
+    items: Vec<HistoryItem>,
+    selection: Option<ThreadId>,
+    hovered_session: Option<ThreadId>,
+    problem: Option<SharedString>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl EventEmitter<HistoryEvent> for HistoryView {}
+
+impl Focusable for HistoryView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl HistoryView {
+    pub(crate) fn new(
+        store: &Entity<ThreadStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let filter_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Search history…", window, cx);
+            editor
+        });
+        let subscriptions = [
+            cx.subscribe(&filter_editor, |this, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    this.selection = None;
+                    this.update_items(cx);
+                    if this.has_filter_query(cx) {
+                        let first = this.sessions().next().map(|(_, id)| id);
+                        this.selection = first;
+                    }
+                }
+            }),
+            cx.observe(store, |this, _, cx| this.update_items(cx)),
+        ];
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            filter_editor,
+            store: store.clone(),
+            list_state: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
+            items: Vec::new(),
+            selection: None,
+            hovered_session: None,
+            problem: None,
+            _subscriptions: subscriptions,
+        };
+        this.update_items(cx);
+        this
+    }
+
+    fn update_items(&mut self, cx: &mut Context<Self>) {
+        let previous_ids = self.items.iter().map(HistoryItem::id).collect::<Vec<_>>();
+        let previous_position = self.selected_position();
+        let query = self.filter_editor.read(cx).text(cx);
+        let query = query.trim();
+        let now = Utc::now();
+        let today = Local::now().date_naive();
+
+        let mut rows = self
+            .store
+            .read(cx)
+            .entries()
+            .filter_map(|thread| {
+                let project_name = folder_name(&thread.project);
+                let title_match = fuzzy_match_positions(query, &thread.display_title());
+                let branch_matches = thread
+                    .branch
+                    .as_ref()
+                    .is_some_and(|branch| fuzzy_match_positions(query, branch).is_some());
+                if title_match.is_none()
+                    && !branch_matches
+                    && fuzzy_match_positions(query, &project_name).is_none()
+                {
+                    return None;
+                }
+                Some(Box::new(HistoryRow {
+                    summary: SessionSummary::stored(thread),
+                    is_archived: thread.archived,
+                    project_name,
+                    timestamp: format_timestamp(thread.interacted_at, now).into(),
+                    highlight_positions: title_match.unwrap_or_default(),
+                }))
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.summary.last_interaction));
+
+        let mut items = Vec::with_capacity(rows.len());
+        let mut current_bucket = None;
+        for row in rows {
+            let date = row
+                .summary
+                .last_interaction
+                .with_timezone(&Local)
+                .date_naive();
+            let bucket = TimeBucket::of(date, today);
+            if current_bucket != Some(bucket) {
+                current_bucket = Some(bucket);
+                items.push(HistoryItem::Bucket(bucket));
+            }
+            items.push(HistoryItem::Session(row));
+        }
+        self.items = items;
+        let ids = self.items.iter().map(HistoryItem::id).collect::<Vec<_>>();
+        splice_changed_items(&self.list_state, &previous_ids, &ids);
+
+        if self.selection.is_some() && self.selected_position().is_none() {
+            // The selected row is gone, so the row that took its place is selected.
+            self.selection = previous_position
+                .and_then(|position| {
+                    self.sessions()
+                        .nth(position)
+                        .or_else(|| self.sessions().last())
+                })
+                .map(|(_, id)| id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_timestamps(&mut self, now: DateTime<Utc>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for item in &mut self.items {
+            if let HistoryItem::Session(row) = item {
+                let timestamp = format_timestamp(row.summary.last_interaction, now);
+                if row.timestamp != timestamp {
+                    row.timestamp = timestamp.into();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn report_problem(&mut self, problem: SharedString, cx: &mut Context<Self>) {
+        self.problem = Some(problem);
+        cx.notify();
+    }
+
+    /// The sessions in the list with their index in it.
+    fn sessions(&self) -> impl Iterator<Item = (usize, ThreadId)> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| Some((index, item.session()?.summary.id)))
+    }
+
+    /// Where the selected row is among the sessions.
+    fn selected_position(&self) -> Option<usize> {
+        let selection = self.selection?;
+        self.sessions().position(|(_, id)| id == selection)
+    }
+
+    fn selected_row(&self) -> Option<&HistoryRow> {
+        let selection = self.selection?;
+        self.items
+            .iter()
+            .filter_map(HistoryItem::session)
+            .find(|row| row.summary.id == selection)
+    }
+
+    fn select_position(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, id)) = self.sessions().nth(position) else {
+            return;
+        };
+        self.selection = Some(id);
+        self.list_state.scroll_to_reveal_item(index);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn has_filter_query(&self, cx: &App) -> bool {
+        !self.filter_editor.read(cx).text(cx).trim().is_empty()
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_editor
+            .update(cx, |editor, cx| editor.set_text("", window, cx));
+        self.focus_filter(window, cx);
+    }
+
+    pub(crate) fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection = None;
+        window.focus(&self.filter_editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_filter_query(cx) {
+            self.clear_filter(window, cx);
+        } else {
+            cx.emit(HistoryEvent::Closed);
+        }
+    }
+
+    fn editor_move_down(&mut self, _: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_next(&SelectNext, window, cx);
+    }
+
+    fn editor_move_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_previous(&SelectPrevious, window, cx);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.selected_position().map_or(0, |position| position + 1);
+        let next = if next < self.sessions().count() {
+            next
+        } else {
+            0
+        };
+        self.select_position(next, window, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_position() {
+            Some(0) => self.focus_filter(window, cx),
+            Some(position) => self.select_position(position - 1, window, cx),
+            None => self.select_last(&SelectLast, window, cx),
+        }
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_position(0, window, cx);
+    }
+
+    fn select_last(&mut self, _: &SelectLast, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(last) = self.sessions().count().checked_sub(1) {
+            self.select_position(last, window, cx);
+        }
+    }
+
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selection {
+            Some(id) => cx.emit(HistoryEvent::Open(id)),
+            None => self.select_next(&SelectNext, window, cx),
+        }
+    }
+
+    /// Asks for something to be done with a session, and forgets what went wrong before.
+    fn request(&mut self, event: HistoryEvent, cx: &mut Context<Self>) {
+        self.problem = None;
+        cx.emit(event);
+        cx.notify();
+    }
+
+    fn archive_selected(
+        &mut self,
+        _: &ArchiveSelectedSession,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.selected_row().filter(|row| !row.is_archived) {
+            let id = row.summary.id;
+            self.request(HistoryEvent::Archive(id), cx);
+        }
+    }
+
+    fn restore_selected(
+        &mut self,
+        _: &RestoreSelectedSession,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.selected_row().filter(|row| row.is_archived) {
+            let id = row.summary.id;
+            self.request(HistoryEvent::Restore(id), cx);
+        }
+    }
+
+    fn delete_selected(
+        &mut self,
+        _: &DeleteSelectedSession,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.selected_row() {
+            let id = row.summary.id;
+            self.request(HistoryEvent::Delete(id), cx);
+        }
+    }
+
+    fn dispatch_context(&self, window: &Window, cx: &App) -> KeyContext {
+        let mut context = KeyContext::new_with_defaults();
+        context.add("AgentsHistory");
+        context.add("menu");
+        context.add(if self.filter_editor.focus_handle(cx).is_focused(window) {
+            "searching"
+        } else {
+            "not_searching"
+        });
+        context
+    }
+
+    fn render_item(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.items.get(index) {
+            Some(HistoryItem::Bucket(bucket)) => div()
+                .w_full()
+                .px_4()
+                .pt_2()
+                .pb_1()
+                .child(
+                    Label::new(bucket.label())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            Some(HistoryItem::Session(row)) => self.render_session(row, window, cx),
+            None => Empty.into_any_element(),
+        }
+    }
+
+    fn render_session(
+        &self,
+        row: &HistoryRow,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = row.summary.id;
+        let is_hovered = self.hovered_session == Some(id);
+        let has_keyboard_cursor =
+            self.selection == Some(id) && self.focus_handle.contains_focused(window, cx);
+        let item = session_item(id.element("agents-history-item"), &row.summary, Vec::new())
+            .fills(row_fills(cx))
+            .project_name(row.project_name.clone())
+            .timestamp(row.timestamp.clone())
+            .highlight_positions(row.highlight_positions.clone())
+            .when(row.is_archived, |this| {
+                this.archived(true).title_label_color(Color::Muted)
+            })
+            .focused(has_keyboard_cursor)
+            .hovered(is_hovered)
+            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                if *is_hovered {
+                    this.hovered_session = Some(id);
+                } else if this.hovered_session == Some(id) {
+                    this.hovered_session = None;
+                }
+                cx.notify();
+            }))
+            .when(is_hovered, |this| {
+                this.action_slot(self.render_actions(id, row.is_archived, cx))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.request(HistoryEvent::Open(id), cx)));
+        div()
+            .px_2()
+            .pb_px()
+            .child(
+                div()
+                    .debug_selector(move || format!("agents-history-row-{id}"))
+                    .child(item),
+            )
+            .into_any_element()
+    }
+
+    fn render_actions(
+        &self,
+        id: ThreadId,
+        is_archived: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let move_button = if is_archived {
+            div()
+                .debug_selector(move || format!("agents-history-restore-{id}"))
+                .child(
+                    IconButton::new(
+                        id.element("restore-agent-session"),
+                        IconName::GenericRestore,
+                    )
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::for_action_title_in(
+                        "Restore Session",
+                        &RestoreSelectedSession,
+                        &self.focus_handle,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request(HistoryEvent::Restore(id), cx)
+                    })),
+                )
+        } else {
+            div()
+                .debug_selector(move || format!("agents-history-archive-{id}"))
+                .child(
+                    IconButton::new(
+                        id.element("archive-agent-session-in-history"),
+                        IconName::Archive,
+                    )
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::for_action_title_in(
+                        "Archive Session",
+                        &ArchiveSelectedSession,
+                        &self.focus_handle,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request(HistoryEvent::Archive(id), cx)
+                    })),
+                )
+        };
+        h_flex().gap_0p5().child(move_button).child(
+            div()
+                .debug_selector(move || format!("agents-history-delete-{id}"))
+                .child(
+                    IconButton::new(id.element("delete-agent-session"), IconName::Trash)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::for_action_title_in(
+                            "Delete Session",
+                            &DeleteSelectedSession,
+                            &self.focus_handle,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request(HistoryEvent::Delete(id), cx)
+                        })),
+                ),
+        )
+    }
+
+    fn render_problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let problem = self.problem.clone()?;
+        Some(
+            h_flex()
+                .debug_selector(|| "agents-history-problem".into())
+                .flex_none()
+                .items_start()
+                .px_3()
+                .py_2()
+                .gap_1p5()
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(problem).size(LabelSize::Small)),
+                )
+                .child(
+                    CloseButton::new("dismiss-history-problem", CloseButtonSize::Inline)
+                        .aria_label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.problem = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+}
+
+impl Render for HistoryView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let clear = CloseButton::new("clear-history-filter", CloseButtonSize::Inline)
+            .aria_label("Clear search")
+            .tooltip(Tooltip::text("Clear Search"))
+            .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)));
+        let message = self.items.is_empty().then(|| {
+            if self.has_filter_query(cx) {
+                "No sessions match your search."
+            } else {
+                "Sessions you have written in appear here."
+            }
+        });
+        v_flex()
+            .debug_selector(|| "agents-history".into())
+            .key_context(self.dispatch_context(window, cx))
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::editor_move_down))
+            .on_action(cx.listener(Self::editor_move_up))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::archive_selected))
+            .on_action(cx.listener(Self::restore_selected))
+            .on_action(cx.listener(Self::delete_selected))
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(
+                search_field(&self.filter_editor, clear, window, cx)
+                    .debug_selector(|| "agents-history-filter".into()),
+            )
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        list(self.list_state.clone(), cx.processor(Self::render_item))
+                            .size_full()
+                            .pb_2(),
+                    )
+                    .children(message.map(|message| {
+                        div()
+                            .debug_selector(|| "agents-history-empty".into())
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .p_4()
+                            .child(
+                                Label::new(message)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                    }))
+                    .custom_scrollbars(
+                        Scrollbars::new(ScrollAxes::Vertical)
+                            .tracked_scroll_handle(&self.list_state),
+                        window,
+                        cx,
+                    ),
+            )
+            .children(self.render_problem(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,11 +1,13 @@
 mod acp;
 mod harness;
+mod history;
 mod inspector;
 mod open_in_editor;
 mod session_switcher;
 mod sidebar;
 mod text_style;
 mod thread;
+mod thread_store;
 mod thread_view;
 mod usage;
 mod worktree;
@@ -59,9 +61,10 @@ use sidebar::{
 };
 use text_style::{AgentText, text_field};
 use thread::{
-    AgentThread, OptionCategory, OptionChoice, StartOptions, ThreadEvent, ThreadOption,
-    ThreadStatus,
+    AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions, ThreadEvent,
+    ThreadOption, ThreadStatus, sessions::PastSession,
 };
+use thread_store::{ThreadId, ThreadMetadata, ThreadStore};
 use thread_view::ThreadView;
 use thread_view::model_picker::{ModelPickerDelegate, OnPick};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
@@ -78,7 +81,7 @@ actions!(
         NextSession,
         /// Selects the session above the active one.
         PreviousSession,
-        /// Stops the active session's agent and closes its chat.
+        /// Stops the active session's agent and moves the session to the history.
         CloseSession,
         /// Opens the active session's folder in a Flint window.
         OpenSessionFolder,
@@ -94,8 +97,16 @@ actions!(
         ToggleSidebar,
         /// Moves to the search field above the list of sessions.
         FocusSessionFilter,
-        /// Stops the agent of the session selected in the list and closes its chat.
+        /// Shows or hides the sessions of the past in the sidebar.
+        ToggleHistory,
+        /// Stops the agent of the session selected in the list and moves it to the history.
         ArchiveSelectedSession,
+        /// Edits the title of the session selected in the list.
+        RenameSelectedSession,
+        /// Brings the session selected in the history back to the list.
+        RestoreSelectedSession,
+        /// Deletes the session selected in the history for good.
+        DeleteSelectedSession,
     ]
 );
 
@@ -113,6 +124,8 @@ const SIDEBAR_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(300);
 /// editor's title bar does.
 const SESSION_HEADER_HEIGHT: f32 = 37.;
 const ISLAND_EDGE_WIDTH: Pixels = px(1.);
+/// How long the user rests on a session they step to before its agent starts.
+const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const DEFAULT_MODEL_LABEL: &str = "Default";
@@ -126,6 +139,8 @@ pub fn init(cx: &mut App) {
     let agent_processes = AgentProcesses::default();
     agent_processes.kill_on_quit(cx);
     cx.set_global(agent_processes);
+    // Reads the stored sessions ahead of the window that lists them.
+    ThreadStore::global(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -308,10 +323,8 @@ fn is_alive(status: &ThreadStatus) -> bool {
     !matches!(status, ThreadStatus::Failed(_) | ThreadStatus::Closed(_))
 }
 
-type SessionId = usize;
-
 struct AgentSession {
-    id: SessionId,
+    id: ThreadId,
     activity_id: AgentActivityId,
     harness: Harness,
     /// The folder the user chose; the sidebar groups sessions by it.
@@ -320,14 +333,62 @@ struct AgentSession {
     branch: Option<SharedString>,
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
-    /// When the user last started or answered the agent, which orders the sidebar.
-    last_interaction: DateTime<Utc>,
+    history: SessionHistory,
     thread: Entity<AgentThread>,
     view: Entity<ThreadView>,
     /// The model the session reported last, to notice when the user picks
     /// another one.
     model: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a session keeps when another agent takes it up.
+#[derive(Clone)]
+struct SessionHistory {
+    created_at: DateTime<Utc>,
+    /// When the user last started or answered the agent, which orders the sidebar.
+    last_interaction: DateTime<Utc>,
+    /// What the user called the session, until the agent goes by it as well.
+    title_override: Option<SharedString>,
+}
+
+impl SessionHistory {
+    fn new() -> Self {
+        let now = Utc::now();
+        Self {
+            created_at: now,
+            last_interaction: now,
+            title_override: None,
+        }
+    }
+}
+
+impl From<&ThreadMetadata> for SessionHistory {
+    fn from(thread: &ThreadMetadata) -> Self {
+        Self {
+            created_at: thread.created_at,
+            last_interaction: thread.interacted_at,
+            title_override: thread.title_override.clone(),
+        }
+    }
+}
+
+impl AgentSession {
+    fn title(&self, cx: &App) -> SharedString {
+        self.history
+            .title_override
+            .clone()
+            .unwrap_or_else(|| self.thread.read(cx).title.clone())
+    }
+}
+
+/// The stored session shown before its agent runs.
+struct SessionLoad {
+    id: ThreadId,
+    /// Whether it goes on once the harnesses are known.
+    waits_for_harness: bool,
+    problem: Option<SharedString>,
+    _task: Task<()>,
 }
 
 #[derive(Default)]
@@ -431,7 +492,7 @@ fn forget(key: String, cx: &App) {
 struct OpenSessionSwitcher {
     switcher: Entity<SessionSwitcher>,
     /// What the window showed before, which comes back when no session is chosen.
-    previous_session: Option<SessionId>,
+    previous_session: Option<ThreadId>,
     previous_focus: Option<FocusHandle>,
     _subscription: Subscription,
 }
@@ -449,14 +510,14 @@ pub struct AgentsWindow {
     /// Whether the hidden sidebar has a session that finished or waits for the user.
     hidden_sidebar_wants_attention: bool,
     traffic_light_y: Option<Pixels>,
+    store: Entity<ThreadStore>,
+    /// The sessions with an agent. The store has the others.
     sessions: Vec<AgentSession>,
-    /// The projects with sessions, in the order they got their first one.
-    projects: Vec<Arc<Path>>,
-    active_session: Option<SessionId>,
-    /// Every session, the one the user opened last first.
-    recent_sessions: Vec<SessionId>,
+    active_session: Option<ThreadId>,
+    session_load: Option<SessionLoad>,
+    /// The sessions the user opened, the last one first.
+    recent_sessions: Vec<ThreadId>,
     session_switcher: Option<OpenSessionSwitcher>,
-    next_session_id: SessionId,
     folders: Vec<PathBuf>,
     selected_folder: Option<PathBuf>,
     checkouts: FolderCheckouts,
@@ -516,6 +577,7 @@ impl Focusable for AgentsWindow {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.active_session() {
             Some(session) => session.view.focus_handle(cx),
+            None if self.active_session.is_some() => self.focus_handle.clone(),
             None => self.prompt_editor.focus_handle(cx),
         }
     }
@@ -550,6 +612,7 @@ impl AgentsWindow {
             editor
         });
         let sidebar = cx.new(|cx| AgentsSidebar::new(window, cx));
+        let store = ThreadStore::global(cx);
         let agents_window = cx.entity();
         let content = cx.new(|cx| AgentsContent::new(&agents_window, cx));
         // A harness installed while the window was open is picked up when the
@@ -562,6 +625,7 @@ impl AgentsWindow {
             }),
             cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event),
             cx.observe_global::<AgentActivity>(|this, cx| this.sync_sidebar(cx)),
+            cx.observe(&store, |this, _, cx| this.sync_sidebar(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
@@ -588,12 +652,12 @@ impl AgentsWindow {
             sidebar_hidden: remembered_sidebar.hidden,
             hidden_sidebar_wants_attention: false,
             traffic_light_y: None,
+            store,
             sessions: Vec::new(),
-            projects: Vec::new(),
             active_session: None,
+            session_load: None,
             recent_sessions: Vec::new(),
             session_switcher: None,
-            next_session_id: 0,
             folders: Vec::new(),
             selected_folder: None,
             checkouts: FolderCheckouts::default(),
@@ -635,6 +699,7 @@ impl AgentsWindow {
         };
         this.add_folders(folders, cx);
         this.detect_harnesses(cx);
+        this.sync_sidebar(cx);
         this._clock = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(CLOCK_TICK).await;
@@ -884,7 +949,7 @@ impl AgentsWindow {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let start_window = this
+            let resumed = this
                 .update(cx, |this, cx| {
                     let installed_changed = this.installed != installed || !this.harnesses_detected;
                     this.installed = installed;
@@ -908,13 +973,26 @@ impl AgentsWindow {
                     if installed_changed || selected_changed {
                         cx.notify();
                     }
-                    std::mem::take(&mut this.start_when_detected).then_some(this.window_handle)
+                    let starts = std::mem::take(&mut this.start_when_detected);
+                    let loads = this
+                        .session_load
+                        .as_ref()
+                        .filter(|load| load.waits_for_harness)
+                        .map(|load| load.id);
+                    (starts || loads.is_some()).then_some((starts, loads, this.window_handle))
                 })
                 .ok()
                 .flatten();
-            if let Some(window_handle) = start_window {
+            if let Some((starts, loads, window_handle)) = resumed {
                 cx.update_window(window_handle, |_, window, cx| {
-                    this.update(cx, |this, cx| this.start_session(&StartSession, window, cx))
+                    this.update(cx, |this, cx| {
+                        if starts {
+                            this.start_session(&StartSession, window, cx);
+                        }
+                        if let Some(id) = loads {
+                            this.load_session(id, window, cx);
+                        }
+                    })
                 })
                 .ok();
             }
@@ -1156,7 +1234,7 @@ impl AgentsWindow {
     }
 
     /// Remembers the model when the user picks another one inside a session.
-    fn note_session_model(&mut self, id: SessionId, cx: &mut Context<Self>) {
+    fn note_session_model(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) else {
             return;
         };
@@ -1207,26 +1285,70 @@ impl AgentsWindow {
     }
 
     fn active_session(&self) -> Option<&AgentSession> {
-        let active = self.active_session?;
-        self.sessions.iter().find(|session| session.id == active)
+        self.session(self.active_session?)
+    }
+
+    /// The session `id`, if its agent runs.
+    fn session(&self, id: ThreadId) -> Option<&AgentSession> {
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    fn session_mut(&mut self, id: ThreadId) -> Option<&mut AgentSession> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// What the session of `thread` is called now: `/clear` and `/resume` turn to another one.
+    fn session_of(&self, thread: &Entity<AgentThread>) -> Option<ThreadId> {
+        self.sessions
+            .iter()
+            .find(|session| session.thread == *thread)
+            .map(|session| session.id)
     }
 
     /// Sessions in the order the sidebar lists them: grouped by project, the project that got
     /// its first session first, and in it the session the user turned to last first.
-    fn sessions_in_sidebar_order(&self) -> Vec<&AgentSession> {
-        let mut order = Vec::with_capacity(self.sessions.len());
-        for project in &self.projects {
-            let start = order.len();
-            order.extend(
-                self.sessions
-                    .iter()
-                    .filter(|session| session.project == *project),
-            );
-            if let Some(group) = order.get_mut(start..) {
-                group.sort_by_key(|session| std::cmp::Reverse(session.last_interaction));
-            }
+    fn sessions_in_sidebar_order(&self, cx: &App) -> Vec<SessionSummary> {
+        let live_ids = self
+            .sessions
+            .iter()
+            .map(|session| session.id)
+            .collect::<HashSet<_>>();
+        let store = self.store.read(cx);
+        let mut project_starts = HashMap::<Arc<Path>, DateTime<Utc>>::new();
+        let live = self
+            .sessions
+            .iter()
+            .map(|session| (&session.project, session.history.created_at));
+        let stored = store
+            .entries()
+            .map(|thread| (&thread.project, thread.created_at));
+        for (project, created_at) in live.chain(stored) {
+            project_starts
+                .entry(project.clone())
+                .and_modify(|start| *start = (*start).min(created_at))
+                .or_insert(created_at);
         }
-        order
+
+        let mut summaries = self
+            .sessions
+            .iter()
+            .map(|session| Self::session_summary(session, cx))
+            .chain(
+                store
+                    .entries()
+                    .filter(|thread| !thread.archived && !live_ids.contains(&thread.id))
+                    .map(SessionSummary::stored),
+            )
+            .collect::<Vec<_>>();
+        summaries.sort_by(|left, right| {
+            project_starts
+                .get(&left.project)
+                .cmp(&project_starts.get(&right.project))
+                .then_with(|| left.project.cmp(&right.project))
+                .then_with(|| right.last_interaction.cmp(&left.last_interaction))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        summaries
     }
 
     fn session_summary(session: &AgentSession, cx: &App) -> SessionSummary {
@@ -1241,7 +1363,7 @@ impl AgentsWindow {
             id: session.id,
             project: session.project.clone(),
             harness: session.harness,
-            title: thread.title.clone(),
+            title: session.title(cx),
             status: match thread.status {
                 ThreadStatus::Starting | ThreadStatus::Working { .. } => AgentThreadStatus::Running,
                 ThreadStatus::NeedsApproval => AgentThreadStatus::WaitingForConfirmation,
@@ -1254,17 +1376,13 @@ impl AgentsWindow {
             worktree: session.worktree.clone(),
             lines_added,
             lines_removed,
-            last_interaction: session.last_interaction,
+            last_interaction: session.history.last_interaction,
         }
     }
 
     fn sidebar_snapshot(&self, cx: &App) -> SidebarSnapshot {
         SidebarSnapshot {
-            sessions: self
-                .sessions_in_sidebar_order()
-                .into_iter()
-                .map(|session| Self::session_summary(session, cx))
-                .collect(),
+            sessions: self.sessions_in_sidebar_order(cx),
             active_session: self.active_session,
         }
     }
@@ -1295,7 +1413,7 @@ impl AgentsWindow {
     }
 
     /// Runs for every batch of streamed text, so it only compares the one session that changed.
-    fn sync_changed_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+    fn sync_changed_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let changed = self
             .sessions
             .iter()
@@ -1316,19 +1434,28 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
-            AgentsSidebarEvent::Activate(id) => self.activate_session(Some(*id), window, cx),
+            AgentsSidebarEvent::Activate(id) => {
+                self.restore_session(*id, cx);
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.close_history(cx));
+                self.activate_session(Some(*id), window, cx);
+            }
             AgentsSidebarEvent::Stop(id) => {
                 if let Some(session) = self.sessions.iter().find(|session| session.id == *id) {
                     session.thread.update(cx, |thread, cx| thread.cancel(cx));
                 }
             }
             AgentsSidebarEvent::Archive(id) => self.archive_session(*id, window, cx),
+            AgentsSidebarEvent::Restore(id) => self.restore_session(*id, cx),
+            AgentsSidebarEvent::Delete(id) => self.delete_session(*id, window, cx),
+            AgentsSidebarEvent::Rename { id, title } => self.rename_session(*id, title.clone(), cx),
             AgentsSidebarEvent::NewSession { project } => {
                 if let Some(project) = project {
                     self.select_folder(project.to_path_buf(), cx);
                 }
                 self.activate_session(None, window, cx);
             }
+            AgentsSidebarEvent::ToggleHistory => self.toggle_history(&ToggleHistory, window, cx),
             AgentsSidebarEvent::Hide => self.toggle_sidebar(&ToggleSidebar, window, cx),
         }
     }
@@ -1345,6 +1472,19 @@ impl AgentsWindow {
         }
         self.sync_sidebar(cx);
         cx.notify();
+    }
+
+    fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_hidden {
+            self.toggle_sidebar(&ToggleSidebar, window, cx);
+        }
+        let store = self.store.clone();
+        let is_shown = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.toggle_history(&store, window, cx));
+        if !is_shown {
+            window.focus(&self.focus_handle(cx), cx);
+        }
     }
 
     fn focus_session_filter(
@@ -1404,22 +1544,27 @@ impl AgentsWindow {
         cx.notify();
     }
 
+    /// Shows the session and takes the keyboard there. Without an agent, it gets one that loads
+    /// it.
     fn activate_session(
         &mut self,
-        id: Option<SessionId>,
+        id: Option<ThreadId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = id
-            && let Some(activity_id) = self
-                .sessions
-                .iter()
-                .find(|session| session.id == id)
-                .map(|session| session.activity_id)
-        {
-            cx.update_default_global::<AgentActivity, _>(|activity, _| {
-                activity.visit_session(activity_id)
-            });
+        self.visit_session(id, window, cx);
+        if let Some(id) = id {
+            self.load_session(id, window, cx);
+        }
+    }
+
+    fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = id {
+            if let Some(activity_id) = self.session(id).map(|session| session.activity_id) {
+                cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                    activity.visit_session(activity_id)
+                });
+            }
             self.recent_sessions.retain(|recent| *recent != id);
             self.recent_sessions.insert(0, id);
         }
@@ -1431,10 +1576,101 @@ impl AgentsWindow {
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
     /// has to report stays marked.
-    fn show_session(&mut self, id: Option<SessionId>, cx: &mut Context<Self>) {
+    fn show_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
         self.active_session = id;
+        self.session_load = None;
         self.sync_sidebar(cx);
         cx.notify();
+    }
+
+    /// Starts an agent that goes on in the stored session `id`, which is the one shown.
+    fn load_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session(id).is_some() {
+            return;
+        }
+        let Some(stored) = self.store.read(cx).entry(id).cloned() else {
+            return;
+        };
+        let command = self.agent_command(stored.harness).cloned();
+        let waits_for_harness = command.is_none() && !self.harnesses_detected;
+        let problem = (command.is_none() && !waits_for_harness)
+            .then(|| missing_harness_message(stored.harness));
+        let task = match command {
+            Some(command) => {
+                let fs = self.app_state.fs.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let has_folder = fs.is_dir(&stored.directory).await;
+                    this.update_in(cx, |this, window, cx| {
+                        if has_folder {
+                            this.restore_agent(stored, command, window, cx);
+                        } else if let Some(load) = &mut this.session_load {
+                            load.problem = Some(
+                                format!(
+                                    "{} is gone, and the session ran there.",
+                                    stored.directory.display()
+                                )
+                                .into(),
+                            );
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+            }
+            None => Task::ready(()),
+        };
+        self.session_load = Some(SessionLoad {
+            id,
+            waits_for_harness,
+            problem,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn restore_agent(
+        &mut self,
+        stored: ThreadMetadata,
+        command: AgentCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The keyboard may have gone elsewhere since the user chose the session.
+        let takes_focus = self.focus_handle.is_focused(window);
+        let thread = self.restore_thread(
+            StartOptions {
+                harness: stored.harness,
+                command,
+                directory: stored.directory.clone(),
+                model: None,
+                client_version: release_channel::AppVersion::global(cx).to_string(),
+            },
+            PastSession {
+                id: stored.session_id.clone(),
+                cwd: stored.directory.clone(),
+                title: stored.title(),
+                updated_at: None,
+            },
+            cx,
+        );
+        self.insert_session(
+            stored.id,
+            SessionHistory::from(&stored),
+            NewAgentSession {
+                harness: stored.harness,
+                project: stored.project.to_path_buf(),
+                directory: stored.directory,
+                branch: stored.branch,
+                is_linked_worktree: stored.is_linked_worktree,
+                thread,
+            },
+            window,
+            cx,
+        );
+        self.show_session(Some(stored.id), cx);
+        if takes_focus {
+            window.focus(&self.focus_handle(cx), cx);
+        }
     }
 
     fn toggle_session_switcher(
@@ -1448,15 +1684,19 @@ impl AgentsWindow {
         }
         let snapshot = self.sidebar_snapshot(cx);
         let project_labels = snapshot.project_labels();
-        let entries = self
-            .recent_sessions
-            .iter()
-            .filter_map(|id| {
-                let session = snapshot
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == *id)?
-                    .clone();
+        let mut sessions = snapshot.sessions;
+        // The ones not opened since the app started follow, the one used last first.
+        sessions.sort_by_key(|session| {
+            let recency = self
+                .recent_sessions
+                .iter()
+                .position(|recent| *recent == session.id)
+                .unwrap_or(usize::MAX);
+            (recency, std::cmp::Reverse(session.last_interaction))
+        });
+        let entries = sessions
+            .into_iter()
+            .filter_map(|session| {
                 let project_name = project_labels
                     .iter()
                     .find(|(project, _)| *project == session.project)
@@ -1505,6 +1745,9 @@ impl AgentsWindow {
                     return;
                 };
                 self.show_session(open.previous_session, cx);
+                if let Some(id) = open.previous_session {
+                    self.load_session(id, window, cx);
+                }
                 // What was focused in the session itself is not drawn while another one is
                 // previewed, and a menu is gone for good.
                 let focus_handle = open
@@ -1522,7 +1765,7 @@ impl AgentsWindow {
 
     fn step_session(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
         let order = self
-            .sessions_in_sidebar_order()
+            .sessions_in_sidebar_order(cx)
             .into_iter()
             .map(|session| session.id)
             .collect::<Vec<_>>();
@@ -1536,8 +1779,24 @@ impl AgentsWindow {
             .map(|index| index as isize)
             .unwrap_or(if offset > 0 { -1 } else { count });
         let next = (current + offset).rem_euclid(count) as usize;
-        let id = order.get(next).copied();
-        self.activate_session(id, window, cx);
+        let Some(id) = order.get(next).copied() else {
+            return;
+        };
+        self.visit_session(Some(id), window, cx);
+        if self.session(id).is_none() {
+            // Held down, the key passes many sessions, and their agents need not start.
+            let task = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(STEP_LOAD_DELAY).await;
+                this.update_in(cx, |this, window, cx| this.load_session(id, window, cx))
+                    .ok();
+            });
+            self.session_load = Some(SessionLoad {
+                id,
+                waits_for_harness: false,
+                problem: None,
+                _task: task,
+            });
+        }
     }
 
     fn close_session(&mut self, _: &CloseSession, window: &mut Window, cx: &mut Context<Self>) {
@@ -1573,36 +1832,338 @@ impl AgentsWindow {
         }
     }
 
-    /// Closes the session, after asking when its agent is still there to lose.
-    fn archive_session(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+    /// Stops the session's agent and moves the session to the history, after asking when a turn
+    /// would be lost.
+    fn archive_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_stopping(
+            id,
+            "Stop",
+            "The agent is still working. Closing the session stops it. The history keeps the \
+             session.",
+            "Stop Agent",
+            move |this, window, cx| {
+                this.remove_session(id, window, cx);
+                this.store
+                    .update(cx, |store, cx| store.set_archived(id, true, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Runs `stop`, after asking when the session has a running turn.
+    fn confirm_stopping(
+        &mut self,
+        id: ThreadId,
+        verb: &str,
+        detail: &str,
+        button: &'static str,
+        stop: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let running = self
+            .session(id)
+            .filter(|session| session.thread.read(cx).status.is_running());
+        let Some(session) = running else {
+            stop(self, window, cx);
             return;
         };
-        let thread = session.thread.read(cx);
-        if !is_alive(&thread.status) {
-            self.remove_session(id, window, cx);
-            return;
-        }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Stop {}?", thread.title),
-            Some("The agent is still running. Closing the session ends it and its chat."),
-            &["Stop Agent", "Cancel"],
+            &format!("{verb} {}?", session.title(cx)),
+            Some(detail),
+            &[button, "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
-                this.update_in(cx, |this, window, cx| this.remove_session(id, window, cx))?;
+                this.update_in(cx, stop)?;
             }
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
     }
 
+    fn restore_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.store
+            .update(cx, |store, cx| store.set_archived(id, false, cx));
+    }
+
+    fn rename_session(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.set_title_override(id, Some(title.clone()), cx)
+        });
+        if let Some(session) = self.session_mut(id) {
+            session.history.title_override = Some(title);
+            self.tell_agent_title(id, cx);
+        }
+        self.sync_sidebar(cx);
+        cx.notify();
+    }
+
+    /// Hands the agent the title the user gave the session. Until the agent goes by it, the
+    /// title is kept apart from the agent's own.
+    fn tell_agent_title(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let Some(title) = session.history.title_override.clone() else {
+            return;
+        };
+        let thread = session.thread.clone();
+        let Some(renamed) =
+            thread.update(cx, |thread, cx| thread.rename_session(title.clone(), cx))
+        else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            renamed.await.context("naming the agent's session")?;
+            this.update(cx, |this, cx| {
+                // The thread may have gone on to another session, or the user to another title.
+                if let Some(session) = this.session_mut(id)
+                    && session.history.title_override.as_ref() == Some(&title)
+                {
+                    session.history.title_override = None;
+                    let title = session.thread.read(cx).title.clone();
+                    this.store.update(cx, |store, cx| {
+                        store.set_title(id, title, cx);
+                        store.set_title_override(id, None, cx);
+                    });
+                    this.sync_sidebar(cx);
+                    cx.notify();
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Deletes the session here and with its agent, after asking when a turn would be lost.
+    fn delete_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_stopping(
+            id,
+            "Delete",
+            "The agent is still working. Deleting the session stops it.",
+            "Stop and Delete",
+            move |this, window, cx| {
+                let Some(stored) = this.store.read(cx).entry(id).cloned() else {
+                    return;
+                };
+                let own_thread = this
+                    .remove_session(id, window, cx)
+                    .map(|session| session.thread);
+                this.store.update(cx, |store, cx| store.delete(id, cx));
+                this.delete_from_agent(stored, own_thread, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Has the agent delete what it stored of a session: one that runs already, or else one
+    /// started for it.
+    fn delete_from_agent(
+        &mut self,
+        stored: ThreadMetadata,
+        own_thread: Option<Entity<AgentThread>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = &own_thread {
+            thread.update(cx, |thread, cx| thread.cancel(cx));
+        }
+        let running = own_thread
+            .into_iter()
+            .chain(
+                self.sessions
+                    .iter()
+                    .filter(|session| session.harness == stored.harness)
+                    .map(|session| session.thread.clone()),
+            )
+            .find_map(|thread| {
+                let deleted = thread.read(cx).delete_session(&stored.session_id)?;
+                Some((thread, deleted))
+            });
+        let command = self.agent_command(stored.harness).cloned();
+        let launcher = self.services.launcher.clone();
+        let fs = self.app_state.fs.clone();
+        let executor = cx.background_executor().clone();
+        let client_version = release_channel::AppVersion::global(cx).to_string();
+        let harness = stored.harness;
+        cx.spawn(async move |this, cx| {
+            let result = if let Some((thread, deleted)) = running {
+                let result = deleted.await;
+                drop(thread);
+                result
+            } else if let Some(command) = command {
+                let directory = if fs.is_dir(&stored.directory).await {
+                    stored.directory
+                } else {
+                    launcher.home_directory()
+                };
+                let options = StartOptions {
+                    harness,
+                    command,
+                    directory,
+                    model: None,
+                    client_version,
+                };
+                thread::delete_unloaded_session(options, stored.session_id, launcher, &executor)
+                    .await
+            } else {
+                log::info!("{} is not installed to delete its session", harness.name());
+                Ok(())
+            };
+            if let Err(error) = result {
+                log::error!("deleting a session of {}: {error:#}", harness.name());
+                this.update(cx, |this, cx| {
+                    let problem = format!(
+                        "{} still has the deleted session: {error:#}",
+                        harness.name()
+                    );
+                    this.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.report_history_problem(problem.into(), cx)
+                    });
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Stores the session as it is now, once the agent has given it an id.
+    fn save_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let thread = session.thread.read(cx);
+        let Some(session_id) = thread.session_id() else {
+            return;
+        };
+        let session_id = SharedString::from(session_id.to_string());
+        let title = Some(thread.title.clone()).filter(|title| title != thread::UNTITLED);
+        let history = session.history.clone();
+        let stored = match self.store.read(cx).entry(id) {
+            Some(stored) => ThreadMetadata {
+                session_id,
+                title: title.or_else(|| stored.title.clone()),
+                title_override: history.title_override,
+                interacted_at: history.last_interaction,
+                archived: false,
+                ..stored.clone()
+            },
+            None => ThreadMetadata {
+                id,
+                session_id,
+                harness: session.harness,
+                title,
+                title_override: history.title_override,
+                project: session.project.clone(),
+                directory: session.directory.clone(),
+                branch: session.branch.clone(),
+                is_linked_worktree: session.worktree.is_some(),
+                created_at: history.created_at,
+                interacted_at: history.last_interaction,
+                archived: false,
+            },
+        };
+        self.store.update(cx, |store, cx| store.save(stored, cx));
+    }
+
+    /// Notes that the user wrote to the agent or answered it.
+    fn touch_session(&mut self, id: ThreadId, wrote: bool, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id) {
+            session.history.last_interaction = Utc::now();
+            if wrote || self.store.read(cx).entry(id).is_some() {
+                self.save_session(id, cx);
+            }
+        }
+    }
+
+    /// Keeps the stored session in step with the one the agent has open now.
+    fn follow_session_change(
+        &mut self,
+        id: ThreadId,
+        session_id: &SharedString,
+        change: SessionChange,
+        cx: &mut Context<Self>,
+    ) {
+        match change {
+            SessionChange::Started | SessionChange::Replaced => {
+                let has_conversation = self
+                    .session(id)
+                    .is_some_and(|session| session.thread.read(cx).has_conversation());
+                if self.store.read(cx).entry(id).is_some() {
+                    self.store.update(cx, |store, cx| {
+                        store.set_session_id(id, session_id.clone(), cx)
+                    });
+                } else if has_conversation {
+                    self.save_session(id, cx);
+                }
+                self.tell_agent_title(id, cx);
+            }
+            SessionChange::Switched => self.follow_session_switch(id, session_id, cx),
+        }
+    }
+
+    /// The agent of `id` went on to another conversation: the session it leaves stays in the
+    /// list to be opened again, and the one it opens takes its place on screen.
+    fn follow_session_switch(
+        &mut self,
+        id: ThreadId,
+        session_id: &SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(harness) = self.session(id).map(|session| session.harness) else {
+            return;
+        };
+        let store = self.store.read(cx);
+        if store
+            .entry(id)
+            .is_some_and(|stored| stored.session_id == *session_id)
+        {
+            return;
+        }
+        let stored = store
+            .entry_of_session(harness, session_id)
+            .cloned()
+            .filter(|stored| {
+                self.session(stored.id)
+                    .is_none_or(|session| !session.thread.read(cx).status.is_running())
+            });
+        let next_id = stored
+            .as_ref()
+            .map_or_else(ThreadId::new, |stored| stored.id);
+        // One agent at a time goes on in a session.
+        self.stop_agent(next_id, cx);
+        self.recent_sessions.retain(|recent| *recent != next_id);
+        let followed = |shown: &mut ThreadId| {
+            if *shown == id {
+                *shown = next_id;
+            }
+        };
+        self.recent_sessions.iter_mut().for_each(followed);
+        self.active_session.iter_mut().for_each(followed);
+        if let Some(open) = &mut self.session_switcher {
+            open.previous_session.iter_mut().for_each(followed);
+        }
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        session.id = next_id;
+        session.history = stored
+            .as_ref()
+            .map_or_else(SessionHistory::new, SessionHistory::from);
+        if session.thread.read(cx).has_conversation() {
+            self.save_session(next_id, cx);
+        }
+        self.sync_sidebar(cx);
+        cx.notify();
+    }
+
     fn running_sessions(&self, cx: &App) -> usize {
         self.sessions
             .iter()
-            .filter(|session| is_alive(&session.thread.read(cx).status))
+            .filter(|session| session.thread.read(cx).status.is_running())
             .count()
     }
 
@@ -1630,7 +2191,7 @@ impl AgentsWindow {
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
-            Some("Closing the window ends every session in it."),
+            Some("Closing the window stops its agents. You can open their sessions again later."),
             &["Stop and Close", "Cancel"],
             cx,
         );
@@ -1648,21 +2209,27 @@ impl AgentsWindow {
         false
     }
 
-    fn remove_session(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.session_after_removal(id);
-        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
-            return;
-        };
+    /// Ends the session's agent, and nothing else about the session.
+    fn stop_agent(&mut self, id: ThreadId, cx: &mut Context<Self>) -> Option<AgentSession> {
+        let index = self.sessions.iter().position(|session| session.id == id)?;
         let session = self.sessions.remove(index);
-        self.projects.retain(|project| {
-            self.sessions
-                .iter()
-                .any(|session| session.project == *project)
-        });
         let activity_id = session.activity_id;
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.remove_session(activity_id)
         });
+        self.watch_usage_of_live_sessions(cx);
+        Some(session)
+    }
+
+    /// Ends the session's agent and shows another session if this one was shown.
+    fn remove_session(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AgentSession> {
+        let next = self.session_after_removal(id, cx);
+        let session = self.stop_agent(id, cx);
         self.recent_sessions.retain(|recent| *recent != id);
         if let Some(open) = &mut self.session_switcher
             && open.previous_session == Some(id)
@@ -1670,21 +2237,31 @@ impl AgentsWindow {
             open.previous_session = next;
         }
         if self.active_session == Some(id) {
-            self.activate_session(next, window, cx);
+            if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+                self.show_session(next, cx);
+            } else {
+                self.activate_session(next, window, cx);
+            }
         }
         self.sync_sidebar(cx);
-        self.watch_usage_of_live_sessions(cx);
         cx.notify();
+        session
     }
 
     /// The session shown once `id` is gone: the nearest one of its project, below it before
-    /// above it, or else the nearest one of the other projects.
-    fn session_after_removal(&self, id: SessionId) -> Option<SessionId> {
-        let order = self.sessions_in_sidebar_order();
+    /// above it, or else the nearest one of the other projects. Only one whose agent runs, as
+    /// closing a session is no reason to start an agent.
+    fn session_after_removal(&self, id: ThreadId, cx: &App) -> Option<ThreadId> {
+        let order = self.sessions_in_sidebar_order(cx);
         let position = order.iter().position(|session| session.id == id)?;
         let (above, below) = order.split_at(position);
         let (removed, below) = below.split_first()?;
-        let nearest = || below.iter().chain(above.iter().rev());
+        let nearest = || {
+            below
+                .iter()
+                .chain(above.iter().rev())
+                .filter(|session| self.session(session.id).is_some())
+        };
         nearest()
             .find(|session| session.project == removed.project)
             .or_else(|| nearest().next())
@@ -1697,9 +2274,14 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let stored = || {
+            let stored = self.store.read(cx).entry(self.active_session?)?;
+            Some(stored.directory.clone())
+        };
         if let Some(directory) = self
             .active_session()
             .map(|session| session.directory.clone())
+            .or_else(stored)
         {
             open_in_editor::show_in_editor(directory, window, cx);
         }
@@ -1964,14 +2546,38 @@ impl AgentsWindow {
         cx.new(|cx| AgentThread::start(options, prompt, launcher, Some(language_registry), cx))
     }
 
+    /// Starts an agent that goes on in `session`, which it stored.
+    fn restore_thread(
+        &self,
+        options: StartOptions,
+        session: PastSession,
+        cx: &mut Context<Self>,
+    ) -> Entity<AgentThread> {
+        let launcher = self.services.launcher.clone();
+        let language_registry = self.app_state.languages.clone();
+        cx.new(|cx| AgentThread::restore(options, session, launcher, Some(language_registry), cx))
+    }
+
     fn add_session(
         &mut self,
         new_session: NewAgentSession,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.next_session_id;
-        self.next_session_id += 1;
+        let id = ThreadId::new();
+        self.insert_session(id, SessionHistory::new(), new_session, window, cx);
+        self.activate_session(Some(id), window, cx);
+    }
+
+    /// Lists a session whose agent runs from now on.
+    fn insert_session(
+        &mut self,
+        id: ThreadId,
+        history: SessionHistory,
+        new_session: NewAgentSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let thread = new_session.thread;
         let view = cx.new(|cx| {
             ThreadView::new(
@@ -1989,6 +2595,9 @@ impl AgentsWindow {
         });
         let subscriptions = vec![
             cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
+                let Some(id) = this.session_of(thread) else {
+                    return;
+                };
                 match event {
                     ThreadEvent::SpawnSession { prompt, title } => {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
@@ -1998,9 +2607,15 @@ impl AgentsWindow {
                     | ThreadEvent::EntryUpdated(_)
                     | ThreadEvent::EntriesRemoved(_)
                     | ThreadEvent::EntriesReset
-                    | ThreadEvent::QueueChanged
-                    | ThreadEvent::MessageSent
-                    | ThreadEvent::SessionChanged { .. } => return,
+                    | ThreadEvent::QueueChanged => return,
+                    ThreadEvent::MessageSent => {
+                        this.touch_session(id, true, cx);
+                        return;
+                    }
+                    ThreadEvent::SessionChanged { session_id, change } => {
+                        this.follow_session_change(id, session_id, *change, cx);
+                        return;
+                    }
                     ThreadEvent::OptionsChanged => this.note_session_model(id, cx),
                     ThreadEvent::StatusChanged
                     | ThreadEvent::TitleChanged
@@ -2032,10 +2647,15 @@ impl AgentsWindow {
                 if stopped {
                     this.watch_usage_of_live_sessions(cx);
                 }
-                if matches!(status, Some(ThreadStatus::Working { .. }))
-                    && let Some(session) = this.sessions.iter_mut().find(|session| session.id == id)
-                {
-                    session.last_interaction = Utc::now();
+                if matches!(status, Some(ThreadStatus::Working { .. })) {
+                    this.touch_session(id, false, cx);
+                }
+                let thread = thread.read(cx);
+                // While another session loads, the title may already be that one's.
+                if thread.status != ThreadStatus::Starting {
+                    let title = thread.title.clone();
+                    this.store
+                        .update(cx, |store, cx| store.set_title(id, title, cx));
                 }
                 this.sync_changed_session(id, cx);
                 cx.notify();
@@ -2045,7 +2665,9 @@ impl AgentsWindow {
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 move |this, thread, cx| {
-                    this.sync_changed_session(id, cx);
+                    if let Some(id) = this.session_of(&thread) {
+                        this.sync_changed_session(id, cx);
+                    }
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();
                     if changed_files != previous {
@@ -2065,9 +2687,6 @@ impl AgentsWindow {
             }),
         ];
         let project: Arc<Path> = new_session.project.into();
-        if !self.projects.contains(&project) {
-            self.projects.push(project.clone());
-        }
         let worktree = new_session
             .is_linked_worktree
             .then(|| session_worktree(&new_session.directory, new_session.branch.as_ref()));
@@ -2081,7 +2700,7 @@ impl AgentsWindow {
                 directory: new_session.directory,
                 branch: new_session.branch,
                 worktree,
-                last_interaction: Utc::now(),
+                history,
                 thread,
                 view,
                 model: None,
@@ -2089,14 +2708,13 @@ impl AgentsWindow {
             },
         );
         self.watch_usage_of_live_sessions(cx);
-        self.activate_session(Some(id), window, cx);
     }
 
     /// Starts `prompt` in a new session beside `source`, with the same agent
     /// in the same checkout, as Kiro's `/spawn` asks.
     fn spawn_session(
         &mut self,
-        source: SessionId,
+        source: ThreadId,
         prompt: String,
         title: Option<SharedString>,
         window: &mut Window,
@@ -2140,16 +2758,20 @@ impl AgentsWindow {
         );
     }
 
-    /// Replaces the active session, when its agent failed, with a new one started the same way.
+    /// Gives the active session, when its agent failed or never started, a new one.
     fn retry_session(&mut self, _: &RetrySession, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.active_session() else {
+            if let Some(id) = self.active_session {
+                self.load_session(id, window, cx);
+            }
             return;
         };
         let thread = session.thread.read(cx);
         if is_alive(&thread.status) {
             return;
         }
-        let gone = session.id;
+        let id = session.id;
+        let history = session.history.clone();
         let harness = session.harness;
         let project = session.project.to_path_buf();
         let directory = session.directory.clone();
@@ -2172,19 +2794,16 @@ impl AgentsWindow {
             client_version: release_channel::AppVersion::global(cx).to_string(),
         };
         let thread = match stored {
-            Some(stored) => {
-                let launcher = self.services.launcher.clone();
-                let language_registry = self.app_state.languages.clone();
-                cx.new(|cx| {
-                    AgentThread::restore(options, stored, launcher, Some(language_registry), cx)
-                })
-            }
+            Some(stored) => self.restore_thread(options, stored, cx),
             None => self.start_thread(options, prompt, cx),
         };
         if !queue.is_empty() {
             thread.update(cx, |thread, cx| thread.inherit_queue(queue, cx));
         }
-        self.add_session(
+        self.stop_agent(id, cx);
+        self.insert_session(
+            id,
+            history,
             NewAgentSession {
                 harness,
                 project,
@@ -2196,7 +2815,7 @@ impl AgentsWindow {
             window,
             cx,
         );
-        self.remove_session(gone, window, cx);
+        self.activate_session(Some(id), window, cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -2737,6 +3356,80 @@ impl AgentsWindow {
             )
     }
 
+    fn render_close_session_button(cx: &mut Context<Self>) -> impl IntoElement {
+        CloseButton::new("close-session", CloseButtonSize::Header)
+            .aria_label("Stop and close session")
+            .tooltip(Tooltip::for_action_title(
+                "Stop and Close Session",
+                &CloseSession,
+            ))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.close_session(&CloseSession, window, cx)),
+            )
+    }
+
+    /// A stored session whose agent does not run yet, or could not be started.
+    fn render_unloaded_session(
+        &self,
+        stored: &ThreadMetadata,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let header = title_strip(window, cx)
+            .debug_selector(|| "agents-session-header".into())
+            .w_full()
+            .pl(if self.sidebar_hidden {
+                window_controls_inset(window, cx)
+            } else {
+                px(12.)
+            })
+            .gap_2()
+            .children(self.render_show_sidebar_button(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(Label::new(stored.display_title()).truncate())
+                    .child(
+                        Label::new(folder_and_branch(&stored.project, stored.branch.as_ref()))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+            )
+            .child(Self::render_close_session_button(cx));
+        let problem = self
+            .session_load
+            .as_ref()
+            .and_then(|load| load.problem.clone())
+            .map(|problem| {
+                v_flex()
+                    .debug_selector(|| "agents-session-problem".into())
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .gap_3()
+                    .child(
+                        div()
+                            .max_w(rems(32.))
+                            .text_center()
+                            .child(Label::new(problem).color(Color::Muted)),
+                    )
+                    .child(
+                        div().debug_selector(|| "retry-session-load".into()).child(
+                            Button::new("retry-session-load", "Try Again")
+                                .style(ButtonStyle::Outlined)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.retry_session(&RetrySession, window, cx)
+                                })),
+                        ),
+                    )
+            });
+        v_flex().size_full().child(header).children(problem)
+    }
+
     fn render_session(
         &self,
         session: &AgentSession,
@@ -2814,17 +3507,7 @@ impl AgentsWindow {
                         })),
                 ),
             )
-            .child(
-                CloseButton::new("close-session", CloseButtonSize::Header)
-                    .aria_label("Stop and close session")
-                    .tooltip(Tooltip::for_action_title(
-                        "Stop and Close Session",
-                        &CloseSession,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_session(&CloseSession, window, cx)
-                    })),
-            );
+            .child(Self::render_close_session_button(cx));
         let (header_buttons, inspector_strip) = match review_width {
             Some(width) => (
                 None,
@@ -2882,7 +3565,7 @@ impl AgentsWindow {
                                             .flex_1()
                                             .min_w_0()
                                             .gap_2()
-                                            .child(Label::new(thread.title.clone()).truncate())
+                                            .child(Label::new(session.title(cx)).truncate())
                                             .child(
                                                 Label::new(subtitle)
                                                     .size(LabelSize::Small)
@@ -3042,6 +3725,15 @@ impl AgentsWindow {
         if let Some(session) = self.active_session() {
             return self.render_session(session, window, cx).into_any_element();
         }
+        let stored = self
+            .active_session
+            .and_then(|id| self.store.read(cx).entry(id).cloned());
+        if let Some(stored) = stored {
+            let page = self
+                .render_unloaded_session(&stored, window, cx)
+                .into_any_element();
+            return ui::island(page, cx).into_any_element();
+        }
         let show_sidebar = self.render_show_sidebar_button(cx).map(|button| {
             title_strip(window, cx)
                 .absolute()
@@ -3124,6 +3816,7 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::open_session_folder))
             .on_action(cx.listener(Self::retry_session))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_history))
             .on_action(cx.listener(Self::focus_session_filter))
             .on_action(cx.listener(Self::toggle_session_switcher))
             .on_action(cx.listener(Self::toggle_review))
@@ -3220,8 +3913,12 @@ fn missing_harness_message(harness: Harness) -> SharedString {
 }
 
 fn session_subtitle(session: &AgentSession) -> String {
-    let mut parts = vec![folder_name(&session.project).to_string()];
-    if let Some(branch) = &session.branch {
+    folder_and_branch(&session.project, session.branch.as_ref())
+}
+
+fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
+    let mut parts = vec![folder_name(project).to_string()];
+    if let Some(branch) = branch {
         parts.push(branch.to_string());
     }
     parts.join(" · ")
@@ -3271,6 +3968,8 @@ fn folder_name(path: &Path) -> SharedString {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod saved_sessions_tests;
 #[cfg(test)]
 mod window_swap_tests;
 #[cfg(test)]

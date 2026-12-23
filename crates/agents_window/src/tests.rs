@@ -183,7 +183,7 @@ pub(crate) mod window {
         harness: Harness,
         prompt: &str,
         cx: &mut VisualTestContext,
-    ) -> SessionId {
+    ) -> ThreadId {
         let id = view.update_in(cx, |this, window, cx| {
             let thread = this.start_thread(
                 StartOptions {
@@ -707,16 +707,9 @@ pub(crate) mod window {
 
         cx.dispatch_action(CloseSession);
         assert!(
-            cx.has_pending_prompt(),
-            "a running agent is not stopped silently"
+            !cx.has_pending_prompt(),
+            "no turn runs, and the history keeps the session"
         );
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert_eq!(titles(&view, &mut cx), ["second", "first"]);
-
-        cx.dispatch_action(CloseSession);
-        cx.simulate_prompt_answer("Stop Agent");
-        cx.run_until_parked();
         assert_eq!(titles(&view, &mut cx), ["second"]);
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, Some(second)));
 
@@ -753,7 +746,7 @@ pub(crate) mod window {
     #[gpui::test]
     async fn closing_the_window_asks_while_agents_run(cx: &mut TestAppContext) {
         let app_state = init(cx);
-        let launcher = echo_agent();
+        let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         assert!(cx.simulate_close(), "an empty window closes at once");
 
@@ -764,9 +757,9 @@ pub(crate) mod window {
         cx.run_until_parked();
         view.read_with(&cx, |this, _| assert_eq!(this.sessions.len(), 1));
 
-        launcher.agent().exit();
+        crate::sidebar::tests::end_turn(&launcher.agent());
         cx.run_until_parked();
-        assert!(cx.simulate_close(), "nothing runs, so nothing is asked");
+        assert!(cx.simulate_close(), "no turn runs, so nothing is asked");
     }
 
     /// Runs commands the way a missing program would, and records them.
@@ -1294,15 +1287,9 @@ pub(crate) mod window {
         }
         let order = |cx: &mut VisualTestContext| {
             view.read_with(cx, |this, cx| {
-                this.sessions_in_sidebar_order()
+                this.sessions_in_sidebar_order(cx)
                     .into_iter()
-                    .map(|session| {
-                        format!(
-                            "{}: {}",
-                            folder_name(&session.project),
-                            session.thread.read(cx).title
-                        )
-                    })
+                    .map(|session| format!("{}: {}", folder_name(&session.project), session.title))
                     .collect::<Vec<_>>()
             })
         };
@@ -5056,14 +5043,14 @@ mod keyboard {
     }
 }
 
-mod shell {
+pub(crate) mod shell {
     use gpui::{Modifiers, TestAppContext};
     use serde_json::json;
 
     use super::*;
     use crate::sidebar::tests::TestWindow;
 
-    fn install_every_harness(window: &mut TestWindow) {
+    pub(crate) fn install_every_harness(window: &mut TestWindow) {
         window.view.update(&mut window.cx, |this, cx| {
             this.installed = Harness::ALL
                 .iter()
@@ -5348,7 +5335,7 @@ mod shell {
         window.cx.dispatch_action(RetrySession);
         window.draw();
         let retried = window.active().expect("the new session is shown");
-        assert_ne!(retried, failed);
+        assert_eq!(retried, failed, "it stays the same session");
         assert_eq!(window.rows(), ["app", "  one"]);
         assert_eq!(window.launcher.agents.lock().len(), 2);
         assert_eq!(active_thread_entries(&window), 1, "the task is sent again");
