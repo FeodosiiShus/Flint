@@ -4,7 +4,7 @@
 
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -15,13 +15,17 @@ use std::{
 use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla,
-    Pixels, Rems, ScrollHandle, SharedString, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, linear_color_stop, linear_gradient, px, rems,
+    AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, deferred, linear_color_stop, linear_gradient, px,
+    rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
-use ui::{CircularProgress, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
+use ui::{
+    CircularProgress, ContextMenu, LoadingGate, PopoverMenu, PopoverMenuHandle, SurfaceMotion,
+    SurfacePresence, Tooltip, prelude::*,
+};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{
@@ -74,6 +78,24 @@ pub(crate) enum ComposerEvent {
     OpenTerminal,
 }
 
+/// The panel of a harness that is open above the composer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HarnessPanel {
+    Kiro(KiroTab),
+    Omp(OmpTab),
+}
+
+/// What tells the cards above the composer apart, so that each comes in once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ComposerCard {
+    SignIn,
+    Permissions,
+    Elicitation(EntityId),
+    Activity,
+    KiroStatus,
+    OmpStatus,
+}
+
 pub(crate) struct ComposerArea {
     pub(super) thread: Entity<AgentThread>,
     pub(super) composer: Entity<Editor>,
@@ -90,6 +112,14 @@ pub(crate) struct ComposerArea {
     /// The tab of Kiro's panel that is open, if any.
     pub(super) kiro_tab: Option<KiroTab>,
     pub(super) omp_tab: Option<OmpTab>,
+    /// The harness panel drawn last, which is still drawn while it fades out.
+    harness_panel: Option<HarnessPanel>,
+    harness_panel_presence: SurfacePresence,
+    pub(super) harness_panel_scroll: ScrollHandle,
+    pub(super) harness_panel_loading: LoadingGate,
+    pub(super) suggestions_loading: LoadingGate,
+    /// The cards above the composer now; `None` until it is drawn for the first time.
+    cards: Option<HashMap<ComposerCard, SurfacePresence>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     /// The parts of the activity bar shown the other way than at first.
     pub(super) toggled_sections: HashSet<ActivitySection>,
@@ -183,6 +213,12 @@ impl ComposerArea {
             pasted_images: Vec::new(),
             kiro_tab: None,
             omp_tab: None,
+            harness_panel: None,
+            harness_panel_presence: SurfacePresence::new(),
+            harness_panel_scroll: ScrollHandle::new(),
+            harness_panel_loading: LoadingGate::new(),
+            suggestions_loading: LoadingGate::new(),
+            cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
             queued_edit: None,
@@ -902,6 +938,83 @@ impl ComposerArea {
     }
 }
 
+impl ComposerArea {
+    fn is_harness_panel_loading(&self, cx: &App) -> bool {
+        let thread = self.thread.read(cx);
+        match self.harness_panel {
+            Some(HarnessPanel::Kiro(KiroTab::Knowledge)) => {
+                thread.kiro().is_some_and(|kiro| kiro.knowledge.is_none())
+            }
+            Some(HarnessPanel::Kiro(_)) | None => false,
+            Some(HarnessPanel::Omp(tab)) => {
+                (thread.omp.loading && thread.omp.config.is_none())
+                    || (tab == OmpTab::Tree && thread.omp.extension.tree_loading)
+            }
+        }
+    }
+
+    /// The open panel of the harness, or the closed one while it fades out.
+    fn render_harness_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open_panel = self
+            .kiro_tab
+            .map(HarnessPanel::Kiro)
+            .or(self.omp_tab.map(HarnessPanel::Omp));
+        if open_panel.is_some() {
+            if !self.harness_panel_presence.is_mounted() {
+                self.harness_panel_scroll.set_offset(Point::default());
+            }
+            self.harness_panel = open_panel;
+        }
+        self.harness_panel_presence
+            .sync(open_panel.is_some(), SurfaceMotion::INLINE_CARD, cx);
+        if !self.harness_panel_presence.is_mounted() {
+            self.harness_panel = None;
+        }
+        self.harness_panel_loading
+            .set_loading(self.is_harness_panel_loading(cx), cx);
+        let panel = match self.harness_panel? {
+            HarnessPanel::Kiro(tab) => self.render_kiro_panel(tab, cx),
+            HarnessPanel::Omp(tab) => self.render_omp_panel(tab, cx),
+        }?;
+        Some(self.harness_panel_presence.present(
+            "harness-panel",
+            SurfaceMotion::INLINE_CARD,
+            true,
+            panel,
+            cx,
+        ))
+    }
+
+    /// Brings in the cards that were not there before. An answered card goes at once: what it
+    /// asked is gone, and the next one may already stand in its place.
+    fn present_cards(
+        &mut self,
+        cards: Vec<(ComposerCard, AnyElement)>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let is_first_frame = self.cards.is_none();
+        let presences = self.cards.get_or_insert_default();
+        presences.retain(|key, _| cards.iter().any(|(card, _)| card == key));
+        cards
+            .into_iter()
+            .map(|(key, card)| {
+                presences
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let mut presence = SurfacePresence::new();
+                        if is_first_frame {
+                            presence.show_at_once();
+                        } else {
+                            presence.show();
+                        }
+                        presence
+                    })
+                    .present("composer-card", SurfaceMotion::INLINE_CARD, true, card, cx)
+            })
+            .collect()
+    }
+}
+
 impl Focusable for ComposerArea {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
@@ -917,19 +1030,50 @@ impl Render for ComposerArea {
         let elicitations = self
             .elicitation_cards
             .iter()
-            .map(|card| card.clone().into_any_element())
+            .map(|card| {
+                (
+                    ComposerCard::Elicitation(card.entity_id()),
+                    card.clone().into_any_element(),
+                )
+            })
             .collect::<Vec<_>>();
+        let with_key = |key: ComposerCard| move |card: AnyElement| (key, card);
         let cards = self
             .render_sign_in(cx)
+            .map(with_key(ComposerCard::SignIn))
             .into_iter()
-            .chain(self.render_permissions(window, cx))
+            .chain(
+                self.render_permissions(window, cx)
+                    .map(with_key(ComposerCard::Permissions)),
+            )
             .chain(elicitations)
-            .chain(self.render_activity_bar(cx))
-            .chain(self.render_kiro_status(cx))
-            .chain(self.render_kiro_panel(cx))
-            .chain(self.render_omp_status(cx))
-            .chain(self.render_omp_panel(cx))
+            .chain(
+                self.render_activity_bar(cx)
+                    .map(with_key(ComposerCard::Activity)),
+            )
+            .chain(
+                self.render_kiro_status(cx)
+                    .map(with_key(ComposerCard::KiroStatus)),
+            )
+            .chain(
+                self.render_omp_status(cx)
+                    .map(with_key(ComposerCard::OmpStatus)),
+            )
             .collect::<Vec<_>>();
+        let mut cards = self.present_cards(cards, cx);
+        let mut leaving_panel = None;
+        if let Some(panel) = self.render_harness_panel(cx) {
+            if self.harness_panel_presence.is_shown() {
+                cards.push(panel);
+            } else {
+                leaving_panel = Some(panel);
+            }
+        }
+        let is_searching = self
+            .suggestions
+            .as_ref()
+            .is_some_and(|suggestions| suggestions.searching);
+        self.suggestions_loading.set_loading(is_searching, cx);
         let suggestions = self.render_suggestions(cx);
         let composer = self.render_composer(cx);
         let footer = self.render_footer(cx);
@@ -973,7 +1117,21 @@ impl Render for ComposerArea {
                         )
                     })
                     .children(suggestions.map(|suggestions| div().flex_none().child(suggestions)))
-                    .child(div().flex_none().child(composer))
+                    .child(div().relative().flex_none().child(composer).children(
+                        leaving_panel.map(|panel| {
+                            // Closed, it has no room of its own any more: it fades out where
+                            // it stood, over the transcript.
+                            deferred(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .bottom(relative(1.))
+                                    .w_full()
+                                    .pb_2()
+                                    .child(panel),
+                            )
+                        }),
+                    ))
                     .child(div().flex_none().child(footer)),
             )
     }

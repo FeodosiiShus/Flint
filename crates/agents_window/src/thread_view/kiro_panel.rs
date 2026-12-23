@@ -140,8 +140,7 @@ impl ComposerArea {
             .then(|| status_row(IconName::ArrowCircle, "Compacting the conversation…".into()))
     }
 
-    pub(super) fn render_kiro_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let tab = self.kiro_tab?;
+    pub(super) fn render_kiro_panel(&self, tab: KiroTab, cx: &Context<Self>) -> Option<AnyElement> {
         self.thread.read(cx).kiro()?;
         let tabs = KiroTab::ALL
             .into_iter()
@@ -194,6 +193,7 @@ impl ComposerArea {
                         .id("kiro-panel-body")
                         .max_h(rems(18.))
                         .overflow_y_scroll()
+                        .track_scroll(&self.harness_panel_scroll)
                         .gap_1()
                         .child(body),
                 )
@@ -635,7 +635,10 @@ impl ComposerArea {
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         match &kiro.knowledge {
-            None => rows.push(muted("Loading the knowledge bases…")),
+            None if self.harness_panel_loading.placeholder_visible() => {
+                rows.push(muted("Loading the knowledge bases…"))
+            }
+            None => {}
             Some(entries) if entries.is_empty() => rows.push(muted(
                 "No knowledge bases. Add a folder to let Kiro search it.",
             )),

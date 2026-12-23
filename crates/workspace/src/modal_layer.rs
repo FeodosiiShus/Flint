@@ -1,10 +1,8 @@
-use std::time::Instant;
-
 use gpui::{
     AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, ManagedView,
-    MouseButton, Point, Subscription, Task, WeakFocusHandle, anchored,
+    MouseButton, Point, Subscription, WeakFocusHandle, anchored,
 };
-use ui::{SurfaceMotion, prelude::*, surfaces_move};
+use ui::{SurfaceMotion, SurfacePresence, prelude::*};
 
 #[derive(Debug)]
 pub enum DismissDecision {
@@ -128,26 +126,21 @@ pub struct ActiveModal {
     _subscriptions: [Subscription; 2],
     previous_focus_handle: Option<FocusHandle>,
     focus_handle: FocusHandle,
-    /// Tells this showing of the modal from earlier ones, so it comes in with its own motion
-    /// even when the same view is shown again.
-    presentation: usize,
+    presence: SurfacePresence,
 }
 
 /// How a dismissed modal was placed, kept while it fades out.
 struct ClosingModal {
     view: AnyView,
-    presentation: usize,
+    presence: SurfacePresence,
     render_bare: bool,
     fade_out_background: bool,
     anchor_position: Option<Point<Pixels>>,
-    since: Instant,
-    _removal: Task<()>,
 }
 
 pub struct ModalLayer {
     active_modal: Option<ActiveModal>,
     closing_modal: Option<ClosingModal>,
-    presentations: usize,
     // Kept alive (hidden) rather than dropped on dismissal so `ReopenLastPicker`
     // can reveal it again with its exact prior state. Left intact across
     // non-reopenable modals (e.g. the command palette), which may trigger the reopen.
@@ -175,7 +168,6 @@ impl ModalLayer {
         Self {
             active_modal: None,
             closing_modal: None,
-            presentations: 0,
             stashed_modal: None,
             reveal_stash_when_free: false,
             dismiss_on_focus_lost: false,
@@ -223,16 +215,14 @@ impl ModalLayer {
         let focus_handle = cx.focus_handle();
         let modal_focus_handle = modal.focus_handle(cx);
         let dismiss_subscription = modal.subscribe_dismiss(window, cx);
-        // A view is drawn once per frame, so a modal shown again while it still fades out stops
-        // fading and comes back in.
-        if self
+        // A view is drawn once per frame, so a modal shown again while it still fades out comes
+        // back from where it is.
+        let mut presence = self
             .closing_modal
-            .as_ref()
-            .is_some_and(|closing| closing.view.entity_id() == modal.view().entity_id())
-        {
-            self.closing_modal = None;
-        }
-        self.presentations += 1;
+            .take_if(|closing| closing.view.entity_id() == modal.view().entity_id())
+            .map(|closing| closing.presence)
+            .unwrap_or_default();
+        presence.show();
         self.active_modal = Some(ActiveModal {
             modal,
             _subscriptions: [
@@ -245,7 +235,7 @@ impl ModalLayer {
             ],
             previous_focus_handle,
             focus_handle,
-            presentation: self.presentations,
+            presence,
         });
         cx.defer_in(window, move |_, window, cx| {
             window.focus(&modal_focus_handle, cx);
@@ -302,14 +292,21 @@ impl ModalLayer {
 
         if let Some(active_modal) = self.active_modal.take() {
             let reopenable = focus_handle_is_reopenable(&active_modal.modal.focus_handle(cx), cx);
-            self.fade_out(&active_modal, cx);
-            if let Some(previous_focus) = active_modal.previous_focus_handle
-                && active_modal.focus_handle.contains_focused(window, cx)
+            let ActiveModal {
+                modal,
+                presence,
+                previous_focus_handle,
+                focus_handle,
+                _subscriptions,
+            } = active_modal;
+            self.fade_out(modal.as_ref(), presence, cx);
+            if let Some(previous_focus) = previous_focus_handle
+                && focus_handle.contains_focused(window, cx)
             {
                 previous_focus.focus(window, cx);
             }
             if reopenable {
-                self.stashed_modal = Some(active_modal.modal);
+                self.stashed_modal = Some(modal);
             }
             cx.notify();
         }
@@ -324,27 +321,22 @@ impl ModalLayer {
     }
 
     /// Keeps a dismissed modal on screen, inert, while it fades out.
-    fn fade_out(&mut self, modal: &ActiveModal, cx: &mut Context<Self>) {
-        let exit = SurfaceMotion::DIALOG.exit;
-        if !surfaces_move(cx) || exit.is_zero() {
+    fn fade_out(
+        &mut self,
+        modal: &dyn ModalViewHandle,
+        mut presence: SurfacePresence,
+        cx: &mut Context<Self>,
+    ) {
+        presence.hide(SurfaceMotion::DIALOG, cx);
+        if !presence.is_mounted() {
             return;
         }
-        let removal = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(exit).await;
-            this.update(cx, |this, cx| {
-                this.closing_modal = None;
-                cx.notify();
-            })
-            .ok();
-        });
         self.closing_modal = Some(ClosingModal {
-            view: modal.modal.view(),
-            presentation: modal.presentation,
-            render_bare: modal.modal.render_bare(cx),
-            fade_out_background: modal.modal.fade_out_background(cx),
-            anchor_position: modal.modal.anchor_position(cx),
-            since: cx.background_executor().now(),
-            _removal: removal,
+            view: modal.view(),
+            presence,
+            render_bare: modal.render_bare(cx),
+            fade_out_background: modal.fade_out_background(cx),
+            anchor_position: modal.anchor_position(cx),
         });
     }
 
@@ -364,15 +356,16 @@ impl ModalLayer {
 
 impl Render for ModalLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.closing_modal
+            .take_if(|closing| !closing.presence.is_mounted());
         let closing = self.closing_modal.as_ref().map(|closing| {
             let placement = ModalPlacement {
                 view: closing.view.clone(),
-                presentation: closing.presentation,
+                presence: &closing.presence,
                 render_bare: closing.render_bare,
                 fade_out_background: closing.fade_out_background,
                 anchor_position: closing.anchor_position,
                 ready: true,
-                leaving_since: Some(closing.since),
             };
             // A modal that is going away blocks nothing: the window beneath takes the clicks.
             placement.render(div().absolute().size_full().inset_0(), None, cx)
@@ -384,12 +377,11 @@ impl Render for ModalLayer {
 
         let placement = ModalPlacement {
             view: active_modal.modal.view(),
-            presentation: active_modal.presentation,
+            presence: &active_modal.presence,
             render_bare: active_modal.modal.render_bare(cx),
             fade_out_background: active_modal.modal.fade_out_background(cx),
             anchor_position: active_modal.modal.anchor_position(cx),
             ready: active_modal.modal.surface_ready(cx),
-            leaving_since: None,
         };
         let active = if placement.render_bare {
             placement.render(div().absolute().size_full().inset_0(), None, cx)
@@ -424,57 +416,51 @@ impl Render for ModalLayer {
 }
 
 /// Where and how one showing of a modal is drawn, whether it is coming in or fading out.
-struct ModalPlacement {
+struct ModalPlacement<'a> {
     view: AnyView,
-    presentation: usize,
+    presence: &'a SurfacePresence,
     render_bare: bool,
     fade_out_background: bool,
     anchor_position: Option<Point<Pixels>>,
     ready: bool,
-    leaving_since: Option<Instant>,
 }
 
-impl ModalPlacement {
+impl ModalPlacement<'_> {
     fn render(self, layer: Div, focus_handle: Option<&FocusHandle>, cx: &App) -> AnyElement {
         let motion = SurfaceMotion::DIALOG;
-        let presentation = self.presentation;
         if self.render_bare {
             return layer
-                .child(motion.present_when_ready(
-                    ("modal", presentation),
-                    self.view,
-                    self.ready,
-                    self.leaving_since,
-                    cx,
-                ))
+                .child(
+                    self.presence
+                        .present("modal", motion, self.ready, self.view, cx),
+                )
                 .into_any_element();
         }
 
-        let modal_content = motion.present_when_ready(
-            ("modal", presentation),
+        let modal_content = self.presence.present(
+            "modal",
+            motion,
+            self.ready,
             h_flex()
                 .occlude()
                 .child(self.view)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 }),
-            self.ready,
-            self.leaving_since,
             cx,
         );
         // The wash fades with the modal but stays where it is: it covers the whole window.
         let wash = self.fade_out_background.then(|| {
             let mut background = cx.theme().colors().elevated_surface_background;
             background.fade_out(0.2);
-            SurfaceMotion {
-                offset: Point::default(),
-                ..motion
-            }
-            .present_when_ready(
-                ("modal-wash", presentation),
-                div().absolute().size_full().inset_0().bg(background),
+            self.presence.present(
+                "modal-wash",
+                SurfaceMotion {
+                    offset: Point::default(),
+                    ..motion
+                },
                 self.ready,
-                self.leaving_since,
+                div().absolute().size_full().inset_0().bg(background),
                 cx,
             )
         });
@@ -507,6 +493,8 @@ impl ModalPlacement {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use gpui::{Focusable, Modifiers, TestAppContext, point};
 
@@ -589,6 +577,51 @@ mod tests {
         assert!(
             !modal_layer.read_with(cx, |modal_layer, _| modal_layer.has_active_modal()),
             "a click outside an anchored modal should dismiss it"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_dismissed_modal_fades_out_and_the_next_one_opens_settled(cx: &mut TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| ModalHost {
+            modal_layer: cx.new(|_| ModalLayer::new()),
+        });
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        let modal_layer = host.read_with(cx, |host, _| host.modal_layer.clone());
+        let open = |cx: &mut gpui::VisualTestContext| {
+            modal_layer.update_in(cx, |modal_layer, window, cx| {
+                modal_layer.toggle_modal(window, cx, |_, cx| AnchoredTestModal {
+                    focus_handle: cx.focus_handle(),
+                    anchor_position: Some(point(px(150.), px(90.))),
+                });
+            });
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        open(cx);
+        let settled = cx.debug_bounds(MODAL_SELECTOR);
+        assert!(settled.is_some());
+
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::none());
+        assert!(!modal_layer.read_with(cx, |modal_layer, _| modal_layer.has_active_modal()));
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds(MODAL_SELECTOR).is_some(),
+            "a dismissed modal is drawn while it fades out"
+        );
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(MODAL_SELECTOR), None);
+
+        open(cx);
+        assert_eq!(
+            cx.debug_bounds(MODAL_SELECTOR),
+            settled,
+            "the next modal is not affected by the one that left"
         );
     }
 }

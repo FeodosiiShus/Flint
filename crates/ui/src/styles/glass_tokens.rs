@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use gpui::{App, BoxShadow, Hsla, Pixels, hsla, px};
 use theme::ActiveTheme as _;
 
@@ -36,21 +34,6 @@ const FRAME_HAIRLINE_STRENGTH: f32 = 0.5;
 /// composers and the timeline.
 pub const GLASS_TEXT_SIZE: Pixels = px(15.);
 pub const GLASS_LINE_HEIGHT: f32 = 1.5;
-
-/// The two durations of glass motion: a control's state changing, and a surface or row coming
-/// in. Both decelerate with `ease_out_quint`.
-pub const GLASS_MOTION_SHORT: Duration = Duration::from_millis(120);
-pub const GLASS_MOTION_LONG: Duration = Duration::from_millis(220);
-
-/// How long a glass motion of `duration` runs: Reduce Motion asks for state changes to happen at
-/// once.
-pub fn glass_motion_duration(duration: Duration, reduce_motion: bool) -> Duration {
-    if reduce_motion {
-        Duration::ZERO
-    } else {
-        duration
-    }
-}
 
 /// The specular rim of glass, drawn as a 1 px inset shadow along the top edge.
 pub fn glass_highlight() -> Hsla {
@@ -217,20 +200,6 @@ mod tests {
     fn text_reads_at_fifteen_with_room_between_lines() {
         assert_eq!(GLASS_TEXT_SIZE, px(15.));
         assert_eq!(GLASS_TEXT_SIZE * GLASS_LINE_HEIGHT, px(22.5));
-    }
-
-    #[test]
-    fn reduce_motion_makes_glass_motion_instant() {
-        assert_eq!(GLASS_MOTION_SHORT, Duration::from_millis(120));
-        assert_eq!(GLASS_MOTION_LONG, Duration::from_millis(220));
-        assert_eq!(
-            glass_motion_duration(GLASS_MOTION_LONG, false),
-            GLASS_MOTION_LONG
-        );
-        assert_eq!(
-            glass_motion_duration(GLASS_MOTION_LONG, true),
-            Duration::ZERO
-        );
     }
 }
 

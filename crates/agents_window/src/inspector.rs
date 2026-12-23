@@ -19,8 +19,8 @@ use gpui::{
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, GLASS_RADIUS_SMALL, IconButtonShape, ToolbarWidgetColors,
-    Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, GLASS_RADIUS_SMALL, IconButtonShape, LoadingGate,
+    ToolbarWidgetColors, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -116,6 +116,11 @@ enum TreeRow {
         text: SharedString,
         depth: usize,
     },
+    /// Holds the place of rows that are not there yet, and says so once that takes a while.
+    Loading {
+        text: &'static str,
+        depth: usize,
+    },
 }
 
 struct ChangedFile {
@@ -147,6 +152,7 @@ pub struct Inspector {
     filter_results: Vec<PathBuf>,
     filter_searching: bool,
     filter_walk: Task<()>,
+    loading: LoadingGate,
     focus_handle: FocusHandle,
     changes_list: ListState,
     /// The diffs drawn so far, ready to draw again.
@@ -206,6 +212,7 @@ impl Inspector {
             filter_results: Vec::new(),
             filter_searching: false,
             filter_walk: Task::ready(()),
+            loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
             changes_list: ListState::new(0, ListAlignment::Top, CHANGES_OVERDRAW).measure_all(),
             prepared_diffs: HashMap::default(),
@@ -571,6 +578,18 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Whether something the panel shows is still being read.
+    fn is_loading(&self) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| matches!(tab.content, FileContent::Loading))
+            || self
+                .listings
+                .values()
+                .any(|listing| matches!(listing, Listing::Loading))
+            || self.filter_searching
+    }
+
     fn change_status(&self, path: &Path) -> Option<Color> {
         change_status(&self.changes, path)
     }
@@ -907,7 +926,11 @@ impl Inspector {
                     })),
             ));
         let body = match &tab.content {
-            FileContent::Loading => message("Loading…").into_any_element(),
+            FileContent::Loading => div()
+                .when(self.loading.placeholder_visible(), |this| {
+                    this.child(message("Loading…"))
+                })
+                .into_any_element(),
             FileContent::Failed(error) => message(error.clone()).into_any_element(),
             FileContent::Loaded { editor, .. } => div()
                 .size_full()
@@ -1023,8 +1046,8 @@ impl Inspector {
                 return;
             }
             Some(Listing::Loading) | None => {
-                rows.push(TreeRow::Message {
-                    text: "Loading…".into(),
+                rows.push(TreeRow::Loading {
+                    text: "Loading…",
                     depth,
                 });
                 return;
@@ -1054,14 +1077,16 @@ impl Inspector {
 
     fn collect_matches(&self, rows: &mut Vec<TreeRow>) {
         if self.filter_results.is_empty() {
-            let text = if self.filter_searching {
-                "Searching…"
+            rows.push(if self.filter_searching {
+                TreeRow::Loading {
+                    text: "Searching…",
+                    depth: 0,
+                }
             } else {
-                "No matching files"
-            };
-            rows.push(TreeRow::Message {
-                text: text.into(),
-                depth: 0,
+                TreeRow::Message {
+                    text: "No matching files".into(),
+                    depth: 0,
+                }
             });
             return;
         }
@@ -1172,6 +1197,13 @@ impl Inspector {
             TreeRow::Message { text, depth } => {
                 tree_message(text.clone(), *depth).into_any_element()
             }
+            TreeRow::Loading { text, depth } => {
+                if self.loading.placeholder_visible() {
+                    named("inspector-tree-loading", tree_message(*text, *depth)).into_any_element()
+                } else {
+                    tree_message("", *depth).into_any_element()
+                }
+            }
         }
     }
 }
@@ -1188,6 +1220,7 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
+        self.loading.set_loading(self.is_loading(), cx);
         let width = panel_width(window.viewport_size().width);
         let show_tree = self.tree_requested || width >= px(TREE_VISIBLE_MIN_WIDTH);
         let content = match self

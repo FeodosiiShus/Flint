@@ -41,8 +41,8 @@ use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu, Indicator,
-    IslandMetrics, KeyBinding, PopoverMenu, PopoverMenuHandle, ToolbarWidgetColors, Tooltip,
-    prelude::*, utils::TRAFFIC_LIGHT_PADDING,
+    IslandMetrics, KeyBinding, PanelEdge, PopoverMenu, PopoverMenuHandle, SurfaceMotion,
+    SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*, utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -507,6 +507,7 @@ pub struct AgentsWindow {
     /// The width the user dragged the sidebar to, or `None` for the default.
     sidebar_width: Option<Pixels>,
     sidebar_hidden: bool,
+    sidebar_presence: SurfacePresence,
     /// Whether the hidden sidebar has a session that finished or waits for the user.
     hidden_sidebar_wants_attention: bool,
     traffic_light_y: Option<Pixels>,
@@ -650,6 +651,7 @@ impl AgentsWindow {
             content,
             sidebar_width: remembered_sidebar.width,
             sidebar_hidden: remembered_sidebar.hidden,
+            sidebar_presence: SurfacePresence::new(),
             hidden_sidebar_wants_attention: false,
             traffic_light_y: None,
             store,
@@ -2868,15 +2870,29 @@ impl AgentsWindow {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.sidebar_presence.present_side_panel(
+            "agents-sidebar",
+            PanelEdge::Left,
+            AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full()),
+            cx,
+        );
+        if self.sidebar_hidden {
+            // It fades out over the content, which has its room already.
+            let metrics = IslandMetrics::current(cx);
+            return div()
+                .absolute()
+                .top(metrics.gap)
+                .bottom(metrics.gap)
+                .left(metrics.column_gap)
+                .child(panel);
+        }
         div()
             .debug_selector(|| "agents-window-sidebar".into())
             .relative()
             .flex_none()
             .w(self.fitted_sidebar_width(window, cx))
             .h_full()
-            .child(
-                AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full()),
-            )
+            .child(panel)
             .child(self.render_sidebar_resize_handle(cx))
     }
 
@@ -3795,8 +3811,15 @@ impl Render for AgentsWindow {
             window,
         );
         let metrics = IslandMetrics::current(cx);
-        let sidebar =
-            (!self.sidebar_hidden).then(|| self.render_sidebar(window, cx).into_any_element());
+        self.sidebar_presence.sync(
+            !self.sidebar_hidden,
+            SurfaceMotion::side_panel(PanelEdge::Left),
+            cx,
+        );
+        let sidebar = self
+            .sidebar_presence
+            .is_mounted()
+            .then(|| self.render_sidebar(window, cx).into_any_element());
         let drag_area = self
             .render_titlebar_drag_area(window, cx)
             .into_any_element();

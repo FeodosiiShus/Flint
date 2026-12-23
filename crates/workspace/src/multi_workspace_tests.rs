@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use super::*;
 use crate::{AppState, item::test::TestItem};
@@ -1423,6 +1426,40 @@ async fn test_switching_projects_without_a_sidebar_keeps_both_in_the_window(
             "a project kept in the window stays part of the session"
         );
     }
+}
+
+#[gpui::test]
+async fn test_the_sidebar_closes_at_once_and_fades_out(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root_a", json!({ "file.txt": "" })).await;
+    let project = Project::test(fs, ["/root_a".as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_register_sidebar(cx);
+        cx.notify();
+        let focus_handle = multi_workspace.workspace().focus_handle(cx);
+        window.focus(&focus_handle, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+
+    cx.dispatch_action(ToggleWorkspaceSidebar);
+    assert!(multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.sidebar_open()));
+    assert!(cx.debug_bounds("test_sidebar").is_some());
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+
+    cx.dispatch_action(ToggleWorkspaceSidebar);
+    assert!(!multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.sidebar_open()));
+    assert!(
+        cx.debug_bounds("test_sidebar").is_some(),
+        "the closed sidebar is drawn while it fades out"
+    );
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("test_sidebar"), None);
 }
 
 #[gpui::test]

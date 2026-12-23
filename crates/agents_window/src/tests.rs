@@ -3208,6 +3208,99 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn a_closed_review_panel_fades_out_over_a_transcript_that_has_its_room(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "check ui", &mut cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.run_until_parked();
+        let full_width = bounds_after_a_frame("thread-timeline", &mut cx).size.width;
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+
+        let review = bounds_after_a_frame("toggle-review", &mut cx);
+        cx.simulate_click(review.center(), gpui::Modifiers::none());
+        let entering = bounds_after_a_frame("agents-inspector", &mut cx);
+        let narrow_width = bounds_after_a_frame("thread-timeline", &mut cx).size.width;
+        assert!(narrow_width < full_width);
+        settle_motion(&mut cx);
+        let settled = bounds_after_a_frame("agents-inspector", &mut cx);
+        assert_eq!(entering.size, settled.size);
+        assert!(
+            entering.left() > settled.left(),
+            "the panel comes in from the right: {entering:?} then {settled:?}"
+        );
+        assert_eq!(
+            bounds_after_a_frame("thread-timeline", &mut cx).size.width,
+            narrow_width,
+            "the transcript is laid out once"
+        );
+
+        let review = bounds_after_a_frame("toggle-review", &mut cx);
+        cx.simulate_click(review.center(), gpui::Modifiers::none());
+        assert_eq!(
+            bounds_after_a_frame("thread-timeline", &mut cx).size.width,
+            full_width
+        );
+        assert_eq!(
+            bounds_after_a_frame("agents-inspector", &mut cx),
+            settled,
+            "the closed panel fades where it stood"
+        );
+        settle_motion(&mut cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("agents-inspector"), None);
+    }
+
+    #[gpui::test]
+    async fn the_hidden_sidebar_fades_out_over_content_that_has_its_room(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "check ui", &mut cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.run_until_parked();
+        let content = bounds_after_a_frame("thread-timeline", &mut cx);
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+
+        cx.dispatch_action(ToggleSidebar);
+        let wide = bounds_after_a_frame("thread-timeline", &mut cx);
+        assert!(wide.left() < content.left());
+        assert!(view.read_with(&cx, |this, _| this.sidebar_presence.is_leaving()));
+        settle_motion(&mut cx);
+        assert!(!view.read_with(&cx, |this, _| this.sidebar_presence.is_mounted()));
+        assert_eq!(bounds_after_a_frame("thread-timeline", &mut cx), wide);
+
+        cx.dispatch_action(ToggleSidebar);
+        assert_eq!(
+            bounds_after_a_frame("thread-timeline", &mut cx),
+            content,
+            "the content is in its final place in the first frame"
+        );
+        settle_motion(&mut cx);
+        assert_eq!(bounds_after_a_frame("thread-timeline", &mut cx), content);
+    }
+
+    fn settle_motion(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+    }
+
+    fn bounds_after_a_frame(
+        selector: &'static str,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} shows"))
+    }
+
+    #[gpui::test]
     async fn session_header_buttons_open_review_and_browse_without_terminal_button(
         cx: &mut TestAppContext,
     ) {

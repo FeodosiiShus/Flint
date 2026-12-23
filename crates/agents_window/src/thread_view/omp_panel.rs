@@ -227,8 +227,11 @@ impl ComposerArea {
         )
     }
 
-    pub(super) fn render_omp_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.omp_tab?;
+    pub(super) fn render_omp_panel(
+        &self,
+        tab: OmpTab,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
         if thread.harness != Harness::Omp {
             return None;
@@ -255,7 +258,9 @@ impl ComposerArea {
         })
         .collect::<Vec<_>>();
         let notice = if thread.omp.loading && thread.omp.config.is_none() {
-            Some(Label::new("Reading omp's settings…").color(Color::Muted))
+            self.harness_panel_loading
+                .placeholder_visible()
+                .then(|| Label::new("Reading omp's settings…").color(Color::Muted))
         } else {
             thread
                 .omp
@@ -314,6 +319,7 @@ impl ComposerArea {
                         .id("omp-panel-body")
                         .max_h(rems(20.))
                         .overflow_y_scroll()
+                        .track_scroll(&self.harness_panel_scroll)
                         .gap_1()
                         .child(body),
                 )
@@ -495,7 +501,7 @@ impl ComposerArea {
                     .into_any_element(),
             );
         }
-        if extension.tree_loading {
+        if extension.tree_loading && self.harness_panel_loading.placeholder_visible() {
             rows.push(
                 Label::new("Reading omp's session tree…")
                     .size(LabelSize::Small)

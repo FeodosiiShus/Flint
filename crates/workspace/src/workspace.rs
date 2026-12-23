@@ -6525,13 +6525,13 @@ impl Workspace {
     }
 
     fn render_notifications(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let background_tasks = self.render_background_tasks();
+        let background_tasks = self.render_background_tasks(cx);
         let toast = self
             .toast_layer
             .read(cx)
-            .has_active_toast()
+            .is_toast_mounted()
             .then(|| self.toast_layer.clone());
-        if self.notifications.is_empty() && background_tasks.is_none() && toast.is_none() {
+        if !self.notifications.is_any_mounted() && background_tasks.is_none() && toast.is_none() {
             return None;
         }
 
@@ -6546,11 +6546,7 @@ impl Workspace {
                 .justify_end()
                 .items_end()
                 .gap(BALLOON_METRICS.stack_gap)
-                .children(
-                    self.notifications
-                        .iter()
-                        .map(|(_, notification)| notification.clone().into_any_element()),
-                )
+                .children(self.notifications.render(cx))
                 .children(toast)
                 .children(background_tasks),
         )
@@ -7419,7 +7415,7 @@ impl Workspace {
             ))
             .on_action(cx.listener(
                 |workspace: &mut Workspace, _: &SuppressNotification, _, cx| {
-                    if let Some((notification_id, _)) = workspace.notifications.pop() {
+                    if let Some(notification_id) = workspace.notifications.last_id() {
                         workspace.suppress_notification(&notification_id, cx);
                     }
                 },
@@ -8159,7 +8155,8 @@ impl Workspace {
 
     pub fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if cx.stop_active_drag(window) {
-        } else if let Some((notification_id, _)) = self.notifications.pop() {
+        } else if let Some(notification_id) = self.notifications.last_id() {
+            self.dismiss_notification(&notification_id, cx);
             dismiss_app_notification(&notification_id, cx);
         } else {
             cx.propagate();
@@ -8622,6 +8619,8 @@ impl Render for Workspace {
         if FIRST_PAINT.swap(false, std::sync::atomic::Ordering::Relaxed) {
             log::info!("Rendered first frame");
         }
+        self.notifications.forget_unmounted();
+        self.background_tasks.forget_unmounted();
 
         let pad_center_pane = self.centered_layout
             && self.center.panes().len() == 1
@@ -8668,7 +8667,7 @@ impl Render for Workspace {
         let colors = theme.colors();
         let notification_entities = self
             .notifications
-            .iter()
+            .shown()
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
@@ -9411,7 +9410,7 @@ pub async fn apply_restored_multiworkspace_state(
     if *sidebar_open {
         window_handle
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.restore_open_sidebar(cx);
             })
             .ok();
     }
@@ -15033,6 +15032,146 @@ mod tests {
             }),
             "an open tool window shows the Editor and Tools background image, like IntelliJ"
         );
+    }
+
+    fn draw_after(duration: Duration, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(duration);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_closed_tool_window_fades_out_over_an_editor_that_has_its_room_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let item = cx.new(TestItem::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        let center_width = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("center_island")
+                .expect("the editor's island is drawn")
+                .size
+                .width
+        };
+        let full_width = center_width(cx);
+
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        cx.dispatch_action(ToggleLeftDock);
+        let entering = cx
+            .debug_bounds("tool_window_left")
+            .expect("an opened tool window is drawn in its first frame");
+        let narrow_width = center_width(cx);
+        assert!(
+            narrow_width < full_width,
+            "the tool window takes its room at once"
+        );
+        draw_after(Duration::from_millis(400), cx);
+        let settled = cx
+            .debug_bounds("tool_window_left")
+            .expect("the tool window is open");
+        assert_eq!(entering.size, settled.size, "only its place moves");
+        assert!(
+            entering.left() < settled.left(),
+            "it comes in from its edge"
+        );
+        assert_eq!(center_width(cx), narrow_width);
+
+        cx.dispatch_action(ToggleLeftDock);
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(!workspace.left_dock().read(cx).is_open());
+            assert!(
+                item.focus_handle(cx).contains_focused(window, cx),
+                "the keyboard is back in the editor while the tool window fades"
+            );
+        });
+        assert_eq!(center_width(cx), full_width);
+        draw_after(Duration::from_millis(30), cx);
+        let leaving = cx
+            .debug_bounds("tool_window_left")
+            .expect("a closed tool window fades out");
+        assert_eq!(leaving, settled, "it fades where it stood");
+
+        cx.update(|window, cx| window.blur(cx));
+        cx.simulate_click(leaving.center(), gpui::Modifiers::none());
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(!workspace.left_dock().read(cx).is_open());
+            assert!(
+                workspace
+                    .active_pane()
+                    .focus_handle(cx)
+                    .contains_focused(window, cx),
+                "a click on the fading tool window reaches the editor below it"
+            );
+        });
+
+        draw_after(Duration::from_millis(400), cx);
+        assert_eq!(cx.debug_bounds("tool_window_left"), None);
+    }
+
+    #[gpui::test]
+    async fn a_tool_window_called_back_while_it_fades_stays_one_tool_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        cx.dispatch_action(ToggleLeftDock);
+        draw_after(Duration::from_millis(400), cx);
+        let settled = cx.debug_bounds("tool_window_left");
+        assert!(settled.is_some());
+
+        cx.dispatch_action(ToggleLeftDock);
+        draw_after(Duration::from_millis(30), cx);
+        cx.dispatch_action(ToggleLeftDock);
+        assert!(workspace.read_with(cx, |workspace, cx| workspace.left_dock().read(cx).is_open()));
+        assert_eq!(
+            cx.debug_bounds_with_prefix("tool_window_left")
+                .into_iter()
+                .filter(|(name, _)| name == "tool_window_left")
+                .count(),
+            1
+        );
+        assert_eq!(
+            cx.debug_bounds("tool_window_left"),
+            settled,
+            "it comes back where it is, without travelling in again"
+        );
+        draw_after(Duration::from_millis(400), cx);
+        assert_eq!(cx.debug_bounds("tool_window_left"), settled);
+    }
+
+    #[gpui::test]
+    async fn a_dismissed_notification_fades_out_and_is_forgotten(cx: &mut TestAppContext) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        struct Shown;
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_notification(NotificationId::unique::<Shown>(), cx, |cx| {
+                cx.new(|cx| crate::MessageNotification::new("Saved", cx))
+            });
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+
+        cx.dispatch_action(menu::Cancel);
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.notification_ids().is_empty());
+            assert!(
+                workspace.notifications.is_any_mounted(),
+                "it is still drawn while it fades out"
+            );
+        });
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert!(!workspace.notifications.is_any_mounted());
+        });
     }
 
     #[gpui::test]

@@ -216,6 +216,14 @@ fn island_quad(project: &mut Project, selector: &'static str) -> gpui::Quad {
         .unwrap_or_else(|| panic!("{selector} paints its fill"))
 }
 
+/// How opaque the fill of an island is that is on its way in or out.
+fn island_fill_opacity(project: &mut Project, selector: &'static str) -> f32 {
+    island_quad(project, selector)
+        .background
+        .as_solid()
+        .map_or(0., |color| color.a)
+}
+
 fn open_tool_window<T: workspace::Panel>(project: &mut Project) -> &'static str {
     use workspace::dock::DockPosition;
 
@@ -757,9 +765,7 @@ fn glass_opacity_of(project: &mut Project, selector: &'static str) -> f32 {
 }
 
 #[gpui::test]
-async fn popups_come_in_and_leave_with_their_motion_and_tool_windows_open_at_once(
-    cx: &mut TestAppContext,
-) {
+async fn popups_and_tool_windows_come_in_and_leave_with_their_motion(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     project
         .cx
@@ -825,28 +831,75 @@ async fn popups_come_in_and_leave_with_their_motion_and_tool_windows_open_at_onc
         .update_in(&mut project.cx, |workspace, window, cx| {
             workspace.focus_panel::<git_ui::git_panel::GitPanel>(window, cx);
         });
-    project.cx.run_until_parked();
-    redraw(&mut project);
-    let opening = island_quad(&mut project, "tool_window_bottom");
+    draw_every_view(&mut project);
+    let center_beside_opening = bounds_of(&mut project, "center_island");
+    let opening = bounds_of(&mut project, "tool_window_bottom");
+    project
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(60));
+    draw_every_view(&mut project);
+    let on_its_way = island_fill_opacity(&mut project, "tool_window_bottom");
+    assert!(
+        on_its_way > 0. && on_its_way < 1.,
+        "a tool window fades in: {on_its_way}"
+    );
     project
         .cx
         .executor()
         .advance_clock(std::time::Duration::from_millis(400));
     project.cx.run_until_parked();
-    redraw(&mut project);
+    draw_every_view(&mut project);
     let settled = island_quad(&mut project, "tool_window_bottom");
     let editor_background = project
         .cx
         .update(|_, cx| ui::ActiveTheme::theme(cx).colors().editor_background);
     assert_eq!(
-        opening.background.as_solid(),
+        settled.background.as_solid(),
         Some(editor_background),
-        "an opened tool window is there at full strength in its first frame"
+        "then it stands at full strength"
+    );
+    let settled = bounds_of(&mut project, "tool_window_bottom");
+    assert_eq!(
+        opening.size, settled.size,
+        "a tool window has its final size in its first frame"
+    );
+    assert!(
+        opening.top() > settled.top(),
+        "it comes in from the edge it stands at"
     );
     assert_eq!(
-        opening.bounds, settled.bounds,
-        "an opened tool window is in its final place in its first frame"
+        bounds_of(&mut project, "center_island"),
+        center_beside_opening,
+        "the editor is in its final place in the first frame"
     );
+
+    project
+        .workspace
+        .update_in(&mut project.cx, |workspace, window, cx| {
+            workspace.close_all_docks(window, cx);
+        });
+    project
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(30));
+    draw_every_view(&mut project);
+    let leaving = island_fill_opacity(&mut project, "tool_window_bottom");
+    assert!(
+        leaving > 0. && leaving < 1.,
+        "a closed tool window fades out: {leaving}"
+    );
+    assert!(
+        bounds_of(&mut project, "center_island").bottom() > center_beside_opening.bottom(),
+        "the editor has the room of a closed tool window at once"
+    );
+    project
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    project.cx.run_until_parked();
+    draw_every_view(&mut project);
+    assert_eq!(project.cx.debug_bounds("tool_window_bottom"), None);
 
     project.cx.update(|_, cx| cx.set_reduce_motion(true));
     project
@@ -873,6 +926,14 @@ fn focus_project_panel(project: &mut Project) {
 
 fn redraw(project: &mut Project) {
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// A frame in which no view is taken from the cache, as after an animation frame.
+fn draw_every_view(project: &mut Project) {
+    project.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
 }
 
 fn painted_quad_at(project: &mut Project, position: gpui::Point<gpui::Pixels>) -> gpui::Quad {

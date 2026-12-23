@@ -13,28 +13,68 @@ use project::project_settings::ProjectSettings;
 use settings::Settings;
 use theme_settings::ThemeSettings;
 
-use std::ops::Deref;
 use std::sync::{Arc, LazyLock};
 use std::{any::TypeId, time::Duration};
-use ui::{Balloon, CopyButton, Tooltip, prelude::*};
+use ui::{Balloon, CopyButton, SurfaceMotion, SurfacePresence, Tooltip, prelude::*};
 use util::ResultExt;
 
+/// The notifications of a workspace, with those that were dismissed and still fade out.
 #[derive(Default)]
 pub struct Notifications {
-    notifications: Vec<(NotificationId, AnyView)>,
+    entries: Vec<NotificationEntry>,
 }
 
-impl Deref for Notifications {
-    type Target = Vec<(NotificationId, AnyView)>;
+struct NotificationEntry {
+    id: NotificationId,
+    view: AnyView,
+    /// Takes the notification away. Its balloon brings it in by itself.
+    presence: SurfacePresence,
+}
 
-    fn deref(&self) -> &Self::Target {
-        &self.notifications
+impl Notifications {
+    pub(crate) fn shown(&self) -> impl DoubleEndedIterator<Item = (&NotificationId, &AnyView)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.presence.is_shown())
+            .map(|entry| (&entry.id, &entry.view))
     }
-}
 
-impl std::ops::DerefMut for Notifications {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.notifications
+    pub(crate) fn last_id(&self) -> Option<NotificationId> {
+        self.shown().next_back().map(|(id, _)| id.clone())
+    }
+
+    pub(crate) fn is_any_mounted(&self) -> bool {
+        self.entries.iter().any(|entry| entry.presence.is_mounted())
+    }
+
+    pub(crate) fn forget_unmounted(&mut self) {
+        self.entries.retain(|entry| entry.presence.is_mounted());
+    }
+
+    pub(crate) fn render(&self, cx: &App) -> Vec<AnyElement> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.presence.is_mounted())
+            .map(|entry| {
+                entry.presence.present(
+                    "notification",
+                    SurfaceMotion::BALLOON,
+                    true,
+                    entry.view.clone(),
+                    cx,
+                )
+            })
+            .collect()
+    }
+
+    fn show(&mut self, id: NotificationId, view: AnyView) {
+        let mut presence = SurfacePresence::new();
+        presence.show_at_once();
+        self.entries.push(NotificationEntry { id, view, presence });
+    }
+
+    fn remove(&mut self, id: &NotificationId) {
+        self.entries.retain(|entry| entry.id != *id);
     }
 }
 
@@ -73,14 +113,14 @@ pub struct SuppressEvent;
 impl Workspace {
     pub fn has_notification(&self, id: &NotificationId) -> bool {
         self.notifications
-            .iter()
+            .shown()
             .any(|(existing_id, _)| existing_id == id)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn notification_ids(&self) -> Vec<NotificationId> {
         self.notifications
-            .iter()
+            .shown()
             .map(|(id, _)| id)
             .cloned()
             .collect()
@@ -89,7 +129,7 @@ impl Workspace {
     #[cfg(any(test, feature = "test-support"))]
     pub fn notification_views(&self) -> Vec<AnyView> {
         self.notifications
-            .iter()
+            .shown()
             .map(|(_, view)| view.clone())
             .collect()
     }
@@ -168,9 +208,10 @@ impl Workspace {
         if self.suppressed_notifications.contains(id) {
             return;
         }
-        self.dismiss_notification(id, cx);
-        self.notifications
-            .push((id.clone(), build_notification(cx)));
+        // The one it replaces makes room at once, so the stack does not grow and shrink again.
+        self.notifications.remove(id);
+        let view = build_notification(cx);
+        self.notifications.show(id.clone(), view);
         cx.notify();
     }
 
@@ -183,18 +224,14 @@ impl Workspace {
     }
 
     pub fn dismiss_notification(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
-        self.notifications.retain(|(existing_id, _)| {
-            if existing_id == id {
-                cx.notify();
-                false
-            } else {
-                true
+        for entry in &mut self.notifications.entries {
+            if entry.id == *id {
+                entry.presence.hide(SurfaceMotion::BALLOON, cx);
             }
-        });
+        }
     }
 
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        self.dismiss_notification(&toast.id, cx);
         self.show_notification(toast.id.clone(), cx, |cx| {
             cx.new(|cx| {
                 simple_message_notification::MessageNotification::new(toast.message, cx).when_some(
@@ -225,8 +262,9 @@ impl Workspace {
     }
 
     pub fn clear_all_notifications(&mut self, cx: &mut Context<Self>) {
-        self.notifications.clear();
-        cx.notify();
+        for entry in &mut self.notifications.entries {
+            entry.presence.hide(SurfaceMotion::BALLOON, cx);
+        }
     }
 
     /// Hide all notifications matching the given ID
