@@ -15,7 +15,6 @@ enum PerfIssue {
 }
 
 pub struct Reporter {
-    monitor_interval: Duration,
     forget_after: Duration,
     history: HashMap<PerfIssue, Instant>,
     report_longer_then: Duration,
@@ -24,13 +23,8 @@ pub struct Reporter {
 
 type ReportMade = bool;
 impl Reporter {
-    pub fn new(
-        monitor_interval: Duration,
-        report_longer_then: Duration,
-        foreground_thread: ThreadId,
-    ) -> Self {
+    pub fn new(report_longer_then: Duration, foreground_thread: ThreadId) -> Self {
         Self {
-            monitor_interval,
             forget_after: Duration::from_mins(5),
             history: HashMap::default(),
             report_longer_then,
@@ -54,7 +48,7 @@ impl Reporter {
         self.history
             .get(&issue)
             .map(Instant::elapsed)
-            .is_some_and(|since_report| since_report > self.monitor_interval)
+            .is_some_and(|since_report| since_report < self.forget_after)
     }
     fn update_reported(&mut self, new: impl Iterator<Item = PerfIssue>) {
         let now = Instant::now();
@@ -147,6 +141,23 @@ impl Reporter {
         if !hangs.is_empty() {
             info!("Action hang detected:\n{}", DisplayActions(hangs));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hang_is_reported_again_after_a_while() {
+        let mut reporter = Reporter::new(Duration::from_millis(100), std::thread::current().id());
+        assert!(!reporter.hold_report(PerfIssue::Action("Slow")));
+
+        reporter.update_reported([PerfIssue::Action("Slow")].into_iter());
+        assert!(reporter.hold_report(PerfIssue::Action("Slow")));
+
+        reporter.forget_after = Duration::ZERO;
+        assert!(!reporter.hold_report(PerfIssue::Action("Slow")));
     }
 }
 
