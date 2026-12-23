@@ -1547,6 +1547,19 @@ impl AgentsWindow {
         let activity_id = cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.register_session(new_session.directory.clone())
         });
+        // Workspace opening resolves symlinks, but the agent keeps the chosen path.
+        let fs = self.app_state.fs.clone();
+        let directory = new_session.directory.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(path) = fs.canonicalize(&directory).await
+                && path != directory
+            {
+                cx.update_global::<AgentActivity, _>(|activity, _| {
+                    activity.set_canonical_directory(activity_id, path)
+                });
+            }
+        })
+        .detach();
         let subscriptions = vec![
             cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
                 if let ThreadEvent::SpawnSession { prompt, title } = event {
