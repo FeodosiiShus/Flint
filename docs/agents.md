@@ -49,7 +49,7 @@ There is no setting that turns this off.
 
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
 - Paste an image to attach it, if the agent accepts images.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits until the turn ends. Stopping the agent discards waiting messages.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits until the turn ends. An image always goes with the message you attached it to. Stopping the agent discards waiting messages.
 
 These work inside a session, not on the page where you start one.
 

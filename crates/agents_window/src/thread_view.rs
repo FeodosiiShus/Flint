@@ -44,6 +44,7 @@ use crate::{
     thread::{
         AgentThread, ComputedDiff, DiffLine, OptionCategory, SlashCommand, Subagent,
         SubagentStatus, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus, ToolEntry, TurnStats,
+        UserMessage,
         keywords::{self, KeywordLetter},
         kiro::{self, ConsentScope, KiroTab},
         mentions::{self, FileIndex},
@@ -311,8 +312,7 @@ impl ThreadView {
         } else {
             let images = self.take_pasted_images(&text);
             self.thread.update(cx, |thread, cx| {
-                thread.attach_images(images);
-                thread.send(text, cx)
+                thread.send_user_message(UserMessage { text, images }, cx)
             });
         }
         self.composer

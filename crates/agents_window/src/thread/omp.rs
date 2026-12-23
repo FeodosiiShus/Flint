@@ -1393,7 +1393,12 @@ pub fn terminal_command(
 impl AgentThread {
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
-    pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn run_omp_local_command(
+        &mut self,
+        text: &str,
+        images: &mut Vec<schema::ImageContent>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.harness != super::Harness::Omp {
             return false;
         }
@@ -1437,7 +1442,9 @@ impl AgentThread {
                     self.ask_omp_btw(text, arguments, cx);
                 }
             }
-            "loop" | "queue" | "schedule" => self.run_omp_schedule_command(name, arguments, cx),
+            "loop" | "queue" | "schedule" => {
+                self.run_omp_schedule_command(name, arguments, images, cx)
+            }
             "resume" => {
                 self.entries.push(super::ThreadEntry::User {
                     text: text.to_string().into(),

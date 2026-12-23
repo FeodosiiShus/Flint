@@ -319,7 +319,15 @@ impl AgentThread {
     /// Shows `session` instead of the current one: the agent replays its
     /// history into the transcript, the way `/resume` does in the terminal.
     pub fn resume_session(&mut self, session: PastSession, cx: &mut Context<Self>) {
-        self.resume_session_inner(session, false, cx);
+        self.resume_session_inner(session, ResumeReason::Switch, cx);
+    }
+
+    pub(in crate::thread) fn resume_forked_session(
+        &mut self,
+        session: PastSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.resume_session_inner(session, ResumeReason::Fork, cx);
     }
 
     pub(in crate::thread) fn resume_session_picking_up_terminal(
@@ -327,13 +335,13 @@ impl AgentThread {
         session: PastSession,
         cx: &mut Context<Self>,
     ) {
-        self.resume_session_inner(session, true, cx);
+        self.resume_session_inner(session, ResumeReason::PickUpTerminal, cx);
     }
 
     fn resume_session_inner(
         &mut self,
         session: PastSession,
-        picking_up_terminal: bool,
+        reason: ResumeReason,
         cx: &mut Context<Self>,
     ) {
         if self.status.is_running() || !self.can_resume() {
@@ -345,6 +353,10 @@ impl AgentThread {
         let previous_id = self.session_id.clone();
         let previous_cost = self.cost.take();
         let previous_credits = self.credits.take();
+        let carried_messages = match reason {
+            ResumeReason::Fork => std::mem::take(&mut self.queued_messages),
+            ResumeReason::Switch | ResumeReason::PickUpTerminal => Vec::new(),
+        };
         let previous = self.reset_transcript();
         let previous_title = (self.title.clone(), self.has_agent_title);
         let session_id = schema::SessionId::new(session.id.to_string());
@@ -394,7 +406,7 @@ impl AgentThread {
                     Ok((config_options, modes, raw)) => {
                         resumed = true;
                         this.adopt_options(config_options.as_deref(), modes.as_ref(), &raw);
-                        if picking_up_terminal {
+                        if reason == ResumeReason::PickUpTerminal {
                             this.omp.in_terminal = false;
                         }
                         if close
@@ -418,6 +430,8 @@ impl AgentThread {
                 this.status = ThreadStatus::Idle;
                 cx.emit(ThreadEvent::StatusChanged);
                 this.finish_kiro_switch(resumed, cx);
+                this.requeue(carried_messages);
+                this.run_queued_messages(cx);
                 cx.notify();
             })
             .log_err();
@@ -500,6 +514,7 @@ impl AgentThread {
                 }
                 cx.emit(ThreadEvent::StatusChanged);
                 this.finish_kiro_switch(started, cx);
+                this.run_queued_messages(cx);
                 cx.notify();
             })
             .log_err();
@@ -584,14 +599,8 @@ impl AgentThread {
             if let Some(task) = mode_request {
                 task.await;
             }
-            this.update(cx, |this, cx| {
-                if this.session_id.is_some()
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
-            })
-            .log_err();
+            this.update(cx, |this, cx| this.run_queued_messages(cx))
+                .log_err();
         });
     }
 
@@ -654,18 +663,18 @@ impl AgentThread {
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
-            queued_prompt: self.queued_prompt.take(),
+            queued_messages: std::mem::take(&mut self.queued_messages),
             tool_indices: std::mem::take(&mut self.tool_indices),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
             unrendered_text: self.unrendered_text.take(),
             assistant_message_id: self.assistant_message_id.take(),
-            pending_images: std::mem::take(&mut self.pending_images),
             turn_credits: self.turn_credits.take(),
             kiro,
         }
     }
 
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
+        let queued_meanwhile = std::mem::replace(&mut self.queued_messages, state.queued_messages);
         self.entries = state.entries;
         self.plan = state.plan;
         self.permissions = state.permissions;
@@ -675,17 +684,23 @@ impl AgentThread {
         self.context = state.context;
         self.context_percent = state.context_percent;
         self.last_turn = state.last_turn;
-        self.queued_prompt = state.queued_prompt;
         self.tool_indices = state.tool_indices;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
         self.unrendered_text = state.unrendered_text;
         self.assistant_message_id = state.assistant_message_id;
-        self.pending_images = state.pending_images;
         self.turn_credits = state.turn_credits;
         if let (Some(kiro), Some(snapshot)) = (self.kiro.as_mut(), state.kiro) {
             kiro.restore_session(snapshot);
         }
+        self.requeue(queued_meanwhile);
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ResumeReason {
+    Switch,
+    PickUpTerminal,
+    Fork,
 }
 
 /// Starts the reason a sign-in failed, so its buttons stay to try again.
