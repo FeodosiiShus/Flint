@@ -120,12 +120,27 @@ impl AgentActivity {
     }
 
     pub fn project_activity(&self, project: &Path) -> Option<ActivityIndicatorKind> {
+        self.matching_activity(|directory| Self::in_project(directory, project))
+    }
+
+    pub fn workspace_activity(
+        &self,
+        workspace: &crate::Workspace,
+        cx: &gpui::App,
+    ) -> Option<ActivityIndicatorKind> {
+        self.matching_activity(|directory| {
+            workspace
+                .visible_worktrees(cx)
+                .any(|worktree| Self::in_project(directory, &worktree.read(cx).abs_path()))
+        })
+    }
+
+    fn matching_activity(&self, matches: impl Fn(&Path) -> bool) -> Option<ActivityIndicatorKind> {
         let mut activity = None;
-        for session in self
-            .sessions
-            .values()
-            .filter(|session| Self::in_project(&session.directory, project))
-        {
+        for session in self.sessions.values() {
+            if !matches(&session.directory) {
+                continue;
+            }
             match session.phase {
                 Phase::Starting | Phase::Working => {
                     return Some(ActivityIndicatorKind::Running);
