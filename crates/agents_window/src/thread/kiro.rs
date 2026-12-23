@@ -20,7 +20,7 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, OptionChoice, SlashCommand, ThreadEntry, ThreadEvent,
-    ThreadOption, ThreadStatus,
+    ThreadOption, ThreadStatus, UserMessage,
 };
 
 /// Kiro's steering request: a message sent during a turn joins it. It keeps
@@ -1707,18 +1707,20 @@ impl AgentThread {
 
     /// Hands a message to the running turn through `_session/steer`; one the
     /// agent drops waits for a turn of its own.
-    pub(super) fn kiro_steer(&mut self, text: String, cx: &mut Context<Self>) {
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
-            self.queue(text);
+    pub(super) fn kiro_steer(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        let (Some(connection), Some(session_id), true) = (
+            self.connection.clone(),
+            self.session_id.clone(),
+            message.images.is_empty(),
+        ) else {
+            self.queue(message);
             return;
         };
         cx.spawn(async move |this, cx| {
             let response = connection
                 .request::<_, Value>(
                     STEER_METHOD,
-                    json!({"sessionId": session_id.0.as_ref(), "message": text}),
+                    json!({"sessionId": session_id.0.as_ref(), "message": message.text}),
                 )
                 .await;
             this.update(cx, |this, cx| {
@@ -1732,12 +1734,8 @@ impl AgentThread {
                 if queued {
                     return;
                 }
-                this.queue(text);
-                if this.status == ThreadStatus::Idle
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
+                this.queue(message);
+                this.run_queued_messages(cx);
                 cx.notify();
             })
             .log_err();
@@ -1887,7 +1885,12 @@ impl AgentThread {
     /// Runs a terminal command the window handles itself; returns whether
     /// `text` was one. Prompts, skills and unknown commands go to the agent
     /// as text, which is how the terminal sends them too.
-    pub(super) fn run_kiro_command(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn run_kiro_command(
+        &mut self,
+        input: &str,
+        images: &mut Vec<schema::ImageContent>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.kiro.is_none() {
             return false;
         }
@@ -1934,12 +1937,12 @@ impl AgentThread {
                 },
             ),
             "clear" => self.new_conversation(cx),
-            "chat" => self.run_kiro_chat(&args, cx),
+            "chat" => self.run_kiro_chat(&args, images, cx),
             "tangent" => self.run_kiro_tangent(&args, cx),
             "spawn" => self.spawn_kiro_session(&args, cx),
             "checkpoint" => self.run_kiro_checkpoint(&args, cx),
             "powers" => self.run_kiro_powers(&args, cx),
-            "workflow" => self.run_kiro_workflow(&args, cx),
+            "workflow" => self.run_kiro_workflow(&args, images, cx),
             "jobs" => self.run_kiro_jobs(&args, cx),
             "rewind" => self.open_kiro_tab(KiroTab::Rewind, cx),
             "model" => {
@@ -1957,9 +1960,12 @@ impl AgentThread {
                 if args.is_empty() {
                     self.set_option("mode", PLAN_AGENT.into(), cx);
                 } else {
-                    let prompt = args;
+                    let message = UserMessage {
+                        text: args,
+                        images: std::mem::take(images),
+                    };
                     self.set_option_then("mode", PLAN_AGENT.into(), cx, move |this, cx| {
-                        this.send_to_agent(prompt, cx);
+                        this.send_to_agent(message, cx);
                     });
                 }
             }
@@ -2048,14 +2054,14 @@ impl AgentThread {
     }
 
     /// Starts a turn with `text` even though it was typed as a command.
-    fn send_to_agent(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send_to_agent(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.entries.push(ThreadEntry::User {
-            text: text.clone().into(),
+            text: message.text.clone().into(),
         });
         if self.status == ThreadStatus::Idle && self.session_id.is_some() {
-            self.run_turn(text, cx);
+            self.run_turn(vec![message], cx);
         } else {
-            self.queue(text);
+            self.queue(message);
         }
     }
 
@@ -2378,7 +2384,7 @@ impl AgentThread {
                     let title = this.title.clone();
                     this.status = ThreadStatus::Idle;
                     this.reset_kiro_session();
-                    this.resume_session(
+                    this.resume_forked_session(
                         super::sessions::PastSession {
                             id: forked.into(),
                             cwd: this.directory.clone(),

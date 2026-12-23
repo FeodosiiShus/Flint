@@ -110,10 +110,29 @@ pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'sta
     }
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{encoding_name} cannot hold the character {character:?} (U+{code_point:04X}). Choose an encoding that can hold this text, such as UTF-8, and save again",
+    encoding_name = .encoding.name(),
+    code_point = u32::from(*.character)
+)]
+pub struct UnrepresentableCharacterError {
+    pub encoding: &'static Encoding,
+    pub character: char,
+}
+
 /// Inverse of [`decode_text`]: encodes UTF-8 text into `encoding`, prepending a BOM when asked.
-pub fn encode_text(text: String, encoding: &'static Encoding, has_bom: bool) -> Vec<u8> {
-    if encoding == UTF_8 && !has_bom {
-        return text.into_bytes();
+pub fn encode_text(
+    text: String,
+    encoding: &'static Encoding,
+    has_bom: bool,
+) -> Result<Vec<u8>, UnrepresentableCharacterError> {
+    if encoding == UTF_8 {
+        let mut bytes = text.into_bytes();
+        if has_bom {
+            bytes.splice(0..0, [0xEF, 0xBB, 0xBF]);
+        }
+        return Ok(bytes);
     }
 
     // encoding_rs follows the WHATWG standard and encodes UTF-16 labels as UTF-8.
@@ -123,7 +142,7 @@ pub fn encode_text(text: String, encoding: &'static Encoding, has_bom: bool) -> 
             bytes.extend_from_slice(&[0xFE, 0xFF]);
         }
         bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
-        return bytes;
+        return Ok(bytes);
     }
 
     if encoding == UTF_16LE {
@@ -132,18 +151,27 @@ pub fn encode_text(text: String, encoding: &'static Encoding, has_bom: bool) -> 
             bytes.extend_from_slice(&[0xFF, 0xFE]);
         }
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        return bytes;
+        return Ok(bytes);
     }
 
     let (encoded, _, _) = encoding.encode(&text);
-    if has_bom && encoding == UTF_8 {
-        let mut bytes = Vec::with_capacity(encoded.len() + 3);
-        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        bytes.extend_from_slice(&encoded);
-        bytes
-    } else {
-        encoded.into_owned()
+    let (written, _) = encoding.decode_without_bom_handling(&encoded);
+    if let Some(character) = first_altered_character(&text, &written) {
+        return Err(UnrepresentableCharacterError {
+            encoding,
+            character,
+        });
     }
+    Ok(encoded.into_owned())
+}
+
+fn first_altered_character(text: &str, written: &str) -> Option<char> {
+    if text == written {
+        return None;
+    }
+    let mut written = written.chars();
+    text.chars()
+        .find(|character| written.next() != Some(*character))
 }
 
 /// A [`Read`] adapter that transcodes its source into UTF-8 block by block, with bounded memory.
@@ -559,9 +587,61 @@ mod tests {
             assert_eq!(decoded.text, expected);
             assert!(!decoded.has_bom);
             assert_eq!(
-                encode_text(decoded.text, decoded.encoding, decoded.has_bom),
+                encode_text(decoded.text, decoded.encoding, decoded.has_bom).unwrap(),
                 bytes.as_ref()
             );
+        }
+    }
+
+    #[test]
+    fn refuses_to_replace_characters_the_encoding_cannot_hold() {
+        for (text, encoding, character) in [
+            ("café Ж", encoding_rs::WINDOWS_1252, 'Ж'),
+            ("ASCII Ж Я", encoding_rs::WINDOWS_1252, 'Ж'),
+            ("中文 😀", encoding_rs::GBK, '😀'),
+            ("price: ¥100", encoding_rs::SHIFT_JIS, '¥'),
+            ("overline ‾", encoding_rs::EUC_JP, '‾'),
+            ("half-width ｱ", encoding_rs::ISO_2022_JP, 'ｱ'),
+        ] {
+            assert_eq!(
+                encode_text(text.to_owned(), encoding, false),
+                Err(UnrepresentableCharacterError {
+                    encoding,
+                    character
+                }),
+                "{text} in {}",
+                encoding.name()
+            );
+        }
+
+        let error = encode_text("Ж".to_owned(), encoding_rs::WINDOWS_1252, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "windows-1252 cannot hold the character 'Ж' (U+0416). Choose an encoding that can \
+             hold this text, such as UTF-8, and save again"
+        );
+    }
+
+    #[test]
+    fn encodes_representable_text_without_altering_it() {
+        for (text, encoding, expected) in [
+            ("é", encoding_rs::WINDOWS_1252, vec![0xE9]),
+            ("&#1046;", encoding_rs::WINDOWS_1252, b"&#1046;".to_vec()),
+            ("中", encoding_rs::GBK, vec![0xD6, 0xD0]),
+            ("日", encoding_rs::SHIFT_JIS, vec![0x93, 0xFA]),
+        ] {
+            assert_eq!(
+                encode_text(text.to_owned(), encoding, false),
+                Ok(expected),
+                "{text} in {}",
+                encoding.name()
+            );
+        }
+
+        for encoding in [UTF_8, UTF_16LE, UTF_16BE] {
+            let text = "é Ж 中 😀 ¥ ‾ ｱ";
+            let bytes = encode_text(text.to_owned(), encoding, true).unwrap();
+            assert_eq!(decode_text(bytes).unwrap().text, text);
         }
     }
 
@@ -569,7 +649,7 @@ mod tests {
     fn preserves_unicode_boms() {
         let expected = "七个人上山，下个月再来。";
         for encoding in [UTF_8, UTF_16LE, UTF_16BE] {
-            let bytes = encode_text(expected.to_owned(), encoding, true);
+            let bytes = encode_text(expected.to_owned(), encoding, true).unwrap();
             assert_eq!(
                 decode_byte_header(&bytes),
                 (Some(encoding), ByteContent::Unknown)
@@ -580,7 +660,7 @@ mod tests {
             assert_eq!(decoded.encoding, encoding);
             assert!(decoded.has_bom);
             assert_eq!(
-                encode_text(decoded.text, decoded.encoding, decoded.has_bom),
+                encode_text(decoded.text, decoded.encoding, decoded.has_bom).unwrap(),
                 bytes
             );
         }
@@ -735,7 +815,7 @@ mod tests {
 
         let thai = "สวัสดีชาวโลกนี่คือข้อความทดสอบภาษาไทย";
         for encoding in [UTF_16LE, UTF_16BE] {
-            let bytes = encode_text(String::from(thai), encoding, false);
+            let bytes = encode_text(String::from(thai), encoding, false).unwrap();
             assert_eq!(decode_byte_header(&bytes), (None, ByteContent::Unknown));
             assert_eq!(decode_text(bytes.clone()).unwrap().encoding, UTF_8);
             assert_eq!(encoding.decode(&bytes).0, thai);
@@ -776,11 +856,11 @@ mod tests {
             ("truncated utf-16", b"\xFF\xFEa\0b".to_vec()),
             (
                 "short utf-16le",
-                encode_text(String::from("needleé"), UTF_16LE, false),
+                encode_text(String::from("needleé"), UTF_16LE, false).unwrap(),
             ),
             (
                 "short utf-16be",
-                encode_text(String::from("needleé"), UTF_16BE, false),
+                encode_text(String::from("needleé"), UTF_16BE, false).unwrap(),
             ),
             (
                 "utf-16be fullwidth asterisk",
@@ -788,7 +868,8 @@ mod tests {
                     String::from("＊ This is a fullwidth asterisk followed by ordinary text.\n"),
                     UTF_16BE,
                     false,
-                ),
+                )
+                .unwrap(),
             ),
             (
                 "utf-16be pickle prefix",
@@ -796,7 +877,8 @@ mod tests {
                     String::from("考试 instructions for tomorrow\n"),
                     UTF_16BE,
                     false,
-                ),
+                )
+                .unwrap(),
             ),
             (
                 "utf-16be ftyp",
@@ -804,7 +886,8 @@ mod tests {
                     String::from("AB晴祰 ordinary UTF-16 text\n"),
                     UTF_16BE,
                     false,
-                ),
+                )
+                .unwrap(),
             ),
             (
                 "interior BOM in windows-1252",

@@ -7,14 +7,14 @@ use db::kvp::KeyValueStore;
 use futures::channel::oneshot;
 use futures::future::{self, Either};
 use git::Oid;
-use git::repository::CommitDetails;
+use git::repository::{CommitDetails, GitFailure, GitFailureKind};
 use git::stash::StashEntry;
 use gpui::{
     Action as _, App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
     FocusHandle, Focusable, SharedString, Task, Window,
 };
 use menu::{Cancel, Confirm};
-use project::git_store::{Repository, RepositoryEvent};
+use project::git_store::{MissingStash, Repository, RepositoryEvent};
 use release_channel::ReleaseChannel;
 use time::OffsetDateTime;
 use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
@@ -36,10 +36,8 @@ pub(crate) const STASH_MESSAGE: &str = "Uncommitted changes before ";
 const REBASE_OPERATION_NAME: &str = "rebase";
 const OPERATION_STASH_KEY_PREFIX: &str = "branch-operation-stash";
 const INDEX_DOES_NOT_APPLY_MARKER: &str = "try without --index";
-const STASH_KEPT_MARKER: &str = "kept in case you need it again";
-const CONFLICT_MARKER: &str = "conflict";
-const OVERWRITTEN_MARKER: &str = "would be overwritten";
 const STASH_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+const NEWEST_STASH_REVISION: &str = "stash@{0}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmartOperation {
@@ -180,7 +178,7 @@ pub fn stash_local_changes(
         .map(|entry| entry.oid)
         .collect();
     let (newest_before, stash) = repository.update(cx, |repository, cx| {
-        let newest_before = repository.show(stash_revision(0));
+        let newest_before = repository.show(NEWEST_STASH_REVISION.to_string());
         let stash = repository.stash_all_except_untracked(Some(message.clone()), cx);
         (newest_before, stash)
     });
@@ -192,7 +190,7 @@ pub fn stash_local_changes(
         // `git stash push` succeeds without stashing anything when git sees no changes, and the
         // cached stash list can lag far behind, so only git's own newest stash tells whether one
         // was made.
-        let newest = stash_at(&repository, 0, cx).await;
+        let newest = newest_stash(&repository, cx).await;
         let made = match &newest {
             Some(newest) if older_stashes.contains(&newest.oid) => return anyhow::Ok(None),
             Some(newest) if newest.message.contains(&message) => Some(newest.oid),
@@ -226,10 +224,6 @@ struct ShownStash {
     message: SharedString,
 }
 
-fn stash_revision(index: usize) -> String {
-    format!("stash@{{{index}}}")
-}
-
 fn shown_stash(shown: Result<CommitDetails>) -> Option<ShownStash> {
     let stash = shown.and_then(|commit| {
         Ok(ShownStash {
@@ -246,16 +240,14 @@ fn shown_stash(shown: Result<CommitDetails>) -> Option<ShownStash> {
     }
 }
 
-async fn stash_at(
-    repository: &Entity<Repository>,
-    index: usize,
-    cx: &mut AsyncApp,
-) -> Option<ShownStash> {
-    let shown = repository.update(cx, |repository, _| repository.show(stash_revision(index)));
+async fn newest_stash(repository: &Entity<Repository>, cx: &mut AsyncApp) -> Option<ShownStash> {
+    let shown = repository.update(cx, |repository, _| {
+        repository.show(NEWEST_STASH_REVISION.to_string())
+    });
     shown_stash(shown.await.map_err(anyhow::Error::from).flatten())
 }
 
-fn operation_stash_key(repository: &Repository) -> String {
+pub(crate) fn operation_stash_key(repository: &Repository) -> String {
     format!(
         "{OPERATION_STASH_KEY_PREFIX}:{}",
         repository.work_directory_abs_path.display()
@@ -265,14 +257,21 @@ fn operation_stash_key(repository: &Repository) -> String {
 /// The message is IntelliJ's, so IntelliJ's own leftover stashes look the same; the stash's
 /// commit is what tells the one this operation made apart when a later Abort or Continue
 /// restores it.
-fn remember_operation_stash(repository: &Entity<Repository>, oid: Oid, cx: &App) {
+pub(crate) fn remember_operation_stash(
+    repository: &Entity<Repository>,
+    record: impl ToString,
+    cx: &App,
+) {
     let key = operation_stash_key(repository.read(cx));
-    let oid = oid.to_string();
+    let record = record.to_string();
     let store = KeyValueStore::global(cx);
-    db::write_and_log(cx, move || async move { store.write_kvp(key, oid).await });
+    db::write_and_log(
+        cx,
+        move || async move { store.write_kvp(key, record).await },
+    );
 }
 
-fn forget_operation_stash(repository: &Entity<Repository>, cx: &App) {
+pub(crate) fn forget_operation_stash(repository: &Entity<Repository>, cx: &App) {
     let key = operation_stash_key(repository.read(cx));
     let store = KeyValueStore::global(cx);
     db::write_and_log(cx, move || async move { store.delete_kvp(key).await });
@@ -284,7 +283,7 @@ pub(crate) fn is_operation_stash(repository: &Repository, entry: &StashEntry, cx
             .read_kvp(&operation_stash_key(repository))
             .log_err()
             .flatten()
-            .is_some_and(|oid| oid == entry.oid.to_string())
+            .is_some_and(|record| record.split(' ').next() == Some(&entry.oid.to_string()))
 }
 
 #[derive(Clone, Debug)]
@@ -321,17 +320,9 @@ pub fn restore_local_changes(
     };
     let context = context.clone();
     window.spawn(cx, async move |cx| {
-        let Some(index) = locate_stash(&context.repository, oid, cx).await else {
-            return cx.update(|_, cx| {
-                context.notify(
-                    local_changes_not_restored_notice(&labels.operation_title),
-                    cx,
-                )
-            });
-        };
         let pop = cx.update(|_, cx| {
             context.repository.update(cx, |repository, cx| {
-                repository.stash_pop_with_index(Some(index), cx)
+                repository.stash_pop_with_index(Some(oid), cx)
             })
         })?;
         let mut popped = pop.await;
@@ -340,7 +331,7 @@ pub fn restore_local_changes(
             let pop = cx.update(|_, cx| {
                 context
                     .repository
-                    .update(cx, |repository, cx| repository.stash_pop(Some(index), cx))
+                    .update(cx, |repository, cx| repository.stash_pop(Some(oid), cx))
             })?;
             popped = pop.await;
         }
@@ -349,6 +340,12 @@ pub fn restore_local_changes(
                 cx.update(|_, cx| context.notify(staged_changes_not_restored_notice(), cx))
             }
             Ok(()) => Ok(()),
+            Err(error) if error.is::<MissingStash>() => cx.update(|_, cx| {
+                context.notify(
+                    local_changes_not_restored_notice(&labels.operation_title),
+                    cx,
+                )
+            }),
             Err(error) if stash_pop_left_conflicts(&error) => {
                 // Git keeps the stash, but its changes are in the working tree now: a later Abort
                 // or Continue must not apply them again.
@@ -416,33 +413,9 @@ fn stash_index_does_not_apply(error: &anyhow::Error) -> bool {
 }
 
 pub fn stash_pop_left_conflicts(error: &anyhow::Error) -> bool {
-    let message = format!("{error:#}").to_lowercase();
-    if message.contains(OVERWRITTEN_MARKER) {
-        return false;
-    }
-    message.contains(CONFLICT_MARKER) || message.contains(STASH_KEPT_MARKER)
-}
-
-/// `git stash pop` takes only an index, and the index of a stash moves whenever another one is
-/// made or dropped.
-async fn locate_stash(
-    repository: &Entity<Repository>,
-    oid: Oid,
-    cx: &mut AsyncApp,
-) -> Option<usize> {
-    let mut index = 0;
-    while let Some(stash) = stash_at(repository, index, cx).await {
-        if stash.oid == oid {
-            return Some(index);
-        }
-        index += 1;
-    }
-    if index > 0 {
-        return None;
-    }
-    wait_for_stash(repository, move |entry| entry.oid == oid, cx)
-        .await
-        .map(|entry| entry.index)
+    error
+        .downcast_ref::<GitFailure>()
+        .is_some_and(|failure| failure.kind == GitFailureKind::StashConflicts)
 }
 
 async fn wait_for_stash(
@@ -701,31 +674,27 @@ mod tests {
     }
 
     #[test]
-    fn stash_pop_failures_that_mention_conflicts_are_treated_as_conflicted_pops() {
-        let conflicted =
-            anyhow::anyhow!("Failed to stash pop:\nCONFLICT (content): Merge conflict in a.rs");
-        let kept = anyhow::anyhow!(
-            "Failed to stash pop:\nThe stash entry is kept in case you need it again."
-        );
-        let unrelated = anyhow::anyhow!("Failed to stash pop:\nNo stash entries found.");
+    fn only_a_pop_that_left_unmerged_files_counts_as_conflicted() {
+        let failure = |kind, message: &str| {
+            anyhow::Error::new(GitFailure {
+                kind,
+                message: message.to_string(),
+            })
+        };
+        let conflicted = failure(GitFailureKind::StashConflicts, "Failed to stash pop:");
         assert!(stash_pop_left_conflicts(&conflicted));
-        assert!(stash_pop_left_conflicts(&kept));
-        assert!(!stash_pop_left_conflicts(&unrelated));
-    }
+        assert!(stash_pop_left_conflicts(
+            &conflicted.context("restoring the local changes")
+        ));
 
-    #[test]
-    fn stash_pop_refused_because_of_overwritten_local_changes_is_an_error_not_a_conflict() {
-        let overwritten = anyhow::anyhow!(
-            "Failed to stash pop:\nerror: Your local changes to the following files would be \
-             overwritten by merge:\n\ta.rs\nPlease commit your changes or stash them before you \
-             merge.\nAborting\nThe stash entry is kept in case you need it again."
+        let kept = failure(
+            GitFailureKind::Other,
+            "Failed to stash pop:\nerror: could not restore untracked files from stash\nThe \
+             stash entry is kept in case you need it again.",
         );
-        let untracked = anyhow::anyhow!(
-            "Failed to stash pop:\na.rs already exists, no checkout\nerror: The following \
-             untracked working tree files would be overwritten by merge:\n\ta.rs\nThe stash \
-             entry is kept in case you need it again."
-        );
-        assert!(!stash_pop_left_conflicts(&overwritten));
-        assert!(!stash_pop_left_conflicts(&untracked));
+        assert!(!stash_pop_left_conflicts(&kept));
+        assert!(!stash_pop_left_conflicts(&anyhow::anyhow!(
+            "Failed to stash pop:\nCONFLICT (content): Merge conflict in a.rs"
+        )));
     }
 }

@@ -1429,7 +1429,7 @@ impl DelayedDebouncedEditAction {
     ) where
         F: 'static
             + Send
-            + FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Task<Result<()>>,
+            + FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Task<()>,
     {
         if let Some(channel) = self.cancel_channel.take() {
             _ = channel.send(());
@@ -1454,7 +1454,7 @@ impl DelayedDebouncedEditAction {
                 .update_in(cx, |workspace, window, cx| (func)(workspace, window, cx))
                 .log_err()
             {
-                result.await.log_err();
+                result.await;
             }
         }));
     }
@@ -3718,10 +3718,25 @@ impl Workspace {
                         item.project_entry_ids(cx),
                     )
                 })?;
-                if (singleton || !project_entry_ids.is_empty())
-                    && !Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
-                {
-                    return Ok(false);
+                if singleton || !project_entry_ids.is_empty() {
+                    let file_name = cx.update(|_, cx| item.tab_content_text(0, cx))?;
+                    match Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await {
+                        Ok(true) => {}
+                        Ok(false) => return Ok(false),
+                        Err(error) => {
+                            let answer = cx.update(|window, cx| {
+                                window.prompt(
+                                    PromptLevel::Critical,
+                                    &format!("Failed to save {file_name}"),
+                                    Some(&format!("{error:#}.")),
+                                    &["OK"],
+                                    cx,
+                                )
+                            })?;
+                            answer.await.log_err();
+                            return Err(error);
+                        }
+                    }
                 }
             }
             Ok(true)
@@ -5746,8 +5761,8 @@ impl Workspace {
             if focus_handle.contains_focused(window, cx) {
                 continue;
             }
-            Pane::autosave_item(item.as_ref(), self.project.clone(), window, cx)
-                .detach_and_log_err(cx);
+            self.autosave_item_reporting_failure(item.as_ref(), window, cx)
+                .detach();
         }
     }
 
@@ -11718,6 +11733,10 @@ mod tests {
 
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Save");
+        cx.executor().run_until_parked();
+
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
         cx.executor().run_until_parked();
 
         assert!(!workspace.read_with(cx, |workspace, _| workspace.removing));

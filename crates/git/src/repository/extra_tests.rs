@@ -528,14 +528,14 @@ fn worktree_directory_name_uses_display_name_when_path_has_no_name() {
 
 #[test]
 fn parse_worktrees_empty_input_returns_empty() {
-    assert!(parse_worktrees_from_str("", None).is_empty());
-    assert!(parse_worktrees_from_str("\n\n", Some(Path::new("/repo"))).is_empty());
+    assert!(parse_worktrees(b"", None).is_empty());
+    assert!(parse_worktrees(b"\0\0", Some(Path::new("/repo"))).is_empty());
 }
 
 #[test]
 fn parse_worktrees_parses_main_and_linked_worktrees() {
-    let input = "worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\nworktree /repo-feature\nHEAD 2222222222222222222222222222222222222222\nbranch refs/heads/feature\n\n";
-    let worktrees = parse_worktrees_from_str(input, Some(Path::new("/repo")));
+    let input = b"worktree /repo\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0worktree /repo-feature\0HEAD 2222222222222222222222222222222222222222\0branch refs/heads/feature\0\0";
+    let worktrees = parse_worktrees(input, Some(Path::new("/repo")));
     assert_eq!(worktrees.len(), 2);
     assert_eq!(worktrees[0].path, PathBuf::from("/repo"));
     assert_eq!(
@@ -553,41 +553,42 @@ fn parse_worktrees_parses_main_and_linked_worktrees() {
 #[test]
 fn parse_worktrees_without_main_path_marks_none_main() {
     let input =
-        "worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n";
-    let worktrees = parse_worktrees_from_str(input, None);
+        b"worktree /repo\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 1);
     assert!(!worktrees[0].is_main);
 }
 
 #[test]
 fn parse_worktrees_detached_head_has_no_ref_name() {
-    let input = "worktree /repo\nHEAD 1111111111111111111111111111111111111111\ndetached\n";
-    let worktrees = parse_worktrees_from_str(input, None);
+    let input = b"worktree /repo\0HEAD 1111111111111111111111111111111111111111\0detached\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 1);
     assert_eq!(worktrees[0].ref_name, None);
 }
 
 #[test]
 fn parse_worktrees_bare_flag_is_recorded() {
-    let input = "worktree /repo.git\nHEAD 1111111111111111111111111111111111111111\nbare\n";
-    let worktrees = parse_worktrees_from_str(input, None);
+    let input = b"worktree /repo.git\0HEAD 1111111111111111111111111111111111111111\0bare\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 1);
     assert!(worktrees[0].is_bare);
 }
 
 #[test]
-fn parse_worktrees_normalizes_crlf() {
-    let input = "worktree /repo\r\nHEAD 1111111111111111111111111111111111111111\r\nbranch refs/heads/main\r\n\r\nworktree /other\r\nHEAD 2222222222222222222222222222222222222222\r\n";
-    let worktrees = parse_worktrees_from_str(input, None);
+fn parse_worktrees_preserves_line_breaks_in_paths() {
+    let input = b"worktree /repo\r\nname\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0worktree /other\0HEAD 2222222222222222222222222222222222222222\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 2);
     assert_eq!(worktrees[0].ref_name.as_deref(), Some("refs/heads/main"));
+    assert_eq!(worktrees[0].path, PathBuf::from("/repo\r\nname"));
     assert_eq!(worktrees[1].ref_name, None);
 }
 
 #[test]
 fn parse_worktrees_skips_entries_missing_path_or_head() {
-    let input = "worktree /repo\nbranch refs/heads/main\n\nHEAD 1111111111111111111111111111111111111111\n\nworktree /ok\nHEAD aabbccdd\n";
-    let worktrees = parse_worktrees_from_str(input, None);
+    let input = b"worktree /repo\0branch refs/heads/main\0\0HEAD 1111111111111111111111111111111111111111\0\0worktree /ok\0HEAD aabbccdd\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 1);
     assert_eq!(worktrees[0].path, PathBuf::from("/ok"));
     assert_eq!(worktrees[0].sha.as_str(), "aabbccdd");
@@ -595,27 +596,27 @@ fn parse_worktrees_skips_entries_missing_path_or_head() {
 
 #[test]
 fn parse_worktrees_ignores_locked_and_prunable_lines() {
-    let input = "worktree /repo\nHEAD aabbccdd\nbranch refs/heads/main\nlocked reason\nprunable gitdir file points to non-existent location\n";
-    let worktrees = parse_worktrees_from_str(input, None);
+    let input = b"worktree /repo\0HEAD aabbccdd\0branch refs/heads/main\0locked reason\0prunable gitdir file points to non-existent location\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 1);
     assert_eq!(worktrees[0].branch_name(), Some("main"));
 }
 
 #[test]
 fn parse_worktrees_preserves_paths_with_spaces() {
-    let input = "worktree /home/user/my repo\nHEAD aabbccdd\nbranch refs/heads/main\n";
-    let worktrees = parse_worktrees_from_str(input, Some(Path::new("/home/user/my repo")));
+    let input = b"worktree /home/user/my repo\0HEAD aabbccdd\0branch refs/heads/main\0";
+    let worktrees = parse_worktrees(input, Some(Path::new("/home/user/my repo")));
     assert_eq!(worktrees.len(), 1);
     assert_eq!(worktrees[0].path, PathBuf::from("/home/user/my repo"));
     assert!(worktrees[0].is_main);
 }
 
 #[test]
-fn parse_worktrees_trims_whitespace_in_lines() {
-    let input = "  worktree /odd  \n  HEAD aabbccdd  \n  branch refs/heads/main  \n";
-    let worktrees = parse_worktrees_from_str(input, None);
+fn parse_worktrees_preserves_trailing_spaces_in_paths() {
+    let input = b"worktree /odd  \0HEAD aabbccdd\0branch refs/heads/main\0";
+    let worktrees = parse_worktrees(input, None);
     assert_eq!(worktrees.len(), 1);
-    assert_eq!(worktrees[0].path, PathBuf::from("/odd"));
+    assert_eq!(worktrees[0].path, PathBuf::from("/odd  "));
     assert_eq!(worktrees[0].sha.as_str(), "aabbccdd");
     assert_eq!(worktrees[0].ref_name.as_deref(), Some("refs/heads/main"));
 }
@@ -893,12 +894,12 @@ classify_cases! {
 }
 
 #[test]
-fn classify_prioritizes_local_changes_over_untracked() {
-    let stderr = "error: The following untracked working tree files would be overwritten by checkout:\n\tu.txt\nerror: Your local changes to the following files would be overwritten by checkout:\n\tl.txt";
+fn classify_prioritizes_untracked_files_over_local_changes() {
+    let stderr = "error: Your local changes to the following files would be overwritten by checkout:\n\tl.txt\nerror: The following untracked working tree files would be overwritten by checkout:\n\tu.txt";
     assert_eq!(
         classify_git_failure(stderr),
-        GitFailureKind::LocalChangesWouldBeOverwritten {
-            files: vec!["l.txt".to_string()]
+        GitFailureKind::UntrackedFilesWouldBeOverwritten {
+            files: vec!["u.txt".to_string()]
         }
     );
 }

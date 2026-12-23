@@ -4018,6 +4018,114 @@ async fn test_create_dir_all_on_create_entry(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_create_entry_preserves_existing_files(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_exclusions =
+                    Some(SplicingVec::from(vec!["**/hidden.txt".to_string()]));
+            });
+        });
+    });
+
+    let temp_root = TempTree::new(json!({
+        "hidden.txt": "precious",
+        "folder": {},
+    }));
+    std::os::unix::fs::symlink("missing", temp_root.path().join("dangling")).unwrap();
+    let tree = Worktree::local(
+        temp_root.path(),
+        true,
+        RealFs::new(None, cx.executor()),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+    tree.read_with(cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("hidden.txt")).is_none());
+    });
+
+    for (path, is_directory) in [
+        ("hidden.txt", false),
+        ("hidden.txt", true),
+        ("folder", false),
+        ("dangling", false),
+        ("dangling", true),
+    ] {
+        let error = tree
+            .update(cx, |tree, cx| {
+                tree.create_entry(rel_path(path).into(), is_directory, None, cx)
+            })
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(path) && message.contains("already exists"),
+            "unexpected error for {path}: {error:#}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(temp_root.path().join("hidden.txt")).unwrap(),
+        "precious"
+    );
+    assert!(temp_root.path().join("folder").is_dir());
+    assert!(!temp_root.path().join("missing").exists());
+
+    tree.update(cx, |tree, cx| {
+        tree.create_entry(rel_path("folder").into(), true, None, cx)
+    })
+    .await
+    .unwrap();
+
+    Worktree::handle_create_entry(
+        tree.clone(),
+        proto::CreateProjectEntry {
+            project_id: 0,
+            worktree_id: 0,
+            path: "hidden.txt".to_string(),
+            is_directory: false,
+            content: Some(b"replacement".to_vec()),
+        },
+        cx.to_async(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(temp_root.path().join("hidden.txt")).unwrap(),
+        "replacement"
+    );
+
+    tree.update(cx, |tree, cx| {
+        tree.create_entry(
+            rel_path("new/file.txt").into(),
+            false,
+            Some(b"content".to_vec()),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    tree.update(cx, |tree, cx| {
+        tree.create_entry(rel_path("new_folder").into(), true, None, cx)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(temp_root.path().join("new/file.txt")).unwrap(),
+        "content"
+    );
+    assert!(temp_root.path().join("new_folder").is_dir());
+}
+
+#[gpui::test]
 async fn test_create_file_in_expanded_gitignored_dir(cx: &mut TestAppContext) {
     // Tests the behavior of our worktree refresh when a file in a gitignored directory
     // is created.

@@ -8,6 +8,8 @@ There is no need to press `⌘S`. Flint saves all modified files of the project 
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
+If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
+
 ```json
 {
   "autosave": "on_window_change",

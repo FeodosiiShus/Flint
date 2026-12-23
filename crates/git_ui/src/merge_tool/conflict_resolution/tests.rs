@@ -1611,41 +1611,17 @@ fn rebase_stops_are_classified_from_the_git_output() {
     );
     assert_eq!(
         classify_rebase_stop(
-            "No changes - did you forget to use 'git add'?\nResolve all conflicts manually, mark them as resolved with"
+            "The previous cherry-pick is now empty, possibly due to conflict resolution.\nCould not apply abc123... subject"
         ),
-        RebaseStop::Conflict
+        RebaseStop::NothingToCommit
     );
     assert_eq!(
         classify_rebase_stop("Stopped at abc... msg\nYou can amend the commit now, with"),
         RebaseStop::StoppedForEditing
     );
     assert_eq!(
-        classify_rebase_stop("CONFLICT (content): Merge conflict in a.txt"),
-        RebaseStop::Conflict
-    );
-    assert_eq!(
-        classify_rebase_stop("error: could not apply abc123... subject"),
-        RebaseStop::Conflict
-    );
-    assert_eq!(
-        classify_rebase_stop("error: You must edit all merge conflicts and then"),
-        RebaseStop::Conflict
-    );
-    assert_eq!(
-        classify_rebase_stop(
-            "hint: after resolving the conflicts, mark the corrected paths\nhint: with 'git add <paths>' or 'git rm <paths>'"
-        ),
-        RebaseStop::Conflict
-    );
-    assert_eq!(
-        classify_rebase_stop(
-            "Automatic cherry-pick failed. After resolving the conflicts, mark them with"
-        ),
-        RebaseStop::Conflict
-    );
-    assert_eq!(
-        classify_rebase_stop("Failed to merge in the changes."),
-        RebaseStop::Conflict
+        classify_rebase_stop("warning: execution failed: false\nYou can fix the problem"),
+        RebaseStop::Other
     );
     assert_eq!(
         classify_rebase_stop("fatal: something else"),

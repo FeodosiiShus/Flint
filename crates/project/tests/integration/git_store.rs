@@ -3058,6 +3058,38 @@ mod repository_operation_tests {
     #[gpui::test]
     #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
+    async fn test_forced_worktree_removal_keeps_a_folder_that_replaced_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        crate::init_test(cx);
+        cx.executor().allow_parking();
+        let root = TempTree::new(json!({ "main": { "a.txt": "a\n" } }));
+        let main_dir = committed_repository_with_file(root.path());
+        let replaced_dir = root.path().join("replaced");
+        crate::git_worktree_add("replaced", &replaced_dir, &main_dir);
+        std::fs::remove_dir_all(&replaced_dir).unwrap();
+        std::fs::create_dir(&replaced_dir).unwrap();
+        std::fs::write(replaced_dir.join("notes.txt"), "not a worktree\n").unwrap();
+        let (_project, _tree, repository) = crate::open_real_git_project(&main_dir, cx).await;
+
+        let removal = repository
+            .update(cx, |repository, _| {
+                repository.remove_worktree(replaced_dir.clone(), true)
+            })
+            .await
+            .unwrap();
+
+        let error = format!("{:#}", removal.expect_err("git should refuse the removal"));
+        assert!(error.contains("validation failed"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(replaced_dir.join("notes.txt")).ok(),
+            Some("not a worktree\n".to_string())
+        );
+    }
+
+    #[gpui::test]
+    #[cfg(not(windows))]
+    #[allow(clippy::disallowed_methods)]
     async fn test_checkout_opened_through_symlink_is_not_its_own_linked_worktree(
         cx: &mut TestAppContext,
     ) {

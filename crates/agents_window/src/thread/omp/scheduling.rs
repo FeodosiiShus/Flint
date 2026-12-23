@@ -8,11 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use agent_client_protocol_schema::v1 as schema;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, Utc};
 use gpui::{AppContext as _, Context, Task};
 
-use super::super::{AgentThread, ThreadEntry, ThreadStatus};
+use super::super::{AgentThread, ThreadEntry, ThreadStatus, UserMessage};
 
 /// How long the terminal waits after an answer before sending the loop's
 /// prompt again, so that Esc can stop it in between.
@@ -437,6 +438,7 @@ impl LoopBudget {
 pub struct ScheduledPrompt {
     pub id: u64,
     pub text: String,
+    pub images: Vec<schema::ImageContent>,
     pub due: DateTime<Utc>,
 }
 
@@ -708,16 +710,22 @@ impl AgentThread {
         &mut self,
         name: &str,
         arguments: &str,
+        images: &mut Vec<schema::ImageContent>,
         cx: &mut Context<Self>,
     ) {
         match name {
-            "loop" => self.run_loop_command(arguments, cx),
-            "queue" => self.run_queue_command(arguments, cx),
-            _ => self.run_schedule_command(arguments, cx),
+            "loop" => self.run_loop_command(arguments, images, cx),
+            "queue" => self.run_queue_command(arguments, images, cx),
+            _ => self.run_schedule_command(arguments, images, cx),
         }
     }
 
-    fn run_loop_command(&mut self, arguments: &str, cx: &mut Context<Self>) {
+    fn run_loop_command(
+        &mut self,
+        arguments: &str,
+        images: &mut Vec<schema::ImageContent>,
+        cx: &mut Context<Self>,
+    ) {
         let parsed = match parse_loop_arguments(arguments) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -733,7 +741,11 @@ impl AgentThread {
                 Some(prompt) => {
                     scheduling.loop_prompt = Some(prompt.clone());
                     scheduling.loop_paused = false;
-                    self.send(prompt, cx);
+                    let message = UserMessage {
+                        text: prompt,
+                        images: std::mem::take(images),
+                    };
+                    self.send_user_message(message, cx);
                 }
                 None => self.disable_omp_loop("Loop mode disabled."),
             }
@@ -753,7 +765,11 @@ impl AgentThread {
         scheduling.loop_condition = parsed.condition;
         self.push_notice("Loop mode enabled.", false);
         if let Some(prompt) = parsed.prompt {
-            self.send(prompt, cx);
+            let message = UserMessage {
+                text: prompt,
+                images: std::mem::take(images),
+            };
+            self.send_user_message(message, cx);
         }
     }
 
@@ -871,15 +887,29 @@ impl AgentThread {
         self.send(prompt, cx);
     }
 
-    fn run_queue_command(&mut self, message: &str, cx: &mut Context<Self>) {
-        if message.is_empty() {
+    fn run_queue_command(
+        &mut self,
+        text: &str,
+        images: &mut Vec<schema::ImageContent>,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
             self.push_notice(QUEUE_USAGE, false);
             return;
         }
-        self.send_follow_up(message.to_string(), cx);
+        let message = UserMessage {
+            text: text.to_string(),
+            images: std::mem::take(images),
+        };
+        self.send_follow_up(message, cx);
     }
 
-    fn run_schedule_command(&mut self, arguments: &str, cx: &mut Context<Self>) {
+    fn run_schedule_command(
+        &mut self,
+        arguments: &str,
+        images: &mut Vec<schema::ImageContent>,
+        cx: &mut Context<Self>,
+    ) {
         let now = Utc::now();
         match parse_schedule_command(arguments) {
             ScheduleCommand::List => {
@@ -905,6 +935,7 @@ impl AgentThread {
                         let prompt = ScheduledPrompt {
                             id: scheduling.next_scheduled_id,
                             text,
+                            images: std::mem::take(images),
                             due,
                         };
                         scheduling.next_scheduled_id += 1;
@@ -998,7 +1029,11 @@ impl AgentThread {
                     .drain(..due)
                     .collect::<Vec<_>>();
                 for prompt in sent {
-                    this.send_follow_up(prompt.text, cx);
+                    let message = UserMessage {
+                        text: prompt.text,
+                        images: prompt.images,
+                    };
+                    this.send_follow_up(message, cx);
                 }
                 this.arm_schedule(cx);
                 cx.notify();
@@ -1010,7 +1045,8 @@ impl AgentThread {
     /// A message for after the agent yields, as Ctrl+Enter sends it in the
     /// terminal: omp holds it as a follow-up, other agents get it once the
     /// turn ends.
-    pub fn send_follow_up(&mut self, text: String, cx: &mut Context<Self>) {
+    pub fn send_follow_up(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        let UserMessage { text, images } = message;
         let text = text.trim().to_string();
         if text.is_empty() {
             return;
@@ -1020,16 +1056,17 @@ impl AgentThread {
             ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
         );
         if !in_turn {
-            self.send(text, cx);
+            self.send_user_message(UserMessage { text, images }, cx);
             return;
         }
         self.entries.push(ThreadEntry::User {
             text: text.clone().into(),
         });
+        let message = UserMessage { text, images };
         if self.harness == crate::harness::Harness::Omp && self.supports_steering {
-            self.steer_as(text, Some("followUp"), cx);
+            self.steer_as(message, Some("followUp"), cx);
         } else {
-            self.queue(text);
+            self.queue(message);
         }
         cx.notify();
     }
@@ -1319,11 +1356,13 @@ mod tests {
             ScheduledPrompt {
                 id: 1,
                 text: "check\nthe build".into(),
+                images: Vec::new(),
                 due: now + chrono::Duration::minutes(90),
             },
             ScheduledPrompt {
                 id: 2,
                 text: "now".into(),
+                images: Vec::new(),
                 due: now,
             },
         ];
@@ -1368,6 +1407,7 @@ mod tests {
         ScheduledPrompt {
             id,
             text: text.to_string(),
+            images: Vec::new(),
             due,
         }
     }

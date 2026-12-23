@@ -102,6 +102,8 @@ package(gpui_apple)
   ))
 | (package(media_viewer) & kind(lib) & test(webm_))
 | (package(terminal) & kind(lib) & test(test_terminal_eof))
+| (package(git) & kind(lib) & test(a_file_name_in_decomposed_unicode_is_staged))
+| (package(project) & binary(integration) & test(hunks_of_a_file_with_a_decomposed_name_are_staged))
 | (package(time_format) & kind(lib) & (
     test(enhanced_)
     | test(test_format_date)

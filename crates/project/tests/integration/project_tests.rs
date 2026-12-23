@@ -17535,6 +17535,92 @@ async fn test_staging_non_utf8_hunk_preserves_index_encoding(cx: &mut gpui::Test
     );
 }
 
+#[gpui::test]
+async fn test_staging_hunk_the_encoding_cannot_hold_leaves_index_alone(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let committed_text = "one\ntwo\n";
+
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({ ".git": {}, "file.txt": committed_text }),
+    )
+    .await;
+    fs.set_head_for_repo(
+        path!("/dir/.git").as_ref(),
+        &[("file.txt", committed_text.into())],
+        "deadbeef",
+    );
+    fs.set_index_for_repo(
+        path!("/dir/.git").as_ref(),
+        &[("file.txt", committed_text.into())],
+    );
+    let repo = fs
+        .open_repo(path!("/dir/.git").as_ref(), Some("git".as_ref()))
+        .unwrap();
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/file.txt"), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        buffer.set_encoding(encoding_rs::WINDOWS_1252);
+        buffer.edit([(Point::new(1, 0)..Point::new(1, 3), "Ж")], None, cx);
+    });
+
+    let git_store = project.read_with(cx, |project, _| project.git_store().clone());
+    let failures = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let failures = failures.clone();
+        cx.subscribe(&git_store, move |_, event: &GitStoreEvent, _| {
+            if let GitStoreEvent::IndexWriteError(error) = event {
+                failures.borrow_mut().push(error.to_string());
+            }
+        })
+    });
+
+    let uncommitted_diff = project
+        .update(cx, |project, cx| {
+            project.open_uncommitted_diff(buffer.clone(), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+    let range = snapshot.anchor_before(Point::new(1, 0))..snapshot.anchor_before(Point::new(2, 0));
+    project
+        .update(cx, |project, cx| {
+            let unstaged_diff = uncommitted_diff.read(cx).secondary_diff().unwrap();
+            project.stage_hunks(buffer.clone(), unstaged_diff, vec![range], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *failures.borrow(),
+        vec![
+            file_content::UnrepresentableCharacterError {
+                encoding: encoding_rs::WINDOWS_1252,
+                character: 'Ж',
+            }
+            .to_string()
+        ]
+    );
+    assert_eq!(
+        repo.load_index_text(RepoPath::from_rel_path(rel_path("file.txt")))
+            .await
+            .unwrap(),
+        committed_text.as_bytes()
+    );
+}
+
 #[gpui::test(iterations = 25)]
 async fn test_staging_random_hunks(
     mut rng: StdRng,
@@ -21236,6 +21322,70 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
         .await
         .unwrap();
     assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), thai);
+}
+
+#[gpui::test]
+async fn test_save_refuses_characters_the_encoding_cannot_hold(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "test.txt": "Hi" }))
+        .await;
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/test.txt"), cx)
+        })
+        .await
+        .unwrap();
+    buffer
+        .update(cx, |buffer, cx| {
+            buffer.reload_with_encoding(encoding_rs::WINDOWS_1252, cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(2..2, " Ж")], None, cx);
+    });
+
+    let error = project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap_err();
+    cx.run_until_parked();
+
+    assert_eq!(
+        error.downcast_ref::<file_content::UnrepresentableCharacterError>(),
+        Some(&file_content::UnrepresentableCharacterError {
+            encoding: encoding_rs::WINDOWS_1252,
+            character: 'Ж',
+        })
+    );
+    assert_eq!(
+        fs.load_bytes(path!("/dir/test.txt").as_ref())
+            .await
+            .unwrap(),
+        b"Hi"
+    );
+    buffer.read_with(cx, |buffer, _| {
+        assert!(buffer.is_dirty());
+        assert_eq!(buffer.text(), "Hi Ж");
+    });
+
+    buffer.update(cx, |buffer, _| buffer.set_encoding(encoding_rs::UTF_8));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fs.load_bytes(path!("/dir/test.txt").as_ref())
+            .await
+            .unwrap(),
+        "Hi Ж".as_bytes()
+    );
+    buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
 }
 
 #[gpui::test]

@@ -1,5 +1,6 @@
 use fuzzy::StringMatchCandidate;
 
+use git::Oid;
 use git::stash::StashEntry;
 use gpui::{
     Action, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -18,7 +19,7 @@ use workspace::{ModalView, Workspace};
 
 use crate::branch_operations::smart_operation::stash_pop_left_conflicts;
 use crate::branch_operations::{BranchContext, error_notice};
-use crate::commit_view::{CommitView, stash_matches_index};
+use crate::commit_view::CommitView;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
 use crate::stash_picker;
 
@@ -30,23 +31,23 @@ const UNSTASH_OPERATION: &str = "unstash";
 pub(crate) fn unstash(
     repository: Entity<Repository>,
     workspace: WeakEntity<Workspace>,
-    index: Option<usize>,
+    oid: Option<Oid>,
     pop: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Task<()> {
     let stash = {
         let entries = &repository.read(cx).cached_stash().entries;
-        match index {
-            Some(index) => entries.iter().find(|entry| entry.index == index).cloned(),
+        match oid {
+            Some(oid) => entries.iter().find(|entry| entry.oid == oid).cloned(),
             None => entries.iter().min_by_key(|entry| entry.index).cloned(),
         }
     };
     let unstash = repository.update(cx, |repository, cx| {
         if pop {
-            repository.stash_pop(index, cx)
+            repository.stash_pop(oid, cx)
         } else {
-            repository.stash_apply(index, cx)
+            repository.stash_apply(oid, cx)
         }
     });
     let window = window.window_handle();
@@ -324,8 +325,7 @@ impl StashListDelegate {
         let Some(entry_match) = self.matches.get(ix) else {
             return;
         };
-        let stash_index = entry_match.entry.index;
-        let stash_sha = entry_match.entry.oid.to_string();
+        let oid = entry_match.entry.oid;
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -342,15 +342,9 @@ impl StashListDelegate {
             if answer.await? != 0 {
                 return Ok(());
             }
-            repo.update(cx, |repo, cx| {
-                anyhow::ensure!(
-                    stash_matches_index(&stash_sha, stash_index, repo),
-                    "Stash has changed, drop aborted"
-                );
-                Ok(repo.stash_drop(Some(stash_index), cx))
-            })?
-            .await??;
-            Ok(())
+            repo.update(cx, |repo, cx| repo.stash_drop(Some(oid), cx))
+                .await??;
+            anyhow::Ok(())
         })
         .detach_and_prompt_err("Failed to drop stash", window, cx, |e, _, _| {
             Some(format!("{e:#}"))
@@ -377,25 +371,11 @@ impl StashListDelegate {
         );
     }
 
-    fn unstash(
-        &self,
-        stash_index: usize,
-        pop: bool,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
+    fn unstash(&self, oid: Oid, pop: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        unstash(
-            repo,
-            self.workspace.clone(),
-            Some(stash_index),
-            pop,
-            window,
-            cx,
-        )
-        .detach();
+        unstash(repo, self.workspace.clone(), Some(oid), pop, window, cx).detach();
         cx.emit(DismissEvent);
     }
 }
@@ -515,8 +495,8 @@ impl PickerDelegate for StashListDelegate {
         let Some(entry_match) = self.matches.get(self.selected_index()) else {
             return;
         };
-        let stash_index = entry_match.entry.index;
-        self.unstash(stash_index, secondary, window, cx);
+        let oid = entry_match.entry.oid;
+        self.unstash(oid, secondary, window, cx);
     }
 
     fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {
@@ -1040,13 +1020,13 @@ mod tests {
             fixture.notices(),
             vec![(
                 Some("Unstash failed".to_string()),
-                "error: stash@{0} is not a valid reference".to_string()
+                "This stash no longer exists. It may have been popped or dropped.".to_string()
             )]
         );
     }
 
     #[gpui::test]
-    async fn test_drop_is_aborted_when_the_stash_list_changed_during_the_prompt(
+    async fn test_drop_removes_the_shown_stash_when_the_list_changed_during_the_prompt(
         cx: &mut TestAppContext,
     ) {
         let mut fixture = open_stash_list(cx, vec![stash_entry(0, "stash #0", Some("main"))]).await;
@@ -1079,17 +1059,8 @@ mod tests {
         fixture.cx.simulate_prompt_answer("Yes");
         fixture.cx.run_until_parked();
 
-        assert_eq!(
-            fixture.fake_stashes(),
-            vec!["pushed meanwhile".to_string(), "stash #0".to_string()]
-        );
-        assert_eq!(
-            fixture.cx.pending_prompt(),
-            Some((
-                "Failed to drop stash".to_string(),
-                "Stash has changed, drop aborted".to_string()
-            ))
-        );
+        assert_eq!(fixture.fake_stashes(), vec!["pushed meanwhile".to_string()]);
+        assert!(!fixture.cx.has_pending_prompt());
     }
 
     #[gpui::test]

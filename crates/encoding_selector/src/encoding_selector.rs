@@ -50,20 +50,7 @@ impl EncodingSelector {
             .read(cx)
             .active_buffer(cx)?;
 
-        let buffer_handle = buffer.read(cx);
-        let project = workspace.project().read(cx);
-
-        if buffer_handle.is_dirty() {
-            workspace.show_toast(
-                Toast::new(
-                    NotificationId::unique::<EncodingSelector>(),
-                    "Save file to change encoding",
-                ),
-                cx,
-            );
-            return Some(());
-        }
-        if project.is_shared() {
+        if workspace.project().read(cx).is_shared() {
             workspace.show_toast(
                 Toast::new(
                     NotificationId::unique::<EncodingSelector>(),
@@ -283,7 +270,16 @@ impl PickerDelegate for EncodingSelectorDelegate {
             let selected_encoding = self.encodings[mat.candidate_id];
 
             self.buffer.update(cx, |buffer, cx| {
-                let _ = buffer.reload_with_encoding(selected_encoding, cx);
+                if !buffer.is_dirty() {
+                    let _ = buffer.reload_with_encoding(selected_encoding, cx);
+                } else if selected_encoding != buffer.encoding() {
+                    buffer.set_encoding(selected_encoding);
+                    if selected_encoding == encoding_rs::UTF_16LE
+                        || selected_encoding == encoding_rs::UTF_16BE
+                    {
+                        buffer.set_has_bom(true);
+                    }
+                }
             });
         }
         self.dismissed(window, cx);

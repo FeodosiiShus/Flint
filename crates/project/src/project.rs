@@ -75,7 +75,6 @@ pub use environment::ProjectEnvironment;
 use futures::{
     StreamExt,
     channel::mpsc::{self, UnboundedReceiver},
-    future::try_join_all,
 };
 pub use image_store::{ImageItem, ImageStore};
 use image_store::{ImageItemEvent, ImageStoreEvent};
@@ -2191,8 +2190,10 @@ impl Project {
                 this.update(cx, |this, cx| this.save_buffer(buffer, cx))
                     .ok()
             });
-            try_join_all(save_tasks).await?;
-            Ok(())
+            futures::future::join_all(save_tasks)
+                .await
+                .into_iter()
+                .collect::<Result<()>>()
         })
     }
 

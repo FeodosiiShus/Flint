@@ -904,12 +904,7 @@ impl<T: Item> ItemHandle for Entity<T> {
                                     window,
                                     cx,
                                     move |workspace, window, cx| {
-                                        Pane::autosave_item(
-                                            &item,
-                                            workspace.project().clone(),
-                                            window,
-                                            cx,
-                                        )
+                                        workspace.autosave_item_reporting_failure(&item, window, cx)
                                     },
                                 );
                             }

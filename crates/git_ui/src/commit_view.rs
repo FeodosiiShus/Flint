@@ -26,7 +26,7 @@ use markdown::{Markdown, MarkdownElement};
 use multi_buffer::PathKey;
 use project::{
     Project, ProjectPath, WorktreeId,
-    git_store::{CommitDiff, CommitFile, Repository, UnshallowState},
+    git_store::{CommitDiff, CommitFile, MissingStash, Repository, UnshallowState},
 };
 use settings::{DiffViewStyle, Settings};
 use std::{
@@ -1000,23 +1000,11 @@ impl CommitView {
             "Apply",
             window,
             cx,
-            async move |repository, sha, stash, commit_view, workspace, cx| {
-                let result = repository.update(cx, |repo, cx| {
-                    if !stash_matches_index(&sha, stash, repo) {
-                        return Err(anyhow::anyhow!("Stash has changed, not applying"));
-                    }
-                    Ok(repo.stash_apply(Some(stash), cx))
-                });
-
-                match result {
-                    Ok(task) => task.await?,
-                    Err(err) => {
-                        Self::close_commit_view(commit_view, workspace, cx).await?;
-                        return Err(err);
-                    }
-                };
-                Self::close_commit_view(commit_view, workspace, cx).await?;
-                anyhow::Ok(())
+            async move |repository, stash, commit_view, workspace, cx| {
+                let result = repository
+                    .update(cx, |repo, cx| repo.stash_apply(Some(stash), cx))
+                    .await;
+                Self::close_after_stash_action(result, commit_view, workspace, cx).await
             },
         );
     }
@@ -1027,23 +1015,11 @@ impl CommitView {
             "Pop",
             window,
             cx,
-            async move |repository, sha, stash, commit_view, workspace, cx| {
-                let result = repository.update(cx, |repo, cx| {
-                    if !stash_matches_index(&sha, stash, repo) {
-                        return Err(anyhow::anyhow!("Stash has changed, pop aborted"));
-                    }
-                    Ok(repo.stash_pop(Some(stash), cx))
-                });
-
-                match result {
-                    Ok(task) => task.await?,
-                    Err(err) => {
-                        Self::close_commit_view(commit_view, workspace, cx).await?;
-                        return Err(err);
-                    }
-                };
-                Self::close_commit_view(commit_view, workspace, cx).await?;
-                anyhow::Ok(())
+            async move |repository, stash, commit_view, workspace, cx| {
+                let result = repository
+                    .update(cx, |repo, cx| repo.stash_pop(Some(stash), cx))
+                    .await;
+                Self::close_after_stash_action(result, commit_view, workspace, cx).await
             },
         );
     }
@@ -1054,23 +1030,11 @@ impl CommitView {
             "Drop",
             window,
             cx,
-            async move |repository, sha, stash, commit_view, workspace, cx| {
-                let result = repository.update(cx, |repo, cx| {
-                    if !stash_matches_index(&sha, stash, repo) {
-                        return Err(anyhow::anyhow!("Stash has changed, drop aborted"));
-                    }
-                    Ok(repo.stash_drop(Some(stash), cx))
-                });
-
-                match result {
-                    Ok(task) => task.await??,
-                    Err(err) => {
-                        Self::close_commit_view(commit_view, workspace, cx).await?;
-                        return Err(err);
-                    }
-                };
-                Self::close_commit_view(commit_view, workspace, cx).await?;
-                anyhow::Ok(())
+            async move |repository, stash, commit_view, workspace, cx| {
+                let result = repository
+                    .update(cx, |repo, cx| repo.stash_drop(Some(stash), cx))
+                    .await?;
+                Self::close_after_stash_action(result, commit_view, workspace, cx).await
             },
         );
     }
@@ -1084,8 +1048,7 @@ impl CommitView {
     ) where
         AsyncFn: AsyncFnOnce(
                 Entity<Repository>,
-                &SharedString,
-                usize,
+                Oid,
                 Entity<CommitView>,
                 WeakEntity<Workspace>,
                 &mut AsyncWindowContext,
@@ -1117,10 +1080,26 @@ impl CommitView {
                     return anyhow::Ok(());
                 }
 
-                callback(repo, &sha, stash, commit_view_entity, workspace_weak, cx).await?;
+                let oid = sha.parse::<Oid>()?;
+                callback(repo, oid, commit_view_entity, workspace_weak, cx).await?;
                 anyhow::Ok(())
             })
             .detach_and_notify_err(workspace.weak_handle(), window, cx);
+    }
+
+    async fn close_after_stash_action(
+        result: anyhow::Result<()>,
+        commit_view: Entity<CommitView>,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<()> {
+        if let Err(error) = &result
+            && !error.is::<MissingStash>()
+        {
+            return result;
+        }
+        Self::close_commit_view(commit_view, workspace, cx).await?;
+        result
     }
 
     async fn close_commit_view(
@@ -1603,14 +1582,6 @@ impl ToolbarItemView for CommitViewToolbar {
         _cx: &mut Context<Self>,
     ) {
     }
-}
-
-pub(crate) fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool {
-    repo.stash_entries
-        .entries
-        .get(stash_index)
-        .map(|entry| entry.oid.to_string() == sha)
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

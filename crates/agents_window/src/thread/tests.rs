@@ -378,7 +378,7 @@ async fn cancelling_while_starting_closes_the_thread_without_sending(cx: &mut Te
     thread.read_with(cx, |thread, _| {
         assert!(matches!(thread.status, ThreadStatus::Closed(_)));
         assert!(thread.session_id().is_none());
-        assert!(thread.queued_prompt.is_none());
+        assert!(thread.queued_messages.is_empty());
     });
 
     if let Some(session_new) = pending_session.lock().take() {
@@ -548,7 +548,10 @@ async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
         assert_eq!(thread.status, ThreadStatus::NeedsApproval);
         assert_eq!(thread.permissions.len(), 1);
         assert_eq!(thread.elicitations.len(), 1);
-        assert_eq!(thread.queued_prompt.as_deref(), Some("and then this"));
+        assert_eq!(
+            thread.queued_messages,
+            [UserMessage::from("and then this".to_string())]
+        );
         let child = thread
             .children
             .get("child-1")
@@ -572,7 +575,7 @@ async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
         );
         assert!(thread.permissions.is_empty());
         assert!(thread.elicitations.is_empty());
-        assert_eq!(thread.queued_prompt, None);
+        assert!(thread.queued_messages.is_empty());
         let child = thread
             .children
             .get("child-1")
@@ -1272,7 +1275,8 @@ fn steering_agent(
     pending_turn: Arc<Mutex<Option<Value>>>,
 ) -> Arc<FakeLauncher> {
     scripted_agent(
-        json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+        json!({"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": true}},
+            "_meta": {"steering": {"supported": true}}}),
         json!({"sessionId": "session-1"}),
         move |message, agent| match method(message) {
             Some("session/prompt") => {
@@ -1387,6 +1391,233 @@ async fn a_failing_steer_falls_back_to_waiting(cx: &mut TestAppContext) {
     let prompts = requests(&launcher, "session/prompt");
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second\n\nthird");
+}
+
+fn send_with_image(thread: &Entity<AgentThread>, text: &str, data: &str, cx: &mut TestAppContext) {
+    let message = UserMessage {
+        text: text.to_string(),
+        images: vec![schema::ImageContent::new(data, "image/png")],
+    };
+    thread.update(cx, |thread, cx| thread.send_user_message(message, cx));
+    cx.run_until_parked();
+}
+
+fn text_block(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn image_block(data: &str) -> Value {
+    json!({"type": "image", "data": data, "mimeType": "image/png"})
+}
+
+fn end_turn(
+    launcher: &Arc<FakeLauncher>,
+    pending_turn: &Mutex<Option<Value>>,
+    cx: &mut TestAppContext,
+) {
+    let turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+}
+
+fn prompt_blocks_sent(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+    requests(launcher, name)
+        .iter()
+        .map(|request| request["params"]["prompt"].clone())
+        .collect()
+}
+
+#[gpui::test]
+async fn a_steered_image_is_sent_once_with_its_own_text(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.respond(&message["id"], json!({"outcome": "injected"})),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    end_turn(&launcher, &pending_turn, cx);
+    thread.update(cx, |thread, cx| thread.send("unrelated".into(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "_session/steering"),
+        [json!([text_block("look at this"), image_block("c2hvdA==")])]
+    );
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("unrelated")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_refused_steer_keeps_its_image_for_its_own_turn(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| {
+            agent.respond(
+                &message["id"],
+                json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
+            )
+        },
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::Codex, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    end_turn(&launcher, &pending_turn, cx);
+    thread.update(cx, |thread, cx| thread.send("unrelated".into(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("look at this"), image_block("c2hvdA==")]),
+            json!([text_block("unrelated")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn queued_messages_keep_their_own_images(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.fail(&message["id"], "Method not found"),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::Omp, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "the header", "b25l", cx);
+    send_with_image(&thread, "the footer", "dHdv", cx);
+    end_turn(&launcher, &pending_turn, cx);
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([
+                text_block("the header"),
+                image_block("b25l"),
+                text_block("the footer"),
+                image_block("dHdv")
+            ])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn cancelling_drops_a_queued_message_with_its_image(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.fail(&message["id"], "Method not found"),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "never mind", "c2hvdA==", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    end_turn(&launcher, &pending_turn, cx);
+    thread.update(cx, |thread, cx| thread.send("unrelated".into(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("unrelated")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn kiro_queues_an_image_follow_up_instead_of_steering_it(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent({
+        let pending_turn = pending_turn.clone();
+        move |message, agent| {
+            let mut pending_turn = pending_turn.lock();
+            if pending_turn.is_none() {
+                *pending_turn = Some(message["id"].clone());
+            } else {
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        }
+    });
+    let thread = start(&launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    assert!(requests(&launcher, "_session/steer").is_empty());
+    end_turn(&launcher, &pending_turn, cx);
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("look at this"), image_block("c2hvdA==")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_message_sent_while_a_new_conversation_starts_reaches_it_with_its_image(
+    cx: &mut TestAppContext,
+) {
+    let pending_session = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_session = pending_session.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {
+                        "promptCapabilities": {"image": true}}}),
+                ),
+                Some("session/new") => {
+                    let mut pending_session = pending_session.lock();
+                    if pending_session.is_none() {
+                        *pending_session = Some(Value::Null);
+                        agent.respond(id, json!({"sessionId": "session-1"}));
+                    } else {
+                        *pending_session = Some(id.clone());
+                    }
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    let session_new = pending_session
+        .lock()
+        .clone()
+        .expect("a session is starting");
+    launcher
+        .agent()
+        .respond(&session_new, json!({"sessionId": "session-2"}));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [json!([text_block("look at this"), image_block("c2hvdA==")])]
+    );
 }
 
 #[gpui::test]

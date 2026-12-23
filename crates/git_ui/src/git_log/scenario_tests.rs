@@ -857,6 +857,47 @@ async fn undoing_the_last_commit_stages_its_changes_and_restores_its_message(
 }
 
 #[gpui::test]
+async fn undo_commit_refuses_when_head_moved_after_the_menu_opened(cx: &mut TestAppContext) {
+    let (mut scenario, history) = open_branched(cx).await;
+
+    scenario.right_click_commit(&history.third).await;
+    let newer = commit_file(&history.repository, "c.txt", "four\n", "add c");
+    scenario.choose("Undo Commit…").await;
+
+    scenario
+        .wait_for("the refusal", |scenario| {
+            scenario.reported("Undo commit failed")
+        })
+        .await;
+    assert_eq!(head(&history.repository), newer);
+    assert_eq!(
+        git(&history.repository, &["diff", "--cached", "--name-only"]),
+        ""
+    );
+}
+
+#[gpui::test]
+async fn a_reset_is_refused_when_the_branch_changed_behind_the_dialog(cx: &mut TestAppContext) {
+    let (mut scenario, history) = open_branched(cx).await;
+    scenario.remember_reset_mode("HARD").await;
+
+    scenario.right_click_commit(&history.first).await;
+    scenario.choose("Reset Current Branch to Here…").await;
+    scenario.wait_for_modal().await;
+    git(&history.repository, &["checkout", "-q", "feature"]);
+    scenario.cx.dispatch_action(menu::Confirm);
+
+    scenario
+        .wait_for("the refusal", |scenario| scenario.reported("Reset failed"))
+        .await;
+    assert_eq!(head(&history.repository), history.feature_second);
+    assert_eq!(
+        git(&history.repository, &["rev-parse", "refs/heads/main"]),
+        history.third
+    );
+}
+
+#[gpui::test]
 async fn a_commit_below_head_cannot_be_undone(cx: &mut TestAppContext) {
     let (mut scenario, history) = open_branched(cx).await;
 
