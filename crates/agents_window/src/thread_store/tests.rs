@@ -1,0 +1,224 @@
+use gpui::TestAppContext;
+
+use super::*;
+
+fn thread(session_id: &str) -> ThreadMetadata {
+    let now = Utc::now();
+    ThreadMetadata {
+        id: ThreadId::new(),
+        session_id: session_id.to_string().into(),
+        harness: Harness::ClaudeCode,
+        title: Some("Fix the build".into()),
+        title_override: None,
+        project: Path::new("/code/app").into(),
+        directory: PathBuf::from("/code/worktrees/ветка"),
+        branch: Some("feature".into()),
+        is_linked_worktree: true,
+        created_at: now,
+        interacted_at: now,
+        archived: false,
+    }
+}
+
+fn open(cx: &mut TestAppContext) -> Entity<ThreadStore> {
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        ThreadStore::global(cx)
+    })
+}
+
+/// Lets everything queued so far reach the database, then reads it as the next run does.
+pub(crate) fn restart(cx: &mut TestAppContext) -> Entity<ThreadStore> {
+    flush(cx);
+    let store = cx.update(|cx| {
+        ThreadStore::restart(cx);
+        ThreadStore::global(cx)
+    });
+    // The rows are read on a thread of the pool, which the test's clock does not know.
+    cx.run_until_parked();
+    store
+}
+
+pub(crate) fn flush(cx: &mut TestAppContext) {
+    let database = cx.update(|cx| ThreadDatabase::global(cx));
+    // Writes are applied in order, so everything before this one has landed after it. The
+    // second round takes what was queued while the first batch was being written.
+    for _ in 0..2 {
+        cx.run_until_parked();
+        futures::executor::block_on(database.write(|_| {}));
+    }
+}
+
+fn sorted(threads: impl IntoIterator<Item = ThreadMetadata>) -> Vec<ThreadMetadata> {
+    let mut threads = threads.into_iter().collect::<Vec<_>>();
+    threads.sort_by(|left, right| left.session_id.cmp(&right.session_id));
+    threads
+}
+
+fn listed(store: &Entity<ThreadStore>, cx: &TestAppContext) -> Vec<ThreadMetadata> {
+    store.read_with(cx, |store, _| sorted(store.entries().cloned()))
+}
+
+#[gpui::test]
+async fn rows_come_back_as_they_were(cx: &mut TestAppContext) {
+    let store = open(cx);
+    let plain = ThreadMetadata {
+        title: None,
+        branch: None,
+        is_linked_worktree: false,
+        harness: Harness::Omp,
+        ..thread("a")
+    };
+    let named = ThreadMetadata {
+        title_override: Some("Мой чат 🔥".into()),
+        archived: true,
+        ..thread("b")
+    };
+    store.update(cx, |store, cx| {
+        store.save(plain.clone(), cx);
+        store.save(named.clone(), cx);
+    });
+    let store = restart(cx);
+    assert_eq!(listed(&store, cx), [plain.clone(), named.clone()]);
+    assert_eq!(plain.display_title(), UNTITLED);
+    assert_eq!(named.display_title(), "Мой чат 🔥");
+}
+
+#[gpui::test]
+async fn every_change_is_kept(cx: &mut TestAppContext) {
+    let store = open(cx);
+    let first = thread("a");
+    let second = thread("b");
+    store.update(cx, |store, cx| {
+        store.save(first.clone(), cx);
+        store.save(second.clone(), cx);
+        store.set_title(first.id, "Renamed by the agent".into(), cx);
+        store.set_title(first.id, UNTITLED.into(), cx);
+        store.set_title_override(first.id, Some("Renamed by me".into()), cx);
+        store.set_session_id(first.id, "a2".into(), cx);
+        store.set_archived(first.id, true, cx);
+        store.delete(second.id, cx);
+    });
+    let store = restart(cx);
+    let expected = ThreadMetadata {
+        title: Some("Renamed by the agent".into()),
+        title_override: Some("Renamed by me".into()),
+        session_id: "a2".into(),
+        archived: true,
+        ..first
+    };
+    assert_eq!(listed(&store, cx), [expected.clone()]);
+    store.read_with(cx, |store, _| {
+        assert_eq!(
+            store
+                .entry_of_session(Harness::ClaudeCode, "a2")
+                .map(|thread| thread.id),
+            Some(expected.id)
+        );
+        assert_eq!(store.entry_of_session(Harness::Codex, "a2"), None);
+        assert_eq!(store.entry_of_session(Harness::ClaudeCode, "a"), None);
+    });
+}
+
+#[gpui::test]
+async fn what_changed_while_the_rows_were_read_wins(cx: &mut TestAppContext) {
+    let store = open(cx);
+    let changed = thread("a");
+    let deleted = thread("b");
+    let untouched = thread("c");
+    store.update(cx, |store, cx| {
+        for thread in [&changed, &deleted, &untouched] {
+            store.save(thread.clone(), cx);
+        }
+    });
+    flush(cx);
+
+    cx.update(ThreadStore::restart);
+    let store = cx.update(ThreadStore::global);
+    let changed = ThreadMetadata {
+        title: Some("Newer".into()),
+        ..changed
+    };
+    let added = thread("d");
+    store.update(cx, |store, cx| {
+        assert_eq!(store.entries().count(), 0, "the rows are still being read");
+        store.save(changed.clone(), cx);
+        store.save(added.clone(), cx);
+        store.delete(deleted.id, cx);
+    });
+    cx.run_until_parked();
+    let expected = [changed, untouched, added];
+    assert_eq!(listed(&store, cx), expected);
+    let store = restart(cx);
+    assert_eq!(listed(&store, cx), expected);
+}
+
+#[gpui::test]
+async fn a_row_that_cannot_be_read_leaves_the_others(cx: &mut TestAppContext) {
+    let store = open(cx);
+    let good = thread("a");
+    let unknown_harness = thread("b");
+    let broken_time = thread("c");
+    store.update(cx, |store, cx| {
+        for thread in [&good, &unknown_harness, &broken_time] {
+            store.save(thread.clone(), cx);
+        }
+    });
+    flush(cx);
+    let database = cx.update(|cx| ThreadDatabase::global(cx));
+    futures::executor::block_on(database.write(|connection| {
+        connection
+            .exec("UPDATE agents_window_threads SET harness = 'gone' WHERE session_id = 'b'")
+            .and_then(|mut update| update())
+            .expect("the harness is changed");
+        connection
+            .exec("UPDATE agents_window_threads SET created_at = 'soon' WHERE session_id = 'c'")
+            .and_then(|mut update| update())
+            .expect("the time is changed");
+    }));
+    let store = restart(cx);
+    assert_eq!(listed(&store, cx), [good]);
+}
+
+#[gpui::test]
+async fn saving_the_same_row_again_tells_nobody(cx: &mut TestAppContext) {
+    let store = open(cx);
+    cx.run_until_parked();
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        cx.observe(&store, {
+            let notified = notified.clone();
+            move |_, _| notified.set(notified.get() + 1)
+        })
+    });
+    let row = thread("a");
+    store.update(cx, |store, cx| store.save(row.clone(), cx));
+    assert_eq!(notified.get(), 1);
+    store.update(cx, |store, cx| {
+        store.save(row.clone(), cx);
+        store.set_archived(row.id, false, cx);
+        store.set_archived(ThreadId::new(), true, cx);
+    });
+    assert_eq!(notified.get(), 1);
+}
+
+#[test]
+fn only_the_last_change_of_a_row_is_written() {
+    let first = thread("a");
+    let second = thread("b");
+    let renamed = ThreadMetadata {
+        title: Some("Renamed".into()),
+        ..first.clone()
+    };
+    let save = |thread: &ThreadMetadata| DbOperation::Save(Box::new(thread.clone()));
+    let operations = deduplicated(vec![
+        save(&first),
+        save(&second),
+        save(&renamed),
+        DbOperation::Delete(second.id),
+    ])
+    .collect::<Vec<_>>();
+    assert_eq!(operations.len(), 2);
+    assert!(operations.contains(&save(&renamed)));
+    assert!(operations.contains(&DbOperation::Delete(second.id)));
+}

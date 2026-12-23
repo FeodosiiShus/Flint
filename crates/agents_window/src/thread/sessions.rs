@@ -27,10 +27,14 @@ use super::{
     message_queue::MessageQueue,
     thread_options,
 };
-use crate::{acp::AcpConnection, harness::Harness};
+use crate::{
+    acp::{AcpConnection, RESOURCE_NOT_FOUND, RpcError},
+    harness::Harness,
+};
 
 /// How many pages of `session/list` the picker reads at most.
 const MAX_LIST_PAGES: usize = 10;
+const KIRO_RENAME_METHOD: &str = "_kiro/session/rename";
 /// How long setting a session's options may hold up its first prompt.
 const SET_UP_TIME: Duration = Duration::from_secs(20);
 
@@ -78,14 +82,15 @@ fn request_new_session(
     }
 }
 
-/// `session/load`, which replays the session, or else `session/resume`.
+/// `session/load`, which replays the session, or else `session/resume`. An agent that offers
+/// neither, as Kiro without a login, gets the first.
 fn request_stored_session(
     connection: &AcpConnection,
     features: &AgentFeatures,
     session: &PastSession,
 ) -> impl Future<Output = Result<OpenedSession>> + use<> {
     let id = schema::SessionId::new(session.id.to_string());
-    let response = if features.load {
+    let response = if features.load || !features.resume {
         connection
             .request::<_, Value>(
                 AGENT_METHOD_NAMES.session_load,
@@ -123,6 +128,30 @@ fn request_stored_session(
     }
 }
 
+/// `session/delete`. A session the agent no longer has is as good as deleted.
+pub(super) fn request_delete(
+    connection: &AcpConnection,
+    session_id: &str,
+) -> impl Future<Output = Result<()>> + use<> {
+    let response = connection.request::<_, Value>(
+        AGENT_METHOD_NAMES.session_delete,
+        schema::DeleteSessionRequest::new(session_id.to_string()),
+    );
+    async move {
+        match response.await {
+            Ok(_) => Ok(()),
+            Err(error)
+                if error
+                    .downcast_ref::<RpcError>()
+                    .is_some_and(|error| error.code == RESOURCE_NOT_FOUND) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// The session methods an agent offers beyond the basic ones.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AgentFeatures {
@@ -130,6 +159,8 @@ pub struct AgentFeatures {
     pub load: bool,
     pub resume: bool,
     pub close: bool,
+    pub delete: bool,
+    pub rename: bool,
     pub auth_methods: Vec<SignIn>,
 }
 
@@ -153,6 +184,8 @@ impl AgentFeatures {
             load: capabilities.load_session,
             resume: sessions.resume.is_some(),
             close: sessions.close.is_some(),
+            delete: sessions.delete.is_some(),
+            rename: sessions.title.is_some(),
             auth_methods: response
                 .auth_methods
                 .iter()
@@ -596,7 +629,9 @@ impl AgentThread {
         let Some(session) = self.restored_session.clone() else {
             return Box::pin(request_new_session(connection, &self.directory, None));
         };
-        if !self.features.load && !self.features.resume {
+        // An agent nobody signed in to says it can do nothing, and says why once it is asked.
+        let may_need_sign_in = !self.features.auth_methods.is_empty();
+        if !self.features.load && !self.features.resume && !may_need_sign_in {
             return Box::pin(futures::future::ready(Err(anyhow!(
                 "This agent cannot go on in a stored session."
             ))));
@@ -749,12 +784,8 @@ impl AgentThread {
     /// The session to go on with once its agent is gone, if it has a
     /// conversation the agent can load again.
     pub fn stored_session(&self) -> Option<PastSession> {
-        let has_conversation = self
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::User { .. }));
         match &self.session_id {
-            Some(id) if has_conversation && (self.features.load || self.features.resume) => {
+            Some(id) if self.has_conversation() && (self.features.load || self.features.resume) => {
                 Some(PastSession {
                     id: id.0.to_string().into(),
                     cwd: self.directory.clone(),
@@ -764,6 +795,82 @@ impl AgentThread {
             }
             _ => self.restored_session.clone(),
         }
+    }
+
+    /// Whether the user wrote in the session, so that there is something to come back to.
+    pub fn has_conversation(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+    }
+
+    /// Calls the session `title`, and tells the agent if it keeps titles. The task ends once the
+    /// agent goes by it.
+    pub fn rename_session(
+        &mut self,
+        title: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<()>>> {
+        self.title = title.clone();
+        self.has_agent_title = true;
+        cx.emit(ThreadEvent::TitleChanged);
+        cx.notify();
+        if self.loading.is_some() {
+            return None;
+        }
+        let connection = self.connection.as_ref()?;
+        let session_id = self.session_id()?.to_string();
+        let (method, params) = if self.features.rename {
+            let request = schema::SetSessionTitleRequest::new(session_id, title.to_string());
+            (
+                AGENT_METHOD_NAMES.session_set_title,
+                serde_json::to_value(request).log_err()?,
+            )
+        } else if self
+            .kiro
+            .as_ref()
+            .is_some_and(|kiro| kiro.offers(KIRO_RENAME_METHOD))
+        {
+            (
+                KIRO_RENAME_METHOD,
+                json!({"sessionId": session_id, "title": title.as_ref()}),
+            )
+        } else {
+            return None;
+        };
+        let response = connection.request::<_, Value>(method, params);
+        Some(cx.spawn(async move |this, cx| {
+            let response = response.await?;
+            if response.get("success").and_then(Value::as_bool) == Some(false) {
+                let reason = response.get("message").and_then(Value::as_str);
+                return Err(anyhow!("{}", reason.unwrap_or("The agent kept the title.")));
+            }
+            let stored = response
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|stored| !stored.trim().is_empty());
+            if let Some(stored) = stored.filter(|stored| title != *stored) {
+                let stored = SharedString::from(stored.to_string());
+                this.update(cx, |this, cx| {
+                    if this.title == title {
+                        this.title = stored;
+                        cx.emit(ThreadEvent::TitleChanged);
+                        cx.notify();
+                    }
+                })?;
+            }
+            Ok(())
+        }))
+    }
+
+    /// Has this thread's agent delete one of its stored sessions, or `None` when it cannot. The
+    /// agent answers only as long as the thread is there.
+    pub fn delete_session(&self, session_id: &str) -> Option<LocalBoxFuture<'static, Result<()>>> {
+        if !self.features.delete || self.is_agent_gone() {
+            return None;
+        }
+        let connection = self.connection.as_ref()?;
+        Some(Box::pin(request_delete(connection, session_id)))
     }
 
     /// Signs the agent in with `method`, then starts the session that failed

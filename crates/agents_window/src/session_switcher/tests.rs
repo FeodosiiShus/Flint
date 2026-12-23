@@ -20,7 +20,7 @@ fn is_open(window: &mut TestWindow) -> bool {
 }
 
 /// The sessions the switcher lists, and the one it marks.
-fn listed(window: &TestWindow) -> (Vec<SessionId>, Option<SessionId>) {
+fn listed(window: &TestWindow) -> (Vec<ThreadId>, Option<ThreadId>) {
     window.view.read_with(&window.cx, |this, cx| {
         let switcher = this
             .session_switcher
@@ -39,7 +39,7 @@ fn listed(window: &TestWindow) -> (Vec<SessionId>, Option<SessionId>) {
     })
 }
 
-fn session_is_focused(window: &mut TestWindow, id: SessionId) -> bool {
+fn session_is_focused(window: &mut TestWindow, id: ThreadId) -> bool {
     let view = window.view.read_with(&window.cx, |this, _| {
         this.sessions
             .iter()
@@ -63,7 +63,7 @@ fn start_page_is_focused(window: &mut TestWindow) -> bool {
     })
 }
 
-fn activity(window: &TestWindow, id: SessionId) -> Option<ActivityIndicatorKind> {
+fn activity(window: &TestWindow, id: ThreadId) -> Option<ActivityIndicatorKind> {
     window
         .sidebar()
         .read_with(&window.cx, |sidebar, _| sidebar.summary(id)?.activity)
@@ -327,7 +327,7 @@ async fn the_open_switcher_follows_its_sessions(cx: &mut TestAppContext) {
     let first = window.add("/code/app", "one");
     let second = window.add("/code/app", "two");
     let third = window.add("/code/app", "three");
-    let status = |window: &TestWindow, id: SessionId| {
+    let status = |window: &TestWindow, id: ThreadId| {
         window.view.read_with(&window.cx, |this, cx| {
             let open = this.session_switcher.as_ref()?;
             let entries = &open.switcher.read(cx).entries;
@@ -345,7 +345,9 @@ async fn the_open_switcher_follows_its_sessions(cx: &mut TestAppContext) {
     assert_eq!(status(&window, first), Some(AgentThreadStatus::Completed));
 
     window.view.update_in(&mut window.cx, |this, window, cx| {
-        this.remove_session(third, window, cx)
+        this.remove_session(third, window, cx);
+        this.store
+            .update(cx, |store, cx| store.set_archived(third, true, cx));
     });
     assert_eq!(listed(&window), (vec![second, first], Some(second)));
     release(&mut window);

@@ -1703,6 +1703,7 @@
       "cmd-alt-j": "agents_window::ToggleSidebar",
       "cmd-alt-;": "agents_window::FocusSessionFilter",
       "cmd-f": "agents_window::FocusSessionFilter",
+      "cmd-shift-h": "agents_window::ToggleHistory",
       "ctrl-tab": "agents_window::ToggleSessionSwitcher",
       "ctrl-shift-tab": ["agents_window::ToggleSessionSwitcher", { "select_last": true }]
     }
@@ -1752,7 +1753,26 @@
     "use_key_equivalents": true,
     "bindings": {
       "space": "menu::Confirm",
-      "shift-backspace": "agents_window::ArchiveSelectedSession"
+      "shift-backspace": "agents_window::ArchiveSelectedSession",
+      "f2": "agents_window::RenameSelectedSession",
+      "shift-r": "agents_window::RenameSelectedSession"
+    }
+  },
+  {
+    "context": "AgentsHistory",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "menu::Confirm"
+    }
+  },
+  {
+    "context": "AgentsHistory && not_searching",
+    "use_key_equivalents": true,
+    "bindings": {
+      "space": "menu::Confirm",
+      "shift-backspace": "agents_window::ArchiveSelectedSession",
+      "shift-enter": "agents_window::RestoreSelectedSession",
+      "cmd-shift-backspace": "agents_window::DeleteSelectedSession"
     }
   },
   {

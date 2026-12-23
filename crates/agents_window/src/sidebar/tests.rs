@@ -24,7 +24,7 @@ pub(crate) struct TestWindow {
 
 /// An agent that takes prompts and leaves them unanswered, so that its turns end when a test
 /// says so.
-fn silent_agent() -> Arc<FakeLauncher> {
+pub(crate) fn silent_agent() -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(
         |message: &Value, agent: &FakeAgentHandle| match method(message) {
             Some("initialize") => agent.respond(&message["id"], json!({"protocolVersion": 1})),
@@ -34,13 +34,33 @@ fn silent_agent() -> Arc<FakeLauncher> {
     ))
 }
 
+/// Answers the last prompt of a silent agent.
+pub(crate) fn end_turn(agent: &FakeAgentHandle) {
+    let prompt = agent
+        .received
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| method(message) == Some("session/prompt"))
+        .map(|message| message["id"].clone())
+        .expect("the agent received a prompt");
+    agent.respond(&prompt, json!({"stopReason": "end_turn"}));
+}
+
 impl TestWindow {
     pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         Self::open(init(cx), cx)
     }
 
     pub(crate) fn open(app_state: Arc<AppState>, cx: &mut TestAppContext) -> Self {
-        let launcher = silent_agent();
+        Self::open_with(app_state, silent_agent(), cx)
+    }
+
+    pub(crate) fn open_with(
+        app_state: Arc<AppState>,
+        launcher: Arc<FakeLauncher>,
+        cx: &mut TestAppContext,
+    ) -> Self {
         let (view, cx) = open(
             app_state.clone(),
             vec![PathBuf::from("/code/app")],
@@ -68,7 +88,7 @@ impl TestWindow {
         }
     }
 
-    pub(crate) fn add(&mut self, project: &str, prompt: &str) -> SessionId {
+    pub(crate) fn add(&mut self, project: &str, prompt: &str) -> ThreadId {
         self.add_in(project, project, None, prompt)
     }
 
@@ -78,7 +98,7 @@ impl TestWindow {
         directory: &str,
         branch: Option<&str>,
         prompt: &str,
-    ) -> SessionId {
+    ) -> ThreadId {
         let id = self.view.update_in(&mut self.cx, |this, window, cx| {
             let thread = this.start_thread(
                 StartOptions {
@@ -122,15 +142,7 @@ impl TestWindow {
             .get(index)
             .cloned()
             .expect("the agent was launched");
-        let prompt = agent
-            .received
-            .lock()
-            .iter()
-            .rev()
-            .find(|message| method(message) == Some("session/prompt"))
-            .map(|message| message["id"].clone())
-            .expect("the agent received a prompt");
-        agent.respond(&prompt, json!({"stopReason": "end_turn"}));
+        end_turn(&agent);
         self.cx.run_until_parked();
     }
 
@@ -205,7 +217,7 @@ impl TestWindow {
         self.rows().get(index).cloned()
     }
 
-    pub(crate) fn active(&self) -> Option<SessionId> {
+    pub(crate) fn active(&self) -> Option<ThreadId> {
         self.view.read_with(&self.cx, |this, _| this.active_session)
     }
 
@@ -332,10 +344,7 @@ async fn hovering_a_working_row_offers_stop_and_an_idle_one_archive(cx: &mut Tes
     window.hover(&row);
     assert_eq!(window.bounds(&stop), None);
     window.click(&archive);
-    assert!(window.cx.has_pending_prompt(), "its agent is still running");
-    window.cx.simulate_prompt_answer("Stop Agent");
-    window.cx.run_until_parked();
-    window.draw();
+    assert!(!window.cx.has_pending_prompt(), "no turn runs any more");
     assert_eq!(window.rows(), Vec::<String>::new());
     assert_eq!(window.active(), None);
     assert!(window.bounds("agents-sidebar-empty").is_some());
