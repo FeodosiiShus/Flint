@@ -1315,7 +1315,7 @@ impl WorkspaceDb {
 
                 for (path, bookmark) in bookmarks {
                     let path: Arc<Path> = path.into();
-                    map.entry(path.clone())
+                    map.entry(path)
                         .or_default()
                         .push(SerializedBookmark {
                             row: bookmark.row,
