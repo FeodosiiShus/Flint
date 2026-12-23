@@ -1059,6 +1059,59 @@ async fn webm_frames_are_rendered_and_released(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn playback_redraws_only_when_the_picture_or_the_progress_changes(cx: &mut TestAppContext) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let view = open_path(&workspace, worktree_id, "clip.mp4", false, cx)
+        .await
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    let (backend, state) = FakeVideoBackend::ready();
+    {
+        let mut state = state.borrow_mut();
+        state.playing = true;
+        state.needs_animation_frame = true;
+    }
+    view.update(cx, |view, cx| view.replace_backend(Box::new(backend), cx));
+    draw_window(cx);
+
+    let redraws = Rc::new(RefCell::new(0));
+    let _subscription = cx.update(|_, cx| {
+        cx.observe(&view, {
+            let redraws = redraws.clone();
+            move |_, _| *redraws.borrow_mut() += 1
+        })
+    });
+    let present_frames = |count: usize, cx: &mut VisualTestContext| {
+        for _ in 0..count {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+
+    let polls_before = state.borrow().polls;
+    present_frames(5, cx);
+    assert_eq!(
+        *redraws.borrow(),
+        0,
+        "the same picture is not drawn again for every frame of the display"
+    );
+    assert!(
+        state.borrow().polls >= polls_before + 5,
+        "the player is still asked for a new picture on every frame"
+    );
+
+    state.borrow_mut().current_time += 1.0;
+    present_frames(1, cx);
+    assert_eq!(*redraws.borrow(), 1, "the progress bar moves");
+
+    draw_window(cx);
+    state.borrow_mut().playing = false;
+    present_frames(1, cx);
+    assert_eq!(*redraws.borrow(), 2, "the end of playback is shown");
+}
+
+#[gpui::test]
 async fn failed_backend_is_replaced_by_its_fallback(cx: &mut TestAppContext) {
     let (workspace, _project, worktree_id, cx) =
         open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
