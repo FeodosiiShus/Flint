@@ -193,8 +193,8 @@ impl SurfacePresence {
         if self.leaving_since.take().is_none() {
             self.presentation += 1;
             self.progress = TransitionProgress::default();
-            self.enters_at_once = false;
         }
+        self.enters_at_once = false;
         self.shown = true;
     }
 
@@ -505,6 +505,28 @@ mod tests {
             painted(cx).is_none_or(|(_, opacity)| opacity < 0.1),
             "the next time the user opens it, it moves"
         );
+    }
+
+    #[gpui::test]
+    fn a_restored_surface_called_back_does_not_jump(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        update(&host, cx, |host, _| host.presence.show_at_once());
+        assert_eq!(painted(cx), Some((0., 1.)));
+        update(&host, cx, |host, cx| host.presence.hide(MOTION, cx));
+        wait(40, cx);
+        let (_, leaving) = painted(cx).expect("the panel fades out");
+        assert!(leaving < 0.9, "partly gone: {leaving}");
+
+        update(&host, cx, |host, _| host.presence.show());
+        painted(cx);
+        wait(8, cx);
+        let (_, returning) = painted(cx).expect("the panel comes back");
+        assert!(
+            returning >= leaving && returning < 1.,
+            "it continues from {leaving}: {returning}"
+        );
+        wait(300, cx);
+        assert_eq!(painted(cx), Some((0., 1.)));
     }
 
     #[gpui::test]
