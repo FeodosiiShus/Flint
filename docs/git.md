@@ -77,4 +77,6 @@ By default the folder goes into `../worktrees` next to the repository. `git.work
 
 - An operation on a branch runs in one repository at a time. Fetch covers all repositories of the project.
 - The log has no interactive rebase, squash, fixup or editing of old commit messages, and can't create patches.
+- Changed lines are found the way `git diff --diff-algorithm=histogram` finds them, and the numbers of added and removed lines use the same rules. Plain `git diff` can group the same change differently.
+- A renamed file is shown as one deleted and one added file.
 - Closed notifications can't be opened again.

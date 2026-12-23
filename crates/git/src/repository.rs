@@ -5565,15 +5565,31 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git_binary = git_binary?;
+                let base = match diff {
+                    DiffStatType::IndexToWorktree => None,
+                    DiffStatType::HeadToIndex | DiffStatType::HeadToWorktree => {
+                        Some(match resolve_commit(&git_binary, "HEAD").await? {
+                            Some(commit) => commit,
+                            None => empty_tree_oid(&git_binary).await?,
+                        })
+                    }
+                };
                 let mut args: Vec<String> = vec![
                     "diff".into(),
                     "--numstat".into(),
+                    "--diff-algorithm=histogram".into(),
                     "--no-renames".into(),
+                    "--no-ext-diff".into(),
+                    "--no-textconv".into(),
+                    "--no-color".into(),
                     "-z".into(),
                 ];
                 match diff {
-                    DiffStatType::HeadToIndex => args.extend(["--cached".into(), "HEAD".into()]),
-                    DiffStatType::HeadToWorktree => args.push("HEAD".into()),
+                    DiffStatType::HeadToIndex => {
+                        args.push("--cached".into());
+                        args.extend(base);
+                    }
+                    DiffStatType::HeadToWorktree => args.extend(base),
                     DiffStatType::IndexToWorktree => {}
                 }
                 if !path_prefixes.is_empty() {
@@ -5584,8 +5600,13 @@ impl GitRepository for RealGitRepository {
                             .map(|p| p.as_std_path().to_string_lossy().into_owned()),
                     );
                 }
-                let output = git_binary.run(&args).await?;
-                Ok(crate::status::parse_numstat(&output))
+                let mut command = git_binary.build_stable_command(&args);
+                if !path_prefixes.is_empty() {
+                    command.env(LITERAL_PATHSPECS_ENV, "1");
+                }
+                let output = ensure_git_success(command.output().await?)?;
+                let stdout = String::from_utf8(output.stdout)?;
+                Ok(crate::status::parse_numstat(&stdout))
             })
             .boxed()
     }
