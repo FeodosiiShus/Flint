@@ -1,7 +1,7 @@
-use std::{mem, time::Duration};
+use std::time::Duration;
 
 use gpui::{Animation, AnimationExt, Entity, EntityId, Hsla, Subscription, WeakEntity};
-use ui::{LoadingGate, StyledSurface as _, Tooltip, prelude::*};
+use ui::{LoadingGate, StyledSurface as _, SurfaceMotion, SurfacePresence, Tooltip, prelude::*};
 
 use crate::Workspace;
 
@@ -66,10 +66,18 @@ pub(crate) struct BackgroundTasks {
     entries: Vec<BackgroundTaskEntry>,
 }
 
+impl BackgroundTasks {
+    pub(crate) fn forget_unmounted(&mut self) {
+        self.entries
+            .retain(|entry| !entry.finished || entry.presence.is_mounted());
+    }
+}
+
 struct BackgroundTaskEntry {
     task_id: EntityId,
     indicator: Entity<BackgroundTaskIndicator>,
-    visible: bool,
+    presence: SurfacePresence,
+    finished: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -112,7 +120,8 @@ impl Workspace {
         self.background_tasks.entries.push(BackgroundTaskEntry {
             task_id,
             indicator,
-            visible: false,
+            presence: SurfacePresence::new(),
+            finished: false,
             _subscriptions: subscriptions,
         });
     }
@@ -125,20 +134,22 @@ impl Workspace {
         let gate = &indicator.read(cx).gate;
         let visible = gate.indicator_visible();
         let finished = !visible && !gate.is_loading();
-        let entries = &mut self.background_tasks.entries;
-        let Some(index) = entries
-            .iter()
-            .position(|entry| &entry.indicator == indicator)
+        let Some(entry) = self
+            .background_tasks
+            .entries
+            .iter_mut()
+            .find(|entry| &entry.indicator == indicator)
         else {
             return;
         };
-        let was_visible = mem::replace(&mut entries[index].visible, visible);
-        if finished {
-            entries.remove(index);
-        }
-        if was_visible != visible {
+        entry.finished = finished;
+        if visible && !entry.presence.is_shown() {
+            entry.presence.show();
             cx.notify();
+        } else if !visible {
+            entry.presence.hide(SurfaceMotion::BALLOON, cx);
         }
+        self.background_tasks.forget_unmounted();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -151,24 +162,28 @@ impl Workspace {
             .collect()
     }
 
-    pub(crate) fn render_background_tasks(&self) -> Option<Div> {
+    pub(crate) fn render_background_tasks(&self, cx: &App) -> Option<Div> {
         let mut indicators = self
             .background_tasks
             .entries
             .iter()
-            .filter(|entry| entry.visible)
+            .filter(|entry| entry.presence.is_mounted())
             .enumerate()
-            .map(render_background_task_entry)
+            .map(|(index, entry)| {
+                entry.presence.present(
+                    "background-task",
+                    SurfaceMotion::BALLOON,
+                    true,
+                    div()
+                        .debug_selector(move || format!("background_task_progress_{index}"))
+                        .child(entry.indicator.clone()),
+                    cx,
+                )
+            })
             .peekable();
         indicators.peek()?;
         Some(v_flex().items_end().gap_2().children(indicators))
     }
-}
-
-fn render_background_task_entry((index, entry): (usize, &BackgroundTaskEntry)) -> Div {
-    div()
-        .debug_selector(move || format!("background_task_progress_{index}"))
-        .child(entry.indicator.clone())
 }
 
 struct BackgroundTaskIndicator {
@@ -343,6 +358,34 @@ mod tests {
         );
         wait(LOADING_MIN_VISIBLE / 2, cx);
         assert_eq!(cx.debug_bounds("background_task_progress_0"), None);
+    }
+
+    #[gpui::test]
+    async fn the_pill_of_a_finished_task_fades_out(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_window(cx).await;
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        let task = cx.new(|_| BackgroundTaskProgress::new("Checking out main…"));
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_background_task(&task, cx)
+        });
+        wait(LOADING_SHOW_DELAY, cx);
+        wait(LOADING_MIN_VISIBLE, cx);
+        assert!(cx.debug_bounds("background_task_progress_0").is_some());
+
+        cx.update(|_, _| drop(task));
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, cx| workspace.background_task_titles(cx)),
+            Vec::<String>::new(),
+            "the task is over at once"
+        );
+        assert!(
+            cx.debug_bounds("background_task_progress_0").is_some(),
+            "its pill is drawn while it fades out"
+        );
+        wait(Duration::from_millis(400), cx);
+        assert_eq!(cx.debug_bounds("background_task_progress_0"), None);
+        assert!(tracked_task_ids(&workspace, cx).is_empty());
     }
 
     #[gpui::test]

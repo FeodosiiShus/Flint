@@ -2001,6 +2001,43 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_picker_in_a_popover_fades_in_and_takes_keys_from_its_first_frame(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new("down", menu::SelectNext, None)]);
+            ui::enable_surface_motion(true, cx);
+        });
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::uniform_list(TestDelegate::new(vec![true, true]), window, cx).popover()
+        });
+        picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
+        let glass_opacity = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window
+                    .painted_backdrops()
+                    .into_iter()
+                    .map(|backdrop| backdrop.opacity)
+                    .fold(0., f32::max)
+            })
+        };
+        let entering = glass_opacity(cx);
+        assert!(entering < 0.5, "it does not pop in: {entering}");
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            picker.read_with(cx, |picker, _| picker.delegate.selected_index),
+            1
+        );
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(glass_opacity(cx), 1.);
+    }
+
+    #[gpui::test]
     async fn test_multi_select_mode_routes_clicks(cx: &mut TestAppContext) {
         init_test(cx);
 

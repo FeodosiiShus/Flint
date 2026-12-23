@@ -10,7 +10,8 @@ use ui::{
 
 use crate::shape::Shape;
 use crate::{
-    ElementContainer, Picker, PickerDelegate, PickerEditorPosition, Preview, ToggleMultiSelect,
+    ElementContainer, Picker, PickerDelegate, PickerEditorPosition, Presentation, Preview,
+    ToggleMultiSelect,
     head::Head,
     preview::Layout,
     render::window_controls::{Bottom, Left, LeftCorner, Middle, Right, RightCorner},
@@ -19,7 +20,7 @@ use crate::{persistence, preview};
 use gpui::Action as _;
 use gpui::Focusable as _;
 use std::sync::Arc;
-use ui::{Divider, Tooltip, prelude::*};
+use ui::{Divider, SurfaceMotion, Tooltip, prelude::*};
 use ui_input::ErasedEditor;
 
 pub mod window_controls;
@@ -81,6 +82,15 @@ impl<D: PickerDelegate> Render for Picker<D> {
             .when(has_preview, |this| this.overflow_hidden())
             .when(is_panel, |this| this.size_full())
             .child(content);
+        // The modal layer brings in the dialogs it hosts; a popover has no such host.
+        let content = match self.presentation {
+            Presentation::Popover => {
+                SurfaceMotion::MENU.present(("picker-popover", cx.entity_id()), content, cx)
+            }
+            Presentation::Modal { .. } | Presentation::Panel | Presentation::Embedded => {
+                content.into_any_element()
+            }
+        };
 
         let layout = self
             .preview_layout_rendered(window)

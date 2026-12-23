@@ -17,7 +17,10 @@ use settings::{
     Settings, SettingsContent, SettingsStore, TerminalDockPosition, update_settings_file,
 };
 use std::sync::Arc;
-use ui::{ContextMenu, IslandMetrics, StyledSurface as _, prelude::*};
+use ui::{
+    ContextMenu, IslandMetrics, PanelEdge, StyledSurface as _, SurfaceMotion, SurfacePresence,
+    prelude::*,
+};
 use util::ResultExt as _;
 
 pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
@@ -327,7 +330,7 @@ pub struct Dock {
     position: DockPosition,
     panel_entries: Vec<PanelEntry>,
     workspace: WeakEntity<Workspace>,
-    is_open: bool,
+    presence: SurfacePresence,
     active_panel_index: Option<usize>,
     focus_handle: FocusHandle,
     focus_follows_mouse: FocusFollowsMouse,
@@ -415,6 +418,14 @@ impl DockPosition {
             Self::Left => "left",
             Self::Bottom => "bottom",
             Self::Right => "right",
+        }
+    }
+
+    fn edge(&self) -> PanelEdge {
+        match self {
+            Self::Left => PanelEdge::Left,
+            Self::Bottom => PanelEdge::Bottom,
+            Self::Right => PanelEdge::Right,
         }
     }
 
@@ -513,7 +524,7 @@ impl Dock {
                 workspace: workspace.downgrade(),
                 panel_entries: Default::default(),
                 active_panel_index: None,
-                is_open: false,
+                presence: SurfacePresence::new(),
                 focus_handle: focus_handle.clone(),
                 focus_follows_mouse: WorkspaceSettings::get_global(cx).focus_follows_mouse,
                 _subscriptions: [focus_subscription, zoom_subscription],
@@ -572,7 +583,7 @@ impl Dock {
     }
 
     pub fn is_open(&self) -> bool {
-        self.is_open
+        self.presence.is_shown()
     }
 
     fn resizable(&self, cx: &App) -> bool {
@@ -637,21 +648,43 @@ impl Dock {
     }
 
     pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open != self.is_open {
-            self.restoration.discard_pending();
+        if open == self.is_open() {
+            return;
         }
-        self.set_open_internal(open, window, cx);
+        self.restoration.discard_pending();
+        if open {
+            self.presence.show();
+        } else if self.zoom_layer_open {
+            // The panel covered the workspace, or something else covers this dock: there is
+            // nothing in the dock's place to fade out.
+            self.presence.hide_at_once();
+        } else {
+            self.presence
+                .hide(SurfaceMotion::side_panel(self.position.edge()), cx);
+        }
+        self.open_changed(window, cx);
     }
 
-    fn set_open_internal(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open != self.is_open {
-            self.is_open = open;
-            if let Some(active_panel) = self.active_panel_entry() {
-                active_panel.panel.set_active(open, window, cx);
-            }
-
-            cx.notify();
+    /// Opens or closes the dock as it was before, which is nothing the user did just now, so
+    /// nothing moves.
+    fn restore_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open == self.is_open() {
+            return;
         }
+        if open {
+            self.presence.show_at_once();
+        } else {
+            self.presence.hide_at_once();
+        }
+        self.open_changed(window, cx);
+    }
+
+    fn open_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.is_open();
+        if let Some(active_panel) = self.active_panel_entry() {
+            active_panel.panel.set_active(open, window, cx);
+        }
+        cx.notify();
     }
 
     pub fn set_panel_zoomed(
@@ -887,7 +920,7 @@ impl Dock {
 
         if panel.read(cx).starts_open(window, cx) {
             self.activate_panel_internal(index, window, cx);
-            self.set_open_internal(true, window, cx);
+            self.restore_open(true, window, cx);
         }
 
         cx.notify();
@@ -928,7 +961,7 @@ impl Dock {
             .filter(|_| serialized.visible)
             .is_some_and(|name| self.panel_index_for_persistent_name(name, cx).is_none());
         if waiting_for_active_panel {
-            self.set_open_internal(serialized.visible, window, cx);
+            self.restore_open(serialized.visible, window, cx);
         } else {
             self.apply_serialized_state(&serialized, window, cx);
             self.restoration.discard_pending();
@@ -954,7 +987,7 @@ impl Dock {
         {
             panel.set_zoomed(true, window, cx)
         }
-        self.set_open_internal(serialized.visible, window, cx);
+        self.restore_open(serialized.visible, window, cx);
     }
 
     pub(crate) fn finish_restoration(&mut self) {
@@ -980,6 +1013,7 @@ impl Dock {
                     std::cmp::Ordering::Equal => {
                         self.active_panel_index = None;
                         self.set_open(false, window, cx);
+                        self.presence.hide_at_once();
                     }
                     std::cmp::Ordering::Greater => {}
                 }
@@ -1093,7 +1127,7 @@ impl Dock {
     }
 
     fn visible_entry(&self) -> Option<&PanelEntry> {
-        if self.is_open {
+        if self.is_open() {
             self.active_panel_entry()
         } else {
             None
@@ -1110,7 +1144,7 @@ impl Dock {
     }
 
     pub fn active_panel_size(&self) -> Option<PanelSizeState> {
-        if self.is_open {
+        if self.is_open() {
             self.active_panel_entry().map(|entry| entry.size_state)
         } else {
             None
@@ -1142,7 +1176,7 @@ impl Dock {
     }
 
     pub fn stored_active_panel_size(&self, window: &Window, cx: &App) -> Option<Pixels> {
-        if self.is_open {
+        if self.is_open() {
             self.active_panel_entry().map(|entry| {
                 entry
                     .size_state
@@ -1386,7 +1420,12 @@ impl Render for Dock {
         let dispatch_context = Self::dispatch_context();
         self.resize_dragged &= cx.has_active_drag();
         let resize_dragged = self.resize_dragged;
-        if let Some(entry) = self.visible_entry() {
+        let drawn_entry = self
+            .presence
+            .is_mounted()
+            .then(|| self.active_panel_entry())
+            .flatten();
+        if let Some(entry) = drawn_entry {
             let position = self.position;
             let pane = entry.panel.pane(cx);
             let header_tab_bar = pane
@@ -1399,7 +1438,7 @@ impl Render for Dock {
                 });
             let header_settings = WorkspaceSettings::get_global(cx).tool_window_headers;
             let position_key = position.key();
-            let resizable = self.resizable(cx);
+            let resizable = self.is_open() && self.resizable(cx);
             let island_metrics = IslandMetrics::current(cx);
             let accent = cx.theme().colors().text_accent;
             let divider_group = SharedString::new_static("dock-resize-handle");
@@ -1546,15 +1585,20 @@ impl Render for Dock {
                 .flex_col()
                 .size_full()
                 .child(
-                    div()
-                        .size_full()
-                        .px(island_metrics.half_column_gap())
-                        .py(island_metrics.half_gap())
-                        .child(
-                            ui::island(content, cx)
-                                .debug_selector(move || format!("tool_window_{position_key}"))
-                                .group(TOOL_WINDOW_GROUP),
-                        ),
+                    self.presence.present_side_panel(
+                        "tool-window",
+                        position.edge(),
+                        div()
+                            .size_full()
+                            .px(island_metrics.half_column_gap())
+                            .py(island_metrics.half_gap())
+                            .child(
+                                ui::island(content, cx)
+                                    .debug_selector(move || format!("tool_window_{position_key}"))
+                                    .group(TOOL_WINDOW_GROUP),
+                            ),
+                        cx,
+                    ),
                 )
                 .when(resizable, |this| this.child(create_resize_handle()))
         } else {
