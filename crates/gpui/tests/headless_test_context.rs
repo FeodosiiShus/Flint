@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use gpui::{
     Context, IntoElement, NoopTextSystem, Render, Styled, TestAppContext, TestDispatcher, Window,
     div, rgb,

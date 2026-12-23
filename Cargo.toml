@@ -289,8 +289,8 @@ ztracing_macro = { path = "crates/ztracing_macro" }
 # External crates
 #
 
-accesskit = { version = "0.24.0", features = ["enumn"] }
-accesskit_unix = "0.22"
+accesskit = { version = "0.25.2", features = ["enumn"] }
+accesskit_unix = "0.24"
 ashpd = { version = "0.13", default-features = false, features = [
     "async-io",
     "inhibit",
@@ -300,7 +300,7 @@ ashpd = { version = "0.13", default-features = false, features = [
     "settings",
     "trash"
 ] }
-accesskit_macos = "0.26.0"
+accesskit_macos = "0.27.3"
 aho-corasick = "1.1"
 alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 any_vec = "0.14"

@@ -10,7 +10,7 @@ set -x
 "${CARGO:-cargo}" clippy "$@" --release --all-targets --all-features -- --deny warnings
 
 # Run the custom dylint suite (tooling/lints) over the same scope.
-# In CI the lint job installs cargo-dylint, dylint-link and the pinned
+# In CI the dylint job installs cargo-dylint, dylint-link and the pinned
 # nightly first, so missing tools there are an error. Locally they are
 # optional: skip with a note instead of failing.
 if which cargo-dylint >/dev/null 2>&1 && which dylint-link >/dev/null 2>&1; then

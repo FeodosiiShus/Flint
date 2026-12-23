@@ -20,11 +20,9 @@ pub use system_window_tabs::{
     DraggedWindowTab, MergeAllWindows, MoveTabToNewWindow, ShowNextWindowTab, ShowPreviousWindowTab,
 };
 
-#[cfg(target_os = "macos")]
 const DEFAULT_TRAFFIC_LIGHT_POSITION: gpui::Point<Pixels> = gpui::point(px(9.), px(9.));
 
 pub const PLATFORM_TITLE_BAR_DEBUG_SELECTOR: &str = "platform_title_bar";
-#[cfg(target_os = "macos")]
 const DEFAULT_TITLE_BAR_HEIGHT: Pixels = px(34.);
 
 fn title_bar_top_inset(height: Pixels, cx: &App) -> Pixels {
@@ -42,7 +40,6 @@ pub struct PlatformTitleBar {
     system_window_tabs: Entity<SystemWindowTabs>,
     button_layout: Option<WindowButtonLayout>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
-    #[cfg(target_os = "macos")]
     traffic_light_y: Option<Pixels>,
 }
 
@@ -59,7 +56,6 @@ impl PlatformTitleBar {
             system_window_tabs,
             button_layout: None,
             multi_workspace: None,
-            #[cfg(target_os = "macos")]
             traffic_light_y: None,
         }
     }
@@ -110,7 +106,6 @@ impl PlatformTitleBar {
             .unwrap_or_default()
     }
 
-    #[cfg(target_os = "macos")]
     fn update_traffic_light_position(&mut self, height: Pixels, window: &Window) {
         let default_position = DEFAULT_TRAFFIC_LIGHT_POSITION;
         let centered_y = default_position.y + (height - DEFAULT_TITLE_BAR_HEIGHT) / 2.;
@@ -144,7 +139,6 @@ impl Render for PlatformTitleBar {
         let decorations = window.window_decorations();
         let height = platform_title_bar_height(window, cx);
         let top_inset = title_bar_top_inset(height, cx);
-        #[cfg(target_os = "macos")]
         self.update_traffic_light_position(height + top_inset, window);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);

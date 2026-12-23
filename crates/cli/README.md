@@ -1,15 +1,10 @@
-# Cli
+# cli
 
-## Testing
+The `flint` command that opens files and folders in the app.
 
-You can test your changes to the `cli` crate by first building the main flint binary:
+To test a change, build the app and point the command at it:
 
-```
+```sh
 cargo build -p zed
-```
-
-And then building and running the `cli` crate with the following parameters:
-
-```
- cargo run -p cli -- --flint ./target/debug/flint.exe
+cargo run -p cli -- --flint ./target/debug/flint
 ```

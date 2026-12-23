@@ -1666,7 +1666,6 @@ async fn test_internal_symlink_updates_preserve_entry_ids(cx: &mut TestAppContex
     });
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn test_renaming_case_only(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

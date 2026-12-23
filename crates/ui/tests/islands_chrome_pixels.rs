@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use gpui::{
     AppContext as _, Context, HeadlessAppContext, Hsla, InteractiveElement as _, IntoElement,
     NoopTextSystem, ParentElement, Pixels, Render, Rgba, ScrollHandle, Size,

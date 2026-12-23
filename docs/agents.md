@@ -1,0 +1,72 @@
+# Coding agents
+
+Flint has no AI of its own. It runs the command-line coding agents you already use, with your own accounts, in a separate Agents window. Open it with `⌘I` or Window → Agents. Press `⌘I` again to go back to the code window, with the session's folder open.
+
+> [!WARNING]
+> Sessions start without asking for approval. If the agent offers such a mode, Flint turns it on, so the agent edits files and runs commands on its own. See [Approvals](#approvals) before you start a session in a folder you care about.
+
+## What to install
+
+Flint finds these programs on the `PATH` of your login shell:
+
+| Agent       | You need                                  | Install                                                                          |
+| ----------- | ----------------------------------------- | -------------------------------------------------------------------------------- |
+| Claude Code | `claude`, and `claude-agent-acp` or `npx` | `npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp` |
+| Codex       | `codex`, and `codex-acp` or `npx`         | `npm install -g @openai/codex @agentclientprotocol/codex-acp`                    |
+| Kiro CLI    | `kiro-cli`                                | `curl -fsSL https://cli.kiro.dev/install \| bash`                                |
+| omp         | `omp`                                     | `bun install -g @oh-my-pi/pi-coding-agent`                                       |
+
+Agents use the login of their own CLI. If you aren't signed in, the session shows a sign-in card.
+
+If Flint says that Claude Code or Codex was not found although it is installed, check that `npx` or the adapter is on your `PATH` too.
+
+## Start a session
+
+1. Choose the agent, the model and the folder.
+2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
+3. Type a task, or leave it empty, and press `⌘Enter`.
+
+The sidebar lists the sessions you started in this window, grouped by folder. Closing a session or the window stops its agents, after asking.
+
+To continue an older conversation, start a session in the same folder and use the history button next to the message field. The history belongs to the agent; Flint doesn't store conversations.
+
+## Approvals
+
+When a session starts, Flint switches the agent from its asking mode to one that works without questions:
+
+| Agent       | Mode                                                                  |
+| ----------- | --------------------------------------------------------------------- |
+| Claude Code | `bypassPermissions`, or `auto` or `acceptEdits` if that isn't offered |
+| Codex       | `agent`, or `agent-full-access` if that isn't offered                 |
+| Kiro CLI    | Autopilot on                                                          |
+| omp         | Started with `--approval-mode=yolo`                                   |
+
+A mode that is not one of the asking modes, such as Claude Code's `plan`, is left alone. To change the mode, use the drop-down under the message field, or `⇧Tab`. When an agent does ask, its question appears as a card in the conversation.
+
+There is no setting that turns this off.
+
+## Write messages
+
+- `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
+- Paste an image to attach it, if the agent accepts images.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits until the turn ends. Stopping the agent discards waiting messages.
+
+These work inside a session, not on the page where you start one.
+
+## Keys
+
+| Key               | Action                                |
+| ----------------- | ------------------------------------- |
+| `⌘N`              | New session                           |
+| `⌘W`              | Close the session                     |
+| `⇧⌘]`, `⇧⌘[`      | Next or previous session              |
+| `⇧⌘O`             | Open a folder                         |
+| `⌘Enter`          | Start the session                     |
+| `Enter`, `⇧Enter` | Send the message, or start a new line |
+| `⇧Tab`            | Change the mode                       |
+| `Esc`, `⌘.`       | Stop the agent                        |
+| `⇧⌘R`             | Review the changes                    |
+
+## Agents in the terminal
+
+You can also run an agent in a normal terminal tab. `⌘T` opens a terminal in the editor area. When Flint recognizes the agent running there, the tab shows its icon and the session title.

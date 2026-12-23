@@ -3151,6 +3151,34 @@ mod window {
         })
     }
 
+    #[gpui::test]
+    async fn session_activity_follows_the_symlink_to_the_open_project(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code", json!({})).await;
+        fs.insert_tree("/trees/feature", json!({})).await;
+        fs.insert_symlink("/code/app", PathBuf::from("/trees/feature"))
+            .await;
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        add_session(&view, Harness::KiroCli, "start", &mut cx);
+        cx.update(|_, cx| {
+            cx.update_global::<AgentActivity, _>(|activity, _| {
+                let root = Path::new("/trees/feature");
+                assert_eq!(
+                    activity.project_activity(root),
+                    Some(ActivityIndicatorKind::Completed)
+                );
+                activity.visit_project(root);
+                assert_eq!(activity.project_activity(Path::new("/code/app")), None);
+            });
+        });
+    }
+
     async fn session_tab_activity_lifecycle(harness: Harness, cx: &mut TestAppContext) {
         let app_state = init(cx);
         let prompt_id = Arc::new(parking_lot::Mutex::new(None::<Value>));

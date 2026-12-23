@@ -4664,8 +4664,6 @@ mod tests {
         );
     }
 
-    // TODO should be tested on Linux too, but does not work there well
-    #[cfg(target_os = "macos")]
     #[gpui::test(iterations = 10)]
     async fn test_terminal_eof(cx: &mut TestAppContext) {
         init_test(cx);

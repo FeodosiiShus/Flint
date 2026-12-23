@@ -14,7 +14,7 @@ A context provided when interacting with an `Entity<T>`, with additional methods
 
 ## `AsyncApp` and `AsyncWindowContext`
 
-Whereas the above contexts are always passed to your code as references, you can call `to_async` on the reference to create an async context, which has a static lifetime and can be held across `await` points in async code. When you interact with entities with an async context, the calls become fallible, because the context may outlive the window or even the app itself.
+Whereas the above contexts are always passed to your code as references, you can call `to_async` on the reference to create an async context, which has a static lifetime and can be held across `await` points in async code. Calls that need a window return a `Result`, because the window may be closed by then. Updating an `Entity<T>` through an `AsyncApp` returns the plain value, and panics if the app itself is gone.
 
 ## `TestAppContext`
 
@@ -26,7 +26,7 @@ These are similar to the async contexts above, but they panic if you attempt to 
 
 ## `Window`
 
-Provides access to the state of an application window. This type has a root view (an `Entity` implementing `Render`) which it can read/update, but since it is not a context, you must pass a `&mut App` (or a context which dereferences to it) to do so, along with other functions interacting with global state. You can obtain a `Window` from an `WindowHandle` by calling `WindowHandle::update`.
+Provides access to the state of an application window. This type has a root view (an `Entity` implementing `Render`) which it can read/update, but since it is not a context, you must pass a `&mut App` (or a context which dereferences to it) to do so, along with other functions interacting with global state. You can obtain a `Window` from a `WindowHandle` by calling `WindowHandle::update`.
 
 ## `Entity<T>`
 

@@ -19,7 +19,18 @@ enum Phase {
 
 struct Session {
     directory: PathBuf,
+    canonical_directory: Option<PathBuf>,
     phase: Phase,
+}
+
+impl Session {
+    fn in_project(&self, project: &Path) -> bool {
+        self.directory.starts_with(project)
+            || self
+                .canonical_directory
+                .as_ref()
+                .is_some_and(|path| path.starts_with(project))
+    }
 }
 
 #[derive(Default)]
@@ -38,10 +49,17 @@ impl AgentActivity {
             id,
             Session {
                 directory,
+                canonical_directory: None,
                 phase: Phase::Starting,
             },
         );
         id
+    }
+
+    pub fn set_canonical_directory(&mut self, id: AgentActivityId, path: PathBuf) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.canonical_directory = Some(path);
+        }
     }
 
     pub fn remove_session(&mut self, id: AgentActivityId) {
@@ -101,7 +119,7 @@ impl AgentActivity {
 
     pub fn visit_project(&mut self, project: &Path) {
         for session in self.sessions.values_mut() {
-            if Self::in_project(&session.directory, project) && session.phase == Phase::Completed {
+            if session.in_project(project) && session.phase == Phase::Completed {
                 session.phase = Phase::Idle;
             }
         }
@@ -120,12 +138,30 @@ impl AgentActivity {
     }
 
     pub fn project_activity(&self, project: &Path) -> Option<ActivityIndicatorKind> {
+        self.matching_activity(|session| session.in_project(project))
+    }
+
+    pub fn workspace_activity(
+        &self,
+        workspace: &crate::Workspace,
+        cx: &gpui::App,
+    ) -> Option<ActivityIndicatorKind> {
+        self.matching_activity(|session| {
+            workspace
+                .visible_worktrees(cx)
+                .any(|worktree| session.in_project(&worktree.read(cx).abs_path()))
+        })
+    }
+
+    fn matching_activity(
+        &self,
+        matches: impl Fn(&Session) -> bool,
+    ) -> Option<ActivityIndicatorKind> {
         let mut activity = None;
-        for session in self
-            .sessions
-            .values()
-            .filter(|session| Self::in_project(&session.directory, project))
-        {
+        for session in self.sessions.values() {
+            if !matches(session) {
+                continue;
+            }
             match session.phase {
                 Phase::Starting | Phase::Working => {
                     return Some(ActivityIndicatorKind::Running);
@@ -153,10 +189,6 @@ impl AgentActivity {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.phase = phase;
         }
-    }
-
-    fn in_project(directory: &Path, project: &Path) -> bool {
-        directory == project || directory.starts_with(project)
     }
 }
 
