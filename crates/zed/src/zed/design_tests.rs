@@ -738,7 +738,7 @@ fn activity_indicators_move_without_redrawing_the_window() {
         let terminal = add_terminal_tab(&mut project, &workspace);
         simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
 
-        let mut assert_composited = |project: &mut Project, terminal_tab: &str| {
+        let assert_composited = |project: &mut Project, terminal_tab: &str| {
             redraw(project);
             let (composited, scene_driven) = project.cx.update(|window, _| {
                 (

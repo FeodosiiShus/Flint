@@ -2811,6 +2811,7 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    #[expect(missing_docs)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_platform_composites_orbits(&mut self, composites_orbits: bool) {
         if let Some(window) = self.platform_window.as_test() {
@@ -2818,11 +2819,13 @@ impl Window {
         }
     }
 
+    #[expect(missing_docs)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn composited_orbits(&self) -> &[CompositedOrbit] {
         &self.composited_orbits
     }
 
+    #[expect(missing_docs)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_scene_driven_orbits(&self) -> bool {
         self.rendered_frame.scene.has_orbits()
