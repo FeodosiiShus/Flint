@@ -130,6 +130,11 @@ impl WindowPlaces {
             .map(|displaced| displaced.window)
     }
 
+    /// The window that took the place of another one last, of those that are still in it.
+    pub fn last_replacer(&self) -> Option<AnyWindowHandle> {
+        self.displaced.last().map(|displaced| displaced.replacer)
+    }
+
     /// Takes the windows out that are hidden in the place of `replacer`, which leaves it.
     pub fn take_displaced_by(&mut self, replacer: AnyWindowHandle) -> Vec<AnyWindowHandle> {
         self.displaced
@@ -187,6 +192,7 @@ mod tests {
         let third = places.swap(agents, editor, false).expect("a swap");
         assert!(!places.is_displaced_by_swap(editor, first.id));
         assert!(places.is_displaced_by_swap(editor, third.id));
+        assert_eq!(places.last_replacer(), Some(agents));
         assert_eq!(places.show(agents), None, "it is on screen");
         assert_eq!(places.swap(agents, editor, false), None);
     }

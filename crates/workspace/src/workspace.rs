@@ -879,6 +879,10 @@ fn prompt_and_open_paths(
     {
         workspace_window
             .update(cx, |multi_workspace, window, cx| {
+                if window.displaced_by().is_some() {
+                    // The prompt can be part of this window.
+                    window.activate_window();
+                }
                 let workspace = multi_workspace.workspace().clone();
                 workspace.update(cx, |workspace, cx| {
                     prompt_for_open_path_and_open(
@@ -6705,24 +6709,26 @@ impl Workspace {
     }
 
     fn save_window_bounds(&self, window: &mut Window, cx: &mut App) -> Task<()> {
-        let Some(display) = window.display(cx) else {
-            return Task::ready(());
-        };
-        let Ok(display_uuid) = display.uuid() else {
+        // A hidden window comes back where the one that took its place is by then, also after a
+        // restart.
+        let replacer_place = window.displaced_by().and_then(|replacer| {
+            replacer
+                .update(cx, |_, replacer, cx| WindowPlace::of(replacer, cx))
+                .log_err()
+        });
+        let Some(WindowPlace {
+            display_uuid,
+            window_bounds,
+            native_state,
+        }) = replacer_place.unwrap_or_else(|| WindowPlace::of(window, cx))
+        else {
             return Task::ready(());
         };
 
-        let window_bounds = window.inner_window_bounds();
         let database_id = self.database_id;
         let has_paths = !self.root_paths(cx).is_empty();
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
-        let native_window_state = if database_id.is_some() {
-            window.native_window_state()
-        } else {
-            None
-        };
-
         cx.background_executor().spawn(async move {
             if !has_paths {
                 persistence::write_default_window_bounds(&kvp, window_bounds, display_uuid)
@@ -6734,7 +6740,7 @@ impl Workspace {
                     database_id,
                     SerializedWindowBounds(window_bounds),
                     display_uuid,
-                    native_window_state,
+                    native_state,
                 )
                 .await
                 .log_err();
@@ -9562,20 +9568,20 @@ pub fn last_used_workspace_window(cx: &App) -> Option<WindowHandle<MultiWorkspac
     workspace_windows_by_last_use(cx).into_iter().next()
 }
 
-/// Shows a workspace window again that is hidden because another window took its place. For when
-/// the app is asked for a window and has none on screen, as that other window is minimized.
-pub fn show_hidden_workspace_window(cx: &mut App) -> bool {
-    workspace_windows_by_last_use(cx).into_iter().any(|window| {
-        window
-            .update(cx, |_, window, _| {
-                let is_hidden = window.displaced_by().is_some();
-                if is_hidden {
-                    window.activate_window();
-                }
-                is_hidden
-            })
-            .unwrap_or(false)
-    })
+/// The workspace window that is hidden because `front_window` took its place.
+fn workspace_window_replaced_by(
+    front_window: AnyWindowHandle,
+    cx: &mut App,
+) -> Option<WindowHandle<MultiWorkspace>> {
+    workspace_windows_by_last_use(cx)
+        .into_iter()
+        .find(|workspace_window| {
+            workspace_window
+                .update(cx, |_, window, _| {
+                    window.displaced_by() == Some(front_window)
+                })
+                .unwrap_or(false)
+        })
 }
 
 /// The windows that show a workspace of this location, the one the user worked in last first.
@@ -9602,6 +9608,23 @@ pub fn workspace_windows_for_location(
             })
         })
         .collect()
+}
+
+/// What is saved of where a window is on screen.
+struct WindowPlace {
+    display_uuid: Uuid,
+    window_bounds: WindowBounds,
+    native_state: Option<Vec<u8>>,
+}
+
+impl WindowPlace {
+    fn of(window: &Window, cx: &App) -> Option<Self> {
+        Some(Self {
+            display_uuid: window.display(cx)?.uuid().ok()?,
+            window_bounds: window.inner_window_bounds(),
+            native_state: window.native_window_state(),
+        })
+    }
 }
 
 /// Brings `window` to the front, hiding `replace_window` if it was opened from there.
@@ -10758,14 +10781,19 @@ pub fn with_active_or_new_workspace(
     cx: &mut App,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send + 'static,
 ) {
-    match cx
-        .active_window()
-        .and_then(|w| w.downcast::<MultiWorkspace>())
-    {
+    let active_workspace_window = cx.active_window().and_then(|active_window| {
+        active_window
+            .downcast::<MultiWorkspace>()
+            .or_else(|| workspace_window_replaced_by(active_window, cx))
+    });
+    match active_workspace_window {
         Some(multi_workspace) => {
             cx.defer(move |cx| {
                 multi_workspace
                     .update(cx, |multi_workspace, window, cx| {
+                        if window.displaced_by().is_some() {
+                            window.activate_window();
+                        }
                         let workspace = multi_workspace.workspace().clone();
                         workspace.update(cx, |workspace, cx| f(workspace, window, cx));
                     })

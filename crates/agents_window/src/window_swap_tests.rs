@@ -300,6 +300,27 @@ async fn cmd_i_swaps_the_editor_and_the_agents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_agents_open_where_the_editor_is(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    for editor_frame in [
+        // On a display to the left of the main one.
+        frame(-1900., 40., 1500., 900.),
+        // Zoomed.
+        frame(0., 0., 1920., 1080.),
+        frame(300., 200., 360., 240.),
+    ] {
+        cx.simulate_window_move(editor, editor_frame);
+        press(editor, "cmd-i", cx);
+        let agents: AnyWindowHandle = agents_window(cx).into();
+        assert_swapped(agents, editor, editor_frame, cx);
+        agents
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the agents window is open");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 async fn cmd_i_never_leaves_the_place_empty(cx: &mut TestAppContext) {
     let Setup { editor, .. } = setup(cx).await;
     press(editor, "cmd-i", cx);
@@ -451,21 +472,22 @@ async fn activating_a_hidden_window_in_any_way_swaps(cx: &mut TestAppContext) {
     assert!(cx.has_pending_prompt());
     assert_swapped(editor, agents, editor_frame, cx);
     drop(answer);
-
-    // As the Dock does while the window that is shown is minimized.
-    editor
-        .update(cx, |_, window, _| window.minimize_window())
-        .expect("the editor is open");
-    press(editor, "cmd-i", cx);
-    agents
-        .update(cx, |_, window, _| window.minimize_window())
-        .expect("the agents window is open");
-    cx.run_until_parked();
-    assert!(!cx.update(|cx| workspace::show_hidden_workspace_window(cx)));
 }
 
 #[gpui::test]
-async fn the_dock_shows_an_editor_hidden_behind_the_minimized_agents(cx: &mut TestAppContext) {
+async fn opening_a_project_from_the_agents_asks_in_the_editor(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    let editor_frame = cx.window_bounds(editor);
+    press(editor, "cmd-i", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    assert_swapped(agents, editor, editor_frame, cx);
+
+    press(agents, "cmd-o", cx);
+    assert_swapped(editor, agents, editor_frame, cx);
+}
+
+#[gpui::test]
+async fn restoring_the_minimized_agents_keeps_the_editor_hidden(cx: &mut TestAppContext) {
     let Setup { editor, .. } = setup(cx).await;
     let editor_frame = cx.window_bounds(editor);
     press(editor, "cmd-i", cx);
@@ -476,7 +498,21 @@ async fn the_dock_shows_an_editor_hidden_behind_the_minimized_agents(cx: &mut Te
     cx.run_until_parked();
     assert!(!cx.is_window_on_screen(editor));
 
-    assert!(cx.update(|cx| workspace::show_hidden_workspace_window(cx)));
+    // As the Dock does.
+    agents
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    assert!(!cx.is_window_minimized(agents));
+    assert_swapped(agents, editor, editor_frame, cx);
+
+    // While the agents are minimized, the editor can still be asked for.
+    agents
+        .update(cx, |_, window, _| window.minimize_window())
+        .expect("the agents window is open");
+    editor
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the editor is open");
     cx.run_until_parked();
     assert!(cx.is_window_minimized(agents), "it is left alone");
     assert!(cx.is_window_on_screen(editor));
