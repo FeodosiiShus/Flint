@@ -1602,6 +1602,10 @@ impl Terminal {
                     return;
                 }
 
+                if title == self.breadcrumb_text {
+                    return;
+                }
+
                 // An agent CLI's tab shows the session name it puts in the title. Agents animate
                 // a spinner before that name many times a second, which leaves the tab as it is.
                 let session_title_changed =
@@ -1613,6 +1617,9 @@ impl Terminal {
                 }
             }
             TerminalBackendEvent::ResetTitle => {
+                if self.breadcrumb_text.is_empty() {
+                    return;
+                }
                 let session_title_changed = agent_session_title(&self.breadcrumb_text).is_some();
                 self.breadcrumb_text = String::new();
                 cx.emit(Event::BreadcrumbsChanged);
@@ -4426,6 +4433,40 @@ mod tests {
             terminal.process_event(TerminalBackendEvent::ResetTitle, cx);
         });
         assert_eq!(changes.get(), 2);
+    }
+
+    #[gpui::test]
+    async fn repeating_the_current_title_emits_nothing(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        let events = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            cx.subscribe(&terminal, {
+                let events = events.clone();
+                move |_, _, _| events.set(events.get() + 1)
+            })
+            .detach();
+        });
+        let title = |title: &str| TerminalBackendEvent::Title(title.into());
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(TerminalBackendEvent::ResetTitle, cx)
+        });
+        assert_eq!(events.get(), 0);
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(title("π > Fix login"), cx)
+        });
+        assert_eq!(events.get(), 2);
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(title("π > Fix login"), cx)
+        });
+        assert_eq!(events.get(), 2);
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(title("π > Review diff"), cx)
+        });
+        assert_eq!(events.get(), 4);
     }
 
     #[test]

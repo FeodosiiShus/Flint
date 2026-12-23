@@ -12,6 +12,7 @@ mod display;
 mod display_link;
 mod events;
 mod keyboard;
+mod orbit_layers;
 mod pasteboard;
 mod system_notifications;
 

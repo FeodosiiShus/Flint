@@ -2854,7 +2854,6 @@ impl Pane {
         item: &dyn ItemHandle,
         is_active: bool,
         icon_size: IconSize,
-        activity_id: ElementId,
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
@@ -2868,7 +2867,7 @@ impl Pane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ActivityIndicator::new(activity_id, kind).size(icon_size))
+                    .child(ActivityIndicator::new(kind).size(icon_size))
                     .into_any_element(),
             );
         }
@@ -3002,19 +3001,7 @@ impl Pane {
         let capability = item.capability(cx);
 
         let tab_row = |hovered: bool, window: &Window, cx: &App| -> AnyElement {
-            let activity_id = if hovered {
-                "hovered-tab-activity"
-            } else {
-                "tab-activity"
-            };
-            let icon = self.tab_icon_element(
-                item,
-                is_active,
-                tab_icon_size,
-                (activity_id, item_id).into(),
-                window,
-                cx,
-            );
+            let icon = self.tab_icon_element(item, is_active, tab_icon_size, window, cx);
             let has_file_icon = icon.is_some();
             let label = item.tab_content(
                 TabContentParams {
@@ -5130,7 +5117,6 @@ impl Render for DraggedTab {
             self.item.as_ref(),
             self.is_active,
             ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx),
-            ("dragged-tab-activity", self.item.item_id()).into(),
             window,
             cx,
         );

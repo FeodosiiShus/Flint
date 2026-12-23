@@ -5,14 +5,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, Pixels,
-    Point, Radians, ScaledPixels, Size, bounds_tree::BoundsTree, point,
+    AtlasTextureId, AtlasTile, Background, Bounds, CompositedOrbit, ContentMask, Corners, Edges,
+    Hsla, Pixels, Point, Radians, ScaledPixels, Size, bounds_tree::BoundsTree, point, px, size,
 };
 use std::{
     fmt::Debug,
     iter::Peekable,
+    mem,
     ops::{Add, Range, Sub},
     slice,
+    time::Duration,
 };
 
 #[allow(non_camel_case_types, unused)]
@@ -51,6 +53,7 @@ pub struct Scene {
     pub subpixel_sprites: Vec<SubpixelSprite>,
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
+    orbiting_quads: Vec<OrbitingQuad>,
 }
 
 #[expect(missing_docs)]
@@ -68,6 +71,7 @@ impl Scene {
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        self.orbiting_quads.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -100,11 +104,7 @@ impl Scene {
             return;
         }
 
-        let order = self
-            .layer_stack
-            .last()
-            .copied()
-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+        let order = self.draw_order(clipped_bounds);
         match &mut primitive {
             Primitive::Backdrop(backdrop) => {
                 backdrop.order = order;
@@ -152,6 +152,9 @@ impl Scene {
         for operation in &prev_scene.paint_operations[range] {
             match operation {
                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
+                PaintOperation::OrbitingQuad { quad, orbit } => {
+                    self.insert_orbiting_quad(*quad, *orbit)
+                }
                 PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
                 PaintOperation::EndLayer => self.pop_layer(),
             }
@@ -161,6 +164,7 @@ impl Scene {
     pub fn finish(&mut self) {
         self.backdrops.sort_by_key(|backdrop| backdrop.order);
         self.shadows.sort_by_key(|shadow| shadow.order);
+        self.index_orbiting_quads();
         self.quads.sort_by_key(|quad| quad.order);
         self.paths.sort_by_key(|path| path.order);
         self.underlines.sort_by_key(|underline| underline.order);
@@ -215,8 +219,109 @@ pub(crate) enum PrimitiveKind {
 
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
+    OrbitingQuad { quad: Quad, orbit: ScaledOrbit },
     StartLayer(Bounds<ScaledPixels>),
     EndLayer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(missing_docs)]
+pub struct Orbit {
+    pub radius: Point<Pixels>,
+    pub period: Duration,
+    pub phase: f32,
+}
+
+impl Orbit {
+    pub(crate) fn scale(&self, factor: f32) -> ScaledOrbit {
+        ScaledOrbit {
+            radius: self.radius.scale(factor),
+            period: self.period,
+            phase: self.phase,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScaledOrbit {
+    radius: Point<ScaledPixels>,
+    period: Duration,
+    phase: f32,
+}
+
+impl ScaledOrbit {
+    fn reach(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        let horizontal = ScaledPixels(self.radius.x.0.abs());
+        let vertical = ScaledPixels(self.radius.y.0.abs());
+        bounds.extend(Edges {
+            top: vertical,
+            right: horizontal,
+            bottom: vertical,
+            left: horizontal,
+        })
+    }
+
+    fn unscale(&self, factor: f32) -> Orbit {
+        Orbit {
+            radius: self.radius.map(|value| px(value.0 / factor)),
+            period: self.period,
+            phase: self.phase,
+        }
+    }
+
+    fn displacement(&self, time: Duration) -> Point<ScaledPixels> {
+        let period = self.period.as_nanos();
+        let turn = (time.as_nanos() % period) as f64 / period as f64;
+        let angle = std::f32::consts::TAU * turn as f32 + self.phase;
+        point(
+            ScaledPixels(self.radius.x.0 * angle.cos()),
+            ScaledPixels(self.radius.y.0 * angle.sin()),
+        )
+    }
+}
+
+struct OrbitingQuad {
+    order: DrawOrder,
+    index: usize,
+    preceding_quads: usize,
+    rest_origin: Point<ScaledPixels>,
+    orbit: ScaledOrbit,
+    composited: Option<CompositedOrbit>,
+}
+
+fn mask_leaves_whole(mask: &ContentMask<ScaledPixels>, area: Bounds<ScaledPixels>) -> bool {
+    let bounds = &mask.bounds;
+    let radii = &mask.corner_radii;
+    let inside = area.left() >= bounds.left()
+        && area.top() >= bounds.top()
+        && area.right() <= bounds.right()
+        && area.bottom() <= bounds.bottom();
+    let corners = [
+        (bounds.origin, radii.top_left),
+        (
+            point(bounds.right() - radii.top_right, bounds.top()),
+            radii.top_right,
+        ),
+        (
+            point(
+                bounds.right() - radii.bottom_right,
+                bounds.bottom() - radii.bottom_right,
+            ),
+            radii.bottom_right,
+        ),
+        (
+            point(bounds.left(), bounds.bottom() - radii.bottom_left),
+            radii.bottom_left,
+        ),
+    ];
+    inside
+        && corners.into_iter().all(|(origin, radius)| {
+            area.intersect(&Bounds {
+                origin,
+                size: size(radius, radius),
+            })
+            .is_empty()
+        })
 }
 
 #[derive(Clone)]

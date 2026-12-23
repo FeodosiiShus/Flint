@@ -1,9 +1,10 @@
 use crate::{
-    AnyWindowHandle, Bounds, DevicePixels, DispatchEventResult, GpuSpecs, HeadlessAtlas, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size, TestPlatform,
-    TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
+    AnyWindowHandle, Bounds, CompositedOrbit, DevicePixels, DispatchEventResult, GpuSpecs,
+    HeadlessAtlas, Pixels, PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size,
+    TestPlatform, TextInputConfiguration, TextInputStateChange, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowParams,
+    WindowVisibility,
 };
 use gpui_util::ResultExt as _;
 #[cfg(any(test, feature = "test-support"))]
@@ -15,6 +16,7 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     sync::{self, Arc},
+    time::Duration,
 };
 
 pub(crate) struct TestWindowState {
@@ -56,6 +58,8 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
+    composites_orbits: bool,
+    composited_orbit_calls: Vec<(Vec<CompositedOrbit>, Duration)>,
 }
 
 #[derive(Clone)]
@@ -130,7 +134,17 @@ impl TestWindow {
             appearance: WindowAppearance::Light,
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
+            composites_orbits: false,
+            composited_orbit_calls: Vec::new(),
         })))
+    }
+
+    pub fn set_composites_orbits(&self, composites_orbits: bool) {
+        self.0.lock().composites_orbits = composites_orbits;
+    }
+
+    pub fn composited_orbit_calls(&self) -> Vec<(Vec<CompositedOrbit>, Duration)> {
+        self.0.lock().composited_orbit_calls.clone()
     }
     pub fn simulate_scheduled_frame(&self) -> bool {
         let callback = {
@@ -496,6 +510,17 @@ impl PlatformWindow for TestWindow {
 
     fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>) {
         self.0.lock().visibility_callback = Some(callback);
+    }
+
+    fn composites_orbits(&self) -> bool {
+        self.0.lock().composites_orbits
+    }
+
+    fn set_composited_orbits(&self, orbits: &[CompositedOrbit], time: Duration) {
+        self.0
+            .lock()
+            .composited_orbit_calls
+            .push((orbits.to_vec(), time));
     }
 
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
