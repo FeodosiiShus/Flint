@@ -4932,10 +4932,7 @@ mod tests {
         cx.run_until_parked();
 
         let renders = open_markdown_window(
-            vec![
-                (Some(markdown.clone()), false),
-                (Some(other), false),
-            ],
+            vec![(Some(markdown.clone()), false), (Some(other), false)],
             cx,
         );
         let editor_window = open_markdown_window(vec![(None, false)], cx);
