@@ -47,10 +47,11 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize, ContextMenu,
-    DecoratedIcon, Divider, DividerColor, IconButtonShape, IconDecoration, IconDecorationKind,
-    PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip, background_image_layer,
-    has_any_background_image, has_background_image, prelude::*, right_click_menu,
+    ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
+    ContextMenu, DecoratedIcon, Divider, DividerColor, IconButtonShape, IconDecoration,
+    IconDecorationKind, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip,
+    background_image_layer, has_any_background_image, has_background_image, prelude::*,
+    right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -2856,6 +2857,21 @@ impl Pane {
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
+        if let Some(kind) = item.tab_activity(cx) {
+            let slot_side = icon_size.rems().to_pixels(window.rem_size()).round();
+            return Some(
+                div()
+                    .debug_selector(|| format!("TAB_ACTIVITY-{kind:?}"))
+                    .flex_none()
+                    .size(slot_side)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ActivityIndicator::new(kind).size(icon_size))
+                    .into_any_element(),
+            );
+        }
+
         let icon = item
             .tab_icon(window, cx)?
             .size(icon_size)
@@ -5970,6 +5986,34 @@ mod tests {
             pinned_row_bounds.is_none(),
             "Should be single row when disabled again"
         );
+    }
+
+    #[gpui::test]
+    async fn test_tab_draws_an_indicator_only_while_the_item_has_activity(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let item = add_labeled_item(&pane, "A", false, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_ACTIVITY-Running").is_none());
+
+        item.update(cx, |item, cx| {
+            item.tab_activity = Some(ui::ActivityIndicatorKind::Running);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_ACTIVITY-Running").is_some());
+
+        item.update(cx, |item, cx| {
+            item.tab_activity = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_ACTIVITY-Running").is_none());
     }
 
     #[gpui::test]
