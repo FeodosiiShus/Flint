@@ -379,15 +379,15 @@ circular-buffer = "2.0"
 clap = { version = "4.4", features = ["derive", "wrap_help"] }
 clap_complete = { version = "4.4" }
 clap_complete_nushell = { version = "4.4" }
-cocoa = "=0.26.0"
+cocoa = "=0.27.0"
 console = "0.16"
 const_format = "0.2"
 convert_case = "0.11.0"
 core-foundation = "0.10"
 core-foundation-sys = "0.8.6"
-core-graphics = "0.24"
-core-text = "21"
-core-video = { version = "0.5.2", features = ["metal"] }
+core-graphics = "0.25"
+core-text = "22"
+core-video = { version = "0.6.1", features = ["metal"] }
 # From 0.17 on, cpal links the CoreAudio process taps, which would keep the app from starting on
 # macOS versions before 14.2.
 cpal = "0.16"
@@ -477,7 +477,7 @@ linkify = "0.10.0"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 lru = "0.19"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f1783e63a7f4eb4397bf51d4148b4895a1f7ab16" }
-mach2 = "0.5"
+mach2 = "0.6"
 markup5ever_rcdom = "0.40"
 metal = "0.33"
 moka = { version = "0.12.10", features = ["sync"] }
