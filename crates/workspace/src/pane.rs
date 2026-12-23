@@ -47,10 +47,11 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize, ContextMenu,
-    DecoratedIcon, Divider, DividerColor, IconButtonShape, IconDecoration, IconDecorationKind,
-    PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip, background_image_layer,
-    has_any_background_image, has_background_image, prelude::*, right_click_menu,
+    ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
+    ContextMenu, DecoratedIcon, Divider, DividerColor, IconButtonShape, IconDecoration,
+    IconDecorationKind, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip,
+    background_image_layer, has_any_background_image, has_background_image, prelude::*,
+    right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -2853,9 +2854,25 @@ impl Pane {
         item: &dyn ItemHandle,
         is_active: bool,
         icon_size: IconSize,
+        activity_id: ElementId,
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
+        if let Some(kind) = item.tab_activity(cx) {
+            let slot_side = icon_size.rems().to_pixels(window.rem_size()).round();
+            return Some(
+                div()
+                    .debug_selector(|| format!("TAB_ACTIVITY-{kind:?}"))
+                    .flex_none()
+                    .size(slot_side)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ActivityIndicator::new(activity_id, kind).size(icon_size))
+                    .into_any_element(),
+            );
+        }
+
         let icon = item
             .tab_icon(window, cx)?
             .size(icon_size)
@@ -2985,7 +3002,19 @@ impl Pane {
         let capability = item.capability(cx);
 
         let tab_row = |hovered: bool, window: &Window, cx: &App| -> AnyElement {
-            let icon = self.tab_icon_element(item, is_active, tab_icon_size, window, cx);
+            let activity_id = if hovered {
+                "hovered-tab-activity"
+            } else {
+                "tab-activity"
+            };
+            let icon = self.tab_icon_element(
+                item,
+                is_active,
+                tab_icon_size,
+                (activity_id, item_id).into(),
+                window,
+                cx,
+            );
             let has_file_icon = icon.is_some();
             let label = item.tab_content(
                 TabContentParams {
@@ -5101,6 +5130,7 @@ impl Render for DraggedTab {
             self.item.as_ref(),
             self.is_active,
             ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx),
+            ("dragged-tab-activity", self.item.item_id()).into(),
             window,
             cx,
         );
@@ -5970,6 +6000,34 @@ mod tests {
             pinned_row_bounds.is_none(),
             "Should be single row when disabled again"
         );
+    }
+
+    #[gpui::test]
+    async fn test_tab_draws_an_indicator_only_while_the_item_has_activity(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let item = add_labeled_item(&pane, "A", false, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_ACTIVITY-Running").is_none());
+
+        item.update(cx, |item, cx| {
+            item.tab_activity = Some(ui::ActivityIndicatorKind::Running);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_ACTIVITY-Running").is_some());
+
+        item.update(cx, |item, cx| {
+            item.tab_activity = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_ACTIVITY-Running").is_none());
     }
 
     #[gpui::test]

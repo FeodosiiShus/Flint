@@ -676,6 +676,109 @@ fn project_tabs_switch_projects_when_clicked() {
     });
 }
 
+fn add_terminal_tab(
+    project: &mut Project,
+    workspace: &Entity<Workspace>,
+) -> Entity<terminal::Terminal> {
+    let terminal = project.cx.update(|window, cx| {
+        let terminal = cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                terminal::terminal_settings::CursorShape::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let pane = workspace.read(cx).active_pane().clone();
+        let workspace_project = workspace.read(cx).project().downgrade();
+        let terminal_view = cx.new(|cx| {
+            terminal_view::TerminalView::new(
+                terminal.clone(),
+                workspace.downgrade(),
+                None,
+                workspace_project,
+                window,
+                cx,
+            )
+        });
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(terminal_view), true, false, None, window, cx);
+        });
+        terminal
+    });
+    settle(project);
+    terminal
+}
+
+fn simulate_terminal_command(
+    project: &mut Project,
+    terminal: &Entity<terminal::Terminal>,
+    command: &str,
+    title: &str,
+) {
+    terminal.update(&mut project.cx, |terminal, cx| {
+        terminal.simulate_foreground_command(command, title, cx)
+    });
+    settle(project);
+}
+
+#[test]
+fn an_agent_in_a_terminal_tab_shows_on_its_project_tab() {
+    run_design_test(async |cx| {
+        let (mut project, fs) = open_design_project(cx).await;
+        let first = project.workspace.clone();
+        let second = add_second_project(&mut project, &fs).await;
+        activate(&mut project, &first);
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        let terminal = add_terminal_tab(&mut project, &first);
+        assert!(
+            project
+                .cx
+                .debug_bounds_with_prefix("PROJECT_TAB_SNAKE-")
+                .is_empty(),
+            "no project tab is busy before an agent runs"
+        );
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
+        painted(&mut project, "PROJECT_TAB_SNAKE-ui-standard");
+        assert!(
+            find_bounds(&mut project, "PROJECT_TAB_SNAKE-second-project").is_none(),
+            "the project without an agent stays quiet"
+        );
+        painted(&mut project, "TAB_ACTIVITY-Running");
+
+        click_project_tab(&mut project, "second-project");
+        assert_eq!(active_workspace(&mut project), second);
+        painted(&mut project, "PROJECT_TAB_SNAKE-ui-standard");
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ! Fix login");
+        painted(&mut project, "PROJECT_TAB_ATTENTION-ui-standard");
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
+        painted(&mut project, "PROJECT_TAB_SNAKE-ui-standard");
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π > Fix login");
+        painted(&mut project, "PROJECT_TAB_COMPLETED-ui-standard");
+        assert!(
+            project
+                .cx
+                .debug_bounds_with_prefix("PROJECT_TAB_SNAKE-")
+                .is_empty(),
+            "a finished agent stops the snake"
+        );
+
+        click_project_tab(&mut project, "ui-standard");
+        assert_eq!(active_workspace(&mut project), first);
+        assert!(
+            find_bounds(&mut project, "PROJECT_TAB_COMPLETED-ui-standard").is_none(),
+            "visiting the project clears its completed mark"
+        );
+    });
+}
+
 #[test]
 fn a_clicked_tree_row_opens_its_file() {
     run_design_test(async |cx| {

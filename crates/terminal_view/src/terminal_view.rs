@@ -17,10 +17,10 @@ use editor::{
     ui_scrollbar_settings_from_raw,
 };
 use gpui::{
-    Action, AnyElement, App, ClipboardEntry, DismissEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    Pixels, Point as GpuiPoint, Render, ScrollWheelEvent, Styled, Subscription, Task, TaskExt,
-    WeakEntity, anchored, deferred, div,
+    Action, AnyElement, App, BorrowAppContext as _, ClipboardEntry, DismissEvent, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Render, ScrollWheelEvent, Styled,
+    Subscription, Task, TaskExt, WeakEntity, anchored, deferred, div,
 };
 use menu;
 use persistence::TerminalDb;
@@ -40,8 +40,8 @@ use std::{
     time::Duration,
 };
 use terminal::{
-    Clear, Copy, Event, HoveredWord, MaybeNavigationTarget, Modes, MouseInputMode, Paste,
-    PasteText, Point, Range, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
+    AgentState, Clear, Copy, Event, HoveredWord, MaybeNavigationTarget, Modes, MouseInputMode,
+    Paste, PasteText, Point, Range, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
     ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, Terminal, TerminalBounds,
     ToggleViMode,
     terminal_settings::{CursorShape, TerminalSettings},
@@ -51,14 +51,15 @@ use terminal_panel::TerminalPanel;
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
-    ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
+    ActivityIndicatorKind, ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
 use util::ResultExt;
 use workspace::{
-    AutosaveTrigger, CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal,
-    Pane, ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
+    AgentActivity, AgentActivityId, AutosaveTrigger, CloseActiveItem, DraggedSelection, DraggedTab,
+    NewCenterTerminal, NewTerminal, Pane, ToolbarItemLocation, Workspace, WorkspaceId,
+    delete_unloaded_items,
     item::{
         HighlightedText, Item, ItemEvent, SerializableItem, TabContentParams, TabTooltipContent,
     },
@@ -151,8 +152,14 @@ pub struct TerminalView {
     self_handle: WeakEntity<Self>,
     rename_editor: Option<Entity<Editor>>,
     rename_editor_subscription: Option<Subscription>,
+    agent_session: Option<AgentSession>,
     _subscriptions: Vec<Subscription>,
     _terminal_subscriptions: Vec<Subscription>,
+}
+
+struct AgentSession {
+    id: AgentActivityId,
+    state: AgentState,
 }
 
 #[derive(Debug)]
@@ -237,9 +244,10 @@ impl TerminalView {
             focus_out,
             cx.observe(&blink_manager, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(Self::settings_changed),
+            cx.on_release(Self::remove_agent_session),
         ];
 
-        Self {
+        let mut terminal_view = Self {
             terminal,
             workspace: workspace_handle,
             project,
@@ -263,8 +271,66 @@ impl TerminalView {
             self_handle: cx.entity().downgrade(),
             rename_editor: None,
             rename_editor_subscription: None,
+            agent_session: None,
             _subscriptions: subscriptions,
             _terminal_subscriptions: terminal_subscriptions,
+        };
+        terminal_view.update_agent_activity(window, cx);
+        terminal_view
+    }
+
+    fn update_agent_activity(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let state = self.terminal.read(cx).agent_state();
+        if state == self.agent_session.as_ref().map(|session| session.state) {
+            return;
+        }
+
+        match state {
+            None => self.remove_agent_session(cx),
+            Some(state) => {
+                let watched =
+                    window.is_window_active() && self.focus_handle.contains_focused(window, cx);
+                let workspace = self.workspace.entity_id();
+                let registered = self.agent_session.as_ref().map(|session| session.id);
+                let id = cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                    let id = registered
+                        .unwrap_or_else(|| activity.register_workspace_session(workspace));
+                    match state {
+                        AgentState::Working => activity.session_working(id),
+                        AgentState::NeedsAttention => activity.session_needs_approval(id),
+                        AgentState::Idle => {
+                            activity.session_idle(id);
+                            if watched {
+                                activity.visit_session(id);
+                            }
+                        }
+                    }
+                    id
+                });
+                self.agent_session = Some(AgentSession { id, state });
+            }
+        }
+
+        cx.emit(ItemEvent::UpdateTab);
+        cx.notify();
+    }
+
+    fn visit_agent_session(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.agent_session.as_ref().map(|session| session.id) else {
+            return;
+        };
+        if self.tab_activity(cx) != Some(ActivityIndicatorKind::Completed) {
+            return;
+        }
+        cx.update_default_global::<AgentActivity, _>(|activity, _| activity.visit_session(id));
+        cx.emit(ItemEvent::UpdateTab);
+    }
+
+    fn remove_agent_session(&mut self, cx: &mut App) {
+        if let Some(session) = self.agent_session.take() {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.remove_session(session.id)
+            });
         }
     }
 
@@ -1041,6 +1107,7 @@ fn subscribe_for_terminal_events(
                 }
 
                 Event::TitleChanged => {
+                    terminal_view.update_agent_activity(window, cx);
                     cx.emit(ItemEvent::UpdateTab);
                 }
 
@@ -1099,7 +1166,10 @@ fn subscribe_for_terminal_events(
                         cx,
                     ),
                 },
-                Event::BreadcrumbsChanged => cx.emit(ItemEvent::UpdateBreadcrumbs),
+                Event::BreadcrumbsChanged => {
+                    terminal_view.update_agent_activity(window, cx);
+                    cx.emit(ItemEvent::UpdateBreadcrumbs);
+                }
                 Event::CloseTerminal => cx.emit(ItemEvent::CloseItem),
                 Event::SelectionsChanged => {
                     window.invalidate_character_coordinates();
@@ -1193,6 +1263,8 @@ impl TerminalView {
         if should_blink {
             self.blink_manager.update(cx, BlinkManager::enable);
         }
+
+        self.visit_agent_session(cx);
 
         // Like IntelliJ, switching to the built-in terminal saves the modified files, so that
         // the commands run there see them. Deferred, because collecting the files reads every
@@ -1437,6 +1509,12 @@ impl Item for TerminalView {
         Some(Icon::new(icon_for_ai_harness(
             self.terminal.read(cx).ai_harness(),
         )))
+    }
+
+    fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind> {
+        let session = self.agent_session.as_ref()?;
+        cx.try_global::<AgentActivity>()?
+            .session_activity(session.id)
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
@@ -2922,6 +3000,324 @@ mod tests {
             };
             project.update(cx, |project, cx| project.set_active_path(Some(p), cx));
         });
+    }
+
+    fn run_in_foreground(
+        terminal: &Entity<Terminal>,
+        command: &str,
+        title: &str,
+        cx: &mut TestAppContext,
+    ) {
+        terminal.update(cx, |terminal, cx| {
+            terminal.simulate_foreground_command(command, title, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn project_activity(
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> Option<ActivityIndicatorKind> {
+        cx.read(|cx| {
+            cx.try_global::<AgentActivity>()
+                .and_then(|activity| activity.workspace_activity(workspace.read(cx), cx))
+        })
+    }
+
+    fn tab_activity(
+        terminal_view: &Entity<TerminalView>,
+        cx: &mut TestAppContext,
+    ) -> Option<ActivityIndicatorKind> {
+        terminal_view.read_with(cx, |terminal_view, cx| terminal_view.tab_activity(cx))
+    }
+
+    fn activate_window(window_handle: gpui::WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        window_handle
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        window_handle
+            .update(cx, |_, window, _| assert!(window.is_window_active()))
+            .unwrap();
+    }
+
+    fn open_tab(
+        window_handle: gpui::WindowHandle<MultiWorkspace>,
+        pane: &Entity<Pane>,
+        terminal_view: &Entity<TerminalView>,
+        cx: &mut TestAppContext,
+    ) {
+        window_handle
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    let index = pane.index_for_item(terminal_view).unwrap();
+                    pane.activate_item(index, true, true, window, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn tab_is_drawn_with(
+        window_handle: gpui::WindowHandle<MultiWorkspace>,
+        selector: &'static str,
+        cx: &mut TestAppContext,
+    ) -> bool {
+        VisualTestContext::from_window(window_handle.into(), cx)
+            .debug_bounds(selector)
+            .is_some()
+    }
+
+    #[gpui::test]
+    async fn an_agent_working_in_a_terminal_tab_marks_its_project_and_tab_as_running(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+        assert_eq!(project_activity(&workspace, cx), None);
+        assert_eq!(tab_activity(&terminal_view, cx), None);
+        assert!(!tab_is_drawn_with(
+            window_handle,
+            "TAB_ACTIVITY-Running",
+            cx
+        ));
+
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+        assert_eq!(
+            tab_activity(&terminal_view, cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+        assert!(tab_is_drawn_with(window_handle, "TAB_ACTIVITY-Running", cx));
+    }
+
+    #[gpui::test]
+    async fn spinner_frames_do_not_touch_agent_activity_again(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, _terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+        let changes = Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let changes = changes.clone();
+            cx.observe_global::<AgentActivity>(move |_| changes.set(changes.get() + 1))
+        });
+
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+        assert_eq!(changes.get(), 1);
+
+        run_in_foreground(&terminal, "omp", "π ⠹ Fix login", cx);
+        run_in_foreground(&terminal, "omp", "π ⠸ Fix login", cx);
+        assert_eq!(changes.get(), 1);
+
+        run_in_foreground(&terminal, "omp", "π ! Fix login", cx);
+        assert_eq!(changes.get(), 2);
+    }
+
+    #[gpui::test]
+    async fn an_agent_asking_for_the_user_needs_attention_until_it_works_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+
+        run_in_foreground(&terminal, "omp", "π ! Fix login", cx);
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::NeedsAttention)
+        );
+        assert_eq!(
+            tab_activity(&terminal_view, cx),
+            Some(ActivityIndicatorKind::NeedsAttention)
+        );
+
+        run_in_foreground(&terminal, "omp", "π ⠹ Fix login", cx);
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+        assert_eq!(
+            tab_activity(&terminal_view, cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+    }
+
+    #[gpui::test]
+    async fn a_turn_finished_out_of_focus_is_marked_until_the_terminal_is_opened(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        activate_window(window_handle, cx);
+        let (pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+        add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+        run_in_foreground(&terminal, "omp", "π > Fix login", cx);
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::Completed)
+        );
+        assert_eq!(
+            tab_activity(&terminal_view, cx),
+            Some(ActivityIndicatorKind::Completed)
+        );
+        assert!(tab_is_drawn_with(
+            window_handle,
+            "TAB_ACTIVITY-Completed",
+            cx
+        ));
+
+        open_tab(window_handle, &pane, &terminal_view, cx);
+        assert_eq!(project_activity(&workspace, cx), None);
+        assert_eq!(tab_activity(&terminal_view, cx), None);
+        assert!(!tab_is_drawn_with(
+            window_handle,
+            "TAB_ACTIVITY-Completed",
+            cx
+        ));
+    }
+
+    #[gpui::test]
+    async fn a_turn_finished_in_the_watched_terminal_leaves_no_indicator(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        activate_window(window_handle, cx);
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+        run_in_foreground(&terminal, "omp", "π > Fix login", cx);
+
+        assert_eq!(project_activity(&workspace, cx), None);
+        assert_eq!(tab_activity(&terminal_view, cx), None);
+    }
+
+    #[gpui::test]
+    async fn a_turn_finished_in_an_inactive_window_is_marked_until_the_user_returns(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        VisualTestContext::from_window(window_handle.into(), cx).deactivate_window();
+        cx.run_until_parked();
+
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+        run_in_foreground(&terminal, "omp", "π > Fix login", cx);
+        assert_eq!(
+            tab_activity(&terminal_view, cx),
+            Some(ActivityIndicatorKind::Completed)
+        );
+
+        activate_window(window_handle, cx);
+        assert_eq!(project_activity(&workspace, cx), None);
+        assert_eq!(tab_activity(&terminal_view, cx), None);
+    }
+
+    #[gpui::test]
+    async fn an_agent_that_starts_idle_shows_nothing(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+
+        run_in_foreground(&terminal, "omp", "π > Fix login", cx);
+
+        assert_eq!(project_activity(&workspace, cx), None);
+        assert_eq!(tab_activity(&terminal_view, cx), None);
+    }
+
+    #[gpui::test]
+    async fn an_agent_exiting_while_working_clears_the_indicator(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+
+        run_in_foreground(&terminal, "zsh", "", cx);
+
+        assert_eq!(project_activity(&workspace, cx), None);
+        assert_eq!(tab_activity(&terminal_view, cx), None);
+    }
+
+    #[gpui::test]
+    async fn closing_a_terminal_tab_with_a_working_agent_clears_its_project(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        run_in_foreground(&terminal, "omp", "π ⠙ Fix login", cx);
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+
+        let terminal_view_id = terminal_view.entity_id();
+        drop(terminal_view);
+        window_handle
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.close_item_by_id(
+                        terminal_view_id,
+                        workspace::SaveIntent::Close,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(project_activity(&workspace, cx), None);
+    }
+
+    #[gpui::test]
+    async fn a_project_shows_the_most_urgent_of_its_terminals(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, finished_terminal, _finished_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+        let (_pane, working_terminal, _working_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+
+        run_in_foreground(&finished_terminal, "omp", "π ⠙ Fix login", cx);
+        run_in_foreground(&finished_terminal, "omp", "π > Fix login", cx);
+        run_in_foreground(&working_terminal, "omp", "π ⠙ Fix logout", cx);
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::Running)
+        );
+
+        run_in_foreground(&working_terminal, "zsh", "", cx);
+        assert_eq!(
+            project_activity(&workspace, cx),
+            Some(ActivityIndicatorKind::Completed)
+        );
+    }
+
+    #[gpui::test]
+    async fn a_terminal_without_a_readable_agent_state_shows_nothing(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+
+        for (command, title) in [("aider", "aider"), ("cargo", "π ⠙ Fix login")] {
+            run_in_foreground(&terminal, command, title, cx);
+
+            assert_eq!(project_activity(&workspace, cx), None, "{command}");
+            assert_eq!(tab_activity(&terminal_view, cx), None, "{command}");
+        }
     }
 
     // Terminal drag/drop test

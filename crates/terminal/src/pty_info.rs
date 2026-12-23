@@ -187,6 +187,12 @@ impl PtyProcessInfo {
         self.load()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn simulate_process(&self, process: ProcessInfo) {
+        *self.current.write() = Some(process);
+        *self.task.lock() = Some(Task::ready(()));
+    }
+
     /// Updates the cached process info, emitting a [`Event::TitleChanged`] event if the Zed-relevant info has changed
     pub(crate) fn emit_title_changed_if_changed(self: &Arc<Self>, cx: &mut Context<'_, Terminal>) {
         if self.task.lock().is_some() {

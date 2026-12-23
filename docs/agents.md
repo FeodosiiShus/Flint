@@ -70,3 +70,7 @@ These work inside a session, not on the page where you start one.
 ## Agents in the terminal
 
 You can also run an agent in a normal terminal tab. `⌘T` opens a terminal in the editor area. When Flint recognizes the agent running there, the tab shows its icon and the session title.
+
+While the agent works, moving dots appear on its terminal tab and on the tab of its project, even when another project is open. A warning sign means the agent is waiting for your answer. A check mark means it finished while you were elsewhere, and goes away when you open the terminal or the project.
+
+Flint reads this from the terminal title, so it works with the agents that report it there: Claude Code, Codex, Gemini CLI, Qwen Code, Kiro CLI, omp, and Cursor Agent when its `display.showStatusIndicators` setting is on. Claude Code uses the same title when it asks for permission and when it is done, so both show as a check mark.
