@@ -671,6 +671,12 @@ pub trait OmpCli: Send + Sync {
         &self,
         directories: Vec<PathBuf>,
     ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>>;
+    /// Opens a terminal that runs `command_line` in `directory`.
+    fn open_terminal(
+        &self,
+        directory: PathBuf,
+        command_line: Vec<String>,
+    ) -> BoxFuture<'static, Result<()>>;
 }
 
 /// Reading and writing settings is quick; an omp that takes longer waits
@@ -756,6 +762,45 @@ impl OmpCli for ProcessOmpCli {
                 }
             }
             files
+        })
+    }
+
+    fn open_terminal(
+        &self,
+        directory: PathBuf,
+        command_line: Vec<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            let is_macos = cfg!(target_os = "macos");
+            let ghostty_app = if is_macos {
+                [
+                    PathBuf::from("/Applications/Ghostty.app"),
+                    util::paths::home_dir().join("Applications/Ghostty.app"),
+                ]
+                .into_iter()
+                .find(|candidate| candidate.is_dir())
+            } else {
+                None
+            };
+            // Not finding Ghostty only means another terminal opens.
+            let ghostty_on_path = (!is_macos).then(|| which::which("ghostty").ok()).flatten();
+            let (program, arguments) = terminal_command(
+                ghostty_app,
+                ghostty_on_path,
+                &directory,
+                &command_line,
+                is_macos,
+            );
+            let status = util::command::new_command(&program)
+                .args(&arguments)
+                .current_dir(&directory)
+                .status()
+                .await
+                .with_context(|| format!("starting {program}"))?;
+            if !status.success() {
+                return Err(anyhow!("{program} exited with {status}"));
+            }
+            Ok(())
         })
     }
 }
@@ -1785,7 +1830,8 @@ impl AgentThread {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        if self.status.is_running() || !self.can_resume() || self.connection.is_none() {
+        let can_load = self.features.load || self.features.resume;
+        if self.status.is_running() || !can_load || self.connection.is_none() {
             self.push_notice(
                 "Could not pick up the session because this agent cannot resume sessions.",
                 true,
@@ -1793,13 +1839,15 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        self.resume_session_picking_up_terminal(
+        self.load_session(
             super::sessions::PastSession {
                 id: session_id.0.to_string().into(),
                 cwd: self.directory.clone(),
                 title: Some(self.title.clone()),
                 updated_at: None,
             },
+            true,
+            super::SessionChange::Switched,
             cx,
         );
     }

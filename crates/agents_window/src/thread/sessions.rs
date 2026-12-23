@@ -422,27 +422,10 @@ impl AgentThread {
     /// Shows `session` instead of the current one: the agent replays its
     /// history into the transcript, the way `/resume` does in the terminal.
     pub fn resume_session(&mut self, session: PastSession, cx: &mut Context<Self>) {
-        self.resume_session_inner(session, false, cx);
-    }
-
-    pub(in crate::thread) fn resume_session_picking_up_terminal(
-        &mut self,
-        session: PastSession,
-        cx: &mut Context<Self>,
-    ) {
-        self.resume_session_inner(session, true, cx);
-    }
-
-    fn resume_session_inner(
-        &mut self,
-        session: PastSession,
-        picking_up_terminal: bool,
-        cx: &mut Context<Self>,
-    ) {
         if self.status.is_running() || !self.can_resume() {
             return;
         }
-        self.load_session(session, picking_up_terminal, SessionChange::Switched, cx);
+        self.load_session(session, false, SessionChange::Switched, cx);
     }
 
     /// Shows a stored session, whatever the thread is busy with.

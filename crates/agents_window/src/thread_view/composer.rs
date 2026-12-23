@@ -30,7 +30,6 @@ use super::{
     elicitation_card::ElicitationCard,
     format::{
         format_cost, format_credits, format_duration, format_rate, format_tokens, live_rate_label,
-        total_counts,
     },
     image_paste::PastedImage,
     model_picker::ModelPickerDelegate,
@@ -46,11 +45,10 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, text_field},
     thread::{
-        AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEntry, ThreadOption,
-        ThreadStatus, TurnStats, keywords,
+        AgentThread, OptionCategory, PendingPermission, ThreadEvent, ThreadOption, ThreadStatus,
+        TurnStats, keywords,
         kiro::{self, KiroTab},
         mentions::FileIndex,
-        message_queue::{QueuedMessage, QueuedMessageId},
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
@@ -74,57 +72,6 @@ pub(crate) enum ComposerEvent {
     /// The tool call with this id is to be scrolled to.
     ShowTool(SharedString),
     OpenTerminal,
-}
-
-/// What about a session the composer shows beside its text, to tell a change of it from the
-/// transcript growing.
-#[derive(Debug, Clone, PartialEq)]
-struct ShownState {
-    status: ThreadStatus,
-    plan: Vec<PlanItem>,
-    permissions: usize,
-    elicitations: usize,
-    /// How many files changed, and by how many lines.
-    changes: (usize, (usize, usize)),
-    queue: Vec<QueuedMessage>,
-    is_queue_paused: bool,
-    edited_message: Option<QueuedMessageId>,
-    queued_steering: usize,
-}
-
-impl ShownState {
-    fn of(thread: &AgentThread) -> Self {
-        Self {
-            status: thread.status.clone(),
-            plan: thread.plan.clone(),
-            permissions: thread.permissions.len(),
-            elicitations: thread.elicitations.len(),
-            changes: (
-                thread.changed_diffs().len(),
-                total_counts(thread.changed_diffs()),
-            ),
-            queue: thread.queue().iter().cloned().collect(),
-            is_queue_paused: thread.queue().is_paused(),
-            edited_message: thread.queue().edited(),
-            queued_steering: thread.kiro().map_or(0, |kiro| kiro.queued_steering.len()),
-        }
-    }
-}
-
-/// How much transcript there is: its entries, and the length of the last one.
-fn transcript_length(thread: &AgentThread) -> (usize, usize) {
-    let last = match thread.entries.last() {
-        Some(ThreadEntry::Assistant { text, .. } | ThreadEntry::Thought { text, .. }) => text.len(),
-        Some(ThreadEntry::Tool(tool)) => tool.output.as_ref().map_or(0, |output| output.len()),
-        Some(
-            ThreadEntry::User { .. }
-            | ThreadEntry::Notice { .. }
-            | ThreadEntry::TurnEnd(_)
-            | ThreadEntry::Subagent(_),
-        )
-        | None => 0,
-    };
-    (thread.entries.len(), last)
 }
 
 pub(crate) struct ComposerArea {
@@ -163,8 +110,6 @@ pub(crate) struct ComposerArea {
     elicitation_subscriptions: Vec<Subscription>,
     /// The tools permission is asked for, with their diffs ready to draw.
     permission_tools: ToolCache,
-    shown_state: ShownState,
-    transcript_length: (usize, usize),
     streaming_refresh: Option<Task<()>>,
     #[cfg(test)]
     pub(crate) renders: usize,
@@ -211,8 +156,10 @@ impl ComposerArea {
                 {
                     this.update_suggestions(cx);
                 }
-                this.thread_changed(cx);
+                this.streaming_refresh = None;
+                cx.notify();
             }),
+            cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| match event {
                 EditorEvent::BufferEdited => {
                     this.paint_keywords(cx);
@@ -224,8 +171,6 @@ impl ComposerArea {
             cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
         ];
-        let shown_state = ShownState::of(thread.read(cx));
-        let transcript_length = transcript_length(thread.read(cx));
         let mut this = Self {
             thread,
             composer,
@@ -253,8 +198,6 @@ impl ComposerArea {
             elicitation_cards: Vec::new(),
             elicitation_subscriptions: Vec::new(),
             permission_tools: ToolCache::default(),
-            shown_state,
-            transcript_length,
             streaming_refresh: None,
             #[cfg(test)]
             renders: 0,
@@ -270,32 +213,41 @@ impl ComposerArea {
         &self.composer
     }
 
-    /// Draws the composer again for a change of the thread: at once for anything it shows, and
-    /// a few times a second while text streaming into the last entry is all that happens.
-    fn thread_changed(&mut self, cx: &mut Context<Self>) {
-        self.permission_tools.thread_changed();
-        let thread = self.thread.read(cx);
-        let shown_state = ShownState::of(thread);
-        let transcript_length = transcript_length(thread);
-        // A new entry may come with anything, such as a command that starts something.
-        let only_last_entry_grew = shown_state == self.shown_state
-            && transcript_length.0 == self.transcript_length.0
-            && transcript_length.1 != self.transcript_length.1;
-        self.shown_state = shown_state;
-        self.transcript_length = transcript_length;
-        if !only_last_entry_grew {
-            self.streaming_refresh = None;
-            cx.notify();
-        } else if self.streaming_refresh.is_none() {
-            self.streaming_refresh = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(STREAMING_REFRESH).await;
-                this.update(cx, |this, cx| {
-                    this.streaming_refresh = None;
+    /// Draws the composer again for what the thread only tells with an event: at once for what it
+    /// shows, and a few times a second for the numbers that follow the transcript.
+    fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
+        match event {
+            ThreadEvent::NewEntry
+            | ThreadEvent::EntryUpdated(_)
+            | ThreadEvent::EntriesRemoved(_)
+            | ThreadEvent::EntriesReset => {
+                if self.shows_entries(cx) {
                     cx.notify();
-                })
-                .ok();
-            }));
+                } else if self.streaming_refresh.is_none() {
+                    self.streaming_refresh = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(STREAMING_REFRESH).await;
+                        this.update(cx, |this, cx| {
+                            this.streaming_refresh = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
+            }
+            ThreadEvent::QueueChanged | ThreadEvent::OptionsChanged => cx.notify(),
+            // A notification comes with these.
+            ThreadEvent::MessageSent
+            | ThreadEvent::SessionChanged { .. }
+            | ThreadEvent::StatusChanged
+            | ThreadEvent::TitleChanged
+            | ThreadEvent::TurnFinished
+            | ThreadEvent::SpawnSession { .. } => {}
         }
+    }
+
+    /// Whether something above the composer is made of the transcript's entries.
+    fn shows_entries(&self, cx: &App) -> bool {
+        !self.thread.read(cx).permissions.is_empty() || self.kiro_tab == Some(KiroTab::Rewind)
     }
 
     /// Draws the clock of a running turn again.

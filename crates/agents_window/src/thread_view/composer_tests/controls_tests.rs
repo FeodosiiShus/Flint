@@ -6,7 +6,10 @@ use gpui::Modifiers;
 use parking_lot::Mutex;
 
 use super::{
-    view_tests::{answer, copied, edit_tool, open_popover, read_tool, show_inspector, user},
+    view_tests::{
+        answer, copied, edit_tool, open_popover, queued_messages, read_tool, sent_messages,
+        show_inspector, user,
+    },
     *,
 };
 use crate::{
@@ -305,13 +308,222 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
         ("thread-queue-header", "thread-queue-item-0", true),
     ] {
         assert_eq!(has_bounds(cx, row), is_open, "{row}");
-        let position = assert_bounds(cx, header).left_center() + gpui::point(px(12.), px(0.));
         for step in [!is_open, is_open] {
+            // The bar stands on the composer, so a header moves as the rows under it come and go.
+            let position = assert_bounds(cx, header).left_center() + gpui::point(px(12.), px(0.));
             cx.simulate_click(position, Modifiers::none());
             draw(cx);
             assert_eq!(has_bounds(cx, row), step, "{row}");
         }
     }
+}
+
+/// An agent that takes images and works on a prompt until the test ends the turn.
+fn busy_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"image": true}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }))
+}
+
+fn end_turn(launcher: &Arc<FakeLauncher>, reason: &str, cx: &mut VisualTestContext) {
+    let prompt = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| method(message) == Some("session/prompt"))
+        .map(|message| message["id"].clone())
+        .expect("a turn runs");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": reason}));
+    cx.run_until_parked();
+}
+
+fn type_and_send(cx: &mut VisualTestContext, texts: &[&str]) {
+    for text in texts {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+}
+
+fn paste_image(cx: &mut VisualTestContext, bytes: &[u8]) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        bytes.to_vec(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+}
+
+/// Of each prompt the agent got, the text and the data of its images.
+fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<(String, Vec<String>)> {
+    let part = |block: &Value, key: &str| block[key].as_str().map(str::to_string);
+    prompts(launcher)
+        .iter()
+        .map(|prompt| {
+            let blocks = prompt.as_array().expect("the prompt has blocks");
+            (
+                blocks
+                    .iter()
+                    .filter_map(|block| part(block, "text"))
+                    .collect(),
+                blocks
+                    .iter()
+                    .filter_map(|block| part(block, "data"))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn queued_messages_are_changed_and_removed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second", "third", "fourth"]);
+    assert_eq!(queued_messages(&view, cx), ["second", "third", "fourth"]);
+
+    click_at(cx, "thread-queue-remove-0");
+    assert_eq!(queued_messages(&view, cx), ["third", "fourth"]);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-item-2"));
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    assert_bounds(cx, "thread-queue-edit-0");
+    cx.simulate_input(" changed");
+    assert_eq!(composer_text(&view, cx), "", "the row has the focus");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth"]);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-edit-0"));
+    cx.simulate_input("a draft");
+    assert_eq!(composer_text(&view, cx), "a draft", "the focus is back");
+
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_input(" not this");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-edit-1"));
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth"]);
+    assert!(
+        requests(&launcher, "session/cancel").is_empty(),
+        "escape ends the change and not the turn"
+    );
+
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_input(" too");
+    click_at(cx, "thread-queue-edit-save");
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth too"]);
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_input(" not this");
+    click_at(cx, "thread-queue-edit-cancel");
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth too"]);
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_input(" once more");
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["third changed once more", "fourth too"],
+        "going on to another message keeps the change"
+    );
+    cx.simulate_keystrokes("escape");
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(prompts(&launcher).len(), 1, "it waits while it is changed");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        sent_messages(&view, cx),
+        ["first", "third changed once more"]
+    );
+    assert_eq!(composer_text(&view, cx), "a draft");
+}
+
+#[gpui::test]
+async fn a_queued_message_is_sent_now(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    cx.simulate_input("third ");
+    paste_image(cx, b"shot");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "thread-queue-send-1");
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    end_turn(&launcher, "cancelled", cx);
+    assert_eq!(queued_messages(&view, cx), ["second"]);
+    end_turn(&launcher, "end_turn", cx);
+    let plain = |text: &str| (text.to_string(), Vec::new());
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            plain("first"),
+            ("third [Image #1]".to_string(), vec!["c2hvdA==".to_string()]),
+            plain("second")
+        ]
+    );
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue"), "nothing waits any more");
+}
+
+#[gpui::test]
+async fn a_screenshot_goes_once_with_its_own_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("see ");
+    paste_image(cx, b"one");
+    cx.simulate_keystrokes("enter");
+    type_and_send(cx, &["without"]);
+    cx.simulate_input("draft ");
+    paste_image(cx, b"two");
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_input(" please");
+    cx.simulate_keystrokes("enter");
+
+    end_turn(&launcher, "end_turn", cx);
+    end_turn(&launcher, "end_turn", cx);
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(composer_text(&view, cx), "draft [Image #1] ");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let plain = |text: &str| (text.to_string(), Vec::new());
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            plain("first"),
+            (
+                "see [Image #1] please".to_string(),
+                vec!["b25l".to_string()]
+            ),
+            plain("without"),
+            ("draft [Image #1]".to_string(), vec!["dHdv".to_string()]),
+        ]
+    );
 }
 
 fn shown_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Entity<Inspector> {
@@ -329,6 +541,9 @@ async fn changed_files_open_in_the_review_panel(cx: &mut TestAppContext) {
     click_at(cx, "review-changes");
     draw(cx);
     assert_bounds(cx, "inspector-change-card-0");
+    click_at(cx, "inspector-change-0");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-change-diff-0"));
     click_at(cx, "inspector-change-1");
     draw(cx);
     assert!(!has_bounds(cx, "inspector-change-diff-1"));
@@ -465,19 +680,26 @@ async fn the_scrollbar_drags_the_transcript(cx: &mut TestAppContext) {
     draw(cx);
     let before = scroll_top(&view, cx);
     let track = assert_bounds(cx, "thread-scrollbar");
-    cx.simulate_mouse_move(
-        gpui::point(track.right() - px(4.), track.center().y),
-        None,
-        Modifiers::none(),
-    );
+    cx.simulate_mouse_move(track.center(), None, Modifiers::none());
     draw(cx);
-    let start = gpui::point(track.right() - px(4.), track.bottom() - px(8.));
+    let start = gpui::point(track.center().x, track.bottom() - px(8.));
     let end = gpui::point(start.x, track.top() + px(8.));
     cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
     cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
     draw(cx);
     assert!(scroll_top(&view, cx) < before);
+
+    cx.simulate_mouse_down(end, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(start, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(start, gpui::MouseButton::Left, Modifiers::none());
+    draw(cx);
+    view.read_with(cx, |view, cx| {
+        assert!(
+            view.timeline.read(cx).list.is_following_tail(),
+            "the end of the scrollbar is the end of the transcript"
+        )
+    });
 }
 
 #[gpui::test]
@@ -539,7 +761,7 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
     app_state
         .fs
         .as_fake()
-        .insert_tree("/code/app", json!({"a.rs": "one\n"}))
+        .insert_tree("/code/app", json!({"a.rs": "one\n", "b.rs": "two\n"}))
         .await;
     click_at(cx, "thread-tool-location-0");
     cx.run_until_parked();
@@ -549,6 +771,35 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
         !has_bounds(cx, "thread-tool-body-0"),
         "the name of the file does not open the card as well"
     );
+
+    let mut edit = edit_tool("two", "/code/app/a.rs", 2);
+    let other = edit_tool("other", "/code/app/b.rs", 2);
+    if let (ThreadEntry::Tool(edit), ThreadEntry::Tool(other)) = (&mut edit, other) {
+        edit.diffs.extend(other.diffs);
+    }
+    push_entries(&view, cx, vec![edit]);
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
+    let name = cx
+        .debug_bounds_with_prefix("tool-two-")
+        .into_iter()
+        .map(|(name, _)| name)
+        .rfind(|name| name.ends_with("-file"))
+        .expect("the body names its files");
+    click_at(cx, &name);
+    let editor_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        .expect("the editor is open");
+    let title = editor_window
+        .update(cx, |multi_workspace, _, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let item = workspace.active_item(cx).expect("a file is open");
+            item.tab_content_text(0, cx).to_string()
+        })
+        .expect("the window is open");
+    assert_eq!(title, "/code/app/b.rs");
 }
 
 #[gpui::test]
@@ -753,7 +1004,7 @@ async fn the_context_ring_tells_its_numbers(cx: &mut TestAppContext) {
     let usage = view.read_with(cx, |view, cx| view.composer_area.read(cx).context_usage(cx));
     assert_eq!(
         usage,
-        Some((9., "Context: 9k of 100k tokens (9%)".to_string()))
+        Some((9., "Context: 9K of 100K tokens (9%)".to_string()))
     );
 }
 
@@ -1197,9 +1448,10 @@ async fn kiros_rewind_tab_forks_and_starts_sessions(cx: &mut TestAppContext) {
 
 // omp's panel
 
-/// omp's settings, which remembers what is written to them.
+/// omp's settings, which remembers what is written to them. Only its first terminal opens.
 #[derive(Default)]
 struct RecordingCli {
+    terminals: Mutex<Vec<(PathBuf, Vec<String>)>>,
     written: Mutex<Vec<(String, Value)>>,
     reads: Mutex<usize>,
 }
@@ -1236,6 +1488,20 @@ impl OmpCli for RecordingCli {
                 "scout.md".into(),
                 "---\nname: scout\nmodel: \"@smol\"\n---\n".into(),
             )]
+        })
+    }
+
+    fn open_terminal(
+        &self,
+        directory: PathBuf,
+        command_line: Vec<String>,
+    ) -> BoxFuture<'static, anyhow::Result<()>> {
+        let mut terminals = self.terminals.lock();
+        terminals.push((directory, command_line));
+        let is_missing = terminals.len() > 1;
+        Box::pin(async move {
+            anyhow::ensure!(!is_missing, "no terminal");
+            Ok(())
         })
     }
 }
@@ -1449,21 +1715,58 @@ async fn omps_tree_goes_to_the_clicked_entry(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn omps_terminal_hands_the_session_back(cx: &mut TestAppContext) {
     let app_state = init(cx);
-    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    let (_launcher, cli, view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(2000.)));
+    let is_in_terminal = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.thread.read(cx).omp.in_terminal)
+    };
     cx.simulate_input("/settings");
     cx.simulate_keystrokes("escape enter");
     cx.run_until_parked();
-    draw(cx);
-    assert_bounds(cx, "omp-open-terminal");
-    view.update(cx, |view, cx| {
-        view.thread.update(cx, |thread, cx| {
-            thread.continue_in_terminal(cx);
-        })
-    });
+    click_at(cx, "omp-open-terminal");
+    let terminal = (
+        PathBuf::from("/code/app"),
+        ["agent", "--resume", "session-1"]
+            .map(String::from)
+            .to_vec(),
+    );
+    assert_eq!(*cli.terminals.lock(), [terminal.clone()]);
+    assert!(is_in_terminal(cx));
+
     click_at(cx, "omp-pick-up");
+    assert!(!is_in_terminal(cx));
+
+    open_popover(cx, "omp-menu");
+    click_at(
+        cx,
+        "MENU_ITEM-Continue in omp's terminal (tree, branch, settings…)",
+    );
+    assert_eq!(*cli.terminals.lock(), [terminal.clone(), terminal]);
     view.read_with(cx, |view, cx| {
-        assert!(!view.thread.read(cx).omp.in_terminal)
+        assert!(view.thread.read(cx).entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true } if text.contains("no terminal")
+        )))
     });
+}
+
+#[gpui::test]
+async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(2000.)));
+    let actions = crate::thread::omp::SESSION_ACTIONS
+        .iter()
+        .flat_map(|(_, actions)| *actions);
+    for action in actions {
+        open_popover(cx, "omp-menu");
+        click_at(cx, &format!("MENU_ITEM-{}", action.label));
+        let sent = prompts(&launcher).pop().expect("omp is asked");
+        assert_eq!(sent[0]["text"], json!(action.command), "{}", action.label);
+    }
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Fork into a copy");
+    assert_eq!(requests(&launcher, "session/fork").len(), 1);
 }
 
 #[gpui::test]

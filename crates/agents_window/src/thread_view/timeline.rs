@@ -10,15 +10,15 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, ElementId, Entity, EntityId, FollowMode, FontWeight,
-    HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Rems, SharedString, StyledText,
-    Subscription, Window, list, px, rems,
+    AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, FollowMode,
+    FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, Rems,
+    SharedString, StyledText, Subscription, Window, list, point, px, rems,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, VisibleOnHover as _,
-    WithScrollbar as _, prelude::*, right_click_menu,
+    GLASS_RADIUS_LARGE, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, ScrollableHandle,
+    VisibleOnHover as _, WithScrollbar as _, prelude::*, right_click_menu,
 };
 
 use super::{
@@ -36,7 +36,7 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadStatus,
+        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
         keywords::{self, KeywordLetter},
     },
 };
@@ -48,6 +48,10 @@ const TIMELINE_OVERDRAW: f32 = 1000.;
 const SCROLLBAR_WIDTH: Pixels = px(14.);
 /// How much of a thought shows while it is being written.
 const THOUGHT_PREVIEW_HEIGHT: Rems = rems(12.);
+/// How much of the end of a running thought is laid out, which is more than its preview shows.
+const THOUGHT_PREVIEW_BYTES: usize = 8 * 1024;
+/// How much the start of that moves at once, as each move wraps the lines anew.
+const THOUGHT_PREVIEW_STEP: usize = 4 * 1024;
 /// How much of the visible height a page key scrolls by.
 const SCROLLED_PAGE_FRACTION: f32 = 0.9;
 
@@ -70,11 +74,21 @@ pub(crate) enum EntryKey {
     ChildSession(SharedString),
 }
 
+/// Markdown a row shows, which has to be measured again once its text was parsed.
+struct ParsedText {
+    row: usize,
+    _subscription: Subscription,
+}
+
 pub(crate) struct Timeline {
     pub(super) thread: Entity<AgentThread>,
     /// One row per thread entry, then a row for how the session started or ended and what it
     /// changed.
     pub(crate) list: ListState,
+    /// The key of each entry that can be opened, for as many entries as the thread told of.
+    keys: Vec<Option<EntryKey>>,
+    /// How many thoughts started at each instant.
+    thoughts_started: HashMap<Instant, usize>,
     /// Whether the user left an entry open or closed, for those that were clicked. The others are
     /// open only while they matter.
     disclosed: HashMap<EntryKey, bool>,
@@ -89,10 +103,13 @@ pub(crate) struct Timeline {
     /// The style of the answers, worked out once per drawing of the timeline.
     markdown_style: MarkdownStyle,
     thought_style: MarkdownStyle,
-    /// Answers draw again once their text was parsed in the background.
-    markdown_subscriptions: HashMap<EntityId, Subscription>,
+    parsed_texts: HashMap<EntityId, ParsedText>,
+    /// The status the last row shows.
+    shown_status: ThreadStatus,
     #[cfg(test)]
     pub(crate) renders: usize,
+    #[cfg(test)]
+    pub(crate) rows_synced: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,22 +121,28 @@ impl Timeline {
         permission_prompts: Entity<PermissionPrompts>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let list = ListState::new(
-            thread.read(cx).entries.len() + 1,
-            ListAlignment::Top,
-            px(TIMELINE_OVERDRAW),
-        );
-        list.set_follow_mode(FollowMode::Tail);
+        // Entries nobody was told of yet are counted here, and must not be heard of again.
+        thread.update(cx, |thread, cx| thread.publish(cx));
+        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_OVERDRAW));
         let subscriptions = vec![
-            cx.observe(&thread, |this, _, cx| {
-                this.sync_rows(cx);
-                cx.notify();
+            cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
+            cx.observe(&thread, |this, thread, cx| {
+                let status = &thread.read(cx).status;
+                if this.shown_status != *status {
+                    this.shown_status = status.clone();
+                    let last_row = this.keys.len();
+                    this.list.remeasure_items(last_row..last_row + 1);
+                    cx.notify();
+                }
             }),
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
         ];
+        let shown_status = thread.read(cx).status.clone();
         let mut this = Self {
             thread,
             list,
+            keys: Vec::new(),
+            thoughts_started: HashMap::default(),
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
             permission_prompts,
@@ -128,144 +151,163 @@ impl Timeline {
             bottom_inset,
             markdown_style: MarkdownStyle::default(),
             thought_style: MarkdownStyle::default(),
-            markdown_subscriptions: HashMap::default(),
+            parsed_texts: HashMap::default(),
+            shown_status,
             #[cfg(test)]
             renders: 0,
+            #[cfg(test)]
+            rows_synced: 0,
             _subscriptions: subscriptions,
         };
-        this.observe_answers(0, cx);
-        this.sync_thoughts(0, cx);
+        this.reset_rows(cx);
+        this.list.set_follow_mode(FollowMode::Tail);
         this
     }
 
-    /// Adds rows for new entries. Rows on screen are measured again on every
-    /// frame, so an entry that grew needs nothing here.
-    fn sync_rows(&mut self, cx: &mut Context<Self>) {
-        self.tools.thread_changed();
-        let row_count = self.thread.read(cx).entries.len() + 1;
-        let previous_row_count = self.list.item_count();
-        if row_count < previous_row_count {
-            // A cleared or resumed session: the rows are other entries now.
-            self.list.reset(row_count);
-            self.forget_missing_entries(cx);
-            self.markdown_subscriptions.clear();
-            self.observe_answers(0, cx);
-            self.sync_thoughts(0, cx);
-        } else {
-            let end_row = previous_row_count.saturating_sub(1);
-            if row_count > previous_row_count {
-                self.list
-                    .splice(end_row..end_row, row_count - previous_row_count);
+    /// Changes the rows as the thread's entries changed, and only those: a session can have
+    /// thousands, and streams many chunks a second into the last one.
+    fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
+        match event {
+            ThreadEvent::NewEntry => {
+                let row = self.keys.len();
+                self.list.splice(row..row, 1);
+                self.push_key(cx);
+                self.sync_row(row, cx);
             }
-            let first_changed = end_row.saturating_sub(1);
-            self.observe_answers(first_changed, cx);
-            self.sync_thoughts(first_changed, cx);
+            ThreadEvent::EntryUpdated(row) => {
+                self.list.remeasure_items(*row..*row + 1);
+                self.sync_row(*row, cx);
+            }
+            ThreadEvent::EntriesRemoved(rows) => {
+                self.list.splice(rows.clone(), 0);
+                self.keys.drain(rows.clone());
+                self.parsed_texts
+                    .retain(|_, parsed| !rows.contains(&parsed.row));
+                for parsed in self.parsed_texts.values_mut() {
+                    if parsed.row >= rows.end {
+                        parsed.row -= rows.len();
+                    }
+                }
+                self.forget_missing_entries();
+            }
+            ThreadEvent::EntriesReset => {
+                self.reset_rows(cx);
+                self.forget_missing_entries();
+            }
+            ThreadEvent::QueueChanged
+            | ThreadEvent::OptionsChanged
+            | ThreadEvent::MessageSent
+            | ThreadEvent::SessionChanged { .. }
+            | ThreadEvent::StatusChanged
+            | ThreadEvent::TitleChanged
+            | ThreadEvent::TurnFinished
+            | ThreadEvent::SpawnSession { .. } => return,
+        }
+        cx.notify();
+    }
+
+    fn reset_rows(&mut self, cx: &mut Context<Self>) {
+        self.keys.clear();
+        self.thoughts_started.clear();
+        self.parsed_texts.clear();
+        let count = self.thread.read(cx).entries.len();
+        self.list.reset(count + 1);
+        for row in 0..count {
+            self.push_key(cx);
+            self.sync_row(row, cx);
         }
     }
 
-    fn forget_missing_entries(&mut self, cx: &App) {
-        let thread = self.thread.read(cx);
-        let tools = thread
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ThreadEntry::Tool(tool) => Some(&tool.id),
-                _ => None,
-            })
-            .collect::<HashSet<_>>();
-        self.tools.retain(&tools);
-        let is_present = |key: &EntryKey| {
-            match key {
-            EntryKey::Tool(tool) | EntryKey::Subagent { tool, .. } => tools.contains(tool),
-            EntryKey::Thought { started, .. } => thread.entries.iter().any(|entry| {
-                matches!(entry, ThreadEntry::Thought { started: other, .. } if other == started)
-            }),
-            EntryKey::ChildSession(id) => thread.children.get(id).is_some(),
-        }
+    /// Notes the key of the first entry that has no row yet.
+    fn push_key(&mut self, cx: &App) {
+        let key = match self.thread.read(cx).entries.get(self.keys.len()) {
+            Some(ThreadEntry::Tool(tool)) => Some(EntryKey::Tool(tool.id.clone())),
+            Some(ThreadEntry::Thought { started, .. }) => {
+                let count = self.thoughts_started.entry(*started).or_default();
+                let ordinal = *count;
+                *count += 1;
+                Some(EntryKey::Thought {
+                    started: *started,
+                    ordinal,
+                })
+            }
+            Some(ThreadEntry::Subagent(id)) => Some(EntryKey::ChildSession(id.clone())),
+            Some(
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_),
+            )
+            | None => None,
+        };
+        self.keys.push(key);
+    }
+
+    fn forget_missing_entries(&mut self) {
+        let keys = self.keys.iter().flatten().collect::<HashSet<_>>();
+        let is_present = |key: &EntryKey| match key {
+            EntryKey::Subagent { tool, .. } => keys.contains(&EntryKey::Tool(tool.clone())),
+            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::ChildSession(_) => {
+                keys.contains(key)
+            }
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
+        self.tools
+            .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
     }
 
-    fn observe_answers(&mut self, first_entry: usize, cx: &mut Context<Self>) {
-        let answers = self
-            .thread
-            .read(cx)
-            .entries
-            .iter()
-            .skip(first_entry)
-            .filter_map(|entry| match entry {
-                ThreadEntry::Assistant { markdown, .. } => Some(markdown.clone()),
-                _ => None,
-            })
-            .filter(|markdown| {
-                !self
-                    .markdown_subscriptions
-                    .contains_key(&markdown.entity_id())
-            })
-            .collect::<Vec<Entity<Markdown>>>();
-        for markdown in answers {
-            self.observe_markdown(&markdown, cx);
+    /// Prepares the Markdown a row shows. A running thought shows as plain text: parsing it again
+    /// for every chunk would cost more the longer it gets.
+    fn sync_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.rows_synced += 1;
         }
-    }
-
-    fn observe_markdown(&mut self, markdown: &Entity<Markdown>, cx: &mut Context<Self>) {
-        let subscription = cx.observe(markdown, |this, markdown, cx| {
-            this.remeasure_answer(&markdown, cx);
-            cx.notify();
-        });
-        self.markdown_subscriptions
-            .insert(markdown.entity_id(), subscription);
-    }
-
-    /// Text is parsed in the background, so a row laid out before that is not as high as it gets.
-    /// Those above the screen are not laid out again by themselves, and would make the
-    /// transcript jump once they scroll in.
-    fn remeasure_answer(&self, parsed: &Entity<Markdown>, cx: &App) {
-        let first_shown = self.list.logical_scroll_top().item_ix;
-        let row = self
-            .thread
-            .read(cx)
-            .entries
-            .iter()
-            .take(first_shown)
-            .rposition(|entry| {
-                matches!(entry, ThreadEntry::Assistant { markdown, .. } if markdown == parsed)
-            });
-        if let Some(row) = row {
-            self.list.remeasure_items(row..row + 1);
-        }
-    }
-
-    /// Prepares the Markdown of the thoughts from `first_entry` on that are open and finished.
-    /// A running thought shows as plain text: parsing it again for every chunk would draw every
-    /// view of every window along with it.
-    fn sync_thoughts(&mut self, first_entry: usize, cx: &mut Context<Self>) {
-        let opened = self
-            .thread
-            .read(cx)
-            .entries
-            .iter()
-            .enumerate()
-            .skip(first_entry)
-            .filter_map(|(index, entry)| match entry {
-                ThreadEntry::Thought {
-                    text,
-                    duration: Some(_),
-                    ..
-                } => {
-                    let key = self.entry_key(index, cx)?;
-                    (self.is_expanded(&key, false) && !self.thoughts.contains_key(&key))
-                        .then(|| (key, text.clone()))
+        let markdown = match self.thread.read(cx).entries.get(row) {
+            Some(ThreadEntry::Assistant { markdown, .. }) => markdown.clone(),
+            Some(ThreadEntry::Thought {
+                text,
+                duration: Some(_),
+                ..
+            }) => {
+                let Some(key) = self
+                    .entry_key(row)
+                    .filter(|key| self.is_expanded(key, false))
+                else {
+                    return;
+                };
+                match self.thoughts.get(&key) {
+                    Some(markdown) => markdown.clone(),
+                    None => {
+                        let text = SharedString::from(text.clone());
+                        let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
+                        self.thoughts.insert(key, markdown.clone());
+                        markdown
+                    }
                 }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        for (key, text) in opened {
-            let markdown = cx.new(|cx| Markdown::new(text.into(), None, None, cx));
-            self.observe_markdown(&markdown, cx);
-            self.thoughts.insert(key, markdown);
-        }
+            }
+            Some(
+                ThreadEntry::User { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_),
+            )
+            | None => return,
+        };
+        self.parsed_texts
+            .entry(markdown.entity_id())
+            .or_insert_with(|| ParsedText {
+                row,
+                _subscription: cx.observe(&markdown, |this, markdown, cx| {
+                    if let Some(parsed) = this.parsed_texts.get(&markdown.entity_id()) {
+                        this.list.remeasure_items(parsed.row..parsed.row + 1);
+                    }
+                    cx.notify();
+                }),
+            });
     }
 
     /// Goes to the end of the transcript and stays there as it grows.
@@ -388,8 +430,17 @@ impl Timeline {
 
     pub(super) fn toggle(&mut self, key: &EntryKey, is_open: bool, cx: &mut Context<Self>) {
         self.disclosed.insert(key.clone(), !is_open);
-        if matches!(key, EntryKey::Thought { .. }) {
-            self.sync_thoughts(0, cx);
+        let row = self.keys.iter().position(|row| match (row, key) {
+            (Some(EntryKey::Tool(id)), EntryKey::Subagent { tool, .. }) => id == tool,
+            (row, key) => row.as_ref() == Some(key),
+        });
+        if let Some(row) = row {
+            if !is_open {
+                // What was opened stays under the pointer instead of making way for its end.
+                self.list.pause_following_tail();
+            }
+            self.list.remeasure_items(row..row + 1);
+            self.sync_row(row, cx);
         }
         cx.notify();
     }
@@ -403,34 +454,13 @@ impl Timeline {
     }
 
     /// The key of the entry at `index`, when it can be opened.
-    pub(crate) fn entry_key(&self, index: usize, cx: &App) -> Option<EntryKey> {
-        let entries = &self.thread.read(cx).entries;
-        match entries.get(index)? {
-            ThreadEntry::Tool(tool) => Some(EntryKey::Tool(tool.id.clone())),
-            ThreadEntry::Thought { started, .. } => {
-                let ordinal = entries
-                    .iter()
-                    .take(index)
-                    .filter(|entry| {
-                        matches!(entry, ThreadEntry::Thought { started: other, .. } if other == started)
-                    })
-                    .count();
-                Some(EntryKey::Thought {
-                    started: *started,
-                    ordinal,
-                })
-            }
-            ThreadEntry::Subagent(id) => Some(EntryKey::ChildSession(id.clone())),
-            ThreadEntry::User { .. }
-            | ThreadEntry::Assistant { .. }
-            | ThreadEntry::Notice { .. }
-            | ThreadEntry::TurnEnd(_) => None,
-        }
+    pub(crate) fn entry_key(&self, index: usize) -> Option<EntryKey> {
+        self.keys.get(index)?.clone()
     }
 
     #[cfg(test)]
     pub(crate) fn toggle_entry(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(key) = self.entry_key(index, cx) {
+        if let Some(key) = self.entry_key(index) {
             let is_open = self.is_entry_expanded(index, cx);
             self.toggle(&key, is_open, cx);
         }
@@ -438,7 +468,7 @@ impl Timeline {
 
     #[cfg(test)]
     pub(crate) fn is_entry_expanded(&self, index: usize, cx: &App) -> bool {
-        self.entry_key(index, cx)
+        self.entry_key(index)
             .is_some_and(|key| self.is_expanded(&key, self.is_thought_running(index, cx)))
     }
 
@@ -619,7 +649,7 @@ impl Timeline {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let running = duration.is_none();
-        let key = self.entry_key(index, cx);
+        let key = self.entry_key(index);
         let opened_by_user = key
             .as_ref()
             .and_then(|key| self.disclosed.get(key).copied());
@@ -652,7 +682,14 @@ impl Timeline {
                 None => div()
                     .agent_text(AgentText::Secondary, cx)
                     .text_color(colors.text_muted)
-                    .child(text.trim().to_string())
+                    .child(
+                        if is_preview {
+                            end_of_thought(text.trim())
+                        } else {
+                            text.trim()
+                        }
+                        .to_string(),
+                    )
                     .into_any_element(),
             };
             div()
@@ -1084,8 +1121,62 @@ impl Render for Timeline {
                     .right_0()
                     .bottom(self.bottom_inset.get())
                     .w(SCROLLBAR_WIDTH)
-                    .vertical_scrollbar_for(&self.list, window, cx),
+                    .vertical_scrollbar_for(
+                        &TimelineScroll {
+                            list: self.list.clone(),
+                            bottom_inset: self.bottom_inset.clone(),
+                        },
+                        window,
+                        cx,
+                    ),
             )
+    }
+}
+
+/// The transcript for its scrollbar. A list leaves the room under its last row out of how far it
+/// scrolls, and the scrollbar would then not reach the end.
+#[derive(Clone)]
+struct TimelineScroll {
+    list: ListState,
+    bottom_inset: Rc<Cell<Pixels>>,
+}
+
+impl ScrollableHandle for TimelineScroll {
+    fn max_offset(&self) -> Point<Pixels> {
+        let offset = self.list.max_offset_for_scrollbar();
+        let last_row = self.list.item_count().saturating_sub(1);
+        let below_viewport = if offset.y > px(0.) {
+            offset.y
+        } else if let Some(last_row) = self.list.bounds_for_item(last_row) {
+            let scrolled = -self.list.scroll_px_offset_for_scrollbar().y;
+            last_row.bottom() + scrolled - self.list.viewport_bounds().bottom()
+        } else {
+            return offset;
+        };
+        point(
+            offset.x,
+            (below_viewport + self.bottom_inset.get()).max(px(0.)),
+        )
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.list.set_offset_from_scrollbar(offset);
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.list.scroll_px_offset_for_scrollbar()
+    }
+
+    fn viewport(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    fn drag_started(&self) {
+        self.list.scrollbar_drag_started();
+    }
+
+    fn drag_ended(&self) {
+        self.list.scrollbar_drag_ended();
     }
 }
 
@@ -1247,6 +1338,23 @@ fn render_subagent_tool_rows(
         .collect()
 }
 
+/// The last lines of `text`, so that a thought costs as much to draw however long it got.
+fn end_of_thought(text: &str) -> &str {
+    let cut = text.len().saturating_sub(THOUGHT_PREVIEW_BYTES) / THOUGHT_PREVIEW_STEP
+        * THOUGHT_PREVIEW_STEP;
+    if cut == 0 {
+        return text;
+    }
+    let (_, end) = text.split_at(text.ceil_char_boundary(cut));
+    let line_end = end
+        .find('\n')
+        .filter(|line_end| *line_end < THOUGHT_PREVIEW_STEP);
+    match line_end.or_else(|| end.find(' ')) {
+        Some(separator) => end.split_at(separator + 1).1,
+        None => end,
+    }
+}
+
 /// Thoughts read as an aside: smaller and paler than an answer.
 fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = markdown_style(AgentText::Secondary, window, cx);
@@ -1274,6 +1382,24 @@ fn keyword_highlights(letters: Vec<KeywordLetter>) -> Vec<(Range<usize>, Highlig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_thought_is_drawn_from_a_line_near_its_end() {
+        assert_eq!(end_of_thought("short"), "short");
+        let line = "a line of the thought\n";
+        let long = line.repeat(10_000);
+        let end = end_of_thought(&long);
+        assert!((THOUGHT_PREVIEW_BYTES / 2..2 * THOUGHT_PREVIEW_BYTES).contains(&end.len()));
+        assert!(end.starts_with(line) && long.ends_with(end));
+        let grown = format!("{long}{line}");
+        assert_eq!(
+            end_of_thought(&grown).len(),
+            end.len() + line.len(),
+            "the first line stays where it is while a little is added"
+        );
+        let without_lines = "é".repeat(THOUGHT_PREVIEW_BYTES);
+        assert!(without_lines.ends_with(end_of_thought(&without_lines)));
+    }
 
     #[test]
     fn keyword_highlights_paint_each_letter_its_colour() {

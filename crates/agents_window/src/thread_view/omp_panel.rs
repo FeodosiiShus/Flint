@@ -3,9 +3,8 @@
 //! and the moves only its terminal makes (`/fork`, and going on in the
 //! terminal for `/tree`, `/branch`, `/settings` and the rest).
 
-use std::{path::PathBuf, rc::Rc};
+use std::rc::Rc;
 
-use anyhow::{Context as _, anyhow};
 use gpui::{AnyElement, WeakEntity};
 use picker::Picker;
 use ui::{
@@ -20,8 +19,8 @@ use crate::{
     thread::{
         AgentThread, OptionCategory, ThreadOption,
         omp::{
-            self, AgentSource, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
-            extension::TreeEntryKind, split_thinking,
+            AgentSource, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS, extension::TreeEntryKind,
+            split_thinking,
         },
     },
 };
@@ -876,55 +875,30 @@ fn model_button(
 
 /// Hands the session to omp's terminal and opens it there.
 fn continue_in_terminal(thread: &WeakEntity<AgentThread>, cx: &mut App) {
-    let Some((command_line, directory)) = thread
+    let opening = thread
         .update(cx, |thread, cx| {
-            let directory = thread.directory.clone();
-            thread
-                .continue_in_terminal(cx)
-                .map(|command_line| (command_line, directory))
+            let cli = thread.omp.cli.clone()?;
+            let command_line = thread.continue_in_terminal(cx)?;
+            Some(cli.open_terminal(thread.directory.clone(), command_line))
         })
         .ok()
-        .flatten()
-    else {
+        .flatten();
+    let Some(opening) = opening else {
         return;
     };
-    open_terminal(command_line, directory, cx);
-}
-
-fn open_terminal(command_line: Vec<String>, directory: PathBuf, cx: &mut App) {
-    cx.background_spawn(async move {
-        let is_macos = cfg!(target_os = "macos");
-        let ghostty_app = if is_macos {
-            [
-                PathBuf::from("/Applications/Ghostty.app"),
-                util::paths::home_dir().join("Applications/Ghostty.app"),
-            ]
-            .into_iter()
-            .find(|candidate| candidate.is_dir())
-        } else {
-            None
-        };
-        // Not finding Ghostty only means another terminal opens.
-        let ghostty_on_path = (!is_macos).then(|| which::which("ghostty").ok()).flatten();
-        let (program, arguments) = omp::terminal_command(
-            ghostty_app,
-            ghostty_on_path,
-            &directory,
-            &command_line,
-            is_macos,
-        );
-        let status = util::command::new_command(&program)
-            .args(&arguments)
-            .current_dir(&directory)
-            .status()
-            .await
-            .with_context(|| format!("starting {program}"))?;
-        if !status.success() {
-            return Err(anyhow!("{program} exited with {status}"));
+    let opened = cx.background_spawn(opening);
+    let thread = thread.clone();
+    cx.spawn(async move |cx| {
+        if let Err(error) = opened.await {
+            thread
+                .update(cx, |thread, cx| {
+                    thread.push_notice(format!("Could not open omp's terminal: {error:#}"), true);
+                    cx.notify();
+                })
+                .ok();
         }
-        anyhow::Ok(())
     })
-    .detach_and_log_err(cx);
+    .detach();
 }
 
 #[cfg(test)]

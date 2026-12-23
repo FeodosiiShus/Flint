@@ -340,6 +340,14 @@ impl crate::thread::omp::OmpCli for StaticCli {
             )]
         })
     }
+
+    fn open_terminal(
+        &self,
+        _: std::path::PathBuf,
+        _: Vec<String>,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 use crate::thread::omp::{self as omp_module, AgentSource, OmpConfig, TaskAgent};

@@ -2003,7 +2003,7 @@ impl AgentThread {
 
     /// Works out what follows from the changes made since the last call, and
     /// tells the listeners of them. Runs after each notification as well.
-    pub(in crate::thread) fn publish(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn publish(&mut self, cx: &mut Context<Self>) {
         self.settle_streamed_text(cx);
         if std::mem::take(&mut self.changed_files_are_stale) {
             self.refresh_changed_files(cx);
