@@ -1,0 +1,101 @@
+version: 2
+
+# tooling/lints is left out on purpose: its clippy_utils revision, dylint releases and nightly
+# toolchain only work as a set and have to be updated together by hand.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # For 0.x crates Dependabot follows Cargo: 0.1 -> 0.2 is a major update.
+    groups:
+      # Pull request checks run only on Ubuntu, so these need a manual "Build macOS" run.
+      macos:
+        patterns:
+          - block2
+          - cocoa
+          - core-*
+          - dispatch2
+          - mach2
+          - metal
+          - objc*
+      compatible:
+        patterns:
+          - "*"
+        # Keep in sync with the macos group; Dependabot does not accept YAML anchors.
+        exclude-patterns:
+          - block2
+          - cocoa
+          - core-*
+          - dispatch2
+          - mach2
+          - metal
+          - objc*
+        update-types:
+          - minor
+          - patch
+      # Other breaking updates get a pull request each. The crates below share types with each
+      # other, so updating one without the rest does not compile.
+      accesskit:
+        patterns:
+          - accesskit*
+        update-types:
+          - major
+      html5ever:
+        patterns:
+          - html5ever
+          - markup5ever_rcdom
+        update-types:
+          - major
+      prost:
+        patterns:
+          - prost*
+          - protox
+        update-types:
+          - major
+      resvg:
+        patterns:
+          - resvg
+          - usvg
+        update-types:
+          - major
+      tracy:
+        patterns:
+          - tracing-tracy
+          - tracy-client
+        update-types:
+          - major
+      wasmtime:
+        patterns:
+          - wasmtime*
+        update-types:
+          - major
+      wayland:
+        patterns:
+          - calloop*
+          - wayland-*
+        update-types:
+          - major
+      wgpu:
+        patterns:
+          - naga
+          - wgpu
+        update-types:
+          - major
+
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    # "/" covers only .github/workflows; composite actions have to be listed.
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
