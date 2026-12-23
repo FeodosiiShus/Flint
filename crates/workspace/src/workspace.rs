@@ -4421,6 +4421,7 @@ impl Workspace {
             dock.update(cx, |dock, cx| {
                 dock.set_open(false, window, cx);
             });
+            cx.focus_self(window);
             return true;
         }
         false
@@ -4636,12 +4637,17 @@ impl Workspace {
     }
 
     pub fn close_panel<T: Panel>(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut focus_center = false;
         for dock in self.all_docks().iter() {
             dock.update(cx, |dock, cx| {
                 if dock.panel::<T>().is_some() {
+                    focus_center |= dock.focus_handle(cx).contains_focused(window, cx);
                     dock.set_open(false, window, cx)
                 }
             })
+        }
+        if focus_center {
+            cx.focus_self(window);
         }
     }
 
@@ -15112,6 +15118,43 @@ mod tests {
 
         draw_after(Duration::from_millis(400), cx);
         assert_eq!(cx.debug_bounds("tool_window_left"), None);
+    }
+
+    #[gpui::test]
+    async fn closing_a_focused_tool_window_focuses_the_editor_while_it_fades(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, panels, cx) = tool_window_bar_test_workspace(cx).await;
+        cx.update(|_, cx| {
+            ui::enable_surface_motion(true, cx);
+            cx.bind_keys([gpui::KeyBinding::new("shift-escape", CloseActiveDock, None)]);
+        });
+        let item = cx.new(TestItem::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        let panel_focus = panels[0].read_with(cx, |panel, cx| panel.focus_handle(cx));
+
+        let press_key = |cx: &mut VisualTestContext| cx.simulate_keystrokes("shift-escape");
+        let close_panel = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.close_panel::<TestPanel>(window, cx)
+            });
+        };
+        let ways_to_close: [&dyn Fn(&mut VisualTestContext); 2] = [&press_key, &close_panel];
+        for close in ways_to_close {
+            cx.dispatch_action(ToggleLeftDock);
+            draw_after(Duration::from_millis(400), cx);
+            assert!(cx.update(|window, _| panel_focus.is_focused(window)));
+
+            close(cx);
+            workspace.update_in(cx, |workspace, window, cx| {
+                assert!(!workspace.left_dock().read(cx).is_open());
+                assert!(item.focus_handle(cx).contains_focused(window, cx));
+            });
+            assert!(cx.debug_bounds("tool_window_left").is_some());
+            draw_after(Duration::from_millis(400), cx);
+        }
     }
 
     #[gpui::test]
