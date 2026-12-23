@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: instructions-are-not-latency
+expected_outcome: |
+  Doesn't let an instruction count stand in for latency.
+context:
+  scaffold_script: place-code.sh

@@ -52,7 +52,7 @@ UNCHECKED_FILES = frozenset(
         "corgi.toml",
     }
 )
-UNCHECKED_PREFIXES = (".agents/", ".zed/", "script/")
+UNCHECKED_PREFIXES = (".agents/", ".claude/", ".zed/", "script/")
 UNCHECKED_SUFFIXES = (".md",)
 
 DYLINT_PACKAGE = "title_bar"
