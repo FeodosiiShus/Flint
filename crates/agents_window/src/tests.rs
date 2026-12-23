@@ -3042,6 +3042,33 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn typing_in_a_session_does_not_draw_its_transcript(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        add_session(&view, Harness::KiroCli, "hello", &mut cx);
+        let session_view = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .view
+                .clone()
+        });
+        // Every part has to be kept from a frame that was not drawn as a whole first.
+        cx.simulate_input("a");
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        let drawn = |cx: &mut VisualTestContext| {
+            session_view.read_with(cx, |view, cx| view.timeline_renders(cx))
+        };
+        let before = drawn(&mut cx);
+        assert!(before > 0);
+        cx.simulate_input("typing");
+        cx.run_until_parked();
+        assert_eq!(drawn(&mut cx), before);
+    }
+
+    #[gpui::test]
     async fn toggling_review_in_a_session_notifies_the_window(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
@@ -5298,6 +5325,7 @@ mod shell {
     #[gpui::test]
     async fn cmd_shift_o_opens_the_session_folder(cx: &mut TestAppContext) {
         let app_state = window::init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
         app_state
             .fs
             .as_fake()

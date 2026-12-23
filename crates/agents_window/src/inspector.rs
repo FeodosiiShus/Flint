@@ -726,24 +726,26 @@ impl Inspector {
                         .color(Color::Muted),
                     )
                     .child(file_icon(&change.diff.path, cx))
+                    // Only the name opens the file; the rest of the header folds the diff.
                     .child(
-                        div()
-                            .id(("inspector-change-name", index))
-                            .debug_selector(move || format!("inspector-change-name-{index}"))
-                            .flex_1()
-                            .min_w_0()
-                            .cursor_pointer()
-                            .hover(|style| style.underline())
-                            .child(
-                                Label::new(relative_path(&change.diff.path, &self.directory))
-                                    .size(LabelSize::Default)
-                                    .truncate(),
-                            )
-                            .tooltip(Tooltip::text("Open File"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_file(open_path.clone(), window, cx);
-                            })),
+                        h_flex().flex_1().min_w_0().child(
+                            div()
+                                .id(("inspector-change-name", index))
+                                .debug_selector(move || format!("inspector-change-name-{index}"))
+                                .min_w_0()
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .child(
+                                    Label::new(relative_path(&change.diff.path, &self.directory))
+                                        .size(LabelSize::Default)
+                                        .truncate(),
+                                )
+                                .tooltip(Tooltip::text("Open File"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file(open_path.clone(), window, cx);
+                                })),
+                        ),
                     )
                     .child(line_counts(change.added, change.removed))
                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -67,7 +67,7 @@ impl Timeline {
         let selection = match entry {
             Some(ThreadEntry::Assistant { markdown, .. }) => Some(markdown.clone()),
             Some(ThreadEntry::Thought { .. }) => self
-                .entry_key(row, cx)
+                .entry_key(row)
                 .and_then(|key| self.thoughts.get(&key).cloned()),
             Some(
                 ThreadEntry::User { .. }

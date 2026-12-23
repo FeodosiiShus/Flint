@@ -1561,3 +1561,72 @@ async fn a_changed_files_diff_can_be_copied(cx: &mut TestAppContext) {
         .expect("the diff is copied");
     assert!(copied.contains("-old\n+new\n"), "{copied}");
 }
+
+#[gpui::test]
+async fn files_are_opened_shown_and_closed_with_clicks(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![changed_file("b.txt", Some("old\n"), "new\n")];
+        inspector.sync_changes();
+        cx.notify();
+    });
+    let click = |cx: &mut VisualTestContext, selector: &str| {
+        draw(cx);
+        let bounds = assert_bounds(cx, selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        inspector.read_with(cx, |inspector, _| {
+            (tab_paths(inspector), inspector.active_file.clone())
+        })
+    };
+
+    click(cx, "inspector-change-0");
+    assert!(!has_bounds(cx, "inspector-change-diff-0"));
+    click(cx, "inspector-change-0");
+    assert_bounds(cx, "inspector-change-diff-0");
+    let name = assert_bounds(cx, "inspector-change-name-0");
+    cx.simulate_click(
+        name.left_center() + gpui::point(px(4.), px(0.)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (vec![path("b.txt")], Some(path("b.txt"))));
+
+    click(cx, "inspector-tree-src");
+    click(cx, "inspector-tree-main.rs");
+    let both = vec![path("b.txt"), path("src/main.rs")];
+    assert_eq!(shown(cx), (both.clone(), Some(path("src/main.rs"))));
+    click(cx, "inspector-copy-path");
+    let copied = cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text());
+    assert_eq!(
+        copied,
+        Some(path("src/main.rs").to_string_lossy().into_owned())
+    );
+    click(cx, "inspector-tree-src");
+    assert!(!has_bounds(cx, "inspector-tree-main.rs"));
+
+    click(cx, "inspector-changes-tab");
+    assert_eq!(shown(cx), (both.clone(), None));
+    click(cx, "inspector-file-tab-0");
+    assert_eq!(shown(cx), (both, Some(path("b.txt"))));
+    click(cx, "inspector-close-tab-0");
+    assert_eq!(
+        shown(cx),
+        (vec![path("src/main.rs")], Some(path("src/main.rs")))
+    );
+
+    click(cx, "inspector-find-file");
+    cx.simulate_input("widget");
+    cx.run_until_parked();
+    click(cx, "inspector-tree-widget.rs");
+    assert_eq!(shown(cx).1, Some(path("src/deep/widget.rs")));
+}

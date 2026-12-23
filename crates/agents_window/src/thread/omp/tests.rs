@@ -517,6 +517,10 @@ impl OmpCli for FakeOmpCli {
             .collect();
         Box::pin(async move { files })
     }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 fn thread_with_cli(
@@ -8510,6 +8514,10 @@ impl OmpCli for FailingOmpCli {
     ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
         Box::pin(async { Vec::<(PathBuf, String, String)>::new() })
     }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[gpui::test]
@@ -9150,6 +9158,10 @@ impl OmpCli for SlowOmpCli {
         _directories: Vec<PathBuf>,
     ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
         Box::pin(futures::future::ready(Vec::new()))
+    }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
     }
 }
 

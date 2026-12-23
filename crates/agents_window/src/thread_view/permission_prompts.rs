@@ -143,7 +143,10 @@ impl PermissionPrompts {
                     },
                     |_, _, _, _| {},
                 )
+                // Without a place of its own it would lie below the answers.
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             )
             .into_any_element()

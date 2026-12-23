@@ -225,6 +225,12 @@ impl ThreadView {
         }
     }
 
+    /// How often the transcript was drawn.
+    #[cfg(test)]
+    pub(crate) fn timeline_renders(&self, cx: &App) -> usize {
+        self.timeline.read(cx).renders
+    }
+
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;

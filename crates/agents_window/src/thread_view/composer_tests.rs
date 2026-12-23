@@ -101,6 +101,18 @@ fn omp_models() -> Value {
     }])
 }
 
+/// What the agents window puts around a chat: the context of its keys.
+struct ChatWindow(Entity<ThreadView>);
+
+impl Render for ChatWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("AgentsWindow")
+            .size_full()
+            .child(self.0.clone())
+    }
+}
+
 fn open<'a>(
     harness: Harness,
     launcher: &Arc<FakeLauncher>,
@@ -109,7 +121,7 @@ fn open<'a>(
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     let launcher = launcher.clone();
     let app_state = app_state.clone();
-    let (view, cx) = cx.add_window_view(move |window, cx| {
+    let (chat, cx) = cx.add_window_view(move |window, cx| {
         let thread = cx.new(|cx| {
             AgentThread::start(
                 StartOptions {
@@ -146,8 +158,9 @@ fn open<'a>(
                 cx,
             )
         });
-        ThreadView::new(thread, None, false, usage, window, cx)
+        ChatWindow(cx.new(|cx| ThreadView::new(thread, None, false, usage, window, cx)))
     });
+    let view = chat.read_with(cx, |chat, _| chat.0.clone());
     view.update_in(cx, |view, window, cx| {
         window.focus(&view.focus_handle(cx), cx)
     });
@@ -2016,6 +2029,8 @@ async fn kiro_child_sessions_render_actions_task_report_and_errors(cx: &mut Test
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "thread-child-report-0-child-1");
+    view_tests::click_copy(cx, "copy-report-child-1");
+    assert_eq!(view_tests::copied(cx).as_deref(), Some("Spec says X"));
 
     agent.update(
         "session-1",

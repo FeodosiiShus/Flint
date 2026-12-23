@@ -98,6 +98,35 @@ pub(super) fn edit_tool(id: &str, path: &str, lines: usize) -> ThreadEntry {
     ThreadEntry::Tool(tool)
 }
 
+/// The messages the transcript shows as sent.
+pub(super) fn sent_messages(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::User { text } => Some(text.to_string()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+pub(super) fn queued_messages(
+    view: &Entity<ThreadView>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .queue()
+            .iter()
+            .map(|queued| queued.message.text.to_string())
+            .collect()
+    })
+}
+
 pub(super) fn answer(text: &str, cx: &mut VisualTestContext) -> ThreadEntry {
     let markdown = cx.update(|_, cx| {
         cx.new(|cx| markdown::Markdown::new(text.to_string().into(), None, None, cx))
@@ -255,6 +284,10 @@ async fn a_streaming_transcript_draws_the_composer_a_few_times_a_second(cx: &mut
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     let agent = launcher.agent();
+    let earlier = (0..500)
+        .map(|id| read_tool(id, ToolCallStatus::Completed))
+        .collect();
+    push_entries(&view, cx, earlier);
     let chunk = |text: &str| json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}});
     agent.update("session-1", chunk("first "));
     cx.run_until_parked();
@@ -264,6 +297,10 @@ async fn a_streaming_transcript_draws_the_composer_a_few_times_a_second(cx: &mut
     steps_of_time(cx, Duration::from_millis(300), 2);
     settle(cx);
     let before = renders(&view, cx);
+    let rows_synced = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.timeline.read(cx).rows_synced)
+    };
+    let synced_before = rows_synced(cx);
 
     for _ in 0..50 {
         agent.update("session-1", chunk("more "));
@@ -274,6 +311,11 @@ async fn a_streaming_transcript_draws_the_composer_a_few_times_a_second(cx: &mut
     assert!(
         after.timeline >= before.timeline + 50,
         "every chunk shows at once: {before:?} {after:?}"
+    );
+    assert_eq!(
+        rows_synced(cx),
+        synced_before + 50,
+        "a chunk touches its own row and none of the 500 before it"
     );
     assert_eq!(after.composer, before.composer);
     assert_eq!(after.inspector, before.inspector);
@@ -472,19 +514,15 @@ async fn send_and_stop_are_both_there_while_a_turn_runs(cx: &mut TestAppContext)
     cx.simulate_click(send.center(), Modifiers::none());
     draw(cx);
     assert_eq!(composer_text(&view, cx), "");
-    let messages = view.read_with(cx, |view, cx| {
-        let thread = view.thread.read(cx);
-        assert!(thread.status.is_running());
-        thread
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ThreadEntry::User { text } => Some(text.to_string()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    view.read_with(cx, |view, cx| {
+        assert!(view.thread.read(cx).status.is_running())
     });
-    assert_eq!(messages, ["first", "second"]);
+    assert_eq!(sent_messages(&view, cx), ["first"]);
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["second"],
+        "it is in the transcript once the agent has it"
+    );
 
     click_at(cx, "ICON-Stop");
     let cancelled = launcher
@@ -690,7 +728,7 @@ pub(super) fn copied(cx: &mut VisualTestContext) -> Option<String> {
 }
 
 /// Moves over the content whose copy button's selector starts with `prefix`, and clicks it.
-fn click_copy(cx: &mut VisualTestContext, prefix: &str) {
+pub(super) fn click_copy(cx: &mut VisualTestContext, prefix: &str) {
     draw(cx);
     let button = cx
         .debug_bounds_with_prefix(prefix)

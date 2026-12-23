@@ -3,11 +3,9 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, hash_map::Entry},
-    hash::{DefaultHasher, Hash as _, Hasher as _},
+    collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
 };
 
 use agent_client_protocol_schema::v1::ToolKind;
@@ -339,14 +337,15 @@ pub(super) struct ToolKey {
 }
 
 struct CachedTool {
-    fingerprint: u64,
-    /// The thread's revision the fingerprint was last taken at.
-    checked_at: usize,
+    /// A reading of the tool, which is another one once the tool changed.
+    version: Rc<ToolVersion>,
     prepared: PreparedTool,
 }
 
+struct ToolVersion;
+
 impl CachedTool {
-    fn new(look: ToolLook, tool: &ToolEntry, fingerprint: u64, checked_at: usize) -> Self {
+    fn new(look: ToolLook, tool: &ToolEntry, version: Rc<ToolVersion>) -> Self {
         let subagents = tool
             .subagents()
             .into_iter()
@@ -360,8 +359,7 @@ impl CachedTool {
             })
             .collect();
         Self {
-            fingerprint,
-            checked_at,
+            version,
             prepared: PreparedTool {
                 summary: Rc::new(summarize(look, tool)),
                 subagents,
@@ -371,24 +369,18 @@ impl CachedTool {
     }
 }
 
-/// The tool calls shown so far. A call is worked out again only once its contents changed, which
-/// is checked at most once per change of the thread.
+/// The tool calls shown so far. A call is worked out again only once it changed.
 #[derive(Default)]
 pub(super) struct ToolCache {
     tools: RefCell<HashMap<ToolKey, CachedTool>>,
-    revision: usize,
 }
 
 impl ToolCache {
-    pub(super) fn thread_changed(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// Forgets the calls no longer in the transcript.
-    pub(super) fn retain(&mut self, tools: &HashSet<&SharedString>) {
+    /// Forgets the calls of the session that `is_present` does not know any more.
+    pub(super) fn retain(&mut self, is_present: impl Fn(&SharedString) -> bool) {
         self.tools
             .get_mut()
-            .retain(|key, _| key.child_session.is_some() || tools.contains(&key.tool));
+            .retain(|key, _| key.child_session.is_some() || is_present(&key.tool));
     }
 
     pub(super) fn prepare(
@@ -402,26 +394,17 @@ impl ToolCache {
             child_session: child_session.cloned(),
             tool: tool.id.clone(),
         };
+        let version = tool.reading(|_| ToolVersion);
         let mut tools = self.tools.borrow_mut();
         let cached = match tools.entry(key) {
             Entry::Occupied(cached) => {
                 let cached = cached.into_mut();
-                if cached.checked_at != self.revision {
-                    let fingerprint = fingerprint_of(tool);
-                    if cached.fingerprint == fingerprint {
-                        cached.checked_at = self.revision;
-                    } else {
-                        *cached = CachedTool::new(look, tool, fingerprint, self.revision);
-                    }
+                if !Rc::ptr_eq(&cached.version, &version) {
+                    *cached = CachedTool::new(look, tool, version);
                 }
                 cached
             }
-            Entry::Vacant(slot) => slot.insert(CachedTool::new(
-                look,
-                tool,
-                fingerprint_of(tool),
-                self.revision,
-            )),
+            Entry::Vacant(slot) => slot.insert(CachedTool::new(look, tool, version)),
         };
         if !with_body {
             cached.prepared.sections = None;
@@ -439,38 +422,4 @@ impl ToolCache {
             .filter(|cached| cached.prepared.sections.is_some())
             .count()
     }
-}
-
-fn fingerprint_of(tool: &ToolEntry) -> u64 {
-    let ToolEntry {
-        id: _,
-        title,
-        kind,
-        status,
-        paths,
-        diffs,
-        output,
-        raw_output,
-        raw_input,
-        tool_name,
-        failure,
-        readings: _,
-    } = tool;
-    let mut hasher = DefaultHasher::new();
-    title.hash(&mut hasher);
-    std::mem::discriminant(kind).hash(&mut hasher);
-    std::mem::discriminant(status).hash(&mut hasher);
-    paths.hash(&mut hasher);
-    for diff in diffs {
-        // The texts behind the pointers never change; a new diff is a new allocation, kept alive
-        // by the prepared body as long as its address counts.
-        Arc::as_ptr(&diff.lines).cast::<()>().hash(&mut hasher);
-        (diff.added, diff.removed).hash(&mut hasher);
-    }
-    output.hash(&mut hasher);
-    raw_output.hash(&mut hasher);
-    raw_input.hash(&mut hasher);
-    failure.hash(&mut hasher);
-    tool_name.hash(&mut hasher);
-    hasher.finish()
 }
