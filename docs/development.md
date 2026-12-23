@@ -63,19 +63,17 @@ On a Mac with `gh auth login` done and write access to the repository:
 script/publish-mac
 ```
 
-This takes the newest `main`, runs all macOS tests, builds the app and publishes it as the `nightly` release. If a test fails, nothing is published. The build happens in a separate git worktree, `/Users/Shared/Flint-publish`, so your own checkout and its uncommitted changes don't matter. Set `FLINT_PUBLISH_WORKTREE` to use another folder outside your home directory.
+This takes the newest `main`, runs all macOS tests, builds the app and publishes it as the latest release, `vX.Y.Z`. The number is `version` in `crates/zed/Cargo.toml`, and the tag is created with the release. If a test fails, nothing is published. The build happens in a separate git worktree, `/Users/Shared/Flint-publish`, so your own checkout and its uncommitted changes don't matter. Set `FLINT_PUBLISH_WORKTREE` to use another folder outside your home directory.
 
 `script/publish-mac --build-only` stops before publishing and prints where the DMG is.
 
-To publish a version:
+Each version is published once. Before the next release, raise `version` in `crates/zed/Cargo.toml`, update `Cargo.lock` and get both files into `main`:
 
 ```sh
-git tag vX.Y.Z
-git push origin vX.Y.Z
-script/publish-mac vX.Y.Z
+cargo update --workspace --offline
 ```
 
-Without a Mac, open Actions → Build macOS → Run workflow. Run from `main` it updates `nightly`; run from a `v*` tag it publishes that release. From any other branch, take the `flint-macos-aarch64` artifact from the run.
+Without a Mac, open Actions → Build macOS → Run workflow. Run from `main` it publishes the same release as `script/publish-mac`. From any other branch, take the `flint-macos-aarch64` artifact from the run.
 
 ## Check the interface with a script
 

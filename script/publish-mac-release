@@ -2,76 +2,50 @@
 set -euo pipefail
 
 readonly published_asset_name="Flint-aarch64.dmg"
+readonly manifest_path="crates/zed/Cargo.toml"
 readonly commit_pattern='^[0-9a-fA-F]{40}$'
+readonly version_pattern='^[0-9]+\.[0-9]+\.[0-9]+$'
 
 fail() {
   echo "error: $*" >&2
   exit 1
 }
 
-if [[ $# -ne 3 ]]; then
-  echo "Usage: ${0##*/} TAG COMMIT DMG" >&2
+usage() {
+  echo "Usage: ${0##*/} --check COMMIT" >&2
+  echo "       ${0##*/} COMMIT DMG" >&2
   exit 2
+}
+
+check_only=false
+if [[ "${1:-}" == "--check" ]]; then
+  check_only=true
+  shift
+  [[ $# -eq 1 ]] || usage
+else
+  [[ $# -eq 2 ]] || usage
 fi
 
-tag="$1"
-commit="$2"
-dmg="$3"
-
-[[ "${tag}" == "nightly" || "${tag}" == v* ]] || fail "TAG must be nightly or v*, got: ${tag}"
+commit="$1"
 [[ "${commit}" =~ ${commit_pattern} ]] || fail "COMMIT must be 40 hex characters, got: ${commit}"
-[[ -f "${dmg}" ]] || fail "DMG is not a file: ${dmg}"
-[[ "${dmg##*/}" == "${published_asset_name}" ]] || fail "DMG must be named ${published_asset_name}: ${dmg}"
 
 export GH_REPO="${GH_REPO:-FeodosiiShus/Flint}"
 
-nightly_notes="Newest build of main: ${commit}. Install with: curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/script/install.sh | sh"
+script_directory="$(cd "$(dirname "$0")" && pwd -P)"
+version="$(git -C "${script_directory}" show "${commit}:${manifest_path}" | sed -n 's/^version = "\(.*\)"$/\1/p')"
+[[ "${version}" =~ ${version_pattern} ]] || fail "the version in ${manifest_path} must look like 1.2.3, got: ${version}"
+tag="v${version}"
 
-asset_api_url() {
-  gh release view "${tag}" --json assets --jq ".assets[] | select(.name == \"$1\") | .apiUrl"
-}
+existing_tag="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/${tag}" --jq ".[].ref | select(. == \"refs/tags/${tag}\")")"
+[[ -z "${existing_tag}" ]] || fail "${tag} is already published. Raise the version in ${manifest_path}, run cargo update --workspace --offline and push both files to main"
 
-create_release() {
-  if [[ "${tag}" == "nightly" ]]; then
-    gh release create nightly "${dmg}" --prerelease --target "${commit}" --title "Flint nightly" --notes "${nightly_notes}"
-  else
-    gh release create "${tag}" "${dmg}" --verify-tag --generate-notes --title "Flint ${tag}"
-  fi
-}
-
-replace_release_asset() {
-  local staged_asset_name="Flint-aarch64-${commit:0:12}.dmg"
-  local staged_asset_url published_asset_url
-
-  staging_directory="$(mktemp -d)"
-  trap 'rm -rf "${staging_directory}"' EXIT
-  cp "${dmg}" "${staging_directory}/${staged_asset_name}"
-
-  gh release upload "${tag}" "${staging_directory}/${staged_asset_name}" --clobber
-  staged_asset_url="$(asset_api_url "${staged_asset_name}")"
-  [[ -n "${staged_asset_url}" ]] || fail "uploaded asset ${staged_asset_name} is missing from release ${tag}"
-  published_asset_url="$(asset_api_url "${published_asset_name}")"
-
-  if [[ "${tag}" == "nightly" ]]; then
-    # Moving the tag and replacing the asset in place keeps the download link working
-    # throughout; deleting and recreating the release would break it for a moment.
-    gh api --silent -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${commit}" -F force=true
-  fi
-
-  if [[ -n "${published_asset_url}" ]]; then
-    gh release delete-asset "${tag}" "${published_asset_name}" --yes
-  fi
-  gh api --silent -X PATCH "${staged_asset_url#https://api.github.com/}" -f name="${published_asset_name}"
-
-  if [[ "${tag}" == "nightly" ]]; then
-    gh release edit nightly --prerelease --title "Flint nightly" --notes "${nightly_notes}"
-  fi
-}
-
-if lookup_error="$(gh release view "${tag}" --json tagName 2>&1 >/dev/null)"; then
-  replace_release_asset
-elif [[ "${lookup_error}" == "release not found" ]]; then
-  create_release
-else
-  fail "cannot look up release ${tag}: ${lookup_error}"
+if [[ "${check_only}" == true ]]; then
+  echo "Next release: ${tag}"
+  exit 0
 fi
+
+dmg="$2"
+[[ -f "${dmg}" ]] || fail "DMG is not a file: ${dmg}"
+[[ "${dmg##*/}" == "${published_asset_name}" ]] || fail "DMG must be named ${published_asset_name}: ${dmg}"
+
+gh release create "${tag}" "${dmg}" --target "${commit}" --latest --generate-notes --title "Flint ${tag}"
