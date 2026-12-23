@@ -6,8 +6,8 @@ use editor::Editor;
 use fs::RealFs;
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, TestAppContext,
-    VisualTestContext, Window,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render,
+    SharedString, TestAppContext, VisualTestContext, Window,
 };
 use project::Project;
 use project::git_store::Repository;
@@ -1497,6 +1497,47 @@ async fn a_diff_of_two_selected_commits_starts_before_the_older_one(cx: &mut Tes
     scenario.click_commit(&third, Modifiers::none()).await;
     scenario.click_commit(&second, Modifiers::shift()).await;
     scenario.double_click("CHANGE_ROW-a.txt").await;
+
+    scenario.expect_diff_base("one\n").await;
+}
+
+#[gpui::test]
+async fn a_file_opened_while_its_commits_load_shows_those_commits(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    commit_file(&repository, "a.txt", "one\n", "first");
+    let second = commit_file(&repository, "a.txt", "two\n", "second");
+    let third = commit_file(&repository, "a.txt", "three\n", "third");
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    scenario.click_commit(&third, Modifiers::none()).await;
+    scenario.click("CHANGE_ROW-a.txt", Modifiers::none()).await;
+
+    let second = scenario.center_of(&format!("COMMIT_ROW-{second}")).await;
+    let changed_file = scenario.center_of("CHANGE_ROW-a.txt").await;
+    for (position, modifiers, click_count) in [
+        (second, Modifiers::shift(), 1),
+        (changed_file, Modifiers::none(), 1),
+        (changed_file, Modifiers::none(), 2),
+    ] {
+        // Unlike a simulated click, this leaves no time for git to answer.
+        scenario.cx.update(|window, cx| {
+            let down = MouseDownEvent {
+                position,
+                modifiers,
+                button: MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent {
+                position,
+                modifiers,
+                button: MouseButton::Left,
+                click_count,
+            };
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    }
 
     scenario.expect_diff_base("one\n").await;
 }

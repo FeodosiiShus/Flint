@@ -8,23 +8,24 @@ use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
 use git::Oid;
-use git::repository::CommitData;
+use git::repository::{CommitData, RepoPath};
 use git::status::{DiffTreeType, TreeDiff, TreeDiffStatus};
 use gpui::{
-    Anchor, AnyElement, App, AsyncApp, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, ScrollWheelEvent,
-    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions,
-    anchored, deferred, px, uniform_list,
+    Anchor, AnyElement, AnyWindowHandle, App, AsyncApp, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
+    ScrollStrategy, ScrollWheelEvent, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, actions, anchored, deferred, px, uniform_list,
 };
 use project::git_store::{CommitDataState, Repository};
 use ui::{ContextMenu, IconButton, IconButtonShape, LoadingGate, PopoverMenu, Tooltip, prelude::*};
+use util::ResultExt as _;
 use workspace::Workspace;
 
 use self::model::{
     Change, ChangeKind, ChangesData, ChangesState, CommitChanges, NodeKind, StatusAction, TreeNode,
     TreeRow, affected_paths, all_container_ids, ancestors_of, build_tree, changes_state,
-    default_expanded, find_node, flatten, ids_of_changes, merge_parent_changes, parent_label,
-    status_text,
+    default_expanded, find_node, flatten, ids_of_changes, ids_of_path, merge_parent_changes,
+    parent_label, status_text,
 };
 use super::properties::{LogAppProperties, LogTabProperties};
 use crate::commit_view::CommitView;
@@ -62,6 +63,13 @@ pub(crate) enum ChangesBrowserEvent {
     AppPropertiesChanged(LogAppProperties),
 }
 
+/// What the user asked for a file whose commits were still being read.
+struct AfterLoad {
+    path: RepoPath,
+    window: AnyWindowHandle,
+    action: fn(&mut ChangesBrowser, &mut Window, &mut Context<ChangesBrowser>),
+}
+
 pub(crate) struct ChangesBrowser {
     workspace: WeakEntity<Workspace>,
     repository: Option<Entity<Repository>>,
@@ -82,6 +90,7 @@ pub(crate) struct ChangesBrowser {
     selection: Vec<SharedString>,
     selection_anchor: Option<SharedString>,
     loading: LoadingGate,
+    after_load: Option<AfterLoad>,
     _load_task: Task<()>,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
 }
@@ -112,6 +121,7 @@ impl ChangesBrowser {
             selection: Vec::new(),
             selection_anchor: None,
             loading: LoadingGate::new(),
+            after_load: None,
             _load_task: Task::ready(()),
             context_menu: None,
         }
@@ -191,6 +201,10 @@ impl ChangesBrowser {
         let Some((change, group)) = self.first_change_with_group() else {
             return;
         };
+        if self.loading.is_loading() {
+            self.run_after_load(change.path, Self::show_diff, window);
+            return;
+        }
         let is_local = self
             .workspace
             .upgrade()
@@ -215,6 +229,21 @@ impl ChangesBrowser {
                 cx,
             ),
         }
+    }
+
+    /// Until the selected commits are read, the files of those selected before stay on screen, and
+    /// their commits are not the ones to act on.
+    fn run_after_load(
+        &mut self,
+        path: RepoPath,
+        action: fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &Window,
+    ) {
+        self.after_load = Some(AfterLoad {
+            path,
+            window: window.window_handle(),
+            action,
+        });
     }
 
     fn first_change_with_group(&self) -> Option<(Change, Option<SharedString>)> {
@@ -253,6 +282,7 @@ impl ChangesBrowser {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.context_menu = None;
+        self.after_load = None;
         let repository = self
             .repository
             .as_ref()
@@ -268,7 +298,7 @@ impl ChangesBrowser {
         let commits = self.commits.clone();
         self._load_task = cx.spawn(async move |this, cx| {
             let result = load_commit_changes(repository, commits, cx).await;
-            this.update(cx, |this, cx| {
+            let after_load = this.update(cx, |this, cx| {
                 this.loading.set_loading(false, cx);
                 match result {
                     Ok((loaded, parent_labels, range_base)) => {
@@ -284,8 +314,20 @@ impl ChangesBrowser {
                         this.clear(ChangesState::Error, cx);
                     }
                 }
-            })
-            .ok();
+                let after_load = this.after_load.take()?;
+                let mut ids = Vec::new();
+                ids_of_path(&this.tree, &after_load.path, &mut ids);
+                this.selection = vec![ids.into_iter().next()?];
+                Some(after_load)
+            });
+            if let Ok(Some(AfterLoad { window, action, .. })) = after_load {
+                window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| action(this, window, cx))
+                    })
+                    .flatten()
+                    .log_err();
+            }
         });
     }
 
@@ -362,6 +404,11 @@ impl ChangesBrowser {
         let Some(repository) = self.repository.as_ref() else {
             return;
         };
+        if self.loading.is_loading() {
+            let path = change.path.clone();
+            self.run_after_load(path, Self::show_history, window);
+            return;
+        }
         let repository_id = repository.read(cx).id;
         let log_source = crate::git_graph::path_history_source(
             change.commit.to_string().into(),

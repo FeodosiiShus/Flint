@@ -653,7 +653,7 @@ impl AgentThread {
         };
         if !self.may_open_stored_sessions() {
             return Box::pin(futures::future::ready(Err(anyhow!(
-                "This agent cannot go on in a stored session."
+                "This agent cannot load earlier sessions."
             ))));
         }
         // Named already, since the agent replays the session before it

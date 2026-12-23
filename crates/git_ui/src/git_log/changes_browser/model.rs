@@ -972,6 +972,17 @@ pub(crate) fn ids_of_changes(nodes: &[TreeNode], changes: &[Change], ids: &mut V
     }
 }
 
+pub(crate) fn ids_of_path(nodes: &[TreeNode], path: &RepoPath, ids: &mut Vec<SharedString>) {
+    for node in nodes {
+        if let NodeKind::Change { change, .. } = &node.kind
+            && change.path == *path
+        {
+            ids.push(node.id.clone());
+        }
+        ids_of_path(&node.children, path, ids);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

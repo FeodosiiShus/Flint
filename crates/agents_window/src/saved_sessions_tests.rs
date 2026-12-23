@@ -1024,7 +1024,7 @@ async fn retry_never_gives_up_a_stored_conversation(cx: &mut TestAppContext) {
     window.click("retry-session");
     assert_eq!(requests(&launcher, "session/new").len(), 1);
     assert!(
-        matches!(status(&window), Some(ThreadStatus::Failed(reason)) if reason.contains("stored session"))
+        matches!(status(&window), Some(ThreadStatus::Failed(reason)) if reason.contains("cannot load earlier sessions"))
     );
     let after = stored(&window, id).expect("the session is still stored");
     assert_eq!(after.session_id, before.session_id);
