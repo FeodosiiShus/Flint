@@ -3157,10 +3157,16 @@ impl Render for AgentsWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(
-                        AnyView::from(self.content.clone())
-                            .cached(StyleRefinement::default().size_full()),
-                    ),
+                    .map(|this| {
+                        let content = AnyView::from(self.content.clone());
+                        if self.active_session.is_some() {
+                            // The parts of a chat are kept from the frame before one by one,
+                            // which GPUI cannot do inside of a view that is itself kept.
+                            this.child(content)
+                        } else {
+                            this.child(content.cached(StyleRefinement::default().size_full()))
+                        }
+                    }),
             )
             .children(self.session_switcher.as_ref().map(|open| {
                 deferred(
