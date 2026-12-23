@@ -381,7 +381,7 @@ hdrhistogram = { version = "7", default-features = false }
 heapless = "0.9.2"
 heck = "0.5"
 hex = "0.4.3"
-html5ever = "0.39"
+html5ever = "0.40"
 http = "1.1"
 http-body = "1.0"
 ignore = "0.4.22"
@@ -417,7 +417,7 @@ log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 lru = "0.19"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f1783e63a7f4eb4397bf51d4148b4895a1f7ab16" }
 mach2 = "0.5"
-markup5ever_rcdom = "0.39"
+markup5ever_rcdom = "0.40"
 metal = "0.33"
 moka = { version = "0.12.10", features = ["sync"] }
 nix = "0.30"
