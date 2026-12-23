@@ -84,7 +84,7 @@ cargo build --locked ${profile_args[@]+"${profile_args[@]}"} ${zed_feature_args[
 echo "Creating application bundle"
 cp crates/zed/Cargo.toml crates/zed/Cargo.toml.backup
 sed -i '' "s/package.metadata.bundle-${channel}/package.metadata.bundle/" crates/zed/Cargo.toml
-app_path="$(cd crates/zed && cargo bundle ${profile_args[@]+"${profile_args[@]}"} --target "${target_triple}" --select-workspace-root | xargs)"
+app_path="$(cd crates/zed && env -u TERM cargo bundle ${profile_args[@]+"${profile_args[@]}"} --target "${target_triple}" --select-workspace-root | xargs)"
 mv crates/zed/Cargo.toml.backup crates/zed/Cargo.toml
 echo "Bundled ${app_path}"
 
