@@ -345,7 +345,8 @@ where
 
     fn write_qualified_name(&mut self, name: &QualName) -> io::Result<()> {
         if let Some(prefix) = &name.prefix {
-            self.w.write_all(prefix[..].to_ascii_lowercase().as_bytes())?;
+            self.w
+                .write_all(prefix[..].to_ascii_lowercase().as_bytes())?;
             self.w.write_all(b":")?;
         }
 
