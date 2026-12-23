@@ -570,7 +570,7 @@ proptest = { git = "https://github.com/proptest-rs/proptest", rev = "3dca198a8fe
 proptest-derive = "0.8.0"
 prost = "0.14"
 prost-build = "0.14"
-protox = "0.9"
+protox = "0.10"
 pulldown-cmark = { version = "0.13.0", default-features = false }
 quote = "1.0.9"
 rand = "0.9"
