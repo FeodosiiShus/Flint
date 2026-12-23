@@ -1392,6 +1392,8 @@ mod tests {
         slow_frame: Option<Duration>,
         ready: bool,
         leaving_since: Option<Instant>,
+        /// Whether a deferred menu is open below the surface.
+        menu: bool,
         clicks_beneath: Rc<RefCell<usize>>,
     }
 
@@ -1427,7 +1429,18 @@ mod tests {
                                         }
                                     },
                                     |_, _, _, _| {},
-                                )),
+                                ))
+                                .children(self.menu.then(|| {
+                                    crate::deferred(
+                                        div()
+                                            .id("menu")
+                                            .occlude()
+                                            .absolute()
+                                            .top(px(40.))
+                                            .size(px(20.))
+                                            .bg(crate::blue()),
+                                    )
+                                })),
                         )
                         .enter(Duration::from_millis(100))
                         .exit(Duration::from_millis(100))
@@ -1441,6 +1454,11 @@ mod tests {
 
     /// The red surface as painted: its top edge and its opacity.
     fn painted_surface(cx: &mut crate::VisualTestContext) -> Option<(f32, f32)> {
+        painted_quad(crate::red(), cx)
+    }
+
+    /// The first quad in the hue of `color` as painted: its top edge and its opacity.
+    fn painted_quad(color: crate::Hsla, cx: &mut crate::VisualTestContext) -> Option<(f32, f32)> {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -1450,7 +1468,7 @@ mod tests {
                 .find(|quad| {
                     quad.background
                         .as_solid()
-                        .is_some_and(|color| color.h == crate::red().h && color.s > 0.5)
+                        .is_some_and(|painted| painted.h == color.h && painted.s > 0.5)
                 })
                 .map(|quad| {
                     let color = quad.background.as_solid().unwrap_or_default();
@@ -1474,6 +1492,7 @@ mod tests {
                 slow_frame: None,
                 ready,
                 leaving_since: None,
+                menu: false,
                 clicks_beneath,
             }
         });
@@ -1561,6 +1580,33 @@ mod tests {
             painted_surface(cx).is_none_or(|(_, opacity)| opacity == 0.),
             "once the exit time has passed nothing of it is drawn"
         );
+    }
+
+    #[gpui::test]
+    fn test_a_menu_leaves_with_the_transition_it_was_opened_in(cx: &mut TestAppContext) {
+        let (view, cx, clicks_beneath) = open_transition(cx, true);
+        view.update(cx, |view, _| view.menu = true);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_eq!(painted_quad(crate::blue(), cx), Some((60., 1.)));
+        let menu = crate::point(px(30.), px(70.));
+        cx.simulate_click(menu, crate::Modifiers::none());
+        assert_eq!(*clicks_beneath.borrow(), 0, "an open menu takes the clicks");
+
+        let now = cx.executor().now();
+        view.update(cx, |view, cx| {
+            view.leaving_since = Some(now);
+            cx.notify();
+        });
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let (_, surface) = painted_surface(cx).expect("the surface is fading out");
+        assert!(surface > 0. && surface < 1.);
+        assert_eq!(
+            painted_quad(crate::blue(), cx),
+            Some((60., surface)),
+            "the menu fades along"
+        );
+        cx.simulate_click(menu, crate::Modifiers::none());
+        assert_eq!(*clicks_beneath.borrow(), 1, "and lets the mouse through");
     }
 
     #[gpui::test]
