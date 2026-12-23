@@ -214,6 +214,10 @@ fn pixels_an_opaque_surface_stays_opaque_when_the_theme_override_is_translucent(
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the wgpu renderer does not blur backdrops"
+)]
 fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
     let mut cx = headless_app_with_popup_overrides();
     // The menu is Liquid Glass: the surface color over the blurred red backdrop, at the

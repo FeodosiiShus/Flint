@@ -14208,7 +14208,7 @@ fn painted_pill_color(
         .expect("the selection pill has a solid background")
 }
 
-/// Renders a real workspace with the Metal renderer, so these checks see the pixels a user sees.
+/// Renders a real workspace with the headless renderer, so these checks see the pixels a user sees.
 mod background_image_pixels {
     use super::*;
     use gpui::{HeadlessAppContext, NoopTextSystem, UpdateGlobal as _, WindowHandle, px, size};
