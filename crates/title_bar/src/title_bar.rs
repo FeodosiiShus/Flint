@@ -1918,7 +1918,10 @@ mod tests {
     async fn project_tab_includes_activity_from_secondary_worktrees(cx: &mut TestAppContext) {
         let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
         let (fs, project) = workspace.read_with(cx, |workspace, _| {
-            (workspace.app_state().fs.clone(), workspace.project().clone())
+            (
+                workspace.app_state().fs.clone(),
+                workspace.project().clone(),
+            )
         });
         let root = Path::new("/worktrees/feature");
         fs.create_dir(root).await.expect("create secondary root");
@@ -1939,7 +1942,11 @@ mod tests {
             });
         });
         draw_title_bar(cx);
-        assert!(cx.debug_bounds("PROJECT_TAB_SNAKE-flint").is_some());
+        let indicator = project_tab_bounds(cx, "PROJECT_TAB_SNAKE-flint");
+        assert!(
+            quads_inside(cx, indicator).len() >= 5,
+            "the running indicator paints its dots"
+        );
         assert_eq!(cx.debug_bounds("PROJECT_TAB_COMPLETED-flint"), None);
     }
 
