@@ -2777,6 +2777,35 @@ mod tests {
     }
 
     #[test]
+    fn extra_push_notify_rescan_of_another_root_is_ignored() {
+        let event = Event::new(EventKind::Other)
+            .set_flag(notify::event::Flag::Rescan)
+            .add_path(PathBuf::from("/other/sub"));
+        let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
+        assert_eq!(pending, Vec::new());
+    }
+
+    #[test]
+    fn an_overflow_rescans_every_root_once() {
+        let roots = (0..11)
+            .map(|index| format!("/root-{index}"))
+            .collect::<Vec<_>>();
+        let rescans = roots
+            .iter()
+            .flat_map(|overflowed| {
+                let event = Event::new(EventKind::Other)
+                    .set_flag(notify::event::Flag::Rescan)
+                    .add_path(PathBuf::from(overflowed));
+                roots
+                    .iter()
+                    .flat_map(move |root| extra_push_event(root, root, &event, false))
+            })
+            .map(|rescan| rescan.path)
+            .collect::<Vec<_>>();
+        assert_eq!(rescans, roots.iter().map(PathBuf::from).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn extra_push_notify_empty_event_enqueues_nothing() {
         let event = Event::new(EventKind::Modify(notify::event::ModifyKind::Any));
         let pending = extra_push_event("/repo", "/repo", &event, false);
