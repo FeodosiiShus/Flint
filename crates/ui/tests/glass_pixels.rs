@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 //! Renders the standard surfaces with the Metal renderer over a code-like backdrop — a dark
 //! editor background with bright syntax-coloured runs — to check the Liquid Glass material:
 //! popup text stays readable over bright code while the backdrop shows through muted. The

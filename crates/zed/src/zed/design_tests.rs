@@ -97,13 +97,20 @@ fn headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRe
 }
 
 fn run_design_test(test: impl AsyncFnOnce(&mut TestAppContext)) {
+    run_design_test_with_renderer(headless_renderer, test);
+}
+
+fn run_design_test_with_renderer(
+    renderer: fn() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>,
+    test: impl AsyncFnOnce(&mut TestAppContext),
+) {
     let dispatcher = TestDispatcher::new(0);
     let mut cx = TestAppContext::build_with_headless_renderer(
         dispatcher.clone(),
         None,
         gpui_platform::current_text_system(),
         Arc::new(assets::Assets),
-        headless_renderer,
+        renderer,
     );
     let executor = cx.foreground_executor().clone();
     executor.block_test(test(&mut cx));
@@ -1352,7 +1359,6 @@ fn unrelated_cached_panes_are_not_rendered_again() {
     });
 }
 
-#[cfg(target_os = "macos")]
 mod design_pixels {
     use std::path::PathBuf;
 
@@ -1369,6 +1375,10 @@ mod design_pixels {
     const RED_PICTURE: (&str, [u8; 3]) = ("red.png", [200, 40, 40]);
     const BLUE_PICTURE: (&str, [u8; 3]) = ("blue.png", [30, 60, 210]);
     const COLOR_TOLERANCE: f32 = 5.;
+
+    fn run_pixel_test(test: impl AsyncFnOnce(&mut TestAppContext)) {
+        run_design_test_with_renderer(gpui_platform::current_headless_renderer, test);
+    }
 
     fn output_directory() -> PathBuf {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/design-tests");
@@ -1585,7 +1595,7 @@ mod design_pixels {
 
     #[test]
     fn transitions_without_motion_show_their_final_frame_at_once() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             let second = prepare_films(&mut project, &fs).await;
             film_every_transition(&mut project, &second, false).await;
@@ -1594,7 +1604,7 @@ mod design_pixels {
 
     #[test]
     fn transitions_with_motion_only_ever_approach_their_final_frame() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             let second = prepare_films(&mut project, &fs).await;
             film_every_transition(&mut project, &second, true).await;
@@ -1787,7 +1797,7 @@ mod design_pixels {
 
     #[test]
     fn islands_gaps_bars_and_title_controls_show_their_surfaces() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             for (theme_name, theme_key) in [("Eva Dark", "dark"), ("One Light", "light")] {
@@ -1818,7 +1828,7 @@ mod design_pixels {
 
     #[test]
     fn with_reduce_transparency_nothing_shows_through_bars_controls_or_popups() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             project.cx.set_reduce_transparency(true);
@@ -1887,7 +1897,7 @@ mod design_pixels {
     #[test]
     #[ignore = "writes target/design-tests/contact-sheet.png for a person to look at"]
     fn contact_sheet() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             set_picture(&mut project, &fs, Some(BLUE_PICTURE)).await;

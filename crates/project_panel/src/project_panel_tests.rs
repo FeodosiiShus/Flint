@@ -14209,7 +14209,6 @@ fn painted_pill_color(
 }
 
 /// Renders a real workspace with the Metal renderer, so these checks see the pixels a user sees.
-#[cfg(target_os = "macos")]
 mod background_image_pixels {
     use super::*;
     use gpui::{HeadlessAppContext, NoopTextSystem, UpdateGlobal as _, WindowHandle, px, size};

@@ -1666,7 +1666,6 @@ async fn test_internal_symlink_updates_preserve_entry_ids(cx: &mut TestAppContex
     });
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn test_renaming_case_only(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -3152,7 +3151,6 @@ async fn test_excluded_directories_stay_in_the_tree_without_their_contents(
     });
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn test_changes_inside_excluded_directories_are_reported_without_loading_them(
     cx: &mut TestAppContext,
@@ -3237,7 +3235,6 @@ async fn test_changes_inside_excluded_directories_are_reported_without_loading_t
     });
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn test_the_first_install_into_a_fresh_checkout_is_reported(cx: &mut TestAppContext) {
     init_test(cx);
@@ -3289,7 +3286,6 @@ async fn test_the_first_install_into_a_fresh_checkout_is_reported(cx: &mut TestA
     });
 }
 
-#[cfg(target_os = "macos")]
 fn record_excluded_path_changes(
     tree: &Entity<Worktree>,
     cx: &mut TestAppContext,
