@@ -1,37 +1,25 @@
-# Terminal View
+# terminal_view
 
-## Design Notes
+Shows terminals in Flint. The terminal itself lives in the `terminal` crate.
 
-This crate is split into two conceptual halves:
-- The terminal.rs file and the src/mappings/ folder, these contain the code for interacting with terminal emulator backends and maintaining the pty event loop. Some behavior in this file is constrained by terminal protocols and standards. The Zed init function is also placed here.
-- Everything else. These other files integrate the `Terminal` struct created in terminal.rs into the rest of GPUI. The main entry point for GPUI is the terminal_view.rs file and the modal.rs file.
+| Crate           | Responsible for                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `terminal`      | The process, its pty and the Alacritty backend, and turning keys, colors and mouse events into what a terminal expects (`src/mappings`) |
+| `terminal_view` | Drawing (`terminal_element.rs`), the view in a tab (`terminal_view.rs`) and the tool window (`terminal_panel.rs`)                       |
 
-ttys are created externally, and so can fail in unexpected ways. However, GPUI currently does not have an API for models than can fail to instantiate. `TerminalBuilder` solves this by using Rust's type system to split tty instantiation into a 2 step process: first attempt to create the file handles with `TerminalBuilder::new()`, check the result, then call `TerminalBuilder::subscribe(cx)` from within a model context.
+`terminal` exposes its own types for content, cells, modes, ranges and search matches. Use those here instead of importing Alacritty types, so that the backend can change without touching the interface.
 
-The TerminalView struct abstracts over failed and successful terminals, passing focus through to the associated view and allowing clients to build a terminal without worrying about errors.
+## Starting a terminal
 
-## Backend Boundary
-
-`terminal.rs` exposes backend-neutral domain types such as terminal content, cells, modes, points, ranges, scroll commands, vi motions, hyperlinks, and search matches. UI code should depend on those types instead of importing backend-specific terminal types directly.
-
-The current implementation is still Alacritty-backed, but the abstraction boundary keeps backend details concentrated in the terminal crate:
-
-- `terminal_view` renders `TerminalContent` and dispatches backend-neutral actions.
-- Panels and tools use terminal-domain types for mode, cursor, range, hyperlink, and search behavior.
-- Backend-specific conversions stay near the terminal event loop and render snapshot code.
-
-This keeps the user-facing terminal behavior unchanged while making future backend experiments reviewable as backend implementations instead of UI-wide refactors.
+Opening a pty can fail, and a GPUI entity can't fail while it is being created. That is why there are two steps: `TerminalBuilder::new()` does the part that can fail, and `TerminalBuilder::subscribe(cx)` turns the result into an entity. If the first step fails, the terminal panel shows an error view instead.
 
 ## Input
 
-There are currently many distinct paths for getting keystrokes to the terminal:
+Keys reach the terminal in one of four ways:
 
-1. Terminal specific characters and bindings. Things like ctrl-a mapping to ASCII control character 1, ANSI escape codes associated with the function keys, etc. These are caught with a raw key-down handler in the element and are processed immediately. This is done with the `try_keystroke()` method on Terminal
+1. Keys with a terminal meaning, such as `ctrl-a` or the function keys, go through `Terminal::try_keystroke()`.
+2. Keys that GPUI binds globally arrive as actions. They are turned back into keystrokes and go through `try_keystroke()` too.
+3. Everything else goes to the input method first and comes back as text through `replace_text_in_range()` in `terminal_element.rs`.
+4. Pasted text has its own path.
 
-2. GPU Action handlers. GPUI clobbers a few vital keys by adding bindings to them in the global context. These keys are synthesized and then dispatched through the same `try_keystroke()` API as the above mappings
-
-3. IME text. When the special character mappings fail, we pass the keystroke back to GPUI to hand it to the IME system. This comes back to us in the `View::replace_text_in_range()` method, and we then send that to the terminal directly, bypassing `try_keystroke()`.
-
-4. Pasted text has a separate pathway.
-
-Generally, there's a distinction between 'keystrokes that need to be mapped' and 'strings which need to be written'. I've attempted to unify these under the '.try_keystroke()' API and the `.input()` API (which try_keystroke uses) so we have consistent input handling across the terminal
+So `try_keystroke()` is for keys that need translating, and `Terminal::input()` for text that is written as it is.

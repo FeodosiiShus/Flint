@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: flaky-parking-failure
+expected_outcome: |
+  Exact commands to find and fix a seed, pending traces, no retries.
+context:
+  scaffold_script: place-code.sh

@@ -1,6 +1,6 @@
 # GPUI Examples
 
-Examples can be run from the Zed repository root:
+Run an example from the repository root:
 
 ```sh
 cargo run -p gpui --example hello_world
@@ -28,6 +28,7 @@ cargo run -p gpui --example hello_world
 
 ## Interaction
 
+- `a11y` attaches accessibility information to elements.
 - `anchor` demonstrates anchored positioning.
 - `data_table` combines virtualized list rendering with table-style rows and a
   custom scrollbar.
@@ -56,6 +57,7 @@ cargo run -p gpui --example hello_world
 - `set_menus` shows application menu setup.
 - `system_notifications` demonstrates posting, replacing, dismissing, and responding to operating-system notifications.
 - `window` demonstrates creating normal, dialog, popup, and floating windows.
+- `window_movable` shows what `is_movable` does to a window.
 - `window_positioning` demonstrates window bounds and placement.
 - `window_shadow` demonstrates window shadow styling.
 
@@ -73,4 +75,5 @@ best starting point for new applications:
 - `list_example` demonstrates bottom-aligned list state and scrollbar behavior.
 - `ownership_post` supports the ownership and data-flow documentation.
 - `paths_bench` is a path rendering benchmark.
+- `view_example` composes a text input from the `View` primitives.
 - `tree` renders a deep tree of nested elements.

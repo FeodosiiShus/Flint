@@ -1,0 +1,84 @@
+# Projects, search and tool windows
+
+## Several projects in one window
+
+One Flint window can hold several projects, each as a tab in the title bar. A Git worktree is a project of its own. Opening a folder adds a tab to the current window, whether you use File → Open…, Open Recent, `flint <folder>` or Finder. Projects in background tabs keep their editors, terminals and language servers running.
+
+| Action                   | How                                 |
+| ------------------------ | ----------------------------------- |
+| Next or previous project | `` ⌥⌘` ``, `` ⇧⌥⌘` ``               |
+| Close a project          | The × on its tab, or a middle click |
+| Close all other projects | `⌥`-click the ×                     |
+| Reorder                  | Drag the tab                        |
+| Move to its own window   | Right-click the tab                 |
+
+Flint restores all windows and projects after a restart.
+
+To open projects in new windows instead, set Settings → General → Default Open Behavior to Open a New Window. For the `flint` command there is a separate setting:
+
+```json
+{
+  "default_open_behavior": "new_window",
+  "cli_default_open_behavior": "new_window"
+}
+```
+
+## Search Everywhere
+
+Press `Shift` twice to search files, classes, symbols, actions and text in one popup.
+
+| Key             | Opens   |
+| --------------- | ------- |
+| `Shift` `Shift` | All     |
+| `⌘O`            | Classes |
+| `⇧⌘O`, `⇧⌘N`    | Files   |
+| `⌥⌘O`           | Symbols |
+| `⇧⌘A`           | Actions |
+
+- `Tab` and `⇧Tab` switch between the tabs of the popup and keep what you typed.
+- In Files, `name:line` opens the file at that line.
+- In Actions, `⌥Enter` changes the key of the selected action.
+- `⌥⌘P` shows a preview.
+- "Include non-project items" adds ignored files and symbols from outside the project. `Shift` `Shift` on the All tab switches it.
+
+Classes and Symbols come from the language server, so they stay empty for languages without one. Text finds at most 100 matches; its last row opens the full text search.
+
+## Tool windows
+
+The bars on the left and right edges open and close tool windows. Right-click a button to move its window to another side or to hide the button; the Changes window always stays on the left. "More Tool Windows" lists all of them, including hidden ones. Each side shows one tool window at a time.
+
+| Tool window                       | Key    |
+| --------------------------------- | ------ |
+| Project                           | `⌘1`   |
+| Terminal                          | `⌥F12` |
+| Search                            | `⌘3`   |
+| Project Diagnostics               | `⌘6`   |
+| [Git](git.md#the-git-tool-window) | `⌘9`   |
+| Language Services                 | `⌃⌘L`  |
+
+To hide a tool window, click — in its header or its button in the bar. To show names under the icons:
+
+```json
+{
+  "tool_window_bars": { "show_names": true }
+}
+```
+
+### Search
+
+`⇧⌘F` opens the Search tool window on its Text tab. It has the same tabs as Search Everywhere, but stays open while you go through the results. "Find in Folder…" in the Project tool window limits the search to one folder.
+
+To replace text, or to search with a regular expression or file filters, use `pane: deploy search` from the command palette.
+
+### Project Diagnostics
+
+The File tab lists the problems of the current file, and the Project tab those of the whole project. The button in the bar shows the number of errors.
+
+### Language Services
+
+Lists the running [language servers](languages.md) with their status, version and memory use. You can restart or stop each one and open its logs.
+
+### Project
+
+- The ⌖ button selects the current file in the tree. To do that automatically, set `"project_panel": { "auto_reveal_entries": true }`.
+- Right-click a folder and choose Mark Directory As → Excluded to keep Flint from scanning, searching and checking it. Cancel Exclusion undoes it. `node_modules` is excluded by default through the `excluded_directories` setting, which takes more patterns.

@@ -1,57 +1,42 @@
 ---
 name: lint-creator
-description: Add, modify, or test a custom dylint lint in `tooling/lints`. Covers the module/registration layout, UI test conventions (including negative tests and the gpui test fixture), how to run tests with the crate's pinned nightly and update `.stderr` files, and how to validate a lint against the real codebase with `single-lint`. Use whenever the user asks to write a new lint or debug an existing one.
+description: >-
+  Add, change, debug or test a custom dylint lint in `tooling/lints`. Use when
+  the user wants the compiler or CI to catch a code pattern automatically ("make
+  a lint for", "forbid", "flag every place that"), when a dylint UI test or a
+  `.stderr` file fails, or when an existing lint reports too much or too little.
 ---
 
-# Adding a dylint to `tooling/lints`
+# Custom lints
 
-## Before writing anything
+First check whether [Clippy](https://rust-lang.github.io/rust-clippy/master/) already has the lint. If so, stop and tell the user: enabling it in `[workspace.lints.clippy]` is better than maintaining our own.
 
-1. Check whether clippy already covers the pattern (search https://rust-lang.github.io/rust-clippy/master/). If it does, stop and report that to the user instead of writing a redundant lint.
+`tooling/lints` is not part of the workspace and has its own pinned nightly, so run its commands from inside that folder.
 
-## Layout
+## Write the lint
 
-- One module per lint: `src/<lint_name>.rs`, declared in `src/lib.rs`.
-- Register the lint in `register_lints` in `src/lib.rs`: add it to the `lint_store.register_lints(&[...])` slice **and** add a `register_late_pass` call.
-- Use `src/notify_in_render.rs` as the template: `rustc_session::declare_lint!` with `### What it does` / `### Why is this bad?` doc sections, `impl_lint_pass!`, and a `LateLintPass` impl that bails early with `let ... else` / early returns.
-- Do NOT copy the diagnostics style of `shared_string_from_str_literal` in `lib.rs` — it predates the rules below (it emits a machine-applicable suggestion). The two lints living directly in `lib.rs` also predate the one-module-per-lint rule.
-- Reuse the helpers in `src/render_helpers.rs` (`is_directly_in_render_method`, `is_gpui_context`) for render/gpui checks.
+1. Create `src/<lint_name>.rs`. Start from `src/notify_in_render.rs`: `declare_lint!` with "What it does" and "Why is this bad?", `impl_lint_pass!`, and a `LateLintPass` that returns early. Some lints in `src/lib.rs` are older and do it differently; don't copy those.
+2. In `src/lib.rs`, declare the module and register the lint **twice**: in the `lint_store.register_lints(&[...])` list and with `register_late_pass`. It needs both.
+3. Skip code from macros: `expr.span.from_expansion()`.
+4. For GPUI checks use `is_directly_in_render_method` and `is_gpui_context` from `src/render_helpers.rs`.
+5. Report with `span_lint` and one sentence that says what is wrong. Don't suggest a fix and don't use `Applicability::MachineApplicable`: the right fix depends on the code around it.
 
-## Diagnostics rules
+## Test it
 
-- Flag only; never suggest how to fix, and never use `Applicability::MachineApplicable`.
-- Keep detection and reporting as simple as possible: prefer `span_lint` with a one-sentence message over `span_lint_and_then` with notes.
-- Skip macro-expanded code (`expr.span.from_expansion()`).
-
-## UI tests (required)
-
-- Every lint needs `ui/<lint_name>.rs` and `ui/<lint_name>.stderr`.
-- The `.rs` file must include **negative cases**: code that resembles the bad pattern but must produce no diagnostic. Their absence from the `.stderr` file is the assertion.
-- UI tests that need gpui types use the fake `gpui` crate in `test_fixture/` (wired up by `gpui_fixture_rustc_flags` in `lib.rs`). Extend the fixture if a type or method is missing — never add real gpui as a dependency.
-- The crate is deliberately **not** part of the zed workspace and pins its own nightly (`rust-toolchain.toml`). Run tests from inside the crate:
-
-  ```
-  cd tooling/lints && cargo test
-  ```
-
-- To update a `.stderr` file after an intentional change: run the test, find the `Actual stderr saved to PATH` line in the failure report, and copy that file over the checked-in `.stderr`. There is no bless env var. A correct `.stderr` typically ends with one blank line.
-
-## After the lint works
-
-- Add the lint to the "Current lints" list in `tooling/lints/README.md`.
-- Smoke-test it against the real codebase:
-
-  ```
-  tooling/lints/single-lint <lint_name> -p <crate>
-  ```
-
-  (defaults to `--workspace` if no package is given; the script handles the `--force-warn` and cache-cleaning gotchas documented in the README).
-
-## UI fixture sections
-
-Every lint-specific `ui/*.rs` fixture MUST put cases expected to trigger the lint first, followed by cases expected not to trigger it, using exactly these headings:
+Every new lint needs `ui/<lint_name>.rs` and `ui/<lint_name>.stderr`. Put the code that must be reported first, then code that looks similar but is fine. The second half is what keeps the lint from annoying people; a case passes there by not appearing in the `.stderr` file.
 
 ```rust
 // ==================== SHOULD FIRE ====================
+
 // ================== SHOULD NOT FIRE ==================
 ```
+
+- For GPUI types use the fake `gpui` crate in `test_fixture/`, and add what is missing there. Don't depend on the real one.
+- Run the tests with `cd tooling/lints && cargo test`.
+- To update a `.stderr` file, copy the file named after `Actual stderr saved to` in the test output over it, and read the difference. No environment variable does this for you.
+
+## Finish
+
+1. Run it on real code: `tooling/lints/single-lint <lint_name> -p <crate>`, or without `-p` on everything. Look at the reports. False positives belong in the "should not fire" half.
+2. Add the lint to the table in `tooling/lints/README.md`.
+3. CI denies lints by name in the `dylint` job of `.github/workflows/checks.yml`. If the lint should block pull requests, add `-D <lint_name>` there once `title_bar` is clean.
