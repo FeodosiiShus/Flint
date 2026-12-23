@@ -7795,9 +7795,7 @@ async fn omp_matrix_compaction_notices_follow_notifications(cx: &mut TestAppCont
         json!({"sessionId": session_id(), "skipped": true}),
         json!({"sessionId": session_id(), "aborted": true}),
     ] {
-        agent.send(
-            json!({"jsonrpc": "2.0", "method": "_omp/compaction/start", "params": params}),
-        );
+        agent.send(json!({"jsonrpc": "2.0", "method": "_omp/compaction/start", "params": params}));
         agent.send(json!({"jsonrpc": "2.0", "method": "_omp/compaction/end", "params": params}));
     }
     cx.run_until_parked();
