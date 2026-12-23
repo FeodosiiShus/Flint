@@ -166,11 +166,10 @@ fn root_entries(thread: &AgentThread) -> Vec<String> {
 }
 
 fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
-    launcher
-        .agent()
-        .received
-        .lock()
+    let agents = launcher.agents.lock();
+    agents
         .iter()
+        .flat_map(|agent| agent.received.lock().clone())
         .filter(|message| method(message) == Some(name))
         .map(|message| message["params"].clone())
         .collect()

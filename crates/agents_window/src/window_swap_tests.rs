@@ -727,3 +727,146 @@ async fn agents_keep_running_while_their_window_is_hidden(cx: &mut TestAppContex
     press(editor, "cmd-i", cx);
     assert_swapped(agents.into(), editor, cx.window_bounds(editor), cx);
 }
+
+fn project_activity(folder: &str, cx: &mut TestAppContext) -> Option<ActivityIndicatorKind> {
+    cx.update(|cx| {
+        cx.try_global::<AgentActivity>()
+            .and_then(|activity| activity.project_activity(Path::new(folder)))
+    })
+}
+
+#[gpui::test]
+async fn closing_the_agents_with_the_keyboard_or_menu_asks_while_they_work(
+    cx: &mut TestAppContext,
+) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "long task", cx);
+    assert_eq!(
+        project_activity("/code/app", cx),
+        Some(ActivityIndicatorKind::Running)
+    );
+
+    press(agents.into(), "cmd-shift-w", cx);
+    assert!(is_open(agents.into(), cx));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(active_thread(agents, cx).read_with(cx, |thread, _| thread.status.is_running()));
+
+    // The menu's command finds nothing of the window on its way when nothing has focus.
+    agents
+        .update(cx, |_, window, cx| {
+            window.blur(cx);
+            window.dispatch_action(Box::new(CloseWindow), cx);
+        })
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    assert!(is_open(agents.into(), cx));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Stop and Close");
+    cx.run_until_parked();
+    assert!(!is_open(agents.into(), cx));
+    assert_eq!(project_activity("/code/app", cx), None);
+    assert_eq!(active_window(cx), Some(editor));
+
+    // The same command still closes the editor.
+    press(editor, "cmd-shift-w", cx);
+    assert!(!is_open(editor, cx));
+}
+
+#[gpui::test]
+async fn an_agents_window_closed_in_any_way_leaves_no_activity(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "long task", cx);
+    agents
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    assert_eq!(project_activity("/code/app", cx), None);
+}
+
+/// Swaps from `agents` to `editor`, closes that and checks that the agents window took its place.
+#[track_caller]
+fn assert_kept_when_the_editor_closes(
+    agents: WindowHandle<AgentsWindow>,
+    editor: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
+    press(agents.into(), "cmd-i", cx);
+    assert!(!cx.is_window_on_screen(agents.into()));
+    press(editor, "cmd-shift-w", cx);
+    assert!(!is_open(editor, cx));
+    assert!(is_open(agents.into(), cx));
+    assert!(cx.is_window_on_screen(agents.into()));
+}
+
+#[gpui::test]
+async fn closing_the_editor_keeps_a_task_that_is_not_started(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    VisualTestContext::from_window(agents.into(), cx).simulate_input("a long description");
+    assert_kept_when_the_editor_closes(agents, editor, cx);
+    let prompt = agents
+        .read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
+        .expect("the agents window is open");
+    assert_eq!(prompt, "a long description");
+}
+
+#[gpui::test]
+async fn closing_the_editor_keeps_a_message_that_is_not_sent(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "quick fix", cx);
+    VisualTestContext::from_window(agents.into(), cx).simulate_input("and then");
+    press(agents.into(), "cmd-n", cx);
+    assert_kept_when_the_editor_closes(agents, editor, cx);
+}
+
+#[gpui::test]
+async fn closing_the_editor_keeps_a_session_that_starts(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    agents
+        .update(cx, |this, _, _| this.starting = true)
+        .expect("the agents window is open");
+    assert_kept_when_the_editor_closes(agents, editor, cx);
+}
+
+#[gpui::test]
+async fn quitting_asks_in_the_agents_window_while_they_work(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    let ask = |cx: &mut TestAppContext| {
+        let answer = cx.update(confirm_stopping_agents);
+        cx.run_until_parked();
+        answer
+    };
+    assert!(ask(cx).await, "there is no agents window");
+
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "quick fix", cx);
+    press(agents.into(), "cmd-i", cx);
+    assert!(ask(cx).await, "nothing works");
+    assert!(!cx.is_window_on_screen(agents.into()));
+
+    press(editor, "cmd-i", cx);
+    press(agents.into(), "cmd-n", cx);
+    start_session(agents, "/code/app", "long task", cx);
+    press(agents.into(), "cmd-i", cx);
+    for (button, agrees) in [("Cancel", false), ("Stop and Quit", true)] {
+        assert!(!cx.is_window_on_screen(agents.into()));
+        let answer = ask(cx);
+        assert!(cx.has_pending_prompt());
+        assert!(cx.is_window_on_screen(agents.into()), "the question shows");
+        cx.simulate_prompt_answer(button);
+        assert_eq!(answer.await, agrees);
+        press(agents.into(), "cmd-i", cx);
+    }
+}

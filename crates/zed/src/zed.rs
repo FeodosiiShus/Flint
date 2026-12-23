@@ -1281,6 +1281,13 @@ fn quit(_: &Quit, cx: &mut App) {
             }
         }
 
+        WAITING_QUIT_CONFIRMATION.store(true, atomic::Ordering::Release);
+        let may_stop_agents = cx.update(agents_window::confirm_stopping_agents).await;
+        WAITING_QUIT_CONFIRMATION.store(false, atomic::Ordering::Release);
+        if !may_stop_agents {
+            return Ok(());
+        }
+
         if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
             return Ok(());
         }
@@ -5969,6 +5976,73 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_before_stopping_agents(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(init);
+        cx.update(agents_window::init);
+        disable_autosave(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .session
+                    .get_or_insert_default()
+                    .restore_unsaved_buffers = Some(false);
+            });
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/dir1"), json!({"a.txt": "content a"}))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/dir1/a.txt"))],
+                app_state.clone(),
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let editor = cx.windows()[0];
+        // `App::quit` does nothing in tests, but the question about this change comes after the
+        // one about the agents.
+        cx.simulate_input(editor, "unsaved ");
+        let agents = cx
+            .update(|cx| agents_window::test_support::open_with_working_agent(editor, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_action(agents, zed_actions::agents_window::ToggleAgentsWindow);
+        assert!(!cx.is_window_on_screen(agents));
+
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?")
+        );
+        assert!(cx.is_window_on_screen(agents), "the question shows");
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(
+            !cx.has_pending_prompt(),
+            "it is asked once and goes no further"
+        );
+
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stop and Quit");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the change is asked about next");
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
     }
 
     #[gpui::test]

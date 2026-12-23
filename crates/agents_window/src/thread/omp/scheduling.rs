@@ -1076,7 +1076,7 @@ impl AgentThread {
             && self.supports_steering
             && self.turn_takes_messages()
         {
-            self.show_user_message(&message.text, cx);
+            self.show_user_message(&message, cx);
             self.steer(message, "followUp", cx);
         } else {
             self.queue.push(message);

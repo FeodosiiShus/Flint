@@ -1,7 +1,7 @@
 //! Sessions beyond the life of their agents: restarts, the history, names and deletion, driven
 //! with clicks and keys.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{Modifiers, TestAppContext};
 use parking_lot::Mutex;
@@ -17,7 +17,7 @@ use crate::{
         shell::install_every_harness,
         window::{add_session, echo_agent, init},
     },
-    thread::{self, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus},
+    thread::{self, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus},
     thread_store::{self, ThreadId, ThreadMetadata},
 };
 
@@ -909,4 +909,360 @@ async fn kiro_and_codex_learn_a_new_title_their_own_way(cx: &mut TestAppContext)
         assert!(window.rows().contains(&"  Shorter".to_string()));
         window.press("cmd-w");
     }
+}
+
+fn paste_image(window: &mut TestWindow, bytes: &[u8]) {
+    window
+        .cx
+        .write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes.to_vec(),
+        )));
+    window.press("cmd-v");
+}
+
+fn composer_text(window: &TestWindow) -> String {
+    window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session has an agent");
+        session.view.read(cx).composer().read(cx).text(cx)
+    })
+}
+
+/// Of each prompt the agents got, its text and how many images came with it.
+fn prompts(launcher: &FakeLauncher) -> Vec<(String, usize)> {
+    requests(launcher, "session/prompt")
+        .iter()
+        .map(|params| {
+            let blocks = params["prompt"].as_array().expect("the prompt has blocks");
+            let count = |kind| blocks.iter().filter(|block| block["type"] == kind).count();
+            let text = blocks.iter().filter_map(|block| block["text"].as_str());
+            (text.collect(), count("image"))
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn retry_keeps_what_waits_in_the_composer(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.type_text("look at ");
+    paste_image(&mut window, b"pixels");
+    let draft = composer_text(&window);
+    assert_eq!(draft, "look at [Image #1] ");
+
+    launcher.agent().exit();
+    window.draw();
+    window.press("enter");
+    assert_eq!(composer_text(&window), draft, "nobody takes the message");
+    window.click("retry-session");
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), draft);
+
+    window.type_text("please");
+    window.press("enter");
+    assert_eq!(
+        prompts(&launcher),
+        [
+            ("fix the build".to_string(), 0),
+            ("look at [Image #1] please".to_string(), 1)
+        ]
+    );
+}
+
+#[gpui::test]
+async fn an_unanswered_first_message_is_sent_again_with_its_images(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Codex, |message, _| {
+        method(message) == Some("session/prompt")
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    window.click("harness-pill-codex");
+    window.click("start-agent-session");
+    paste_image(&mut window, b"pixels");
+    window.type_text("fix this");
+    window.press("enter");
+    for attempts in 1..=3 {
+        assert_eq!(
+            prompts(&launcher),
+            vec![("[Image #1] fix this".to_string(), 1); attempts]
+        );
+        launcher.agent().exit();
+        window.draw();
+        window.click("retry-session");
+    }
+    assert_eq!(transcript(&window), ["user: [Image #1] fix this"]);
+}
+
+#[gpui::test]
+async fn retry_never_gives_up_a_stored_conversation(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    // This one does not say that it loads sessions.
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let is_initialize = method(message) == Some("initialize");
+        if is_initialize {
+            agent.respond(&message["id"], json!({"protocolVersion": 1}));
+        }
+        is_initialize
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    let before = stored(&window, id).expect("the session is stored");
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    assert_eq!(requests(&launcher, "session/new").len(), 1);
+    assert!(
+        matches!(status(&window), Some(ThreadStatus::Failed(reason)) if reason.contains("stored session"))
+    );
+    let after = stored(&window, id).expect("the session is still stored");
+    assert_eq!(after.session_id, before.session_id);
+}
+
+#[gpui::test]
+async fn an_agent_signed_in_from_the_terminal_can_do_all_it_does(cx: &mut TestAppContext) {
+    let signed_in = Arc::new(Mutex::new(false));
+    let launcher = agent(Harness::KiroCli, {
+        let signed_in = signed_in.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") if !*signed_in.lock() => {
+                    agent.respond(id, json(thread::kiro::fixtures::INITIALIZE_SIGNED_OUT));
+                    true
+                }
+                Some("session/new") if !*signed_in.lock() => {
+                    agent.send(json!({"jsonrpc": "2.0", "id": id,
+                        "error": json(thread::kiro::fixtures::AUTH_REQUIRED)}));
+                    true
+                }
+                _ => false,
+            }
+        }
+    });
+    let app_state = app(cx).await;
+    let mut window = open(app_state, launcher.clone(), cx);
+    window.click("harness-pill-kiro-cli");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    assert_eq!(prompts(&launcher), []);
+
+    *signed_in.lock() = true;
+    window.click("sign-in-done");
+    let id = window.active().expect("the session is shown");
+    assert_eq!(prompts(&launcher), [("fix the build".to_string(), 0)]);
+    assert_eq!(
+        transcript(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+    paste_image(&mut window, b"pixels");
+    assert_eq!(composer_text(&window), "[Image #1] ");
+    let offers_past_conversations = window.view.read_with(&window.cx, |this, cx| {
+        this.active_session()
+            .is_some_and(|session| session.thread.read(cx).can_resume())
+    });
+    assert!(offers_past_conversations);
+
+    let before = stored(&window, id).expect("the session is stored");
+    let sessions_before = requests(&launcher, "session/new").len();
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    let loads = requests(&launcher, "session/load");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["sessionId"], before.session_id.as_ref());
+    assert_eq!(requests(&launcher, "session/new").len(), sessions_before);
+    assert_eq!(
+        stored(&window, id).map(|stored| stored.session_id),
+        Some(before.session_id)
+    );
+}
+
+/// Opens the past conversations of the active session and picks the first one.
+fn resume_first_past_session(window: &mut TestWindow) {
+    window.click("thread-history");
+    for _ in 0..2 {
+        window.cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        window.cx.run_until_parked();
+    }
+    window.press("enter");
+}
+
+#[gpui::test]
+async fn resuming_a_session_another_agent_works_in_shows_that_one(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let working_session = recorded(Harness::ClaudeCode).1["sessionId"].clone();
+    let launcher = agent(Harness::ClaudeCode, {
+        let working_session = working_session.clone();
+        move |message, agent| match method(message) {
+            Some("session/list") => {
+                agent.respond(
+                    &message["id"],
+                    json!({"sessions": [
+                        {"sessionId": working_session, "cwd": "/code/app", "title": "long task"}
+                    ]}),
+                );
+                true
+            }
+            Some("session/prompt") => message["params"]["prompt"][0]["text"] == "long task",
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let working = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "long task",
+        &mut window.cx,
+    );
+    let other = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "quick task",
+        &mut window.cx,
+    );
+    // The first session of every launched agent is numbered on, so only this one has the id.
+    assert_ne!(
+        stored(&window, other).map(|stored| json!(stored.session_id.as_ref())),
+        Some(working_session)
+    );
+
+    resume_first_past_session(&mut window);
+    assert_eq!(window.active(), Some(working));
+    assert_eq!(requests(&launcher, "session/load").len(), 0);
+    assert_eq!(stored_count(&window), 2);
+    window.type_text("hello");
+    assert_eq!(composer_text(&window), "hello", "it has the keyboard");
+
+    // Once it is done, another agent may go on in it.
+    let id = launcher.agents.lock()[0]
+        .received
+        .lock()
+        .iter()
+        .find(|message| method(message) == Some("session/prompt"))
+        .map(|message| message["id"].clone())
+        .expect("the agent works");
+    launcher.agents.lock()[0].respond(&id, json!({"stopReason": "end_turn"}));
+    window.cx.run_until_parked();
+    window.click(&row(other));
+    resume_first_past_session(&mut window);
+    assert_eq!(window.active(), Some(working));
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(stored_count(&window), 2);
+}
+
+#[gpui::test]
+async fn an_old_conversation_does_not_choose_the_model_of_new_ones(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Omp, |message, agent| match method(message) {
+        Some("session/list") => {
+            agent.respond(
+                &message["id"],
+                json!({"sessions": [{"sessionId": "old", "cwd": "/code/app", "title": "old"}]}),
+            );
+            true
+        }
+        Some("session/load") => {
+            let mut answer = recorded(Harness::Omp).1;
+            answer["configOptions"][1]["currentValue"] = json!("otherco/other-pro");
+            agent.respond(&message["id"], answer);
+            true
+        }
+        Some("session/set_config_option") => {
+            let mut options = recorded(Harness::Omp).1["configOptions"].clone();
+            options[1]["currentValue"] = message["params"]["value"].clone();
+            agent.respond(&message["id"], json!({"configOptions": options}));
+            true
+        }
+        _ => false,
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+    let model = |window: &TestWindow| {
+        window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session()?;
+            let option = session.thread.read(cx).option(OptionCategory::Model)?;
+            Some(option.current.to_string())
+        })
+    };
+    let remembered = |window: &mut TestWindow| {
+        let shown = window.view.read_with(&window.cx, |this, _| {
+            this.remembered_models.get(&Harness::Omp).cloned()
+        });
+        let stored = window.stored(&crate::model_key(Harness::Omp));
+        assert_eq!(shown.as_ref().map(|model| model.to_string()), stored);
+        stored
+    };
+    resume_first_past_session(&mut window);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(model(&window).as_deref(), Some("otherco/other-pro"));
+    assert_eq!(remembered(&mut window), None);
+
+    window.view.update(&mut window.cx, |this, cx| {
+        let session = this.active_session().expect("the session is shown");
+        session.thread.update(cx, |thread, cx| {
+            thread.set_option("model", "fakeco/fake-small".into(), cx)
+        });
+    });
+    window.cx.run_until_parked();
+    assert_eq!(
+        remembered(&mut window).as_deref(),
+        Some("fakeco/fake-small"),
+        "the user picked this one"
+    );
+}
+
+#[gpui::test]
+async fn the_keyboard_never_leaves_the_window(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher, cx);
+    add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.click("browse-session-files");
+    window.click("inspector-filter");
+    window.type_text("main");
+    assert_eq!(composer_text(&window), "");
+    window.press("cmd-shift-r");
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    window.draw();
+    assert_eq!(window.bounds("agents-inspector"), None);
+    window.type_text("hello");
+    assert_eq!(composer_text(&window), "hello");
+
+    // Whatever had the focus and is gone gives it back.
+    window.cx.update(|window, cx| {
+        let gone = cx.focus_handle();
+        window.focus(&gone, cx);
+    });
+    window.draw();
+    window.type_text(" again");
+    assert_eq!(composer_text(&window), "hello again");
+    window.press("cmd-n");
+    assert_eq!(window.active(), None);
+    window.cx.update(|window, cx| window.blur(cx));
+    window.draw();
+    window.type_text("next task");
+    window.view.read_with(&window.cx, |this, cx| {
+        assert_eq!(this.prompt_editor.read(cx).text(cx), "next task")
+    });
 }

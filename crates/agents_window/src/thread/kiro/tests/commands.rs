@@ -2,8 +2,10 @@
 //! frames Kiro CLI 3.13.0 sent, and whose `kiro-cli` and files are fakes.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -330,6 +332,36 @@ async fn kiros_login_runs_in_flints_terminal(cx: &mut TestAppContext) {
         "Kiro's login runs in the terminal, not through authenticate"
     );
     assert_eq!(requests(&launcher, "session/new").len(), 3);
+}
+
+#[gpui::test]
+async fn a_chat_another_agent_works_in_is_not_loaded(cx: &mut TestAppContext) {
+    let launcher = kiro(|_, _| false);
+    let thread = start(&launcher, cx);
+    let cli = with_cli(&thread, cx);
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    thread.update(cx, |thread, _| {
+        let shown = shown.clone();
+        thread.set_show_running_session(move |id, _| {
+            shown.borrow_mut().push(id.to_string());
+            true
+        })
+    });
+    cli.answer(
+        true,
+        json!({"kind": "importSession", "data": {"path": "/home/dev/.kiro/sessions/2c361d8aa69e8e9d/cli_ce54aac4"}}),
+    );
+    cli.answer(
+        true,
+        json!({"kind": "ensureSession", "data": {"sessionId": "cli_ce54aac4"}}),
+    );
+    send(&thread, "/chat load chat.zip", cx);
+    assert_eq!(*shown.borrow(), ["cli_ce54aac4"]);
+    assert!(requests(&launcher, "session/load").is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.session_id(), Some(session_id().as_str()));
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
 }
 
 #[gpui::test]

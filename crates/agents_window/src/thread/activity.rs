@@ -218,10 +218,13 @@ impl AgentThread {
                 .any(|entry| matches!(entry, ThreadEntry::User { .. }))
     }
 
-    pub(super) fn show_user_message(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.push_user_entry(text.to_string());
+    pub(super) fn show_user_message(&mut self, message: &UserMessage, cx: &mut Context<Self>) {
+        if !self.has_conversation() {
+            self.first_message = Some(message.clone());
+        }
+        self.push_user_entry(message.text.clone());
         if !self.has_agent_title && self.title == UNTITLED {
-            self.title = crate::harness::session_title(Some(text));
+            self.title = crate::harness::session_title(Some(message.text.as_ref()));
             cx.emit(ThreadEvent::TitleChanged);
         }
     }
