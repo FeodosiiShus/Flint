@@ -2811,6 +2811,23 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_platform_composites_orbits(&mut self, composites_orbits: bool) {
+        if let Some(window) = self.platform_window.as_test() {
+            window.set_composites_orbits(composites_orbits);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn composited_orbits(&self) -> &[CompositedOrbit] {
+        &self.composited_orbits
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_scene_driven_orbits(&self) -> bool {
+        self.rendered_frame.scene.has_orbits()
+    }
+
     /// Returns the backdrops in the most recently rendered frame's scene, so tests can assert
     /// which surfaces blur what lies behind them.
     #[cfg(any(test, feature = "test-support"))]

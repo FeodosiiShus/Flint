@@ -242,7 +242,8 @@ impl Scene {
         }
 
         let reach = orbiting.orbit.reach(quad.bounds);
-        if !mask_leaves_whole(&quad.content_mask, reach)
+        let mask = &quad.content_mask;
+        if !rounded_bounds_contain(mask.bounds, &mask.corner_radii, reach)
             || self.is_painted_over(orbiting, above, reach)
         {
             return None;
@@ -280,6 +281,7 @@ impl Scene {
             .skip(orbiting.index + 1)
             .any(|(index, quad)| {
                 overlaps(&quad.bounds, &quad.content_mask)
+                    && !quad.paints_nothing_in(reach)
                     && !above.iter().any(|other| other.index == index)
             })
             || self
@@ -509,39 +511,29 @@ struct OrbitingQuad {
     composited: Option<CompositedOrbit>,
 }
 
-fn mask_leaves_whole(mask: &ContentMask<ScaledPixels>, area: Bounds<ScaledPixels>) -> bool {
-    let bounds = &mask.bounds;
-    let radii = &mask.corner_radii;
-    let inside = area.left() >= bounds.left()
-        && area.top() >= bounds.top()
-        && area.right() <= bounds.right()
-        && area.bottom() <= bounds.bottom();
-    let corners = [
-        (bounds.origin, radii.top_left),
-        (
-            point(bounds.right() - radii.top_right, bounds.top()),
-            radii.top_right,
-        ),
-        (
-            point(
-                bounds.right() - radii.bottom_right,
-                bounds.bottom() - radii.bottom_right,
-            ),
-            radii.bottom_right,
-        ),
-        (
-            point(bounds.left(), bounds.bottom() - radii.bottom_left),
-            radii.bottom_left,
-        ),
-    ];
-    inside
-        && corners.into_iter().all(|(origin, radius)| {
-            area.intersect(&Bounds {
-                origin,
-                size: size(radius, radius),
-            })
-            .is_empty()
-        })
+fn rounded_bounds_contain(
+    bounds: Bounds<ScaledPixels>,
+    radii: &Corners<ScaledPixels>,
+    area: Bounds<ScaledPixels>,
+) -> bool {
+    let left = area.left() - bounds.left();
+    let top = area.top() - bounds.top();
+    let right = bounds.right() - area.right();
+    let bottom = bounds.bottom() - area.bottom();
+    [
+        (left, top, radii.top_left),
+        (right, top, radii.top_right),
+        (right, bottom, radii.bottom_right),
+        (left, bottom, radii.bottom_left),
+    ]
+    .into_iter()
+    .all(|(horizontal, vertical, radius)| {
+        let (horizontal, vertical, radius) = (horizontal.0, vertical.0, radius.0);
+        let beside_the_corner = horizontal >= radius || vertical >= radius;
+        let inside_the_arc =
+            (radius - horizontal).powi(2) + (radius - vertical).powi(2) <= radius.powi(2);
+        horizontal >= 0. && vertical >= 0. && (beside_the_corner || inside_the_arc)
+    })
 }
 
 #[derive(Clone)]
@@ -879,6 +871,22 @@ pub struct Quad {
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
     pub border_widths: Edges<ScaledPixels>,
+}
+
+impl Quad {
+    fn paints_nothing_in(&self, area: Bounds<ScaledPixels>) -> bool {
+        const ANTIALIASING: ScaledPixels = ScaledPixels(1.);
+        let widths = &self.border_widths;
+        let inside_border = Bounds::from_corners(
+            self.bounds.origin + point(widths.left + ANTIALIASING, widths.top + ANTIALIASING),
+            self.bounds.bottom_right()
+                - point(widths.right + ANTIALIASING, widths.bottom + ANTIALIASING),
+        );
+        self.background.is_transparent()
+            && (self.border_color.is_transparent()
+                || *widths == Edges::default()
+                || rounded_bounds_contain(inside_border, &self.corner_radii, area))
+    }
 }
 
 impl From<Quad> for Primitive {
@@ -1522,6 +1530,63 @@ mod tests {
         assert_eq!(tags(&scene), [1., 4.]);
         scene.advance_orbits(Duration::ZERO);
         assert_eq!(displaced_tags(&scene), [4.]);
+    }
+
+    #[test]
+    fn a_frame_covers_an_orbit_only_under_its_border() {
+        let hands_over = |bounds: Bounds<ScaledPixels>, change: fn(&mut Quad)| {
+            let mut scene = Scene::default();
+            let dot_area = area(REST_X, 100.);
+            let mut dot = tagged_quad(1., dot_area);
+            dot.background = Hsla::default().into();
+            scene.insert_orbiting_quad(dot, orbit(10., 0.));
+            let mut frame = tagged_quad(2., bounds);
+            frame.background = Hsla::default().opacity(0.).into();
+            frame.border_color = Hsla {
+                a: 1.,
+                ..Hsla::default()
+            };
+            frame.border_widths = Edges::all(ScaledPixels(2.));
+            frame.corner_radii = Corners::all(ScaledPixels(20.));
+            change(&mut frame);
+            scene.insert_primitive(frame);
+            scene.finish();
+            let mut handed_over = Vec::new();
+            scene.hand_over_orbits(1., &mut handed_over);
+            handed_over.len() == 1
+        };
+        let around = Bounds {
+            origin: point(ScaledPixels(20.), ScaledPixels(20.)),
+            size: size(ScaledPixels(300.), ScaledPixels(300.)),
+        };
+        let border_through_the_orbit = Bounds {
+            origin: point(ScaledPixels(20.), ScaledPixels(101.)),
+            size: size(ScaledPixels(300.), ScaledPixels(300.)),
+        };
+        let pill = Bounds {
+            origin: point(ScaledPixels(70.), ScaledPixels(74.)),
+            size: size(ScaledPixels(200.), ScaledPixels(56.)),
+        };
+
+        assert!(hands_over(around, |_| {}));
+        assert!(hands_over(pill, |frame| {
+            frame.corner_radii = Corners::all(ScaledPixels(28.))
+        }));
+        assert!(!hands_over(pill, |frame| {
+            frame.bounds.origin.x = ScaledPixels(87.);
+            frame.corner_radii = Corners::all(ScaledPixels(28.));
+        }));
+        assert!(!hands_over(border_through_the_orbit, |_| {}));
+        assert!(hands_over(border_through_the_orbit, |frame| {
+            frame.border_color = Hsla::default().opacity(0.)
+        }));
+        assert!(!hands_over(around, |frame| {
+            frame.background = Hsla {
+                a: 1.,
+                ..Hsla::default()
+            }
+            .into()
+        }));
     }
 
     #[test]

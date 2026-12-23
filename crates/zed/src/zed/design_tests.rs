@@ -726,6 +726,44 @@ fn simulate_terminal_command(
 }
 
 #[test]
+fn activity_indicators_move_without_redrawing_the_window() {
+    const DOTS_PER_INDICATOR: usize = 5;
+    run_design_test(async |cx| {
+        let (mut project, _) = open_design_project(cx).await;
+        let workspace = project.workspace.clone();
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        project
+            .cx
+            .update(|window, _| window.set_platform_composites_orbits(true));
+        let terminal = add_terminal_tab(&mut project, &workspace);
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
+
+        let mut assert_composited = |project: &mut Project, terminal_tab: &str| {
+            redraw(project);
+            let (composited, scene_driven) = project.cx.update(|window, _| {
+                (
+                    window.composited_orbits().len(),
+                    window.has_scene_driven_orbits(),
+                )
+            });
+            assert_eq!(
+                composited,
+                2 * DOTS_PER_INDICATOR,
+                "the project tab and the {terminal_tab} terminal tab hand their dots over"
+            );
+            assert!(
+                !scene_driven,
+                "no dot of the {terminal_tab} terminal tab makes the window present frames"
+            );
+        };
+        assert_composited(&mut project, "active");
+
+        open_file(&mut project, "long_a.txt").await;
+        assert_composited(&mut project, "background");
+    });
+}
+
+#[test]
 fn an_agent_in_a_terminal_tab_shows_on_its_project_tab() {
     run_design_test(async |cx| {
         let (mut project, fs) = open_design_project(cx).await;
