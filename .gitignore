@@ -42,3 +42,6 @@ xcuserdata/
 
 .local*
 .cache
+
+# Results of `claude plugin eval`
+/.agents/skills/*/evals/results/
