@@ -24,8 +24,11 @@ Click the branch name at the right end of the title bar. From this popup you can
 
 ## What Flint does with your changes
 
+- **Files that aren't in Git**: checkout, merge, rebase, pull, cherry-pick, revert, reset and unstash never replace an untracked or ignored file, such as your own `.env`. Flint stops before anything changes and lists the files. Move or rename them, then repeat the operation.
 - **Checkout and merge**: if your local changes are in the way, Flint offers to stash them, run the operation and bring them back.
 - **Rebase and update**: Flint stashes local changes when it needs to, without asking, and restores them afterwards.
+- **Unfinished merge, cherry-pick or revert**: Flint doesn't stash until you complete or abort it, because stashing would make Git forget it.
+- **Stash**: `git: stash tracked` takes only the changes to files that are already in Git. New files that you staged stay staged and don't get into the stash.
 - **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
 - **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification closes after five seconds. Deleting a remote branch asks first.
 
@@ -43,7 +46,9 @@ Click the branch name at the right end of the title bar. From this popup you can
 
 `⌘K` opens the commit window. If you staged nothing, Flint commits all changes to tracked files. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
 
-If a commit fails, for example because of a hook, Flint keeps your message and shows the output.
+If a commit fails, for example because of a hook, Flint keeps your message and shows the output. What was staged stays as it was.
+
+Lines of the message that start with `#` are kept, unless the message comes from a commit template or from Git's own merge message.
 
 If the remote has commits that you don't, Flint offers to merge or rebase and then pushes again.
 

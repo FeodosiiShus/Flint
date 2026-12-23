@@ -7,7 +7,7 @@ use git::status::StageStatus;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use language::Point;
 use picker::PickerDelegate as _;
-use project::trusted_worktrees::{DbTrustedPaths, PathTrust, TrustedWorktrees};
+use project::trusted_worktrees::DbTrustedPaths;
 use serde_json::json;
 use settings::SettingsStore;
 use util::test::TempTree;
@@ -15,6 +15,7 @@ use workspace::MultiWorkspace;
 
 use super::*;
 use crate::branch_operations::branch_notification::BranchNotification;
+use crate::branch_operations::operation_tests::trust_all_worktrees;
 use crate::commit_view::{ApplyCurrentStash, CommitView, DropCurrentStash};
 use crate::project_diff::DeployBranchDiff;
 use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
@@ -236,20 +237,7 @@ impl Harness {
         project
             .update(cx, |project, cx| project.git_scans_complete(cx))
             .await;
-        let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
-        let worktrees = worktree_store.read_with(cx, |store, cx| {
-            store
-                .worktrees()
-                .map(|worktree| PathTrust::Worktree(worktree.read(cx).id()))
-                .collect()
-        });
-        cx.update(|cx| {
-            TrustedWorktrees::try_get_global(cx)
-                .expect("worktree trust is initialized")
-                .update(cx, |trusted_worktrees, cx| {
-                    trusted_worktrees.trust(&worktree_store, worktrees, cx)
-                })
-        });
+        trust_all_worktrees(&project, cx);
         cx.run_until_parked();
         project.read_with(cx, |project, _| {
             project.languages().add(Arc::new(language::Language::new(
@@ -849,6 +837,7 @@ async fn staging_a_resolved_conflict_and_committing_creates_a_merge_commit(
     assert_eq!(resolve(&root, "HEAD^2"), side);
     assert_eq!(git(&root, &["show", "HEAD:file.txt"]), "merged");
     assert!(git(&root, &["log", "-1", "--format=%s"]).starts_with("Merge branch 'side'"));
+    assert!(!git(&root, &["log", "-1", "--format=%B"]).contains('#'));
 }
 
 #[gpui::test]
@@ -932,6 +921,47 @@ async fn a_multi_line_message_is_committed_with_its_line_breaks(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn message_lines_starting_with_a_hash_are_committed(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    git(&root, &["config", "commit.cleanup", "default"]);
+    commit_file(&root, "a.txt", "a\n", "base");
+    write(&root, "a.txt", "changed\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    let message = "#42 Fix login\n\n# Steps\ndone";
+    harness.set_message(message);
+
+    harness.commit().await;
+
+    assert_eq!(git(&root, &["log", "-1", "--format=%B"]), message);
+}
+
+#[gpui::test]
+async fn comment_lines_of_the_commit_template_are_not_committed(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    let template = "\n# Explain why.\n# Keep it short.\n";
+    write(&root, ".git/commit-template", template);
+    git(
+        &root,
+        &["config", "commit.template", ".git/commit-template"],
+    );
+    write(&root, "a.txt", "changed\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness
+        .wait_for("the commit template", |harness| {
+            harness.message() == template
+        })
+        .await;
+    harness.set_message(&format!("Fix login{template}"));
+
+    harness.commit().await;
+
+    assert_eq!(git(&root, &["log", "-1", "--format=%B"]), "Fix login");
+}
+
+#[gpui::test]
 async fn a_whitespace_only_message_commits_nothing(cx: &mut TestAppContext) {
     let (directory, root) = new_repository(cx);
     commit_file(&root, "a.txt", "a\n", "base");
@@ -986,6 +1016,33 @@ async fn a_failing_pre_commit_hook_keeps_the_message_and_the_head(cx: &mut TestA
     assert_eq!(harness.message(), "Refused by the hook");
     assert_eq!(harness.notice_titles(), ["Commit failed with error"]);
     assert_eq!(read(&root, "a.txt"), "changed\n");
+}
+
+#[gpui::test]
+async fn a_commit_retried_after_a_failing_hook_contains_the_fixed_file(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    install_hook(
+        &root,
+        "pre-commit",
+        "! git grep --cached -q broken -- a.txt",
+    );
+    write(&root, "a.txt", "broken\n");
+    let before = head(&root);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Retried");
+
+    harness.commit().await;
+
+    assert_eq!(head(&root), before);
+    assert_eq!(status(&root), [" M a.txt"]);
+
+    write(&root, "a.txt", "fixed\n");
+    harness.commit().await;
+
+    assert_eq!(git(&root, &["show", "HEAD:a.txt"]), "fixed");
+    assert_eq!(status(&root), Vec::<String>::new());
 }
 
 #[gpui::test]
@@ -1360,6 +1417,32 @@ async fn a_pop_that_would_overwrite_local_work_keeps_both(cx: &mut TestAppContex
         .await;
 
     assert_eq!(read(&root, "a.txt"), "local\n");
+    assert_eq!(stashes(&root), ["On main: kept"]);
+}
+
+#[gpui::test]
+async fn a_pop_that_cannot_restore_an_untracked_file_reports_it_and_keeps_the_stash(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "one\n", "one");
+    write(&root, "a.txt", "stashed\n");
+    write(&root, "new.txt", "stashed\n");
+    git(
+        &root,
+        &["stash", "push", "-q", "--include-untracked", "-m", "kept"],
+    );
+    write(&root, "new.txt", "local\n");
+    let mut harness = Harness::open(cx, directory).await;
+
+    harness.run(StashPop);
+    harness
+        .wait_for("the failure", |harness| {
+            harness.notice_titles() == ["Unstash failed"]
+        })
+        .await;
+
+    assert_eq!(read(&root, "new.txt"), "local\n");
     assert_eq!(stashes(&root), ["On main: kept"]);
 }
 

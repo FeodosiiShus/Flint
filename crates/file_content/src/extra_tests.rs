@@ -28,7 +28,10 @@ macro_rules! encode_cases {
         $(
             #[test]
             fn $name() {
-                assert_eq!(encode_text(String::from($text), $encoding, $bom), $expected);
+                assert_eq!(
+                    encode_text(String::from($text), $encoding, $bom).unwrap(),
+                    $expected
+                );
             }
         )*
     };
@@ -221,13 +224,13 @@ encode_cases!(
 );
 
 fn roundtrip(text: &str, encoding: &'static Encoding, bom: bool) {
-    let bytes = encode_text(text.to_string(), encoding, bom);
+    let bytes = encode_text(text.to_string(), encoding, bom).unwrap();
     let decoded = decode_text(bytes.clone()).expect("encoded text decodes");
     assert_eq!(decoded.text, text);
     assert_eq!(decoded.has_bom, bom);
     assert_eq!(decoded.encoding, encoding);
     assert_eq!(
-        encode_text(decoded.text, decoded.encoding, decoded.has_bom),
+        encode_text(decoded.text, decoded.encoding, decoded.has_bom).unwrap(),
         bytes
     );
 }
@@ -325,7 +328,7 @@ fn decode_text_utf8_bom_strips_bom() {
 
 #[test]
 fn decode_text_utf16le_bom_decodes() {
-    let bytes = encode_text("hello".to_string(), UTF_16LE, true);
+    let bytes = encode_text("hello".to_string(), UTF_16LE, true).unwrap();
     let decoded = decode_text(bytes).expect("utf16le decodes");
     assert_eq!(decoded.text, "hello");
     assert_eq!(decoded.encoding, UTF_16LE);
@@ -334,7 +337,7 @@ fn decode_text_utf16le_bom_decodes() {
 
 #[test]
 fn decode_text_utf16be_bom_decodes() {
-    let bytes = encode_text("hello".to_string(), UTF_16BE, true);
+    let bytes = encode_text("hello".to_string(), UTF_16BE, true).unwrap();
     let decoded = decode_text(bytes).expect("utf16be decodes");
     assert_eq!(decoded.text, "hello");
     assert_eq!(decoded.encoding, UTF_16BE);
@@ -347,7 +350,8 @@ fn decode_text_utf16le_without_bom_detected() {
         "this is a long enough utf-16 string for detection".to_string(),
         UTF_16LE,
         false,
-    );
+    )
+    .unwrap();
     let decoded = decode_text(bytes).expect("utf16le decodes");
     assert_eq!(
         decoded.text,
@@ -363,7 +367,8 @@ fn decode_text_utf16be_without_bom_detected() {
         "this is a long enough utf-16 string for detection".to_string(),
         UTF_16BE,
         false,
-    );
+    )
+    .unwrap();
     let decoded = decode_text(bytes).expect("utf16be decodes");
     assert_eq!(
         decoded.text,
@@ -575,7 +580,7 @@ fn decoding_reader_handles_one_byte_target_buffers() {
 
 #[test]
 fn decoding_reader_windows1252_decodes() {
-    let bytes = encode_text("café déjà".to_string(), encoding_rs::WINDOWS_1252, false);
+    let bytes = encode_text("café déjà".to_string(), encoding_rs::WINDOWS_1252, false).unwrap();
     let mut data = io::Cursor::new(bytes);
     let mut reader = DecodingReader::new(&mut data, encoding_rs::WINDOWS_1252);
     let mut output = String::new();
@@ -586,7 +591,7 @@ fn decoding_reader_windows1252_decodes() {
 
 #[test]
 fn decoding_reader_utf16le_decodes() {
-    let bytes = encode_text("hello".to_string(), UTF_16LE, false);
+    let bytes = encode_text("hello".to_string(), UTF_16LE, false).unwrap();
     let mut data = io::Cursor::new(bytes);
     let mut reader = DecodingReader::new(&mut data, UTF_16LE);
     let mut output = String::new();
@@ -744,13 +749,13 @@ fn read_byte_header_and_decode_byte_header_agree_on_utf8_bom() {
 fn encode_text_utf8_without_bom_returns_original_bytes() {
     let text = "αβγ".to_string();
     let expected = text.as_bytes().to_vec();
-    assert_eq!(encode_text(text, UTF_8, false), expected);
+    assert_eq!(encode_text(text, UTF_8, false).unwrap(), expected);
 }
 
 #[test]
 fn encode_text_utf16le_roundtrips_all_bmp_ranges() {
     let text = "\u{0000}\u{007F}\u{0080}\u{07FF}\u{0800}\u{FFFF}";
-    let bytes = encode_text(text.to_string(), UTF_16LE, false);
+    let bytes = encode_text(text.to_string(), UTF_16LE, false).unwrap();
     assert_eq!(bytes.len(), text.encode_utf16().count() * 2);
     let (decoded, _, _) = UTF_16LE.decode(&bytes);
     assert_eq!(decoded, text);
@@ -759,7 +764,7 @@ fn encode_text_utf16le_roundtrips_all_bmp_ranges() {
 #[test]
 fn encode_text_utf16be_roundtrips_all_bmp_ranges() {
     let text = "\u{0000}\u{007F}\u{0080}\u{07FF}\u{0800}\u{FFFF}";
-    let bytes = encode_text(text.to_string(), UTF_16BE, false);
+    let bytes = encode_text(text.to_string(), UTF_16BE, false).unwrap();
     assert_eq!(bytes.len(), text.encode_utf16().count() * 2);
     let (decoded, _, _) = UTF_16BE.decode(&bytes);
     assert_eq!(decoded, text);
@@ -767,7 +772,7 @@ fn encode_text_utf16be_roundtrips_all_bmp_ranges() {
 
 #[test]
 fn encode_text_utf16_surrogate_pair_is_four_bytes() {
-    let bytes = encode_text("😀".to_string(), UTF_16LE, false);
+    let bytes = encode_text("😀".to_string(), UTF_16LE, false).unwrap();
     assert_eq!(bytes.len(), 4);
 }
 

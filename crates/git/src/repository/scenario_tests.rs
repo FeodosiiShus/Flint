@@ -1,3 +1,5 @@
+mod contract_tests;
+
 use super::*;
 use crate::status::DiffStat;
 use gpui::TestAppContext;
@@ -2066,6 +2068,7 @@ async fn a_rebase_conflict_in_a_linked_worktree_is_resolved_and_continued_there(
     let start = RebaseAction::Start {
         upstream: "main".to_string(),
         branch: None,
+        fork_point: false,
     };
 
     let outcome = repository.rebase(start, environment()).await.unwrap();
@@ -2123,6 +2126,7 @@ async fn rebasing_onto_a_branch_that_shares_its_name_with_a_tag_uses_the_branch(
             RebaseAction::Start {
                 upstream: "release".to_string(),
                 branch: None,
+                fork_point: false,
             },
             environment(),
         )
@@ -2476,7 +2480,7 @@ async fn writing_index_text_stages_it_without_touching_the_file(cx: &mut TestApp
         .await
         .unwrap();
     assert_eq!(git(&main, &["show", ":file.txt"]), "partially staged");
-    assert!(git(&main, &["ls-files", "--stage", "file.txt"]).starts_with("100755 "));
+    assert!(git(&main, &["ls-files", "--stage", "file.txt"]).starts_with("100644 "));
     assert_eq!(read(&main, "file.txt"), "working\n");
 
     repository

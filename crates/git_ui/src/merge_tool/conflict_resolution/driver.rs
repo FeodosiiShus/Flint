@@ -53,17 +53,11 @@ const UNSTASH_UNRESOLVED_MESSAGE: &str =
 const LOCAL_CHANGES_NOT_RESTORED_TITLE: &str = "Local changes were not restored";
 const RESTORED_WITH_CONFLICTS_TITLE: &str = "Local changes were restored with conflicts";
 const RESTORED_WITH_CONFLICTS_MESSAGE: &str = "Your uncommitted changes were saved to stash.<br/>Unstash is not complete, you have unresolved merges in your working tree<br/>Resolve conflicts and drop the stash.";
-const NO_CHANGES_INDICATOR: &str = "No changes - did you forget to use 'git add'?";
-const STOPPED_FOR_EDITING_INDICATOR: &str = "You can amend the commit now";
-const REBASE_CONFLICT_INDICATORS: [&str; 7] = [
-    "Merge conflict in",
-    "after resolving the conflicts, mark the corrected paths",
-    "After resolving the conflicts, mark them with",
-    "Resolve all conflicts manually, mark them as resolved with",
-    "You must edit all merge conflicts",
-    "Failed to merge in the changes",
-    "could not apply",
+const EMPTY_COMMIT_INDICATORS: [&str; 2] = [
+    "No changes - did you forget to use 'git add'?",
+    "The previous cherry-pick is now empty",
 ];
+const STOPPED_FOR_EDITING_INDICATOR: &str = "You can amend the commit now";
 
 #[derive(Clone)]
 pub(crate) struct ConflictContext {
@@ -406,10 +400,9 @@ pub(super) fn proceed_plan(behavior: ResolverBehavior, hook: Hook) -> ProceedPla
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RebaseStop {
+pub(crate) enum RebaseStop {
     NothingToCommit,
     StoppedForEditing,
-    Conflict,
     Other,
 }
 
@@ -417,13 +410,11 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 
-pub(super) fn classify_rebase_stop(output: &str) -> RebaseStop {
-    if REBASE_CONFLICT_INDICATORS
+pub(crate) fn classify_rebase_stop(output: &str) -> RebaseStop {
+    if EMPTY_COMMIT_INDICATORS
         .iter()
         .any(|indicator| contains_ignore_case(output, indicator))
     {
-        RebaseStop::Conflict
-    } else if contains_ignore_case(output, NO_CHANGES_INDICATOR) {
         RebaseStop::NothingToCommit
     } else if contains_ignore_case(output, STOPPED_FOR_EDITING_INDICATOR) {
         RebaseStop::StoppedForEditing
@@ -453,6 +444,14 @@ pub(super) fn plain_notification_text(markup: &str) -> String {
     }
     text.push_str(remaining);
     text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
+}
+
+pub(crate) fn stopped_for_editing_notice() -> BranchNotice {
+    BranchNotice::info("").title(REBASE_STOPPED_FOR_EDITING_TITLE)
+}
+
+pub(crate) fn rebase_error_notice(message: &str) -> BranchNotice {
+    BranchNotice::error(message.trim().to_string()).title(REBASE_ERROR_TITLE)
 }
 
 fn error_message(error: &anyhow::Error) -> String {
@@ -785,37 +784,30 @@ impl Resolver {
             match self.run_rebase(action, cx).await {
                 Ok(RebaseOutcome::Completed { .. }) => return true,
                 Ok(RebaseOutcome::Aborted) => return false,
-                Ok(RebaseOutcome::Conflicted { output }) => match self.dialog_cycle(cx).await {
+                Ok(RebaseOutcome::Conflicted { .. }) => match self.dialog_cycle(cx).await {
                     Err(error) => {
                         self.notify_exception(&error, cx);
                         return false;
                     }
                     Ok(DialogCycle::AllMerged { .. }) => action = RebaseAction::Continue,
-                    Ok(DialogCycle::Remain { .. }) => {
+                    Ok(DialogCycle::Remain { .. } | DialogCycle::NothingToMerge) => {
                         self.notify_unresolved_remain(cx);
                         return false;
                     }
-                    Ok(DialogCycle::NothingToMerge) => match classify_rebase_stop(&output) {
-                        RebaseStop::NothingToCommit => action = RebaseAction::Skip,
-                        RebaseStop::StoppedForEditing => {
-                            self.notify(
-                                BranchNotice::info("").title(REBASE_STOPPED_FOR_EDITING_TITLE),
-                                cx,
-                            );
-                            return false;
-                        }
-                        RebaseStop::Conflict => {
-                            self.notify_unresolved_remain(cx);
-                            return false;
-                        }
-                        RebaseStop::Other => {
-                            self.notify_rebase_error(&output, cx);
-                            return false;
-                        }
-                    },
+                },
+                Ok(RebaseOutcome::Stopped { output }) => match classify_rebase_stop(&output) {
+                    RebaseStop::NothingToCommit => action = RebaseAction::Skip,
+                    RebaseStop::StoppedForEditing => {
+                        self.notify(stopped_for_editing_notice(), cx);
+                        return false;
+                    }
+                    RebaseStop::Other => {
+                        self.notify(rebase_error_notice(&output), cx);
+                        return false;
+                    }
                 },
                 Err(error) => {
-                    self.notify_rebase_error(&error_message(&error), cx);
+                    self.notify(rebase_error_notice(&error_message(&error)), cx);
                     return false;
                 }
             }
@@ -859,13 +851,6 @@ impl Resolver {
 
     fn notify_exception(&self, error: &anyhow::Error, cx: &mut AsyncApp) {
         self.notify(exception_notice(&self.params, &error_message(error)), cx);
-    }
-
-    fn notify_rebase_error(&self, message: &str, cx: &mut AsyncApp) {
-        self.notify(
-            BranchNotice::error(message.to_string()).title(REBASE_ERROR_TITLE),
-            cx,
-        );
     }
 }
 

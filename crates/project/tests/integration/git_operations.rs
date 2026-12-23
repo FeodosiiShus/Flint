@@ -1,7 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     process::{Command, Output},
     rc::Rc,
@@ -20,13 +20,14 @@ use git::{
     },
     status::FileStatus,
 };
-use gpui::{Entity, Task, TestAppContext};
+use gpui::{Entity, Subscription, Task, TestAppContext, UpdateGlobal as _};
 use language::{Buffer, Point};
 use pretty_assertions::assert_eq;
 use project::{
     Project,
-    git_store::{GitStoreEvent, Repository, RepositoryEvent},
+    git_store::{GitStoreEvent, MissingStash, Repository, RepositoryEvent},
 };
+use settings::SettingsStore;
 use tempfile::TempDir;
 use worktree::WorktreeModelHandle as _;
 
@@ -1494,6 +1495,7 @@ async fn rebasing_replays_the_branch_on_the_new_base(cx: &mut TestAppContext) {
         RebaseAction::Start {
             upstream: "topic".into(),
             branch: None,
+            fork_point: false,
         },
         cx,
     )
@@ -1519,6 +1521,7 @@ async fn aborting_a_conflicted_rebase_restores_head(cx: &mut TestAppContext) {
         RebaseAction::Start {
             upstream: "topic".into(),
             branch: None,
+            fork_point: false,
         },
         cx,
     )
@@ -1698,15 +1701,20 @@ async fn stashing_everything_and_popping_restores_the_work(cx: &mut TestAppConte
     .await;
 }
 
+fn stash_commit(directory: &Path, revision: &str) -> Oid {
+    git(directory, &["rev-parse", revision]).parse().unwrap()
+}
+
 #[gpui::test]
 async fn applying_a_stash_keeps_the_entry(cx: &mut TestAppContext) {
     let (_directory, main) = dirty_repository();
     let checkout = open(&main, cx).await;
     stash_everything(&checkout, cx).await;
+    let stash = stash_commit(&main, "stash@{0}");
 
     checkout
         .repository
-        .update(cx, |repository, cx| repository.stash_apply(Some(0), cx))
+        .update(cx, |repository, cx| repository.stash_apply(Some(stash), cx))
         .await
         .unwrap();
 
@@ -1721,11 +1729,12 @@ async fn dropping_an_older_stash_keeps_the_newer_one(cx: &mut TestAppContext) {
     git(&main, &["stash", "push", "-q", "-m", "older"]);
     write(&main, "a.txt", "newer\n");
     git(&main, &["stash", "push", "-q", "-m", "newer"]);
+    let older = stash_commit(&main, "stash@{1}");
     let checkout = open(&main, cx).await;
 
     checkout
         .repository
-        .update(cx, |repository, cx| repository.stash_drop(Some(1), cx))
+        .update(cx, |repository, cx| repository.stash_drop(Some(older), cx))
         .await
         .unwrap()
         .unwrap();
@@ -1741,6 +1750,35 @@ async fn dropping_an_older_stash_keeps_the_newer_one(cx: &mut TestAppContext) {
                 .all(|message| message.contains("newer"))
     })
     .await;
+}
+
+#[gpui::test]
+async fn dropping_a_shown_stash_spares_one_made_after_it_was_shown(cx: &mut TestAppContext) {
+    let (_directory, _root, main) = local_repository();
+    write(&main, "a.txt", "shown\n");
+    git(&main, &["stash", "push", "-q", "-m", "shown"]);
+    let shown = stash_commit(&main, "stash@{0}");
+    let checkout = open(&main, cx).await;
+    write(&main, "a.txt", "made later\n");
+    git(&main, &["stash", "push", "-q", "-m", "made later"]);
+
+    checkout
+        .repository
+        .update(cx, |repository, cx| repository.stash_drop(Some(shown), cx))
+        .await
+        .unwrap()
+        .unwrap();
+    let dropped_again = checkout
+        .repository
+        .update(cx, |repository, cx| repository.stash_drop(Some(shown), cx))
+        .await
+        .unwrap();
+
+    assert!(dropped_again.is_err_and(|error| error.is::<MissingStash>()));
+    assert_eq!(
+        git(&main, &["stash", "list", "--format=%s"]),
+        "On main: made later"
+    );
 }
 
 #[gpui::test]
@@ -1889,7 +1927,17 @@ async fn staging(head: &str, index: &str, worktree: &str, cx: &mut TestAppContex
     git(&main, &["add", "a.txt"]);
     write(&main, "a.txt", worktree);
     let checkout = open(&main, cx).await;
-    let buffer = open_buffer(&checkout, &main.join("a.txt"), cx).await;
+    open_staging(directory, main, checkout, "a.txt", cx).await
+}
+
+async fn open_staging(
+    directory: TempDir,
+    main: PathBuf,
+    checkout: Checkout,
+    file: &str,
+    cx: &mut TestAppContext,
+) -> Staging {
+    let buffer = open_buffer(&checkout, &main.join(file), cx).await;
     let diff = checkout
         .project
         .update(cx, |project, cx| {
@@ -1954,38 +2002,46 @@ fn issue(
             Some(repository.update(cx, |repository, cx| repository.unstage_all(cx)))
         }
         Operation::StageSecondHunk => {
-            let range = line_range(staging, 4, cx);
-            staging
-                .checkout
-                .project
-                .update(cx, |project, cx| {
-                    let unstaged = staging
-                        .diff
-                        .read(cx)
-                        .secondary_diff()
-                        .expect("uncommitted diff has an unstaged diff");
-                    project.stage_hunks(staging.buffer.clone(), unstaged, vec![range], cx)
-                })
-                .expect("hunk staging should be accepted");
+            stage_hunk_at(staging, 4, cx);
             None
         }
         Operation::UnstageFirstHunk => {
-            let range = line_range(staging, 0, cx);
-            staging
-                .checkout
-                .project
-                .update(cx, |project, cx| {
-                    project.unstage_uncommitted_hunks(
-                        staging.buffer.clone(),
-                        staging.diff.clone(),
-                        vec![range],
-                        cx,
-                    )
-                })
-                .expect("hunk unstaging should be accepted");
+            unstage_hunk_at(staging, 0, cx);
             None
         }
     }
+}
+
+fn stage_hunk_at(staging: &Staging, row: u32, cx: &mut TestAppContext) {
+    let range = line_range(staging, row, cx);
+    staging
+        .checkout
+        .project
+        .update(cx, |project, cx| {
+            let unstaged = staging
+                .diff
+                .read(cx)
+                .secondary_diff()
+                .expect("uncommitted diff has an unstaged diff");
+            project.stage_hunks(staging.buffer.clone(), unstaged, vec![range], cx)
+        })
+        .expect("hunk staging should be accepted");
+}
+
+fn unstage_hunk_at(staging: &Staging, row: u32, cx: &mut TestAppContext) {
+    let range = line_range(staging, row, cx);
+    staging
+        .checkout
+        .project
+        .update(cx, |project, cx| {
+            project.unstage_uncommitted_hunks(
+                staging.buffer.clone(),
+                staging.diff.clone(),
+                vec![range],
+                cx,
+            )
+        })
+        .expect("hunk unstaging should be accepted");
 }
 
 async fn assert_succession(
@@ -2206,6 +2262,307 @@ async fn staging_a_hunk_keeps_the_byte_order_mark(cx: &mut TestAppContext) {
     );
 }
 
+async fn open_trusted(directory: &Path, cx: &mut TestAppContext) -> Checkout {
+    crate::init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.session.get_or_insert_default().trust_all_worktrees = Some(true);
+            });
+        });
+        project::trusted_worktrees::init(project::trusted_worktrees::DbTrustedPaths::default(), cx);
+    });
+    let (project, _tree, repository) = crate::open_real_git_project(directory, cx).await;
+    Checkout {
+        project,
+        repository,
+    }
+}
+
+fn reported_index_errors(
+    checkout: &Checkout,
+    cx: &mut TestAppContext,
+) -> (Rc<RefCell<Vec<String>>>, Subscription) {
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let git_store = checkout
+        .project
+        .read_with(cx, |project, _| project.git_store().clone());
+    let subscription = cx.update(|cx| {
+        let reported = reported.clone();
+        cx.subscribe(&git_store, move |_, event: &GitStoreEvent, _| {
+            if let GitStoreEvent::IndexWriteError(error) = event {
+                reported.borrow_mut().push(error.to_string());
+            }
+        })
+    });
+    (reported, subscription)
+}
+
+fn hunk_count(diff: &Entity<BufferDiff>, staging: &Staging, cx: &mut TestAppContext) -> usize {
+    let buffer = staging
+        .buffer
+        .read_with(cx, |buffer, _| buffer.text_snapshot());
+    diff.read_with(cx, |diff, cx| diff.snapshot(cx).hunks(&buffer).count())
+}
+
+fn assert_no_hunks(staging: &Staging, cx: &mut TestAppContext) {
+    let unstaged = staging.diff.read_with(cx, |diff, _| {
+        diff.secondary_diff()
+            .expect("uncommitted diff has an unstaged diff")
+    });
+    assert_eq!(hunk_count(&staging.diff, staging, cx), 0);
+    assert_eq!(hunk_count(&unstaged, staging, cx), 0);
+}
+
+async fn edit_buffer(staging: &Staging, text: &str, cx: &mut TestAppContext) {
+    staging
+        .buffer
+        .update(cx, |buffer, cx| buffer.set_text(text, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(staging, cx).await;
+}
+
+fn index_mode(directory: &Path, file: &str) -> Option<String> {
+    git(directory, &["ls-files", "--stage", "--", file])
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
+}
+
+#[gpui::test]
+async fn hunks_of_a_file_with_a_decomposed_name_are_staged_one_at_a_time(cx: &mut TestAppContext) {
+    let name = "\u{438}\u{306}.txt";
+    let (directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+    commit_file(&main, name, UNTOUCHED, "Initial commit");
+    write(&main, name, BOTH_CHANGED);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, name, cx).await;
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+    assert_eq!(
+        index_contents(&staging.main, name).as_deref(),
+        Some(SECOND_CHANGED)
+    );
+
+    unstage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+    assert_eq!(
+        index_contents(&staging.main, name).as_deref(),
+        Some(UNTOUCHED)
+    );
+    assert_eq!(
+        git(&staging.main, &["diff", "--cached", "--name-status"]),
+        ""
+    );
+}
+
+#[gpui::test]
+async fn a_filtered_file_is_compared_with_its_checked_out_form(cx: &mut TestAppContext) {
+    let checked_out = "checkout\ntwo\nthree\nfour\nfive\n";
+    let (directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+    git(
+        &main,
+        &["config", "filter.swap.clean", "sed s/checkout/stored/"],
+    );
+    git(
+        &main,
+        &["config", "filter.swap.smudge", "sed s/stored/checkout/"],
+    );
+    commit_file(&main, ".gitattributes", "a.txt filter=swap\n", "Filter");
+    commit_file(&main, "a.txt", checked_out, "Initial commit");
+    assert_eq!(
+        index_contents(&main, "a.txt").as_deref(),
+        Some("stored\ntwo\nthree\nfour\nfive\n")
+    );
+    let checkout = open_trusted(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+    settle(&staging, cx).await;
+    assert_no_hunks(&staging, cx);
+
+    edit_buffer(&staging, "EDITED\ntwo\nthree\nfour\nFIVE\n", cx).await;
+    let buffer = staging
+        .buffer
+        .read_with(cx, |buffer, _| buffer.text_snapshot());
+    let restored = staging.diff.read_with(cx, |diff, cx| {
+        let snapshot = diff.snapshot(cx);
+        let base = snapshot.base_text_string().expect("diff has a base text");
+        snapshot
+            .hunks(&buffer)
+            .next()
+            .map(|hunk| base[hunk.diff_base_byte_range].to_string())
+    });
+    assert_eq!(restored.as_deref(), Some("checkout\n"));
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+    assert_eq!(
+        index_contents(&staging.main, "a.txt").as_deref(),
+        Some("stored\ntwo\nthree\nfour\nFIVE\n")
+    );
+}
+
+#[gpui::test]
+async fn a_checked_out_crlf_file_is_unchanged_and_stages_one_line(cx: &mut TestAppContext) {
+    let (directory, _root, main) = local_repository();
+    git(&main, &["config", "core.autocrlf", "true"]);
+    std::fs::remove_file(main.join("a.txt")).unwrap();
+    git(&main, &["checkout", "--", "a.txt"]);
+    assert_eq!(read(&main, "a.txt"), Some(UNTOUCHED.replace('\n', "\r\n")));
+    let checkout = open_trusted(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+    settle(&staging, cx).await;
+    assert_no_hunks(&staging, cx);
+
+    edit_buffer(&staging, BOTH_CHANGED, cx).await;
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(
+        index_contents(&staging.main, "a.txt").as_deref(),
+        Some(SECOND_CHANGED)
+    );
+}
+
+#[gpui::test]
+async fn staging_a_hunk_of_a_crlf_blob_changes_one_line_with_input_conversion(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+    commit_file(
+        &main,
+        "a.txt",
+        &UNTOUCHED.replace('\n', "\r\n"),
+        "Initial commit",
+    );
+    git(&main, &["config", "core.autocrlf", "input"]);
+    write(&main, "a.txt", &BOTH_CHANGED.replace('\n', "\r\n"));
+    let checkout = open_trusted(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(
+        git(&staging.main, &["diff", "--cached", "--numstat"]),
+        "1\t1\ta.txt"
+    );
+}
+
+#[gpui::test]
+async fn a_hunk_of_a_conflicted_file_is_neither_staged_nor_unstaged(cx: &mut TestAppContext) {
+    let (directory, _root, main) = local_repository();
+    git(&main, &["checkout", "-q", "-b", "topic"]);
+    commit_file(&main, "a.txt", FIRST_CHANGED, "Topic change");
+    git(&main, &["checkout", "-q", "main"]);
+    commit_file(
+        &main,
+        "a.txt",
+        "uno\ntwo\nthree\nfour\nfive\n",
+        "Main change",
+    );
+    assert!(!git_output(&main, &["merge", "topic"]).status.success());
+    let index_before = git(&main, &["ls-files", "--stage"]);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+    let (reported, _subscription) = reported_index_errors(&staging.checkout, cx);
+
+    stage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+    unstage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(reported.borrow().len(), 2, "{:?}", reported.borrow());
+    assert!(
+        reported
+            .borrow()
+            .iter()
+            .all(|error| error.contains("has merge conflicts")),
+        "{:?}",
+        reported.borrow()
+    );
+    assert_ne!(git(&staging.main, &["ls-files", "--unmerged"]), "");
+    assert_eq!(git(&staging.main, &["ls-files", "--stage"]), index_before);
+    let buffer = staging
+        .buffer
+        .read_with(cx, |buffer, _| buffer.text_snapshot());
+    staging.diff.read_with(cx, |diff, cx| {
+        assert!(
+            diff.snapshot(cx)
+                .hunks(&buffer)
+                .all(|hunk| !hunk.status().is_pending())
+        );
+    });
+}
+
+#[gpui::test]
+async fn staging_a_hunk_of_a_file_made_non_executable_keeps_the_index_mode(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (directory, _root, main) = local_repository();
+    let file = main.join("a.txt");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&main, &["commit", "-q", "-a", "-m", "Executable"]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    write(&main, "a.txt", BOTH_CHANGED);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(
+        index_contents(&staging.main, "a.txt").as_deref(),
+        Some(SECOND_CHANGED)
+    );
+    assert_eq!(
+        index_mode(&staging.main, "a.txt").as_deref(),
+        Some("100755")
+    );
+}
+
+#[gpui::test]
+async fn hunk_actions_on_a_symlink_stage_and_unstage_the_whole_link(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+
+    let (directory, _root, main) = local_repository();
+    write(&main, "first.txt", "first\n");
+    write(&main, "second.txt", "second\n");
+    symlink("first.txt", main.join("link")).unwrap();
+    git(&main, &["add", "--all"]);
+    git(&main, &["commit", "-q", "-m", "Link"]);
+    std::fs::remove_file(main.join("link")).unwrap();
+    symlink("second.txt", main.join("link")).unwrap();
+    git(&main, &["add", "link"]);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "link", cx).await;
+
+    unstage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+    assert_eq!(index_mode(&staging.main, "link").as_deref(), Some("120000"));
+    assert_eq!(
+        index_contents(&staging.main, "link").as_deref(),
+        Some("first.txt")
+    );
+
+    stage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+    assert_eq!(index_mode(&staging.main, "link").as_deref(), Some("120000"));
+    assert_eq!(
+        index_contents(&staging.main, "link").as_deref(),
+        Some("second.txt")
+    );
+}
+
 #[gpui::test]
 async fn staging_and_unstaging_a_deletion(cx: &mut TestAppContext) {
     let (_directory, _root, main) = local_repository();
@@ -2352,6 +2709,67 @@ async fn a_hunk_refused_by_a_locked_index_is_reported_and_can_be_retried(cx: &mu
         Some(SECOND_CHANGED)
     );
     assert_eq!(failures.get(), 1);
+}
+
+async fn rewrite_index(
+    checkout: &Checkout,
+    directory: &Path,
+    index: &[u8],
+    cx: &mut TestAppContext,
+) {
+    let scanned = checkout
+        .repository
+        .read_with(cx, |repository, _| repository.scan_id);
+    std::fs::write(directory.join(".git/index"), index).expect("index should be written");
+    wait_until(checkout, cx, "another scan", |repository| {
+        repository.scan_id > scanned
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_failing_status_keeps_the_listed_changes_and_is_reported_once(cx: &mut TestAppContext) {
+    let (_directory, _root, main) = local_repository();
+    write(&main, "a.txt", BOTH_CHANGED);
+    let checkout = open(&main, cx).await;
+    wait_until(&checkout, cx, "the change", |repository| {
+        changed_paths(repository) == ["a.txt"]
+    })
+    .await;
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let git_store = checkout
+        .project
+        .read_with(cx, |project, _| project.git_store().clone());
+    let _subscription = cx.update(|cx| {
+        let reported = reported.clone();
+        cx.subscribe(&git_store, move |_, event: &GitStoreEvent, _| {
+            if let GitStoreEvent::IndexWriteError(error) = event {
+                reported.borrow_mut().push(error.to_string());
+            }
+        })
+    });
+    let intact_index = std::fs::read(main.join(".git/index")).expect("index should be read");
+
+    rewrite_index(&checkout, &main, b"damaged", cx).await;
+    rewrite_index(&checkout, &main, b"damaged again", cx).await;
+
+    assert_eq!(
+        checkout
+            .repository
+            .read_with(cx, |repository, _| changed_paths(repository)),
+        ["a.txt"]
+    );
+    assert_eq!(reported.borrow().len(), 1, "{:?}", reported.borrow());
+    assert!(
+        reported.borrow()[0].contains("index file smaller than expected"),
+        "{:?}",
+        reported.borrow()
+    );
+
+    rewrite_index(&checkout, &main, &intact_index, cx).await;
+    rewrite_index(&checkout, &main, b"damaged", cx).await;
+
+    assert_eq!(reported.borrow().len(), 2, "{:?}", reported.borrow());
 }
 
 #[gpui::test]

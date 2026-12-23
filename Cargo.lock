@@ -3788,6 +3788,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "futures-lite",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

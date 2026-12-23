@@ -18,7 +18,7 @@ pub mod smart_operation;
 pub mod update_dialog;
 
 #[cfg(test)]
-mod operation_tests;
+pub(crate) mod operation_tests;
 #[cfg(test)]
 mod scenario_tests;
 
@@ -216,8 +216,11 @@ impl BranchContext {
             return Task::ready(());
         }
         let saving = project.update(cx, |project, cx| project.save_buffers(buffers, cx));
-        cx.spawn(async move |_| {
-            saving.await.log_err();
+        let context = self.clone();
+        cx.spawn(async move |cx| {
+            if let Err(error) = saving.await {
+                cx.update(|cx| context.notify_error("Save", error, cx));
+            }
         })
     }
 

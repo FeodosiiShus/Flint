@@ -20,7 +20,7 @@ use db::kvp::KeyValueStore;
 use editor::{Editor, EditorMode, EditorStyle, MultiBuffer, MultiBufferOffset, RewrapOptions};
 use git::repository::{
     CommitDetails, CommitOptions, FetchOptions, GitCommitTemplate, PushOptions, Remote,
-    RemoteCommandOutput, ResetMode, Upstream, UpstreamTracking,
+    RemoteCommandOutput, Upstream, UpstreamTracking,
 };
 use git::status::StageStatus;
 use git::{
@@ -1084,7 +1084,35 @@ impl GitPanel {
             signoff: self.signoff_enabled,
             allow_empty: false,
             no_verify: self.skip_hooks_enabled,
+            include_tracked_changes: false,
+            strip_comments: false,
         }
+    }
+
+    fn message_keeps_git_comment_lines(&self, cx: &App) -> bool {
+        let mut message = self.commit_editor.read(cx).text(cx);
+        if message.is_empty() {
+            message = self.suggest_commit_message(cx).unwrap_or_default();
+        }
+        let template = self
+            .commit_template
+            .as_ref()
+            .map(|commit_template| commit_template.template.as_str());
+        let merge_message = self
+            .active_repository
+            .as_ref()
+            .and_then(|repository| repository.read(cx).merge.message.as_ref())
+            .map(SharedString::as_str);
+        template
+            .into_iter()
+            .chain(merge_message)
+            .flat_map(str::lines)
+            .filter(|source_line| source_line.starts_with('#'))
+            .any(|comment| {
+                message
+                    .lines()
+                    .any(|line| line.trim_end() == comment.trim_end())
+            })
     }
 
     /// The repository's files with edits that aren't saved yet. A file that changed on disk
@@ -1170,6 +1198,13 @@ impl GitPanel {
             return None;
         };
 
+        let include_tracked_changes = !staged_only && !self.has_staged_changes();
+        let options = CommitOptions {
+            include_tracked_changes,
+            strip_comments: !options.amend && self.message_keeps_git_comment_lines(cx),
+            ..options
+        };
+
         // Like IntelliJ's `saveAllDocuments` before a commit: the commit must contain what the
         // editors show, or the committed files would still look changed afterwards.
         let edited_files = self.edited_files_in_repository(&active_repository, cx);
@@ -1183,48 +1218,43 @@ impl GitPanel {
             )
         });
         let notice_repository = active_repository.clone();
-        let task = if self.has_staged_changes() || staged_only {
-            cx.spawn(async move |_, cx| {
-                save_task.await?;
-                let commit_task = active_repository.update(cx, |repo, cx| {
-                    repo.commit(message.into(), None, options, askpass, cx)
-                });
-                commit_task.await?
-            })
-        } else {
-            let mut changed_files = self
-                .status_entries
-                .iter()
-                .filter(|status_entry| !status_entry.status.is_created())
-                .map(|status_entry| status_entry.repo_path.clone())
-                .collect::<Vec<_>>();
+        let mut saved_tracked_paths = Vec::new();
+        if include_tracked_changes {
             // A saved file that had no changes on disk becomes a tracked change; a new file stays
             // out of the commit as it would without the save.
             for (_, repo_path) in &edited_files {
                 let is_new_file = self.status_entries.iter().any(|status_entry| {
                     &status_entry.repo_path == repo_path && status_entry.status.is_created()
                 });
-                if !is_new_file && !changed_files.contains(repo_path) {
-                    changed_files.push(repo_path.clone());
+                if !is_new_file {
+                    saved_tracked_paths.push(repo_path.clone());
                 }
             }
 
-            if changed_files.is_empty() && !options.amend && !self.has_merge_to_conclude(cx) {
+            let has_tracked_changes = !saved_tracked_paths.is_empty()
+                || self
+                    .status_entries
+                    .iter()
+                    .any(|status_entry| !status_entry.status.is_created());
+            if !has_tracked_changes && !options.amend && !self.has_merge_to_conclude(cx) {
                 error_spawn("No changes to commit", window, cx);
                 return None;
             }
-
-            cx.spawn(async move |_, cx| {
-                save_task.await?;
-                let stage_task =
-                    active_repository.update(cx, |repo, cx| repo.stage_entries(changed_files, cx));
-                stage_task.await?;
-                let commit_task = active_repository.update(cx, |repo, cx| {
-                    repo.commit(message.into(), None, options, askpass, cx)
-                });
-                commit_task.await?
-            })
-        };
+        }
+        let task = cx.spawn(async move |_, cx| {
+            save_task.await?;
+            let commit_task = active_repository.update(cx, |repo, cx| {
+                repo.commit_with_saved_paths(
+                    message.into(),
+                    None,
+                    options,
+                    saved_tracked_paths,
+                    askpass,
+                    cx,
+                )
+            });
+            commit_task.await?
+        });
         let message_buffer = self.commit_message_buffer(cx);
         let (completion, receiver) = futures::channel::oneshot::channel();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1272,8 +1302,7 @@ impl GitPanel {
     }
 
     pub(crate) fn uncommit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Replacing a running commit or uncommit would drop its completion, and a second
-        // `reset HEAD^` queued behind the first one would undo two commits.
+        // Replacing a running commit or uncommit would drop its completion.
         if self.pending_commit.is_some() {
             return;
         }
@@ -1288,9 +1317,17 @@ impl GitPanel {
             let result = maybe!(async {
                 if let Ok(true) = confirmation.await {
                     let prior_head = prior_head.await?;
+                    let parent = repo
+                        .update(cx, |repo, cx| {
+                            repo.show_commit(format!("{}^", prior_head.sha), cx)
+                        })
+                        .await
+                        .with_context(|| {
+                            format!("Could not find the parent of commit {}", prior_head.sha)
+                        })?;
 
-                    repo.update(cx, |repo, cx| {
-                        repo.reset("HEAD^".to_string(), ResetMode::Soft, cx)
+                    repo.update(cx, |repo, _| {
+                        repo.undo_commit(prior_head.sha.to_string(), parent.sha.to_string())
                     })
                     .await??;
 

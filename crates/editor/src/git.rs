@@ -765,7 +765,7 @@ impl Editor {
                 this.apply_toggle(hunks, window, cx);
             })
         })
-        .detach_and_log_err(cx);
+        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
     }
 
     pub(super) fn stage_and_next(
@@ -927,7 +927,17 @@ impl Editor {
             if !operations.supports_restore() {
                 continue;
             }
-            if operations.supports_unstaging() {
+            let has_merge_conflicts = self
+                .project
+                .as_ref()
+                .zip(hunks.buffer.as_ref())
+                .and_then(|(project, buffer)| {
+                    project
+                        .read(cx)
+                        .status_for_buffer_id(buffer.read(cx).remote_id(), cx)
+                })
+                .is_some_and(|status| status.is_conflicted());
+            if operations.supports_unstaging() && !has_merge_conflicts {
                 let ranges = hunks
                     .hunks
                     .iter()
@@ -1014,7 +1024,7 @@ impl Editor {
                 window,
                 cx,
             )
-            .detach_and_log_err(cx);
+            .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
         }
     }
 
@@ -1063,7 +1073,7 @@ impl Editor {
                 window,
                 cx,
             )
-            .detach_and_log_err(cx);
+            .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
         }
     }
 
@@ -1232,7 +1242,7 @@ impl Editor {
                 this.apply_stage_or_unstage(stage, hunks, window, cx);
             })
         })
-        .detach_and_log_err(cx);
+        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
     }
 
     pub fn restore_diff_hunks_in_ranges(

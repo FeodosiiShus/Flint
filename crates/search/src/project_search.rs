@@ -54,11 +54,12 @@ use ui::{
     CommonAnimationExt, IconButtonShape, KeyBinding, Toggleable, Tooltip, prelude::*,
     utils::SearchInputWidth,
 };
-use util::{ResultExt as _, paths::PathMatcher};
+use util::paths::PathMatcher;
 use workspace::{
     DeploySearch, ItemNavHistory, NewSearch, ToolbarItemEvent, ToolbarItemLocation,
     ToolbarItemView, Workspace, WorkspaceId,
     item::{Item, ItemBufferKind, ItemEvent, ItemHandle, SaveOptions},
+    notifications::DetachAndPromptErr as _,
     searchable::{Direction, SearchEvent, SearchToken, SearchableItem, SearchableItemHandle},
 };
 
@@ -1891,24 +1892,30 @@ impl ProjectSearchView {
                 })?;
                 let result = result_channel.await?;
                 let should_save = result == 0;
-                if should_save {
-                    this.update_in(cx, |this, window, cx| {
-                        this.save(
-                            SaveOptions {
-                                format: true,
-                                force_format: false,
-                                autosave: false,
-                            },
-                            project,
-                            window,
-                            cx,
-                        )
-                    })?
-                    .await
-                    .log_err();
-                }
+                let save_failed = should_save
+                    && this
+                        .update_in(cx, |this, window, cx| {
+                            this.save(
+                                SaveOptions {
+                                    format: true,
+                                    force_format: false,
+                                    autosave: false,
+                                },
+                                project,
+                                window,
+                                cx,
+                            )
+                            .prompt_err(
+                                "Failed to save",
+                                window,
+                                cx,
+                                |_, _, _| None,
+                            )
+                        })?
+                        .await
+                        .is_none();
 
-                result != 2
+                result != 2 && !save_failed
             } else {
                 true
             };
