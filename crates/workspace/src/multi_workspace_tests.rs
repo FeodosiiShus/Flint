@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::{AppState, item::test::TestItem};
+use crate::{AgentActivity, AppState, item::test::TestItem};
 use fs::{FakeFs, Fs};
 use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
 use serde_json::json;
@@ -40,6 +40,42 @@ fn setup_multi_workspace<'a>(
     cx.run_until_parked();
 
     (multi_workspace, cx)
+}
+
+#[gpui::test]
+async fn test_activating_a_workspace_clears_its_completed_agent_session(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let first_project = Project::test(fs.clone(), None, cx).await;
+    let second_project = Project::test(fs, None, cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(first_project, window, cx));
+    let first =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(second_project, window, cx);
+    });
+
+    let session = cx.update(|_, cx| {
+        cx.update_default_global::<AgentActivity, _>(|activity, _| {
+            let session = activity.register_workspace_session(first.entity_id());
+            activity.session_working(session);
+            activity.session_idle(session);
+            session
+        })
+    });
+    let session_activity = |cx: &App| cx.global::<AgentActivity>().session_activity(session);
+    cx.update(|_, cx| {
+        assert_eq!(
+            session_activity(cx),
+            Some(ui::ActivityIndicatorKind::Completed)
+        );
+    });
+
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(first.clone(), None, window, cx);
+    });
+    cx.update(|_, cx| assert_eq!(session_activity(cx), None));
 }
 
 #[gpui::test]

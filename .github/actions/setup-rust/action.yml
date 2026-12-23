@@ -28,7 +28,7 @@ runs:
       run: |
         packages=(
           libasound2-dev
-          libclang1
+          libclang-dev
           libfontconfig1-dev
           libfreetype-dev
           libxkbcommon-dev

@@ -1092,6 +1092,7 @@ impl MultiWorkspace {
                 for path in &visible_worktree_paths {
                     activity.visit_project(path);
                 }
+                activity.visit_workspace_sessions(workspace.entity_id());
             });
         }
         if self.workspace() == &workspace {

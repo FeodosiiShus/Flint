@@ -7,13 +7,13 @@ use crate::profiler;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, Backdrop, Background, BorderStyle, Bounds,
-    BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
-    Half, Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent,
-    KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers,
+    BoxShadow, Capslock, CompositedOrbit, Context, Corners, CursorHideMode, CursorStyle,
+    Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
+    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
+    GlyphId, GpuSpecs, Half, Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext,
+    KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers,
     ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
-    Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    Orbit, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
     SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
@@ -80,6 +80,9 @@ pub use prompts::*;
 
 /// Default window size used when no explicit size is provided.
 pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
+
+const ORBIT_FRAME_INTERVAL: Duration = Duration::from_nanos(33_333_333);
+const DISPLAY_TICK_TOLERANCE: Duration = Duration::from_micros(4_167);
 
 /// A 6:5 aspect ratio minimum window size to be used for functional,
 /// additional-to-main-Zed windows, like the settings and rules library windows.
@@ -1209,6 +1212,10 @@ pub struct Window {
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
+    orbit_tick_pending: bool,
+    orbits_advanced_at: Duration,
+    composited_orbits: Vec<CompositedOrbit>,
+    next_composited_orbits: Vec<CompositedOrbit>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
@@ -1633,7 +1640,7 @@ impl Window {
             }
             let initial_tree = accesskit::TreeUpdate {
                 nodes: vec![(ROOT_NODE_ID, initial_root_node)],
-                tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
+                tree: Some(accesskit::TreeInfo::new(ROOT_NODE_ID)),
                 tree_id: accesskit::TreeId::ROOT,
                 focus: ROOT_NODE_ID,
             };
@@ -1789,7 +1796,7 @@ impl Window {
                 #[cfg_attr(not(feature = "profiler"), expect(unused_variables))]
                 if let Some((min_interval, limit)) = min_frame_interval {
                     if let Some(last_frame) = last_frame_time.get()
-                        && now.duration_since(last_frame) < min_interval
+                        && now.duration_since(last_frame) + DISPLAY_TICK_TOLERANCE < min_interval
                     {
                         // Don't lose a pending forced render to throttling.
                         deferred_force_render |= force_render;
@@ -2104,6 +2111,10 @@ impl Window {
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
+            orbit_tick_pending: false,
+            orbits_advanced_at: Duration::ZERO,
+            composited_orbits: Vec::new(),
+            next_composited_orbits: Vec::new(),
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
@@ -2800,6 +2811,26 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    #[expect(missing_docs)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_platform_composites_orbits(&mut self, composites_orbits: bool) {
+        if let Some(window) = self.platform_window.as_test() {
+            window.set_composites_orbits(composites_orbits);
+        }
+    }
+
+    #[expect(missing_docs)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn composited_orbits(&self) -> &[CompositedOrbit] {
+        &self.composited_orbits
+    }
+
+    #[expect(missing_docs)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_scene_driven_orbits(&self) -> bool {
+        self.rendered_frame.scene.has_orbits()
+    }
+
     /// Returns the backdrops in the most recently rendered frame's scene, so tests can assert
     /// which surfaces blur what lies behind them.
     #[cfg(any(test, feature = "test-support"))]
@@ -2984,7 +3015,6 @@ impl Window {
     }
 
     /// Sets the position of the macOS traffic light buttons.
-    #[cfg(target_os = "macos")]
     pub fn set_traffic_light_position(&self, position: Point<Pixels>) {
         self.platform_window.set_traffic_light_position(position);
     }
@@ -3527,6 +3557,7 @@ impl Window {
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
         self.next_frame.clear();
+        self.start_orbits(cx);
         let current_focus_path = self.rendered_frame.focus_path();
         let current_window_active = self.rendered_frame.window_active;
         let mut focus_before_listeners = self.focus;
@@ -3611,6 +3642,58 @@ impl Window {
             self.mark_view_dirty(entity);
         }
         self.invalidator.replace_views(views);
+    }
+
+    fn start_orbits(&mut self, cx: &App) {
+        self.composite_orbits(cx);
+        if self.rendered_frame.scene.has_orbits() {
+            self.advance_orbits(orbit_time(cx));
+            self.schedule_orbit_tick();
+        }
+    }
+
+    fn composite_orbits(&mut self, cx: &App) {
+        self.next_composited_orbits.clear();
+        if self.rendered_frame.scene.has_orbits() && self.platform_window.composites_orbits() {
+            let scale_factor = self.scale_factor();
+            self.rendered_frame
+                .scene
+                .hand_over_orbits(scale_factor, &mut self.next_composited_orbits);
+        }
+        if self.next_composited_orbits != self.composited_orbits {
+            self.platform_window
+                .set_composited_orbits(&self.next_composited_orbits, orbit_time(cx));
+            mem::swap(
+                &mut self.composited_orbits,
+                &mut self.next_composited_orbits,
+            );
+        }
+    }
+
+    fn advance_orbits(&mut self, time: Duration) {
+        self.rendered_frame.scene.advance_orbits(time);
+        self.orbits_advanced_at = time;
+    }
+
+    fn schedule_orbit_tick(&mut self) {
+        if !mem::replace(&mut self.orbit_tick_pending, true) {
+            self.on_next_frame(Window::tick_orbits);
+        }
+    }
+
+    fn tick_orbits(&mut self, cx: &mut App) {
+        self.orbit_tick_pending = false;
+        if !self.rendered_frame.scene.has_orbits() {
+            return;
+        }
+        let time = orbit_time(cx);
+        if time.saturating_sub(self.orbits_advanced_at) + DISPLAY_TICK_TOLERANCE
+            >= ORBIT_FRAME_INTERVAL
+        {
+            self.advance_orbits(time);
+            self.needs_present.set(true);
+        }
+        self.schedule_orbit_tick();
     }
 
     #[profiling::function]
@@ -4736,21 +4819,8 @@ impl Window {
     pub fn paint_quad(&mut self, quad: PaintQuad) {
         self.invalidator.debug_assert_paint();
 
-        let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
-        let snapped_border_widths = self.snap_border_widths(quad.border_widths);
-        let quad = Quad {
-            order: 0,
-            bounds: snapped_bounds,
-            content_mask: self.snapped_content_mask(),
-            background: self
-                .leave_glass_uncovered(quad.background, quad.bounds)
-                .opacity(opacity),
-            border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
-            border_widths: snapped_border_widths,
-            border_style: quad.border_style,
-        };
+        let quad = self.scene_quad(quad, snapped_bounds);
 
         if !quad.background.is_transparent() || !quad.content_mask.corner_radii.is_zero() {
             self.next_frame.scene.insert_primitive(quad);
@@ -4801,6 +4871,34 @@ impl Window {
                     ..quad
                 });
             }
+        }
+    }
+
+    #[expect(missing_docs)]
+    pub fn paint_orbiting_quad(&mut self, quad: PaintQuad, orbit: Orbit) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let bounds = quad.bounds.scale(scale_factor);
+        let quad = self.scene_quad(quad, bounds);
+        self.next_frame
+            .scene
+            .insert_orbiting_quad(quad, orbit.scale(scale_factor));
+    }
+
+    fn scene_quad(&self, quad: PaintQuad, bounds: Bounds<ScaledPixels>) -> Quad {
+        let opacity = self.element_opacity();
+        Quad {
+            order: 0,
+            bounds,
+            content_mask: self.snapped_content_mask(),
+            background: self
+                .leave_glass_uncovered(quad.background, quad.bounds)
+                .opacity(opacity),
+            border_color: quad.border_color.opacity(opacity),
+            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            border_widths: self.snap_border_widths(quad.border_widths),
+            border_style: quad.border_style,
         }
     }
 
@@ -7922,6 +8020,10 @@ impl PaintQuad {
     }
 }
 
+fn orbit_time(cx: &App) -> Duration {
+    cx.background_executor().now() - cx.synced_animation_epoch
+}
+
 /// Creates a quad with the given parameters.
 pub fn quad(
     bounds: Bounds<Pixels>,
@@ -7993,14 +8095,15 @@ mod tests {
     };
 
     use crate::{
-        AnyWindowHandle, AppContext as _, Bounds, ContentMask, Context, Corners, DispatchPhase,
-        DragMoveEvent, Empty, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
-        FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-        Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-        Pixels, PlatformInput, Point, Render, RenderImage, RequestFrameOptions, ScaledPixels,
-        StatefulInteractiveElement as _, Styled, TestAppContext, TouchDragEvent, TouchEvent,
-        TouchId, TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance, WindowOptions,
-        canvas, div, hsla, point, px, size,
+        AnyView, AnyWindowHandle, AppContext as _, Bounds, CompositedOrbit, ContentMask, Context,
+        Corners, DispatchPhase, DragMoveEvent, Empty, Entity, ExternalDragPayload, ExternalPaths,
+        FileDragPaths, FileDropEvent, FocusHandle, InputEvent as _, InteractiveElement as _,
+        IntoElement, KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent,
+        MouseMoveEvent, Orbit, ParentElement, Pixels, PlatformInput, Point, Render, RenderImage,
+        RequestFrameOptions, ScaledPixels, StatefulInteractiveElement as _, StyleRefinement,
+        Styled, TestAppContext, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline,
+        UnderlineStyle, Window, WindowAppearance, WindowHandle, WindowOptions, black, canvas, div,
+        fill, hsla, point, px, size,
     };
 
     struct TranslucentImageView {
@@ -8540,6 +8643,293 @@ mod tests {
                 ));
             })
             .unwrap();
+    }
+
+    struct OrbitView {
+        renders: Rc<Cell<usize>>,
+        painting: bool,
+        covered: bool,
+        clipped: bool,
+    }
+
+    impl Render for OrbitView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let Self {
+                painting,
+                covered,
+                clipped,
+                ..
+            } = *self;
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    if !painting {
+                        return;
+                    }
+                    let mask = clipped.then(|| ContentMask {
+                        bounds: Bounds::new(point(px(0.), px(0.)), size(px(30.), px(30.))),
+                        ..Default::default()
+                    });
+                    window.with_content_mask(mask, |window| {
+                        window.paint_orbiting_quad(
+                            fill(
+                                Bounds::new(point(px(20.), px(20.)), size(px(4.), px(4.))),
+                                black(),
+                            ),
+                            Orbit {
+                                radius: point(px(10.), px(10.)),
+                                period: Duration::from_secs(1),
+                                phase: 0.,
+                            },
+                        );
+                    });
+                    if covered {
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(28.), px(18.)), size(px(6.), px(6.))),
+                            black(),
+                        ));
+                    }
+                },
+            )
+            .size_full()
+        }
+    }
+
+    struct OrbitHost {
+        orbit: Entity<OrbitView>,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for OrbitHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full().child(
+                AnyView::from(self.orbit.clone()).cached(StyleRefinement::default().size_full()),
+            )
+        }
+    }
+
+    fn open_orbit_window(
+        cx: &mut TestAppContext,
+        composites_orbits: bool,
+    ) -> (WindowHandle<OrbitView>, Rc<Cell<usize>>) {
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let renders = renders.clone();
+            move |_, _| OrbitView {
+                renders,
+                painting: false,
+                covered: false,
+                clipped: false,
+            }
+        });
+        cx.test_window(window.into())
+            .set_composites_orbits(composites_orbits);
+        update_orbit_view(cx, window, |view| view.painting = true);
+        (window, renders)
+    }
+
+    fn update_orbit_view(
+        cx: &mut TestAppContext,
+        window: WindowHandle<OrbitView>,
+        update: impl FnOnce(&mut OrbitView),
+    ) {
+        window
+            .update(cx, |view, _, cx| {
+                update(view);
+                cx.notify();
+            })
+            .unwrap();
+    }
+
+    fn painted_dots(window: &Window) -> Vec<Point<ScaledPixels>> {
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.bounds.size == size(ScaledPixels(8.), ScaledPixels(8.)))
+            .map(|quad| quad.bounds.origin)
+            .collect()
+    }
+
+    fn scheduled_callbacks(window: &Window) -> usize {
+        window.next_frame_callbacks.borrow().len()
+    }
+
+    fn tick_orbit_window(
+        cx: &mut TestAppContext,
+        window: WindowHandle<OrbitView>,
+        elapsed: Duration,
+    ) -> bool {
+        cx.executor().advance_clock(elapsed);
+        window
+            .update(cx, |_, window, cx| {
+                let before = painted_dots(window);
+                window.needs_present.set(false);
+                assert_eq!(window.simulate_next_frame(cx), 1);
+                let moved = painted_dots(window) != before;
+                assert_eq!(window.needs_present.get(), moved);
+                moved
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn test_orbits_move_at_an_even_frame_rate_without_rendering(cx: &mut TestAppContext) {
+        let (window, renders) = open_orbit_window(cx, false);
+        let renders_after_painting = renders.get();
+        cx.update_window(window.into(), |_, window, cx| {
+            for _ in 0..3 {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            assert_eq!(painted_dots(window).len(), 1);
+            assert_eq!(scheduled_callbacks(window), 1);
+        })
+        .unwrap();
+        let renders_after_drawing = renders.get();
+        assert!(renders_after_drawing > renders_after_painting);
+
+        assert!(!tick_orbit_window(cx, window, Duration::from_millis(20)));
+        assert!(tick_orbit_window(cx, window, Duration::from_millis(20)));
+        let moved: Vec<bool> = (0..8)
+            .map(|_| tick_orbit_window(cx, window, Duration::from_micros(8_333)))
+            .collect();
+        assert_eq!(
+            moved,
+            [false, false, false, true, false, false, false, true]
+        );
+        assert_eq!(renders.get(), renders_after_drawing);
+        assert!(
+            cx.test_window(window.into())
+                .composited_orbit_calls()
+                .is_empty()
+        );
+
+        update_orbit_view(cx, window, |view| view.painting = false);
+        window
+            .update(cx, |_, window, cx| {
+                assert!(painted_dots(window).is_empty());
+                assert_eq!(window.simulate_next_frame(cx), 1);
+                assert_eq!(scheduled_callbacks(window), 0);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn test_uncovered_orbits_are_handed_to_the_platform_once(cx: &mut TestAppContext) {
+        cx.executor().advance_clock(Duration::from_millis(250));
+        let (window, _) = open_orbit_window(cx, true);
+        let test_window = cx.test_window(window.into());
+        let time = cx.executor().now() - cx.app.borrow().synced_animation_epoch;
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(painted_dots(window).is_empty());
+            assert_eq!(scheduled_callbacks(window), 0);
+        })
+        .unwrap();
+        assert_eq!(
+            test_window.composited_orbit_calls(),
+            [(
+                vec![CompositedOrbit {
+                    bounds: Bounds::new(point(px(20.), px(20.)), size(px(4.), px(4.))),
+                    corner_radius: px(0.),
+                    color: black(),
+                    orbit: Orbit {
+                        radius: point(px(10.), px(10.)),
+                        period: Duration::from_secs(1),
+                        phase: 0.,
+                    },
+                }],
+                time,
+            )]
+        );
+
+        update_orbit_view(cx, window, |view| view.painting = false);
+        update_orbit_view(cx, window, |view| view.painting = false);
+        let calls = test_window.composited_orbit_calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.last().is_some_and(|(orbits, _)| orbits.is_empty()));
+    }
+
+    #[gpui::test]
+    fn test_covered_and_clipped_orbits_stay_in_the_scene(cx: &mut TestAppContext) {
+        let (window, _) = open_orbit_window(cx, true);
+        let test_window = cx.test_window(window.into());
+        let handed_over = || {
+            test_window
+                .composited_orbit_calls()
+                .iter()
+                .map(|(orbits, _)| orbits.len())
+                .collect::<Vec<_>>()
+        };
+        let dots_and_callbacks = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| {
+                    (painted_dots(window).len(), scheduled_callbacks(window))
+                })
+                .unwrap()
+        };
+
+        update_orbit_view(cx, window, |view| view.covered = true);
+        assert_eq!(handed_over(), [1, 0]);
+        assert_eq!(dots_and_callbacks(cx), (1, 1));
+
+        update_orbit_view(cx, window, |view| view.covered = false);
+        assert_eq!(handed_over(), [1, 0, 1]);
+        assert_eq!(dots_and_callbacks(cx).0, 0);
+
+        update_orbit_view(cx, window, |view| view.clipped = true);
+        assert_eq!(handed_over(), [1, 0, 1, 0]);
+        assert_eq!(dots_and_callbacks(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    fn test_orbits_survive_a_view_reused_from_the_cache(cx: &mut TestAppContext) {
+        for composites_orbits in [false, true] {
+            let orbit_renders = Rc::new(Cell::new(0));
+            let host_renders = Rc::new(Cell::new(0));
+            let window = cx.add_window({
+                let orbit_renders = orbit_renders.clone();
+                let host_renders = host_renders.clone();
+                move |_, cx| OrbitHost {
+                    orbit: cx.new(|_| OrbitView {
+                        renders: orbit_renders,
+                        painting: false,
+                        covered: false,
+                        clipped: false,
+                    }),
+                    renders: host_renders,
+                }
+            });
+            let test_window = cx.test_window(window.into());
+            test_window.set_composites_orbits(composites_orbits);
+            window
+                .update(cx, |host, _, cx| {
+                    host.orbit.update(cx, |orbit, cx| {
+                        orbit.painting = true;
+                        cx.notify();
+                    })
+                })
+                .unwrap();
+            let orbit_renders_before = orbit_renders.get();
+            let host_renders_before = host_renders.get();
+
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+
+            assert!(host_renders.get() > host_renders_before);
+            assert_eq!(orbit_renders.get(), orbit_renders_before);
+            let dots = window
+                .update(cx, |_, window, _| painted_dots(window).len())
+                .unwrap();
+            assert_eq!(dots, usize::from(!composites_orbits));
+            assert_eq!(
+                test_window.composited_orbit_calls().len(),
+                usize::from(composites_orbits)
+            );
+        }
     }
 
     #[gpui::test]

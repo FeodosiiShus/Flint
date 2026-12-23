@@ -239,18 +239,15 @@ async fn controls_stay_whole_and_centred_at_every_title_bar_height(cx: &mut Test
                     "the control is centred between the window top and the islands at {description}: {above:?} above, {below:?} below"
                 );
             }
-            #[cfg(target_os = "macos")]
-            {
-                let traffic_light_y = probe
-                    .read_with(cx, |probe, cx| probe.title_bar.read(cx).traffic_light_y)
-                    .expect("the traffic lights are placed");
-                let default_center_offset =
-                    DEFAULT_TITLE_BAR_HEIGHT / 2. - DEFAULT_TRAFFIC_LIGHT_POSITION.y;
-                assert!(
-                    (traffic_light_y + default_center_offset - control.center().y).abs() <= px(1.),
-                    "the traffic lights are level with the control at {description}: {traffic_light_y:?}, {control:?}"
-                );
-            }
+            let traffic_light_y = probe
+                .read_with(cx, |probe, cx| probe.title_bar.read(cx).traffic_light_y)
+                .expect("the traffic lights are placed");
+            let default_center_offset =
+                DEFAULT_TITLE_BAR_HEIGHT / 2. - DEFAULT_TRAFFIC_LIGHT_POSITION.y;
+            assert!(
+                (traffic_light_y + default_center_offset - control.center().y).abs() <= px(1.),
+                "the traffic lights are level with the control at {description}: {traffic_light_y:?}, {control:?}"
+            );
         }
     }
 }
@@ -386,14 +383,12 @@ fn title_bar_debug_selector_is_stable() {
     assert_eq!(PLATFORM_TITLE_BAR_DEBUG_SELECTOR, "platform_title_bar");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn default_traffic_light_position_is_nine_nine() {
     assert_eq!(DEFAULT_TRAFFIC_LIGHT_POSITION, point(px(9.), px(9.)));
     assert_eq!(DEFAULT_TITLE_BAR_HEIGHT, px(34.));
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn traffic_light_y_centers_on_the_title_bar_height(cx: &mut TestAppContext) {
     init_test(cx);
@@ -408,7 +403,6 @@ async fn traffic_light_y_centers_on_the_title_bar_height(cx: &mut TestAppContext
     assert_eq!(taller_y, Some(px(17.)));
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn traffic_light_y_is_unchanged_for_the_same_height(cx: &mut TestAppContext) {
     init_test(cx);
@@ -432,7 +426,6 @@ async fn set_children_accepts_many_elements(cx: &mut TestAppContext) {
     });
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn traffic_light_position_centered_above_default_height(cx: &mut TestAppContext) {
     init_test(cx);
@@ -444,7 +437,6 @@ async fn traffic_light_position_centered_above_default_height(cx: &mut TestAppCo
     assert_eq!(y, Some(px(12.)));
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 async fn traffic_light_position_centered_below_default_height(cx: &mut TestAppContext) {
     init_test(cx);

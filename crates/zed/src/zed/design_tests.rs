@@ -97,13 +97,20 @@ fn headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRe
 }
 
 fn run_design_test(test: impl AsyncFnOnce(&mut TestAppContext)) {
+    run_design_test_with_renderer(headless_renderer, test);
+}
+
+fn run_design_test_with_renderer(
+    renderer: fn() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>,
+    test: impl AsyncFnOnce(&mut TestAppContext),
+) {
     let dispatcher = TestDispatcher::new(0);
     let mut cx = TestAppContext::build_with_headless_renderer(
         dispatcher.clone(),
         None,
         gpui_platform::current_text_system(),
         Arc::new(assets::Assets),
-        headless_renderer,
+        renderer,
     );
     let executor = cx.foreground_executor().clone();
     executor.block_test(test(&mut cx));
@@ -666,6 +673,147 @@ fn project_tabs_switch_projects_when_clicked() {
                 "the tab switches back at {configuration:?}"
             );
         }
+    });
+}
+
+fn add_terminal_tab(
+    project: &mut Project,
+    workspace: &Entity<Workspace>,
+) -> Entity<terminal::Terminal> {
+    let terminal = project.cx.update(|window, cx| {
+        let terminal = cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                terminal::terminal_settings::CursorShape::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let pane = workspace.read(cx).active_pane().clone();
+        let workspace_project = workspace.read(cx).project().downgrade();
+        let terminal_view = cx.new(|cx| {
+            terminal_view::TerminalView::new(
+                terminal.clone(),
+                workspace.downgrade(),
+                None,
+                workspace_project,
+                window,
+                cx,
+            )
+        });
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(terminal_view), true, false, None, window, cx);
+        });
+        terminal
+    });
+    settle(project);
+    terminal
+}
+
+fn simulate_terminal_command(
+    project: &mut Project,
+    terminal: &Entity<terminal::Terminal>,
+    command: &str,
+    title: &str,
+) {
+    terminal.update(&mut project.cx, |terminal, cx| {
+        terminal.simulate_foreground_command(command, title, cx)
+    });
+    settle(project);
+}
+
+#[test]
+fn activity_indicators_move_without_redrawing_the_window() {
+    const DOTS_PER_INDICATOR: usize = 5;
+    run_design_test(async |cx| {
+        let (mut project, _) = open_design_project(cx).await;
+        let workspace = project.workspace.clone();
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        project
+            .cx
+            .update(|window, _| window.set_platform_composites_orbits(true));
+        let terminal = add_terminal_tab(&mut project, &workspace);
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
+
+        let assert_composited = |project: &mut Project, terminal_tab: &str| {
+            redraw(project);
+            let (composited, scene_driven) = project.cx.update(|window, _| {
+                (
+                    window.composited_orbits().len(),
+                    window.has_scene_driven_orbits(),
+                )
+            });
+            assert_eq!(
+                composited,
+                2 * DOTS_PER_INDICATOR,
+                "the project tab and the {terminal_tab} terminal tab hand their dots over"
+            );
+            assert!(
+                !scene_driven,
+                "no dot of the {terminal_tab} terminal tab makes the window present frames"
+            );
+        };
+        assert_composited(&mut project, "active");
+
+        open_file(&mut project, "long_a.txt").await;
+        assert_composited(&mut project, "background");
+    });
+}
+
+#[test]
+fn an_agent_in_a_terminal_tab_shows_on_its_project_tab() {
+    run_design_test(async |cx| {
+        let (mut project, fs) = open_design_project(cx).await;
+        let first = project.workspace.clone();
+        let second = add_second_project(&mut project, &fs).await;
+        activate(&mut project, &first);
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        let terminal = add_terminal_tab(&mut project, &first);
+        assert!(
+            project
+                .cx
+                .debug_bounds_with_prefix("PROJECT_TAB_SNAKE-")
+                .is_empty(),
+            "no project tab is busy before an agent runs"
+        );
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
+        painted(&mut project, "PROJECT_TAB_SNAKE-ui-standard");
+        assert!(
+            find_bounds(&mut project, "PROJECT_TAB_SNAKE-second-project").is_none(),
+            "the project without an agent stays quiet"
+        );
+        painted(&mut project, "TAB_ACTIVITY-Running");
+
+        click_project_tab(&mut project, "second-project");
+        assert_eq!(active_workspace(&mut project), second);
+        painted(&mut project, "PROJECT_TAB_SNAKE-ui-standard");
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ! Fix login");
+        painted(&mut project, "PROJECT_TAB_ATTENTION-ui-standard");
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π ⠙ Fix login");
+        painted(&mut project, "PROJECT_TAB_SNAKE-ui-standard");
+
+        simulate_terminal_command(&mut project, &terminal, "omp", "π > Fix login");
+        painted(&mut project, "PROJECT_TAB_COMPLETED-ui-standard");
+        assert!(
+            project
+                .cx
+                .debug_bounds_with_prefix("PROJECT_TAB_SNAKE-")
+                .is_empty(),
+            "a finished agent stops the snake"
+        );
+
+        click_project_tab(&mut project, "ui-standard");
+        assert_eq!(active_workspace(&mut project), first);
+        assert!(
+            find_bounds(&mut project, "PROJECT_TAB_COMPLETED-ui-standard").is_none(),
+            "visiting the project clears its completed mark"
+        );
     });
 }
 
@@ -1352,7 +1500,6 @@ fn unrelated_cached_panes_are_not_rendered_again() {
     });
 }
 
-#[cfg(target_os = "macos")]
 mod design_pixels {
     use std::path::PathBuf;
 
@@ -1369,6 +1516,10 @@ mod design_pixels {
     const RED_PICTURE: (&str, [u8; 3]) = ("red.png", [200, 40, 40]);
     const BLUE_PICTURE: (&str, [u8; 3]) = ("blue.png", [30, 60, 210]);
     const COLOR_TOLERANCE: f32 = 5.;
+
+    fn run_pixel_test(test: impl AsyncFnOnce(&mut TestAppContext)) {
+        run_design_test_with_renderer(gpui_platform::current_headless_renderer, test);
+    }
 
     fn output_directory() -> PathBuf {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/design-tests");
@@ -1585,7 +1736,7 @@ mod design_pixels {
 
     #[test]
     fn transitions_without_motion_show_their_final_frame_at_once() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             let second = prepare_films(&mut project, &fs).await;
             film_every_transition(&mut project, &second, false).await;
@@ -1594,7 +1745,7 @@ mod design_pixels {
 
     #[test]
     fn transitions_with_motion_only_ever_approach_their_final_frame() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             let second = prepare_films(&mut project, &fs).await;
             film_every_transition(&mut project, &second, true).await;
@@ -1787,7 +1938,7 @@ mod design_pixels {
 
     #[test]
     fn islands_gaps_bars_and_title_controls_show_their_surfaces() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             for (theme_name, theme_key) in [("Eva Dark", "dark"), ("One Light", "light")] {
@@ -1818,7 +1969,7 @@ mod design_pixels {
 
     #[test]
     fn with_reduce_transparency_nothing_shows_through_bars_controls_or_popups() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             project.cx.set_reduce_transparency(true);
@@ -1887,7 +2038,7 @@ mod design_pixels {
     #[test]
     #[ignore = "writes target/design-tests/contact-sheet.png for a person to look at"]
     fn contact_sheet() {
-        run_design_test(async |cx| {
+        run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             set_picture(&mut project, &fs, Some(BLUE_PICTURE)).await;

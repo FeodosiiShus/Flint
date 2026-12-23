@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use gpui::{
     AnyElement, AppContext as _, Context, HeadlessAppContext, IntoElement, NoopTextSystem,
     ParentElement, PathBuilder, Pixels, Render, Styled, Window, canvas, div, px, rgb, size,
@@ -129,6 +127,10 @@ fn rounded_overflow_hidden_container_clips_children_to_its_corners() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the wgpu renderer clips paths to square corners"
+)]
 fn rounded_overflow_hidden_container_clips_child_paths_to_its_corners() {
     let image = render_rounded_container(px(20.), ChildKind::Path);
 
