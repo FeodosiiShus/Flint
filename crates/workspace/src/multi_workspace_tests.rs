@@ -2873,3 +2873,35 @@ async fn test_a_hidden_window_is_the_last_used_one(cx: &mut TestAppContext) {
         assert_eq!(cx.update(|cx| last_used_workspace_window(cx)), Some(window));
     }
 }
+
+#[gpui::test]
+async fn test_actions_use_the_hidden_workspace_window_instead_of_a_new_one(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let (_, window_b, other_window) = windows_behind_another_kind_of_window(&app_state, cx).await;
+    cx.update(|cx| AppState::set_global(app_state, cx));
+    raise(window_b, cx);
+    other_window
+        .update(cx, |_, other_window, _| {
+            other_window.take_place_of(window_b.into())
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.is_window_on_screen(window_b.into()));
+    let window_count = cx.windows().len();
+
+    let used_window = std::sync::Arc::new(std::sync::Mutex::new(None));
+    cx.update(|cx| {
+        let used_window = used_window.clone();
+        crate::with_active_or_new_workspace(cx, move |_, window, _| {
+            *used_window.lock().unwrap() = Some(window.window_handle());
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(*used_window.lock().unwrap(), Some(window_b.into()));
+    assert_eq!(cx.windows().len(), window_count);
+    assert!(cx.is_window_on_screen(window_b.into()));
+    assert!(!cx.is_window_on_screen(other_window));
+}

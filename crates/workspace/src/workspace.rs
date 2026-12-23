@@ -879,6 +879,10 @@ fn prompt_and_open_paths(
     {
         workspace_window
             .update(cx, |multi_workspace, window, cx| {
+                if window.displaced_by().is_some() {
+                    // The prompt can be part of this window.
+                    window.activate_window();
+                }
                 let workspace = multi_workspace.workspace().clone();
                 workspace.update(cx, |workspace, cx| {
                     prompt_for_open_path_and_open(
@@ -9562,20 +9566,20 @@ pub fn last_used_workspace_window(cx: &App) -> Option<WindowHandle<MultiWorkspac
     workspace_windows_by_last_use(cx).into_iter().next()
 }
 
-/// Shows a workspace window again that is hidden because another window took its place. For when
-/// the app is asked for a window and has none on screen, as that other window is minimized.
-pub fn show_hidden_workspace_window(cx: &mut App) -> bool {
-    workspace_windows_by_last_use(cx).into_iter().any(|window| {
-        window
-            .update(cx, |_, window, _| {
-                let is_hidden = window.displaced_by().is_some();
-                if is_hidden {
-                    window.activate_window();
-                }
-                is_hidden
-            })
-            .unwrap_or(false)
-    })
+/// The workspace window that is hidden because `front_window` took its place.
+fn workspace_window_replaced_by(
+    front_window: AnyWindowHandle,
+    cx: &mut App,
+) -> Option<WindowHandle<MultiWorkspace>> {
+    workspace_windows_by_last_use(cx)
+        .into_iter()
+        .find(|workspace_window| {
+            workspace_window
+                .update(cx, |_, window, _| {
+                    window.displaced_by() == Some(front_window)
+                })
+                .unwrap_or(false)
+        })
 }
 
 /// The windows that show a workspace of this location, the one the user worked in last first.
@@ -10758,14 +10762,19 @@ pub fn with_active_or_new_workspace(
     cx: &mut App,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send + 'static,
 ) {
-    match cx
-        .active_window()
-        .and_then(|w| w.downcast::<MultiWorkspace>())
-    {
+    let active_workspace_window = cx.active_window().and_then(|active_window| {
+        active_window
+            .downcast::<MultiWorkspace>()
+            .or_else(|| workspace_window_replaced_by(active_window, cx))
+    });
+    match active_workspace_window {
         Some(multi_workspace) => {
             cx.defer(move |cx| {
                 multi_workspace
                     .update(cx, |multi_workspace, window, cx| {
+                        if window.displaced_by().is_some() {
+                            window.activate_window();
+                        }
                         let workspace = multi_workspace.workspace().clone();
                         workspace.update(cx, |workspace, cx| f(workspace, window, cx));
                     })

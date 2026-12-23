@@ -330,9 +330,6 @@ fn main() {
         }
     });
     app.on_reopen(move |cx| {
-        if workspace::show_hidden_workspace_window(cx) {
-            return;
-        }
         if let Some(app_state) = AppState::try_global(cx) {
             cx.spawn({
                 async move |cx| {

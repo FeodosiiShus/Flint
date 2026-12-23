@@ -503,6 +503,10 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
             window_should_close as extern "C" fn(&Object, Sel, id) -> BOOL,
         );
 
+        decl.add_method(
+            sel!(windowDidEndSheet:),
+            window_did_end_sheet as extern "C" fn(&Object, Sel, id),
+        );
         decl.add_method(sel!(close), close_window as extern "C" fn(&Object, Sel));
 
         decl.add_method(
@@ -973,14 +977,8 @@ impl MacWindowState {
 
     fn start_display_link(&mut self) {
         self.stop_display_link();
-        unsafe {
-            if !self
-                .native_window
-                .occlusionState()
-                .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
-            {
-                return;
-            }
+        if visibility(self) == WindowVisibility::Hidden {
+            return;
         }
         let Some(display_id) = display_id_for_screen(unsafe { self.native_window.screen() }) else {
             // AppKit can temporarily report no screen while displays are being reconfigured.
@@ -1005,11 +1003,9 @@ impl MacWindowState {
             size(width.into(), height.into())
         }
 
-        unsafe {
-            let bounds = self.bounds();
-            let screen_size = rect_to_size(self.native_window.screen().visibleFrame());
-            bounds.size == screen_size
-        }
+        let screen = self.screen();
+        screen != nil
+            && self.bounds().size == rect_to_size(unsafe { NSScreen::visibleFrame(screen) })
     }
 
     fn is_fullscreen(&self) -> bool {
@@ -1159,7 +1155,7 @@ impl MacWindowState {
     }
 
     fn scale_factor(&self) -> f32 {
-        get_scale_factor(self.native_window)
+        get_scale_factor(self.screen())
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -1578,6 +1574,17 @@ impl MacWindow {
         }
     }
 
+    /// Shows the window that another one is hidden behind, for when the user asks for the app while
+    /// it has no window on screen. Returns whether there is such a window.
+    pub fn restore_front_window(window_places: &Mutex<WindowPlaces>) -> bool {
+        let front_window = window_places.lock().last_replacer();
+        let Some(window_state) = front_window.and_then(find_window_state) else {
+            return false;
+        };
+        bring_to_front(&window_state, WindowAnimation::Default);
+        true
+    }
+
     pub fn get_user_tabbing_preference() -> Option<UserTabbingPreference> {
         unsafe {
             let defaults: id = NSUserDefaults::standardUserDefaults();
@@ -1791,13 +1798,17 @@ fn hide_displaced_window(
         let lock = window_state.lock();
         (lock.native_window, lock.stays_on_screen())
     };
-    if stays_on_screen || unsafe { native_window.isVisible() == NO } {
-        return;
-    }
-    let sheet: id = unsafe { msg_send![native_window, attachedSheet] };
-    if !sheet.is_null() {
-        // It asks the user something, which would disappear along with it.
-        activate_window(&window_state, None);
+    let (is_miniaturized, sheet): (BOOL, id) = unsafe {
+        (
+            msg_send![native_window, isMiniaturized],
+            msg_send![native_window, attachedSheet],
+        )
+    };
+    // Ordering out a miniaturized window takes it out of the Dock, and ordering out a window
+    // with a sheet takes away what the sheet asks. `window_did_end_sheet` hides that one later.
+    // Whether the window is visible does not matter: while the app is hidden it is not, but
+    // AppKit would show it again along with the app.
+    if stays_on_screen || is_miniaturized == YES || !sheet.is_null() {
         return;
     }
     with_window_animation(native_window, WindowAnimation::None, || unsafe {
@@ -1849,6 +1860,11 @@ fn place_window(window_state: &Arc<Mutex<MacWindowState>>, placement: &WindowPla
                 native_window.setFrame_display_(screen_frame, NO);
                 native_window.makeFirstResponder_(native_view);
             }
+        }
+        if native_window.isVisible() == NO {
+            // AppKit reports the scale of another screen only once the window is on it, which is
+            // too late for the frame the window appears with.
+            update_window_scale_factor(window_state);
         }
     }
 }
@@ -1902,6 +1918,14 @@ fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAn
             log::info!("activated a window that is on another Space");
         }
     }
+    resume_frames(window_state);
+}
+
+/// AppKit does not report a new occlusion state for a window that is hidden and shown again
+/// before it has reported the first change, so frames would stay off.
+fn resume_frames(window_state: &Arc<Mutex<MacWindowState>>) {
+    window_state.lock().start_display_link();
+    report_visibility(window_state);
 }
 
 /// Shows a hidden window right behind `front_window`, without making it key.
@@ -1916,6 +1940,7 @@ fn show_behind(window_state: &Arc<Mutex<MacWindowState>>, front_window: id) {
             relativeTo: front_window_number
         ];
     });
+    resume_frames(window_state);
 }
 
 /// Draws the current content of a window that is about to appear, which would otherwise show an
@@ -1932,6 +1957,50 @@ fn draw_hidden_window(window_state: &Arc<Mutex<MacWindowState>>) {
     );
     // The frame has to reach the window server before the window does.
     let _: () = unsafe { msg_send![class!(CATransaction), flush] };
+}
+
+/// Shows the windows again that are hidden in the place of `window_state`, which closes.
+fn return_displaced_windows(window_state: &Arc<Mutex<MacWindowState>>) {
+    let (handle, native_window, window_places, placement) = {
+        let lock = window_state.lock();
+        (
+            lock.handle,
+            lock.native_window,
+            lock.window_places.clone(),
+            WindowPlacement {
+                mode: PlacementMode::Windowed,
+                ..lock.placement()
+            },
+        )
+    };
+    let displaced = {
+        let mut window_places = window_places.lock();
+        window_places.forget(handle);
+        window_places.take_displaced_by(handle)
+    };
+    if displaced.is_empty() {
+        return;
+    }
+    let (is_main_window, key_window): (BOOL, id) = unsafe {
+        (
+            msg_send![native_window, isMainWindow],
+            msg_send![NSApplication::sharedApplication(nil), keyWindow],
+        )
+    };
+    for displaced in displaced {
+        let Some(displaced) = find_window_state(displaced) else {
+            continue;
+        };
+        place_window(&displaced, &placement);
+        if is_main_window == YES || key_window.is_null() || key_window == native_window {
+            bring_to_front(&displaced, WindowAnimation::None);
+        } else {
+            show_behind(&displaced, key_window);
+        }
+    }
+    // The window would fade out over the one that is there now.
+    let _: () =
+        unsafe { msg_send![native_window, setAnimationBehavior: NSWindowAnimationBehaviorNone] };
 }
 
 fn with_window_animation(native_window: id, animation: WindowAnimation, order: impl FnOnce()) {
@@ -2356,17 +2425,23 @@ impl PlatformWindow for MacWindow {
                         let lock = window_state.lock();
                         (lock.handle, lock.window_places.clone())
                     };
-                    window_places.lock().displace(handle, other);
-                    if let Some(other) = find_window_state(other) {
-                        let placement = other.lock().placement();
-                        place_window(
-                            &window_state,
-                            &WindowPlacement {
-                                mode: PlacementMode::Windowed,
-                                ..placement
-                            },
-                        );
-                    }
+                    let Some(other) = find_window_state(other) else {
+                        // Nothing would ever show the window again.
+                        bring_to_front(&window_state, WindowAnimation::Default);
+                        return;
+                    };
+                    let (front, placement) = {
+                        let lock = other.lock();
+                        (lock.handle, lock.placement())
+                    };
+                    window_places.lock().displace(handle, front);
+                    place_window(
+                        &window_state,
+                        &WindowPlacement {
+                            mode: PlacementMode::Windowed,
+                            ..placement
+                        },
+                    );
                 })
             })
             .detach();
@@ -2382,44 +2457,10 @@ impl PlatformWindow for MacWindow {
     }
 
     fn removed(&self) {
+        // The windows in its place are shown right before AppKit closes this one, so that the
+        // place is never empty.
         let lock = self.0.lock();
-        let handle = lock.handle;
-        let window_places = lock.window_places.clone();
-        let executor = lock.foreground_executor.clone();
-        // Read now, as AppKit may have closed the window by the time the task runs.
-        let placement = WindowPlacement {
-            mode: PlacementMode::Windowed,
-            ..lock.placement()
-        };
-        let was_in_front = unsafe {
-            let is_main_window: BOOL = msg_send![lock.native_window, isMainWindow];
-            lock.native_window.isKeyWindow() == YES || is_main_window == YES
-        };
-        drop(lock);
-        window_places.lock().forget(handle);
-        executor
-            .spawn(async move {
-                let returning = {
-                    let mut window_places = window_places.lock();
-                    // An activation that was already queued may have added it again.
-                    window_places.forget(handle);
-                    window_places.take_displaced_by(handle)
-                };
-                for returning in returning {
-                    let Some(returning) = find_window_state(returning) else {
-                        continue;
-                    };
-                    place_window(&returning, &placement);
-                    let key_window: id =
-                        unsafe { msg_send![NSApplication::sharedApplication(nil), keyWindow] };
-                    if was_in_front || key_window.is_null() {
-                        bring_to_front(&returning, WindowAnimation::None);
-                    } else {
-                        show_behind(&returning, key_window);
-                    }
-                }
-            })
-            .detach();
+        lock.window_places.lock().forget(lock.handle);
     }
 
     fn request_attention(&self) {
@@ -3051,14 +3092,11 @@ impl rwh::HasDisplayHandle for MacWindow {
     }
 }
 
-fn get_scale_factor(native_window: id) -> f32 {
-    let factor = unsafe {
-        let screen: id = msg_send![native_window, screen];
-        if screen.is_null() {
-            return 2.0;
-        }
-        NSScreen::backingScaleFactor(screen) as f32
-    };
+fn get_scale_factor(screen: id) -> f32 {
+    if screen.is_null() {
+        return 2.0;
+    }
+    let factor = unsafe { NSScreen::backingScaleFactor(screen) as f32 };
 
     // We are not certain what triggers this, but it seems that sometimes
     // this method would return 0 (https://github.com/zed-industries/zed/issues/6412)
@@ -3610,17 +3648,11 @@ fn report_visibility(window_state: &Arc<Mutex<MacWindowState>>) {
 extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
-    unsafe {
-        if lock
-            .native_window
-            .occlusionState()
-            .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
-        {
-            lock.move_traffic_light();
-            lock.start_display_link();
-        } else {
-            lock.stop_display_link();
-        }
+    if visibility(&lock) == WindowVisibility::Visible {
+        lock.move_traffic_light();
+        lock.start_display_link();
+    } else {
+        lock.stop_display_link();
     }
     drop(lock);
     // The only visibility source: AppKit posts this for covering, minimizing,
@@ -3860,24 +3892,41 @@ extern "C" fn window_should_close(this: &Object, _: Sel, _: id) -> BOOL {
     }
 }
 
+extern "C" fn window_did_end_sheet(this: &Object, _: Sel, _: id) {
+    let window_state = unsafe { get_window_state(this) };
+    let (handle, window_places, executor) = {
+        let lock = window_state.lock();
+        (
+            lock.handle,
+            lock.window_places.clone(),
+            lock.foreground_executor.clone(),
+        )
+    };
+    executor
+        .spawn(async move {
+            let swap = window_places.lock().swap_of(handle);
+            if let Some(swap) = swap {
+                hide_displaced_window(&window_places, handle, swap);
+            }
+        })
+        .detach();
+}
+
 extern "C" fn close_window(this: &Object, _: Sel) {
     unsafe {
-        let (close_callback, simple_fullscreen_state) = {
-            let window_state = get_window_state(this);
-            let mut lock = window_state.as_ref().lock();
+        let window_state = get_window_state(this);
+        let close_callback = {
+            let mut lock = window_state.lock();
             lock.closed.store(true, Ordering::Release);
-            (
-                lock.close_callback.take(),
-                lock.simple_fullscreen_state.take(),
-            )
+            lock.close_callback.take()
         };
-
-        if simple_fullscreen_state.is_some() {
-            pop_simple_fullscreen_presentation_options();
-        }
-
         if let Some(callback) = close_callback {
             callback();
+        }
+        return_displaced_windows(&window_state);
+        let simple_fullscreen_state = window_state.lock().simple_fullscreen_state.take();
+        if simple_fullscreen_state.is_some() {
+            pop_simple_fullscreen_presentation_options();
         }
 
         let _: () = msg_send![super(this, class!(NSWindow)), close];
