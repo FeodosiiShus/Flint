@@ -1352,6 +1352,102 @@ fn unrelated_cached_panes_are_not_rendered_again() {
     });
 }
 
+#[test]
+fn a_moving_tool_window_costs_the_editor_no_frame_more_than_a_still_one() {
+    run_design_test(async |cx| {
+        let (mut project, _) = open_design_project(cx).await;
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        close_all(&mut project);
+        let item_renders = Rc::new(Cell::new(0));
+        project
+            .workspace
+            .update_in(&mut project.cx, |workspace, window, cx| {
+                let item = cx.new(|cx| Counting {
+                    focus_handle: cx.focus_handle(),
+                    renders: item_renders.clone(),
+                    position: DockPosition::Right,
+                });
+                workspace.split_item(SplitDirection::Right, Box::new(item), window, cx);
+            });
+        settle(&mut project);
+        focus_panel::<project_panel::ProjectPanel>(&mut project);
+        leave(&mut project);
+        settle(&mut project);
+
+        for open in [false, true] {
+            let still = film_left_dock_toggle(&mut project, &item_renders, false);
+            assert_eq!(
+                still.last().map(|frame| frame.left_edge.is_some()),
+                Some(open)
+            );
+            film_left_dock_toggle(&mut project, &item_renders, false);
+
+            let moving = film_left_dock_toggle(&mut project, &item_renders, true);
+            assert_eq!(
+                moving.last().map(|frame| frame.left_edge),
+                still.last().map(|frame| frame.left_edge),
+                "it ends in the same place"
+            );
+            assert!(
+                moving
+                    .windows(2)
+                    .any(|pair| pair[0].left_edge != pair[1].left_edge),
+                "the tool window moves or goes over several frames"
+            );
+            // The editor is drawn for its new size and for the focus that comes or goes, like
+            // beside a tool window that does not move, and from the cache in every other frame.
+            assert_eq!(
+                moving
+                    .iter()
+                    .map(|frame| frame.item_renders)
+                    .collect::<Vec<_>>(),
+                still
+                    .iter()
+                    .map(|frame| frame.item_renders)
+                    .collect::<Vec<_>>(),
+                "the editor's renders in each frame, with open = {open}"
+            );
+        }
+    });
+}
+
+struct DockToggleFrame {
+    left_edge: Option<Pixels>,
+    /// How often the counted item was rendered since the toggle.
+    item_renders: usize,
+}
+
+fn film_left_dock_toggle(
+    project: &mut Project,
+    item_renders: &Cell<usize>,
+    moving: bool,
+) -> Vec<DockToggleFrame> {
+    project
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(moving, cx));
+    let rendered = item_renders.get();
+    project.cx.dispatch_action(workspace::ToggleLeftDock);
+    let mut frames = Vec::new();
+    for _ in 0..30 {
+        frames.push(DockToggleFrame {
+            left_edge: find_bounds(project, "tool_window_left").map(|bounds| bounds.left()),
+            item_renders: item_renders.get() - rendered,
+        });
+        project
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(16));
+        project
+            .cx
+            .update(|window, cx| window.simulate_next_frame(cx));
+        project.cx.run_until_parked();
+    }
+    project
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(false, cx));
+    frames
+}
+
 #[cfg(target_os = "macos")]
 mod design_pixels {
     use std::path::PathBuf;
