@@ -14,7 +14,7 @@ use gpui::{
 use project::Project;
 use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
-use workspace::{AppState, CloseWindow, MultiWorkspace, Workspace};
+use workspace::{AppState, CloseWindow, MultiWorkspace, NewFile, NewWindow, Workspace};
 
 use super::*;
 use crate::{
@@ -135,6 +135,11 @@ fn is_open(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
 
 fn press(window: AnyWindowHandle, keystrokes: &str, cx: &mut TestAppContext) {
     VisualTestContext::from_window(window, cx).simulate_keystrokes(keystrokes);
+    cx.run_until_parked();
+}
+
+fn choose_in_menu(window: AnyWindowHandle, action: impl gpui::Action, cx: &mut TestAppContext) {
+    VisualTestContext::from_window(window, cx).dispatch_action(action);
     cx.run_until_parked();
 }
 
@@ -585,6 +590,64 @@ async fn a_new_editor_opens_in_the_place_of_the_agents(cx: &mut TestAppContext) 
     let new_editor = active_window(cx).expect("the new editor is active");
     assert!(new_editor.downcast::<MultiWorkspace>().is_some());
     assert_swapped(new_editor, agents.into(), agents_frame, cx);
+}
+
+#[gpui::test]
+async fn a_new_file_opens_in_the_hidden_editor(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    let agents_frame = frame(90., 70., 1100., 750.);
+    cx.simulate_window_move(agents, agents_frame);
+
+    choose_in_menu(agents, NewFile, cx);
+    assert_swapped(editor, agents, agents_frame, cx);
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    assert!(
+        read_workspace(editor, cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).is_some()
+        }),
+        "with a new file"
+    );
+}
+
+#[gpui::test]
+async fn windows_opened_from_the_agents_take_their_place(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    let agents_frame = frame(90., 70., 1100., 750.);
+    cx.simulate_window_move(agents, agents_frame);
+
+    choose_in_menu(agents, NewWindow, cx);
+    let mut new_editor = active_window(cx).expect("the new editor is active");
+    assert_ne!(new_editor, editor);
+    assert_swapped(new_editor, agents, agents_frame, cx);
+
+    // The same without any editor behind the agents.
+    let open: [fn(AnyWindowHandle, &mut TestAppContext); 3] = [
+        |agents, cx| choose_in_menu(agents, NewWindow, cx),
+        |agents, cx| choose_in_menu(agents, NewFile, cx),
+        |agents, cx| press(agents, "cmd-o", cx),
+    ];
+    for open in open {
+        press(new_editor, "cmd-i", cx);
+        for editor in cx.windows() {
+            if editor != agents {
+                editor
+                    .update(cx, |_, window, _| window.remove_window())
+                    .expect("the editor is open");
+            }
+        }
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), [agents]);
+        cx.simulate_window_move(agents, agents_frame);
+
+        open(agents, cx);
+        new_editor = active_window(cx).expect("the new editor is active");
+        assert!(new_editor.downcast::<MultiWorkspace>().is_some());
+        assert_swapped(new_editor, agents, agents_frame, cx);
+    }
 }
 
 #[gpui::test]

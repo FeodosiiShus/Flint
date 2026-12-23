@@ -897,13 +897,15 @@ fn prompt_and_open_paths(
             })
             .ok();
     } else {
-        let task = Workspace::new_local(
+        let open_options = OpenOptions {
+            replace_window: window_to_replace(cx),
+            ..OpenOptions::default()
+        };
+        let task = Workspace::new_local_with_options(
             Vec::new(),
             app_state.clone(),
+            open_options,
             None,
-            None,
-            None,
-            OpenMode::Activate,
             cx,
         );
         cx.spawn(async move |cx| {
@@ -9593,6 +9595,18 @@ fn workspace_window_replaced_by(
         })
 }
 
+/// The agents window. It shares one place on screen with the workspace windows, so one opened from
+/// it takes that place.
+pub struct AgentsWindowHandle(pub AnyWindowHandle);
+
+impl Global for AgentsWindowHandle {}
+
+/// The [`OpenOptions::replace_window`] for a window the user opens from the active one.
+pub fn window_to_replace(cx: &App) -> Option<AnyWindowHandle> {
+    let AgentsWindowHandle(agents_window) = cx.try_global()?;
+    cx.active_window().filter(|window| window == agents_window)
+}
+
 /// The windows that show a workspace of this location, the one the user worked in last first.
 pub fn workspace_windows_for_location(
     serialized_location: &SerializedWorkspaceLocation,
@@ -10812,7 +10826,10 @@ pub fn with_active_or_new_workspace(
         None => {
             let app_state = AppState::global(cx);
             open_new(
-                OpenOptions::default(),
+                OpenOptions {
+                    replace_window: window_to_replace(cx),
+                    ..OpenOptions::default()
+                },
                 app_state,
                 cx,
                 move |workspace, window, cx| f(workspace, window, cx),
