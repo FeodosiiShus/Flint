@@ -78,6 +78,12 @@ pub(crate) enum ComposerEvent {
     OpenTerminal,
 }
 
+/// What the user wrote in the composer and has not sent.
+pub(crate) struct ComposerDraft {
+    text: String,
+    images: Vec<PastedImage>,
+}
+
 /// The panel of a harness that is open above the composer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum HarnessPanel {
@@ -247,6 +253,32 @@ impl ComposerArea {
 
     pub(super) fn composer(&self) -> &Entity<Editor> {
         &self.composer
+    }
+
+    /// Whether something the user wrote here would be lost with the composer.
+    pub(crate) fn has_unsent_messages(&self, cx: &App) -> bool {
+        !self.composer.read(cx).text(cx).trim().is_empty()
+            || !self.thread.read(cx).queue().is_empty()
+    }
+
+    pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
+        ComposerDraft {
+            text: self.composer.read(cx).text(cx),
+            images: self.pasted_images.clone(),
+        }
+    }
+
+    pub(crate) fn restore_draft(
+        &mut self,
+        draft: ComposerDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pasted_images = draft.images;
+        self.composer.update(cx, |editor, cx| {
+            editor.set_text(draft.text, window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
     }
 
     /// Draws the composer again for what the thread only tells with an event: at once for what it

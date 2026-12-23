@@ -12,6 +12,9 @@ workspace = true
 path = "src/agents_window.rs"
 doctest = false
 
+[features]
+test-support = []
+
 [dependencies]
 agent-client-protocol-schema.workspace = true
 anyhow.workspace = true

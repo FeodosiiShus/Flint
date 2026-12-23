@@ -3094,6 +3094,86 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn a_session_that_is_ready_later_does_not_interrupt_another_one(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let clone = clone_behind_its_remote();
+        let gate = clone.root.join("gate");
+        install_post_checkout_hook(
+            &clone,
+            &format!(
+                "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n",
+                gate.display()
+            ),
+        );
+        let app_state = init(cx);
+        let app_state = Arc::new(AppState {
+            fs: fs::RealFs::new(None, cx.executor()),
+            languages: app_state.languages.clone(),
+            client: app_state.client.clone(),
+            user_store: app_state.user_store.clone(),
+            workspace_store: app_state.workspace_store.clone(),
+            build_window_options: app_state.build_window_options,
+            node_runtime: app_state.node_runtime.clone(),
+            session: app_state.session.clone(),
+        });
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        cx.run_until_parked();
+        let other = add_session(&view, Harness::KiroCli, "other work", &mut cx);
+        cx.dispatch_action(NewSession);
+        view.update_in(&mut cx, |this, _, cx| {
+            this.services.git_binary = Some(which::which("git").expect("git is installed"));
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.selected_harness = Harness::KiroCli;
+            this.add_folders(vec![clone.app.clone()], cx);
+        });
+        wait_for_window(&view, &mut cx, "the folder is read", |this, _| {
+            this.checkouts.is_repository
+        })
+        .await;
+        view.update_in(&mut cx, |this, window, cx| {
+            this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx);
+        });
+        wait_for_window(&view, &mut cx, "the branches are loaded", |this, cx| {
+            this.worktree_form
+                .as_ref()
+                .is_some_and(|form| !form.read(cx).is_loading())
+        })
+        .await;
+        cx.simulate_input("agent-one");
+        wait_for_window(&view, &mut cx, "the form is filled in", form_is_ready).await;
+        cx.dispatch_action(StartSession);
+        view.read_with(&cx, |this, _| assert!(this.starting));
+
+        let selector = format!("agent-session-row-{other}");
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let (_, row) = cx
+            .debug_bounds_with_prefix(&selector)
+            .into_iter()
+            .next()
+            .expect("the other session is listed");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.simulate_input("go on ");
+        std::fs::write(&gate, "").expect("the hook goes on");
+        wait_for_window(&view, &mut cx, "the session starts", |this, _| {
+            !this.starting && this.sessions.len() == 2
+        })
+        .await;
+        cx.simulate_input("here");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(this.active_session, Some(other));
+            let session = this.active_session().expect("the other session is shown");
+            assert_eq!(
+                session.view.read(cx).composer().read(cx).text(cx),
+                "go on here"
+            );
+        });
+        assert_eq!(titles(&view, &mut cx).len(), 2, "both are listed");
+    }
+
+    #[gpui::test]
     async fn typing_in_a_session_does_not_draw_its_transcript(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
@@ -4177,17 +4257,11 @@ mod keyboard {
             .expect("the agents window is open");
         cx.run_until_parked();
         assert!(
-            agents
-                .update(cx, |_, window, cx| window.focused(cx).is_none())
-                .expect("the agents window is open")
+            is_focused(agents, cx, |this, cx| this.prompt_editor.focus_handle(cx)),
+            "the start page takes the lost keyboard back"
         );
-        assert_cmd_i_round_trip(agents, code_window, "nothing focused", cx);
+        assert_cmd_i_round_trip(agents, code_window, "the keyboard lost", cx);
 
-        agents
-            .update(cx, |this, window, cx| {
-                window.focus(&this.prompt_editor.focus_handle(cx), cx)
-            })
-            .expect("the agents window is open");
         install_kiro(agents, cx);
         type_text(agents.into(), "quick fix", cx);
         press(agents.into(), "cmd-enter", cx);
@@ -4209,7 +4283,7 @@ mod keyboard {
         assert_cmd_i_round_trip(
             agents,
             code_window,
-            "a session open and nothing focused",
+            "a session open and the keyboard lost",
             cx,
         );
         assert_eq!(

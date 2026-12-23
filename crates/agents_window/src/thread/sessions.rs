@@ -15,7 +15,7 @@ use futures::{
     FutureExt as _,
     future::{Either, LocalBoxFuture},
 };
-use gpui::{AsyncApp, Context, SharedString, Task, TaskExt as _, WeakEntity};
+use gpui::{App, AsyncApp, Context, SharedString, Task, TaskExt as _, WeakEntity};
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
@@ -24,7 +24,7 @@ use super::{
     ThreadStatus, UNTITLED,
     activity::{Loading, LoadingEnd, PreviousSession},
     legacy_models,
-    message_queue::MessageQueue,
+    message_queue::{MessageQueue, UserMessage},
     thread_options,
 };
 use crate::{
@@ -463,10 +463,24 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        if !self.can_resume() {
+        if !self.can_resume() || self.shows_running_session(&session.id, cx) {
             return;
         }
         self.load_session(session, false, SessionChange::Switched, cx);
+    }
+
+    /// Has `show` asked before this thread's agent goes on in another stored session. It shows
+    /// the session where another agent works in it, and says whether one does.
+    pub fn set_show_running_session(&mut self, show: impl Fn(&str, &mut App) -> bool + 'static) {
+        self.show_running_session = Some(Box::new(show));
+    }
+
+    /// Whether another agent works in the stored session `session_id`, which shows then: two of
+    /// them would write to the same conversation.
+    pub(in crate::thread) fn shows_running_session(&self, session_id: &str, cx: &mut App) -> bool {
+        self.show_running_session
+            .as_ref()
+            .is_some_and(|show| show(session_id, cx))
     }
 
     /// Shows a stored session, whatever the thread is busy with.
@@ -637,9 +651,7 @@ impl AgentThread {
         let Some(session) = self.restored_session.clone() else {
             return Box::pin(request_new_session(connection, &self.directory, None));
         };
-        // An agent nobody signed in to says it can do nothing, and says why once it is asked.
-        let may_need_sign_in = !self.features.auth_methods.is_empty();
-        if !self.features.load && !self.features.resume && !may_need_sign_in {
+        if !self.may_open_stored_sessions() {
             return Box::pin(futures::future::ready(Err(anyhow!(
                 "This agent cannot go on in a stored session."
             ))));
@@ -649,6 +661,12 @@ impl AgentThread {
         self.session_id = Some(schema::SessionId::new(session.id.to_string()));
         cx.notify();
         Box::pin(request_stored_session(connection, &self.features, &session))
+    }
+
+    /// Whether the agent can go on in a session it stored. One nobody signed in to says it can do
+    /// nothing, and says why once it is asked.
+    fn may_open_stored_sessions(&self) -> bool {
+        self.features.load || self.features.resume || !self.features.auth_methods.is_empty()
     }
 
     /// Goes on in the thread's first session once the agent also knows the
@@ -793,7 +811,7 @@ impl AgentThread {
     /// conversation the agent can load again.
     pub fn stored_session(&self) -> Option<PastSession> {
         match &self.session_id {
-            Some(id) if self.has_conversation() && (self.features.load || self.features.resume) => {
+            Some(id) if self.has_conversation() && self.may_open_stored_sessions() => {
                 Some(PastSession {
                     id: id.0.to_string().into(),
                     cwd: self.directory.clone(),
@@ -810,6 +828,14 @@ impl AgentThread {
         self.entries
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+    }
+
+    /// The first message as it was sent, which the transcript shows as `text`.
+    pub fn first_message(&self, text: String) -> UserMessage {
+        self.first_message
+            .clone()
+            .filter(|message| message.text == text)
+            .unwrap_or_else(|| text.into())
     }
 
     /// Calls the session `title`, and tells the agent if it keeps titles. The task ends once the
@@ -890,8 +916,6 @@ impl AgentThread {
         if self.session_id.is_some() || self.status == ThreadStatus::Starting {
             return;
         }
-        // A terminal sign-in ran in the terminal: the agent takes no
-        // `authenticate` for it, and finds the login when the session starts.
         let in_terminal = self
             .features
             .auth_methods
@@ -903,16 +927,20 @@ impl AgentThread {
             Loading::First
         };
         self.begin_loading(loading, cx);
+        if in_terminal {
+            // The agent takes no `authenticate` for a sign-in that ran in the terminal. It is
+            // started again, since without the login it may have said that it can do nothing.
+            self.start_agent(cx);
+            return;
+        }
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
-                if !in_terminal {
-                    connection
-                        .request::<_, Value>(
-                            AGENT_METHOD_NAMES.authenticate,
-                            json!({"methodId": method.as_ref()}),
-                        )
-                        .await?;
-                }
+                connection
+                    .request::<_, Value>(
+                        AGENT_METHOD_NAMES.authenticate,
+                        json!({"methodId": method.as_ref()}),
+                    )
+                    .await?;
                 this.update(cx, |this, cx| this.request_first_session(&connection, cx))?
                     .await
             }

@@ -25,13 +25,14 @@ use chrono::{DateTime, Utc};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
 use fs::Fs;
+use futures::channel::oneshot;
 use git_ui_core::worktree_dialog::{
     NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, NewWorktreeRequest,
     WorktreeFormRepository, recent_repositories,
 };
 use gpui::{
     Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
-    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EventEmitter,
+    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent, PathPromptOptions,
     Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
@@ -46,7 +47,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{
-    AgentActivity, AgentActivityId, AppState, MultiWorkspace, OpenOptions, Workspace,
+    AgentActivity, AgentActivityId, AppState, CloseWindow, MultiWorkspace, OpenOptions, Workspace,
     notifications::DetachAndPromptErr as _,
 };
 
@@ -62,7 +63,7 @@ use sidebar::{
 use text_style::{AgentText, text_field};
 use thread::{
     AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions, ThreadEvent,
-    ThreadOption, ThreadStatus, sessions::PastSession,
+    ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
 };
 use thread_store::{ThreadId, ThreadMetadata, ThreadStore};
 use thread_view::ThreadView;
@@ -154,6 +155,26 @@ pub fn init(cx: &mut App) {
         let active_window = cx.active_window();
         cx.defer(move |cx| toggle_agents_window(active_window, cx))
     });
+    // Handled for the whole app, as the menu's command also gets here when nothing in the agents
+    // window has focus. Otherwise the window would be closed without asking.
+    cx.on_action(|_: &CloseWindow, cx| {
+        let active_window = cx.active_window();
+        let agents_window =
+            agents_window_handle(cx).filter(|handle| active_window == Some((*handle).into()));
+        let Some(agents_window) = agents_window else {
+            cx.propagate();
+            return;
+        };
+        cx.defer(move |cx| {
+            agents_window
+                .update(cx, |this, window, cx| {
+                    if this.should_close_window(window, cx) {
+                        window.remove_window();
+                    }
+                })
+                .log_err();
+        });
+    });
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &OpenAgentsWindow, window, cx| {
             open_agents_window_for(workspace, window, cx)
@@ -172,7 +193,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// Closes the agents window if it was hidden in the place of `closed_window`. It is shown there
-/// instead while an agent works or waits for an answer.
+/// instead while an agent works or waits for an answer, or the user wrote something that is not
+/// sent yet.
 fn close_unless_busy(closed_window: WindowId, cx: &mut App) {
     let Some(agents_window) = agents_window_handle(cx) else {
         return;
@@ -182,16 +204,40 @@ fn close_unless_busy(closed_window: WindowId, cx: &mut App) {
             let was_replaced = window
                 .displaced_by()
                 .is_some_and(|replacer| replacer.window_id() == closed_window);
-            let is_busy = this
-                .sessions
-                .iter()
-                .any(|session| session.thread.read(cx).status.is_running());
+            let is_busy = this.running_sessions(cx) > 0
+                || this.starting
+                || this.start_when_detected
+                || this.has_unsent_messages(cx);
             if was_replaced && !is_busy {
-                this.clear_session_activity(cx);
                 window.remove_window();
             }
         })
         .ok();
+}
+
+/// Asks the user, in the agents window, whether the agents that work may be stopped to quit the
+/// app. The answer is yes at once when none does.
+pub fn confirm_stopping_agents(cx: &mut App) -> Task<bool> {
+    let answer = agents_window_handle(cx).and_then(|agents_window| {
+        agents_window
+            .update(cx, |this, window, cx| {
+                let answer = this.ask_to_stop_agents(
+                    "Quitting stops its agents. You can open their sessions again later.",
+                    "Stop and Quit",
+                    window,
+                    cx,
+                )?;
+                window.activate_window();
+                cx.activate(true);
+                Some(answer)
+            })
+            .log_err()
+            .flatten()
+    });
+    match answer {
+        Some(answer) => cx.spawn(async move |_| answer.await == Ok(0)),
+        None => Task::ready(true),
+    }
 }
 
 fn open_agents_window_for(workspace: &Workspace, window: &Window, cx: &mut Context<Workspace>) {
@@ -340,7 +386,20 @@ struct AgentSession {
     /// The model the session reported last, to notice when the user picks
     /// another one.
     model: Option<SharedString>,
+    /// The stored session the agent opened last.
+    opened_session: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl From<&ThreadMetadata> for PastSession {
+    fn from(thread: &ThreadMetadata) -> Self {
+        Self {
+            id: thread.session_id.clone(),
+            cwd: thread.directory.clone(),
+            title: thread.title(),
+            updated_at: None,
+        }
+    }
 }
 
 /// What a session keeps when another agent takes it up.
@@ -633,6 +692,11 @@ impl AgentsWindow {
                     this.detect_harnesses(cx);
                 }
             }),
+            // Without a focus neither the keys nor the buttons of this window would do anything.
+            cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus_handle(cx), cx);
+            }),
+            cx.on_release(|this, cx| this.clear_session_activity(cx)),
         ];
         let weak_this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1242,11 +1306,9 @@ impl AgentsWindow {
             return;
         };
         let harness = session.harness;
-        let option = session
-            .thread
-            .read(cx)
-            .option(OptionCategory::Model)
-            .cloned();
+        let thread = session.thread.read(cx);
+        let is_opened = thread.session_id() == session.opened_session.as_deref();
+        let option = thread.option(OptionCategory::Model).cloned();
         let model = option.as_ref().map(|option| option.current.clone());
         let previous = if model == session.model {
             None
@@ -1261,9 +1323,9 @@ impl AgentsWindow {
         let Some(previous) = previous else {
             return;
         };
-        // The first model a session reports is the one it started with, not
-        // one the user picked.
-        if previous.is_none() {
+        // The first model a session reports is the one it started with, not one the user picked,
+        // and so is the one of another session the agent opens.
+        if previous.is_none() || !is_opened {
             return;
         }
         if let Some(model) = model {
@@ -1648,12 +1710,7 @@ impl AgentsWindow {
                 model: None,
                 client_version: release_channel::AppVersion::global(cx).to_string(),
             },
-            PastSession {
-                id: stored.session_id.clone(),
-                cwd: stored.directory.clone(),
-                title: stored.title(),
-                updated_at: None,
-            },
+            PastSession::from(&stored),
             cx,
         );
         self.insert_session(
@@ -2163,6 +2220,27 @@ impl AgentsWindow {
         cx.notify();
     }
 
+    /// The session whose agent works in the stored one `session_id`, other than `own_thread`.
+    fn running_session(
+        &self,
+        harness: Harness,
+        session_id: &str,
+        own_thread: EntityId,
+        cx: &App,
+    ) -> Option<ThreadId> {
+        let stored = self
+            .store
+            .read(cx)
+            .entry_of_session(harness, session_id)?
+            .id;
+        self.session(stored)
+            .filter(|session| {
+                session.thread.entity_id() != own_thread
+                    && session.thread.read(cx).status.is_running()
+            })
+            .map(|session| session.id)
+    }
+
     fn running_sessions(&self, cx: &App) -> usize {
         self.sessions
             .iter()
@@ -2170,7 +2248,15 @@ impl AgentsWindow {
             .count()
     }
 
-    fn clear_session_activity(&self, cx: &mut Context<Self>) {
+    fn has_unsent_messages(&self, cx: &App) -> bool {
+        !self.prompt_editor.read(cx).text(cx).trim().is_empty()
+            || self.sessions.iter().any(|session| {
+                let composer_area = &session.view.read(cx).composer_area;
+                composer_area.read(cx).has_unsent_messages(cx)
+            })
+    }
+
+    fn clear_session_activity(&self, cx: &mut App) {
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             for session in &self.sessions {
                 activity.remove_session(session.activity_id);
@@ -2181,28 +2267,21 @@ impl AgentsWindow {
     /// Returns whether the window may close now. Otherwise asks the user and
     /// closes the window once they agree.
     fn should_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let running = self.running_sessions(cx);
-        if running == 0 || self.close_confirmed {
-            self.clear_session_activity(cx);
+        if self.close_confirmed {
             return true;
         }
-        let message = if running == 1 {
-            "Stop the running agent?".to_string()
-        } else {
-            format!("Stop {running} running agents?")
-        };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some("Closing the window stops its agents. You can open their sessions again later."),
-            &["Stop and Close", "Cancel"],
+        let Some(answer) = self.ask_to_stop_agents(
+            "Closing the window stops its agents. You can open their sessions again later.",
+            "Stop and Close",
+            window,
             cx,
-        );
+        ) else {
+            return true;
+        };
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
-                this.update_in(cx, |this, window, cx| {
+                this.update_in(cx, |this, window, _| {
                     this.close_confirmed = true;
-                    this.clear_session_activity(cx);
                     window.remove_window();
                 })?;
             }
@@ -2210,6 +2289,29 @@ impl AgentsWindow {
         })
         .detach_and_log_err(cx);
         false
+    }
+
+    /// Asks whether the agents that work may be stopped, or returns `None` when none does. The
+    /// user agrees with the first answer.
+    fn ask_to_stop_agents(
+        &self,
+        detail: &str,
+        button: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<usize>> {
+        let message = match self.running_sessions(cx) {
+            0 => return None,
+            1 => "Stop the running agent?".to_string(),
+            running => format!("Stop {running} running agents?"),
+        };
+        Some(window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(detail),
+            &[button, "Cancel"],
+            cx,
+        ))
     }
 
     /// Ends the session's agent, and nothing else about the session.
@@ -2485,18 +2587,27 @@ impl AgentsWindow {
                         prompt,
                         cx,
                     );
-                    this.add_session(
-                        NewAgentSession {
-                            harness,
-                            project: folder.clone(),
-                            directory: checkout.directory,
-                            branch: checkout.branch,
-                            is_linked_worktree: checkout.is_linked_worktree,
-                            thread,
-                        },
-                        window,
-                        cx,
-                    );
+                    let new_session = NewAgentSession {
+                        harness,
+                        project: folder.clone(),
+                        directory: checkout.directory,
+                        branch: checkout.branch,
+                        is_linked_worktree: checkout.is_linked_worktree,
+                        thread,
+                    };
+                    if this.active_session.is_none() {
+                        this.add_session(new_session, window, cx);
+                    } else {
+                        // The user went on to another session and may be typing there.
+                        this.insert_session(
+                            ThreadId::new(),
+                            SessionHistory::new(),
+                            new_session,
+                            window,
+                            cx,
+                        );
+                        this.sync_sidebar(cx);
+                    }
                     this.prompt_editor.update(cx, |editor, cx| {
                         if editor.text(cx) == composed {
                             editor.set_text("", window, cx)
@@ -2549,6 +2660,18 @@ impl AgentsWindow {
         cx.new(|cx| AgentThread::start(options, prompt, launcher, Some(language_registry), cx))
     }
 
+    /// Starts an agent with a new session for `message`, which the one before it did not answer.
+    fn resend(
+        &self,
+        options: StartOptions,
+        message: UserMessage,
+        cx: &mut Context<Self>,
+    ) -> Entity<AgentThread> {
+        let launcher = self.services.launcher.clone();
+        let language_registry = self.app_state.languages.clone();
+        cx.new(|cx| AgentThread::resend(options, message, launcher, Some(language_registry), cx))
+    }
+
     /// Starts an agent that goes on in `session`, which it stored.
     fn restore_thread(
         &self,
@@ -2593,6 +2716,32 @@ impl AgentsWindow {
             )
         });
         let harness = new_session.harness;
+        let agents_window = cx.weak_entity();
+        let window_handle = window.window_handle();
+        thread.update(cx, |thread, cx| {
+            let own_thread = cx.entity_id();
+            thread.set_show_running_session(move |session_id, cx| {
+                let running = agents_window
+                    .read_with(cx, |this, cx| {
+                        this.running_session(harness, session_id, own_thread, cx)
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(id) = running {
+                    let agents_window = agents_window.clone();
+                    cx.defer(move |cx| {
+                        window_handle
+                            .update(cx, |_, window, cx| {
+                                agents_window.update(cx, |this, cx| {
+                                    this.activate_session(Some(id), window, cx)
+                                })
+                            })
+                            .log_err();
+                    });
+                }
+                running.is_some()
+            });
+        });
         let activity_id = cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.register_session(new_session.directory.clone())
         });
@@ -2616,6 +2765,12 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::SessionChanged { session_id, change } => {
+                        let model = thread.read(cx).option(OptionCategory::Model);
+                        let model = model.map(|option| option.current.clone());
+                        if let Some(session) = this.session_mut(id) {
+                            session.opened_session = Some(session_id.clone());
+                            session.model = model;
+                        }
                         this.follow_session_change(id, session_id, *change, cx);
                         return;
                     }
@@ -2707,6 +2862,7 @@ impl AgentsWindow {
                 thread,
                 view,
                 model: None,
+                opened_session: None,
                 _subscriptions: subscriptions,
             },
         );
@@ -2781,10 +2937,15 @@ impl AgentsWindow {
         let branch = session.branch.clone();
         let is_linked_worktree = session.view.read(cx).is_linked_worktree();
         let command = thread.agent_command().clone();
-        let prompt = unanswered_prompt(&thread.entries);
+        let message = unanswered_prompt(&thread.entries).map(|prompt| thread.first_message(prompt));
         let model = session.model.clone();
-        // A message the agent never answered is sent again, to a new session.
-        let stored = prompt.is_none().then(|| thread.stored_session()).flatten();
+        // A stored conversation is never given up for a new session, even by an agent that does
+        // not say that it can load it.
+        let stored = thread.stored_session().or_else(|| {
+            let stored = self.store.read(cx).entry(id)?;
+            Some(PastSession::from(stored))
+        });
+        let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
         let queue = session
             .thread
             .clone()
@@ -2796,9 +2957,11 @@ impl AgentsWindow {
             model,
             client_version: release_channel::AppVersion::global(cx).to_string(),
         };
-        let thread = match stored {
-            Some(stored) => self.restore_thread(options, stored, cx),
-            None => self.start_thread(options, prompt, cx),
+        let thread = match (message, stored) {
+            // A message the agent never answered is sent again, to a new session.
+            (Some(message), _) => self.resend(options, message, cx),
+            (None, Some(stored)) => self.restore_thread(options, stored, cx),
+            (None, None) => self.start_thread(options, None, cx),
         };
         if !queue.is_empty() {
             thread.update(cx, |thread, cx| thread.inherit_queue(queue, cx));
@@ -2818,6 +2981,12 @@ impl AgentsWindow {
             window,
             cx,
         );
+        if let Some(session) = self.session(id) {
+            let composer_area = session.view.read(cx).composer_area.clone();
+            composer_area.update(cx, |composer_area, cx| {
+                composer_area.restore_draft(draft, window, cx)
+            });
+        }
         self.activate_session(Some(id), window, cx);
     }
 
@@ -3993,6 +4162,83 @@ fn folder_name(path: &Path) -> SharedString {
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| path.to_string_lossy().to_string())
         .into()
+}
+
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    use acp::AgentTransport;
+    use futures::{StreamExt as _, channel::mpsc, stream};
+    use gpui::BackgroundExecutor;
+
+    use super::*;
+
+    /// Starts agents that never answer.
+    struct SilentLauncher;
+
+    impl AgentLauncher for SilentLauncher {
+        fn launch(
+            &self,
+            _: &AgentCommand,
+            _: &Path,
+            _: &BackgroundExecutor,
+        ) -> anyhow::Result<AgentTransport> {
+            let (outgoing, received) = mpsc::unbounded();
+            Ok(AgentTransport {
+                incoming: stream::pending().boxed(),
+                outgoing,
+                keep_alive: Box::new(received),
+                stderr: Arc::default(),
+            })
+        }
+
+        fn home_directory(&self) -> PathBuf {
+            PathBuf::from("/nonexistent")
+        }
+    }
+
+    /// Opens the agents window in the place of `code_window`, with an agent that works until its
+    /// session is closed.
+    pub fn open_with_working_agent(
+        code_window: AnyWindowHandle,
+        cx: &mut App,
+    ) -> anyhow::Result<AnyWindowHandle> {
+        open_agents_window(Vec::new(), Some(code_window), cx);
+        let agents_window = agents_window_handle(cx).context("the agents window did not open")?;
+        agents_window.update(cx, |this, window, cx| {
+            this.services.launcher = Arc::new(SilentLauncher);
+            // Unlike the others, its usage is not asked for outside of the session.
+            let harness = Harness::Omp;
+            let directory = PathBuf::from("/");
+            let thread = this.start_thread(
+                StartOptions {
+                    harness,
+                    command: AgentCommand {
+                        program: PathBuf::from(harness.program()),
+                        arguments: Vec::new(),
+                        environment: Vec::new(),
+                    },
+                    directory: directory.clone(),
+                    model: None,
+                    client_version: String::new(),
+                },
+                Some("work".to_string()),
+                cx,
+            );
+            this.add_session(
+                NewAgentSession {
+                    harness,
+                    project: directory.clone(),
+                    directory,
+                    branch: None,
+                    is_linked_worktree: false,
+                    thread,
+                },
+                window,
+                cx,
+            );
+        })?;
+        Ok(agents_window.into())
+    }
 }
 
 #[cfg(test)]

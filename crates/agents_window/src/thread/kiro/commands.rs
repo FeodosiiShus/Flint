@@ -1030,6 +1030,9 @@ impl AgentThread {
             self.push_notice("Kiro cannot load sessions in this connection.", true);
             return;
         }
+        if self.shows_running_session(&id, cx) {
+            return;
+        }
         if let Some(kiro) = self.kiro.as_mut() {
             kiro.follow_up = Some(follow_up);
         }

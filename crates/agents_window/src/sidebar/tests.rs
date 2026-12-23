@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, size};
 use serde_json::{Value, json};
@@ -962,4 +962,40 @@ fn times_are_short() {
     ] {
         assert_eq!(format_timestamp(now - duration, now), text);
     }
+}
+
+#[gpui::test]
+async fn a_row_first_shown_long_after_it_joined_is_simply_there(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(true, cx));
+    window.add("/code/app", "one");
+    window.click("agent-project-/code/app");
+    let hidden = window.add("/code/app", "two");
+    assert_eq!(window.rows(), ["app"]);
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    window.cx.run_until_parked();
+
+    // The row of the shown session has a fill of its own, which fades with the row.
+    let shows_fill = |window: &mut TestWindow| {
+        let row = window.expect_bounds(&format!("agent-session-row-{hidden}"));
+        window.cx.update(|window, cx| {
+            let mark = row_fills(cx).open;
+            let center = row.center().scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds.contains(&center))
+                .any(|quad| quad.background.as_solid() == Some(mark))
+        })
+    };
+    window.click("agent-project-/code/app");
+    assert!(shows_fill(&mut window), "it does not come in now");
+
+    let joining = window.add("/code/app", "three");
+    window.draw();
+    window.click(&format!("agent-session-row-{hidden}"));
+    assert_ne!(window.active(), Some(joining));
+    assert!(shows_fill(&mut window), "others stay as they are");
 }

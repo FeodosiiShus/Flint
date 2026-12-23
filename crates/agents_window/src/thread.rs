@@ -54,6 +54,10 @@ use transcript::Transcript;
 /// A request that sets an option, answered with the agent's options after it.
 type OptionRequest = LocalBoxFuture<'static, Result<Option<Vec<SessionConfigOption>>>>;
 
+/// Shows the stored session with this id where another agent works in it, and says whether one
+/// does.
+type ShowRunningSession = Box<dyn Fn(&str, &mut App) -> bool>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadStatus {
     Starting,
@@ -1003,9 +1007,12 @@ pub struct AgentThread {
     /// The command the agent was started with, which omp's command line and
     /// terminal run as well.
     agent_command: AgentCommand,
+    launcher: Arc<dyn AgentLauncher>,
+    client_version: String,
     startup_model: Option<SharedString>,
     /// The stored session the thread starts with instead of a new one.
     restored_session: Option<PastSession>,
+    show_running_session: Option<ShowRunningSession>,
     pub accepts_images: bool,
     /// Whether mentioned files can travel inside the prompt.
     accepts_embedded_context: bool,
@@ -1026,6 +1033,8 @@ pub struct AgentThread {
     /// The message a new session starts with, which shows while the session is
     /// being opened.
     opening_prompt: Option<UserMessage>,
+    /// The first message of the conversation, whose images the transcript does not hold.
+    first_message: Option<UserMessage>,
     queue: MessageQueue,
     joining_messages: Vec<JoiningMessage>,
     next_joining_message: usize,
@@ -1063,7 +1072,27 @@ impl AgentThread {
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let prompt = prompt.map(UserMessage::from);
         Self::launch(options, prompt, None, launcher, language_registry, cx)
+    }
+
+    /// Starts an agent with a new session, and sends it `message`, which the agent before it
+    /// left unanswered.
+    pub fn resend(
+        options: StartOptions,
+        message: UserMessage,
+        launcher: Arc<dyn AgentLauncher>,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::launch(
+            options,
+            Some(message),
+            None,
+            launcher,
+            language_registry,
+            cx,
+        )
     }
 
     /// Starts an agent that goes on in a session it stored: one of another
@@ -1087,7 +1116,7 @@ impl AgentThread {
 
     fn launch(
         options: StartOptions,
-        prompt: Option<String>,
+        prompt: Option<UserMessage>,
         restored_session: Option<PastSession>,
         launcher: Arc<dyn AgentLauncher>,
         language_registry: Option<Arc<LanguageRegistry>>,
@@ -1107,8 +1136,9 @@ impl AgentThread {
             .as_ref()
             .and_then(|session| session.title.clone());
         let has_agent_title = restored_title.is_some();
-        let title =
-            restored_title.unwrap_or_else(|| crate::harness::session_title(prompt.as_deref()));
+        let title = restored_title.unwrap_or_else(|| {
+            crate::harness::session_title(prompt.as_ref().map(|prompt| prompt.text.as_ref()))
+        });
         let mut this = Self {
             harness,
             directory: directory.clone(),
@@ -1155,8 +1185,11 @@ impl AgentThread {
                 )) as Arc<dyn omp::OmpCli>
             })),
             agent_command: command.clone(),
+            launcher,
+            client_version,
             startup_model: model,
             restored_session,
+            show_running_session: None,
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
@@ -1170,6 +1203,7 @@ impl AgentThread {
             thoughts_may_be_open: false,
             streaming_text: None,
             opening_prompt: None,
+            first_message: None,
             queue: MessageQueue::default(),
             joining_messages: Vec::new(),
             next_joining_message: 0,
@@ -1197,27 +1231,40 @@ impl AgentThread {
             _quota_timer: Task::ready(()),
         };
         if let Some(prompt) = prompt {
-            this.push_user_entry(prompt.clone());
-            this.opening_prompt = Some(prompt.into());
+            this.push_user_entry(prompt.text.clone());
+            this.first_message = Some(prompt.clone());
+            this.opening_prompt = Some(prompt);
         }
         // Most changes are followed by a notification, which so tells of the
         // entries as well.
         cx.observe_self(Self::publish).detach();
+        this.start_agent(cx);
+        if harness == Harness::KiroCli {
+            cx.on_release(|this, cx| this.remove_kiro_checkpoints(cx))
+                .detach();
+        }
+        this
+    }
 
+    /// Starts the agent's process, in the place of the one before it, and opens the thread's
+    /// first session with it.
+    fn start_agent(&mut self, cx: &mut Context<Self>) {
+        let harness = self.harness;
         let executor = cx.background_executor().clone();
-        let transport = launcher.launch(&command, &directory, &executor);
+        let transport = self
+            .launcher
+            .launch(&self.agent_command, &self.directory, &executor);
         let transport = match transport {
             Ok(transport) => transport,
             Err(error) => {
-                this.loading = None;
-                this.status = ThreadStatus::Failed(format!("{error:#}").into());
-                return this;
+                self.fail(format!("{error:#}"), cx);
+                return;
             }
         };
         let (connection, events) = AcpConnection::new(transport, &executor);
         let events = events.into_batches(EVENT_BATCH_SIZE);
-        this.connection = Some(connection.clone());
-        this._events = cx.spawn(async move |this, cx| {
+        self.connection = Some(connection.clone());
+        self._events = cx.spawn(async move |this, cx| {
             let mut batches = events;
             while let Some(batch) = batches.next().await {
                 if this
@@ -1231,12 +1278,13 @@ impl AgentThread {
                 smol::future::yield_now().await;
             }
         });
-        let client_meta = client_meta_for(harness, &launcher.home_directory());
-        if let (Some(kiro), Some(meta)) = (this.kiro.as_mut(), client_meta.as_ref()) {
+        let client_meta = client_meta_for(harness, &self.launcher.home_directory());
+        if let (Some(kiro), Some(meta)) = (self.kiro.as_mut(), client_meta.as_ref()) {
             kiro.checkpoints_on_start = kiro::checkpoints::enabled_in(meta);
         }
-        let program = command.program.clone();
-        this._turn = cx.spawn(async move |this, cx| {
+        let program = self.agent_command.program.clone();
+        let client_version = self.client_version.clone();
+        self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
                 let initialize = connection.initialize(client_version, client_meta).await?;
                 acp::ensure_supported_protocol(&initialize)?;
@@ -1270,17 +1318,15 @@ impl AgentThread {
             .await;
             Self::enter_first_session(this, opened, |error| format!("{error:#}"), cx).await;
         });
-        if harness == Harness::KiroCli {
-            cx.on_release(|this, cx| this.remove_kiro_checkpoints(cx))
-                .detach();
-        }
-        this
     }
 
     /// Adds images to the next message, as a pasted screenshot goes with the
     /// message in the terminal.
     pub fn attach_images(&mut self, images: Vec<Arc<Image>>) {
-        if self.accepts_images {
+        // An agent that is still starting has not said yet whether it takes images. The composer
+        // only has some then when the agent before it did.
+        let is_starting = matches!(self.loading, Some(Loading::First | Loading::Restored));
+        if self.accepts_images || is_starting {
             self.pending_images.extend(images);
         }
     }
@@ -1316,7 +1362,7 @@ impl AgentThread {
         } else if self.turn_can_take(&message) {
             self.join_turn(message, cx);
         } else if self.awaits_opening_prompt() {
-            self.show_user_message(&message.text, cx);
+            self.show_user_message(&message, cx);
             self.opening_prompt = Some(message);
         } else {
             self.queue.push(message);
@@ -1338,14 +1384,14 @@ impl AgentThread {
 
     /// Shows a message and starts a turn with it.
     fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
-        self.show_user_message(&message.text, cx);
+        self.show_user_message(&message, cx);
         self.run_turn(message, cx);
     }
 
     /// Shows a message and hands it to the running turn, for which
     /// [`Self::turn_can_take`] says whether it can.
     fn join_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
-        self.show_user_message(&message.text, cx);
+        self.show_user_message(&message, cx);
         if self.supports_steering {
             self.steer(message, "promptRequired", cx);
         } else {

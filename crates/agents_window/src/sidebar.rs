@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::Arc,
+    time::Duration,
 };
 
 use chrono::{DateTime, Utc};
@@ -31,6 +32,8 @@ use crate::{
     title_strip, window_controls_inset,
 };
 
+/// How long a row that joined the list may still fade in when it is drawn.
+const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
 const PROJECT_HEADER_HEIGHT: Rems = rems(1.75);
 
@@ -193,6 +196,7 @@ pub(crate) struct AgentsSidebar {
     history: Option<(Entity<HistoryView>, Subscription)>,
     /// How far the row of each session that joined an already filled list has come in.
     joined: HashMap<ThreadId, SurfacePresence>,
+    _settle_joined: Task<()>,
     reveal_active_session: bool,
     update_task: Option<Task<()>>,
     #[cfg(test)]
@@ -240,6 +244,7 @@ impl AgentsSidebar {
             renaming: None,
             history: None,
             joined: HashMap::new(),
+            _settle_joined: Task::ready(()),
             reveal_active_session: false,
             update_task: None,
             #[cfg(test)]
@@ -261,12 +266,25 @@ impl AgentsSidebar {
         self.joined
             .retain(|id, _| snapshot.sessions.iter().any(|session| session.id == *id));
         if !self.snapshot.sessions.is_empty() {
+            let mut has_joined = false;
             for session in &snapshot.sessions {
                 if self.summary(session.id).is_none() {
                     let mut presence = SurfacePresence::new();
                     presence.show();
                     self.joined.insert(session.id, presence);
+                    has_joined = true;
                 }
+            }
+            if has_joined {
+                // A row out of sight starts its motion only when it is scrolled to.
+                self._settle_joined = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(JOINED_ROW_LIFETIME).await;
+                    this.update(cx, |this, cx| {
+                        this.joined.clear();
+                        cx.notify();
+                    })
+                    .ok();
+                });
             }
         }
         if snapshot.active_session != self.snapshot.active_session {
