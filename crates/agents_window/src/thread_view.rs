@@ -238,6 +238,14 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            // The panel takes what it has focused with it.
+            if self
+                .inspector
+                .as_ref()
+                .is_some_and(|inspector| inspector.focus_handle(cx).contains_focused(window, cx))
+            {
+                window.focus(&self.composer.focus_handle(cx), cx);
+            }
             cx.notify();
         } else {
             self.show_panel(window, cx);
@@ -344,7 +352,9 @@ impl ThreadView {
     pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             let hide = self.review_open && inspector.read(cx).is_tree_requested();
-            inspector.update(cx, |inspector, cx| inspector.request_tree(!hide, cx));
+            inspector.update(cx, |inspector, cx| {
+                inspector.request_tree(!hide, window, cx)
+            });
             self.review_open = true;
             cx.notify();
         }

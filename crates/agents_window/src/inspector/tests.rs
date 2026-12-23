@@ -306,14 +306,14 @@ async fn closing_tabs_shows_a_neighbor_then_the_changes(cx: &mut TestAppContext)
         inspector.open_file(path("b.txt"), window, cx);
         inspector.open_file(path("src/main.rs"), window, cx);
 
-        inspector.close_file(&path("src/main.rs"), cx);
+        inspector.close_file(&path("src/main.rs"), window, cx);
         assert_eq!(inspector.active_file, Some(path("b.txt")));
 
-        inspector.close_file(&path("A.md"), cx);
+        inspector.close_file(&path("A.md"), window, cx);
         assert_eq!(inspector.active_file, Some(path("b.txt")));
         assert_eq!(tab_paths(inspector), [path("b.txt")]);
 
-        inspector.close_file(&path("b.txt"), cx);
+        inspector.close_file(&path("b.txt"), window, cx);
         assert_eq!(inspector.active_file, None);
         assert!(inspector.tabs.is_empty());
     });
@@ -529,6 +529,7 @@ fn changed(path: &str, old_text: Option<&str>, added: usize, removed: usize) -> 
         diff: Arc::new(diff),
         added,
         removed,
+        writes: 1,
     }
 }
 
@@ -819,6 +820,7 @@ fn changed_file(relative: &str, old_text: Option<&str>, new_text: &str) -> Chang
         lines: computed.lines,
         added: computed.added,
         removed: computed.removed,
+        writes: 1,
     }
 }
 
@@ -1052,12 +1054,14 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 lines: too_large.lines,
                 added: too_large.added,
                 removed: too_large.removed,
+                writes: 1,
             },
             ChangedFile {
                 diff: pending.file,
                 lines: pending.lines,
                 added: pending.added,
                 removed: pending.removed,
+                writes: 1,
             },
         ];
         inspector.sync_changes();
@@ -1082,8 +1086,8 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
     assert!(body.size.width.as_f32() > 300.);
     assert!(body.right() <= inspector_bounds.right());
 
-    inspector.update_in(cx, |inspector, _window, cx| {
-        inspector.close_file(&path("src/main.rs"), cx);
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.close_file(&path("src/main.rs"), window, cx);
     });
     cx.run_until_parked();
     draw(cx);
@@ -1423,7 +1427,7 @@ async fn closing_an_inactive_tab_keeps_the_active_one(cx: &mut TestAppContext) {
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("A.md"), window, cx);
         inspector.open_file(path("b.txt"), window, cx);
-        inspector.close_file(&path("A.md"), cx);
+        inspector.close_file(&path("A.md"), window, cx);
     });
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file, Some(path("b.txt")));
@@ -1439,7 +1443,7 @@ async fn closing_a_missing_tab_changes_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("A.md"), window, cx);
-        inspector.close_file(&path("missing.txt"), cx);
+        inspector.close_file(&path("missing.txt"), window, cx);
         inspector.show_changes(cx);
     });
     inspector.read_with(cx, |inspector, _| {

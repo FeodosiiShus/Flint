@@ -639,10 +639,20 @@ impl ComposerArea {
                 rows.push(muted("Loading the knowledge bases…"))
             }
             None => {}
-            Some(entries) if entries.is_empty() => rows.push(muted(
+            Some(Err(error)) => rows.push(
+                div()
+                    .debug_selector(|| "kiro-knowledge-error".into())
+                    .child(
+                        Label::new(error.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Error),
+                    )
+                    .into_any_element(),
+            ),
+            Some(Ok(entries)) if entries.is_empty() => rows.push(muted(
                 "No knowledge bases. Add a folder to let Kiro search it.",
             )),
-            Some(entries) => {
+            Some(Ok(entries)) => {
                 for (index, entry) in entries.iter().enumerate() {
                     let name = entry.name.clone();
                     rows.push(

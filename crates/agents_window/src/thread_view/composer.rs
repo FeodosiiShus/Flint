@@ -124,7 +124,7 @@ pub(crate) struct ComposerArea {
     /// The parts of the activity bar shown the other way than at first.
     pub(super) toggled_sections: HashSet<ActivitySection>,
     /// The box a waiting message is changed in.
-    pub(super) queued_edit: Option<Entity<Editor>>,
+    pub(super) queued_edit: Option<(Entity<Editor>, Subscription)>,
     pub(crate) suggestions: Option<Suggestions>,
     pub(super) suggestion_scroll: UniformListScrollHandle,
     /// The session folder's files for `@`, built when first needed.

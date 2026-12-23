@@ -2493,7 +2493,10 @@ impl AgentThread {
             "new" if rest.is_empty() => {
                 self.push_notice("Usage: /workflow new <description>", true)
             }
-            "new" => self.send_to_agent(workflow_new_prompt(&rest), cx),
+            "new" => {
+                let message = self.message_with_images(workflow_new_prompt(&rest));
+                self.send_to_agent(message, cx)
+            }
             "run" => self.run_kiro_recipe(&rest, cx),
             "retry" => {
                 let words = split_arguments(&rest);

@@ -346,7 +346,7 @@ struct ToolVersion;
 
 impl CachedTool {
     fn new(look: ToolLook, tool: &ToolEntry, version: Rc<ToolVersion>) -> Self {
-        let subagents = tool
+        let subagents: Rc<[PreparedSubagent]> = tool
             .subagents()
             .into_iter()
             .map(|mut subagent| PreparedSubagent {
@@ -358,10 +358,13 @@ impl CachedTool {
                 subagent,
             })
             .collect();
+        let mut summary = summarize(look, tool);
+        // The subagents' cards take the place of the body.
+        summary.expandable &= subagents.is_empty();
         Self {
             version,
             prepared: PreparedTool {
-                summary: Rc::new(summarize(look, tool)),
+                summary: Rc::new(summary),
                 subagents,
                 sections: None,
             },
