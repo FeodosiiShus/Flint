@@ -204,24 +204,29 @@ jobs:
         run: cargo test ${BENCHMARKS} --test memory
 
       - name: Count the instructions of the base branch
+        id: base
         if: github.event_name == 'pull_request'
         run: |
           pull_request="$(git rev-parse HEAD)"
           git checkout --quiet HEAD^1
           if [ -d crates/performance_checks ]; then
             cargo bench ${BENCHMARKS} --bench foreground -- --save-baseline=base
+            echo "arguments=--baseline=base" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::The base branch has no benchmarks yet, so there is nothing to compare with."
           fi
           git checkout --quiet "$pull_request"
 
       - name: Compare the instructions of this branch
+        id: compare
+        env:
+          BASELINE_ARGUMENTS: ${{ steps.base.outputs.arguments }}
         run: |
           set -o pipefail
-          cargo bench ${BENCHMARKS} --bench foreground -- --baseline=base | tee "${RUNNER_TEMP}/performance.log"
+          cargo bench ${BENCHMARKS} --bench foreground -- ${BASELINE_ARGUMENTS} | tee "${RUNNER_TEMP}/performance.log"
 
       - name: Show the results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.compare.outcome != 'skipped' }}
         run: |
           {
             echo '```'

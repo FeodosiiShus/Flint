@@ -1917,22 +1917,14 @@ fn assert_recalculated_matches_fresh(
         .hunks(&snapshot)
         .map(|hunk| {
             let status = hunk.status();
-            (
-                hunk.range.clone(),
-                hunk.diff_base_byte_range.clone(),
-                status,
-            )
+            (hunk.range.clone(), hunk.diff_base_byte_range, status)
         })
         .collect();
     let fresh_hunks: Vec<_> = fresh
         .hunks(&snapshot)
         .map(|hunk| {
             let status = hunk.status();
-            (
-                hunk.range.clone(),
-                hunk.diff_base_byte_range.clone(),
-                status,
-            )
+            (hunk.range.clone(), hunk.diff_base_byte_range, status)
         })
         .collect();
     assert_eq!(updated_hunks, fresh_hunks);

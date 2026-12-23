@@ -4208,14 +4208,17 @@ mod tests {
             old_text: Some("a\n".into()),
             new_text: "b\n".into(),
         });
-        assert_eq!(total_counts_if_ready(&[ready.clone()]), Some((1, 1)));
+        assert_eq!(
+            total_counts_if_ready(std::slice::from_ref(&ready)),
+            Some((1, 1))
+        );
         let pending = ComputedDiff::deferred(crate::thread::FileDiff {
             path: PathBuf::from("/b"),
             old_text: Some("a".repeat(80 * 1024)),
             new_text: "b".repeat(80 * 1024),
         });
         assert_eq!(pending.state, DiffState::Pending);
-        assert_eq!(total_counts_if_ready(&[ready.clone(), pending]), None);
+        assert_eq!(total_counts_if_ready(&[ready, pending]), None);
         let too_large = ComputedDiff::deferred(crate::thread::FileDiff {
             path: PathBuf::from("/c"),
             old_text: None,
