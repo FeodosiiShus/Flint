@@ -1,0 +1,12 @@
+name = "jq"
+grammar = "builtin-jq"
+path_suffixes = ["jq"]
+first_line_pattern = '^#!.*\bjq\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]

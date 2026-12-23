@@ -100,6 +100,7 @@ package(gpui_apple)
     test(test_cmd_e_then_cmd_g)
     | test(test_focusing_after_find_pasteboard_change)
   ))
+| (package(media_viewer) & kind(lib) & test(webm_))
 | (package(terminal) & kind(lib) & test(test_terminal_eof))
 | (package(time_format) & kind(lib) & (
     test(enhanced_)

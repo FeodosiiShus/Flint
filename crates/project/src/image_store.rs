@@ -10,7 +10,7 @@ use gpui::{
     Img, RenderImage, Subscription, Task, WeakEntity, prelude::*,
 };
 pub use image::ImageFormat;
-use image::{ExtendedColorType, GenericImageView, ImageReader};
+use image::{ExtendedColorType, GenericImageView, ImageReader, Pixel as _};
 use language::{DiskState, File};
 use rpc::{AnyProtoClient, ErrorExt as _, TypedEnvelope, proto};
 use std::future::Future;
@@ -150,7 +150,7 @@ pub fn project_image_source(project: WeakEntity<Project>, path: ProjectPath) -> 
 
 impl ImageItem {
     pub fn compute_metadata_from_bytes(image_bytes: &[u8]) -> Result<ImageMetadata> {
-        let image_format = image::guess_format(image_bytes)?;
+        let image_format = guess_image_format(image_bytes)?;
 
         let mut image_reader = ImageReader::new(std::io::Cursor::new(image_bytes));
         image_reader.set_format(image_format);
@@ -225,13 +225,11 @@ impl ImageItem {
         let (tx, rx) = futures::channel::oneshot::channel();
 
         let content = local_file.load_bytes(cx);
+        let image = cx.background_spawn(async move {
+            create_gpui_image(content.await.context("Failed to load image content")?)
+        });
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            if let Some(image) = content
-                .await
-                .context("Failed to load image content")
-                .and_then(create_gpui_image)
-                .log_err()
-            {
+            if let Some(image) = image.await.log_err() {
                 this.update(cx, |this, cx| {
                     this.image = image;
                     cx.emit(ImageItemEvent::Reloaded);
@@ -659,9 +657,12 @@ impl ImageStoreImpl for Entity<LocalImageStore> {
         let load_file = worktree.update(cx, |worktree, cx| {
             worktree.load_binary_file(path.as_ref(), cx)
         });
-        cx.spawn(async move |image_store, cx| {
+        let load_image = cx.background_spawn(async move {
             let LoadedBinaryFile { file, content } = load_file.await?;
-            let image = create_gpui_image(content)?;
+            anyhow::Ok((file, create_gpui_image(content)?))
+        });
+        cx.spawn(async move |image_store, cx| {
+            let (file, image) = load_image.await?;
 
             let entity = cx.new(|cx| ImageItem {
                 id: cx.entity_id().as_non_zero_u64().into(),
@@ -931,21 +932,83 @@ impl LocalImageStore {
     }
 }
 
-fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
-    let format = image::guess_format(&content)?;
+fn guess_image_format(content: &[u8]) -> Result<ImageFormat> {
+    image::guess_format(content).or_else(|error| {
+        if has_tga_header(content) {
+            Ok(ImageFormat::Tga)
+        } else {
+            Err(error.into())
+        }
+    })
+}
 
+/// TGA has no magic bytes, which is why `image` never guesses it.
+fn has_tga_header(content: &[u8]) -> bool {
+    let Some(
+        [
+            _,
+            0 | 1,
+            1..=3 | 9..=11,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            size @ ..,
+            8 | 15 | 16 | 24 | 32,
+            _,
+        ],
+    ) = content.first_chunk::<18>()
+    else {
+        return false;
+    };
+    let [width_low, width_high, height_low, height_high] = *size;
+    [width_low, width_high] != [0, 0] && [height_low, height_high] != [0, 0]
+}
+
+fn create_gpui_image(content: Vec<u8>) -> Result<Arc<gpui::Image>> {
+    let format = match guess_image_format(&content)? {
+        ImageFormat::Png => gpui::ImageFormat::Png,
+        ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+        ImageFormat::WebP => gpui::ImageFormat::Webp,
+        ImageFormat::Gif => gpui::ImageFormat::Gif,
+        ImageFormat::Bmp => gpui::ImageFormat::Bmp,
+        ImageFormat::Tiff => gpui::ImageFormat::Tiff,
+        ImageFormat::Ico => gpui::ImageFormat::Ico,
+        ImageFormat::Pnm => gpui::ImageFormat::Pnm,
+        format => return convert_to_png(&content, format),
+    };
+    Ok(Arc::new(gpui::Image::from_bytes(format, content)))
+}
+
+/// Converts the formats that GPUI has no counterpart for.
+fn convert_to_png(content: &[u8], format: ImageFormat) -> Result<Arc<gpui::Image>> {
+    let mut image = image::load_from_memory_with_format(content, format)
+        .with_context(|| format!("decoding {format:?} image"))?;
+    if matches!(format, ImageFormat::Hdr | ImageFormat::OpenExr) {
+        let mut linear = image.into_rgba32f();
+        for pixel in linear.pixels_mut() {
+            pixel.apply_without_alpha(linear_to_srgb);
+        }
+        image = linear.into();
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.into_rgba8().write_to(&mut png, ImageFormat::Png)?;
     Ok(Arc::new(gpui::Image::from_bytes(
-        match format {
-            image::ImageFormat::Png => gpui::ImageFormat::Png,
-            image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
-            image::ImageFormat::WebP => gpui::ImageFormat::Webp,
-            image::ImageFormat::Gif => gpui::ImageFormat::Gif,
-            image::ImageFormat::Bmp => gpui::ImageFormat::Bmp,
-            image::ImageFormat::Tiff => gpui::ImageFormat::Tiff,
-            image::ImageFormat::Ico => gpui::ImageFormat::Ico,
-            image::ImageFormat::Pnm => gpui::ImageFormat::Pnm,
-            format => anyhow::bail!("Image format {format:?} not supported"),
-        },
-        content,
+        gpui::ImageFormat::Png,
+        png.into_inner(),
     )))
+}
+
+fn linear_to_srgb(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
 }

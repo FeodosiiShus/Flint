@@ -1,8 +1,12 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use gpui::SharedString;
+use gpui::{RenderImage, SharedString};
+
+use crate::ffmpeg_player::FfmpegVideoBackend;
+
+pub(crate) const REPLAY_THRESHOLD_SECONDS: f64 = 0.05;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlaybackStatus {
@@ -11,10 +15,22 @@ pub enum PlaybackStatus {
     Failed(SharedString),
 }
 
-#[cfg(target_os = "macos")]
-pub type VideoFrame = core_video::pixel_buffer::CVPixelBuffer;
-#[cfg(not(target_os = "macos"))]
-pub type VideoFrame = ();
+#[derive(Clone)]
+pub enum VideoFrame {
+    #[cfg(target_os = "macos")]
+    Surface(core_video::pixel_buffer::CVPixelBuffer),
+    Image(Arc<RenderImage>),
+}
+
+impl VideoFrame {
+    pub fn address(&self) -> usize {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Surface(surface) => surface.as_concrete_TypeRef() as usize,
+            Self::Image(image) => Arc::as_ptr(image) as usize,
+        }
+    }
+}
 
 pub trait VideoBackend {
     fn status(&self) -> PlaybackStatus;
@@ -27,10 +43,12 @@ pub trait VideoBackend {
     fn seek(&mut self, seconds: f64);
     fn poll(&mut self);
     fn needs_animation_frame(&self) -> bool;
+    /// The backend to try once this one has failed.
+    fn fallback(&self) -> Option<Box<dyn VideoBackend>> {
+        None
+    }
 }
 
-#[cfg(target_os = "macos")]
-use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::ptr;
 
@@ -58,8 +76,6 @@ use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL, ns_string};
 #[cfg(target_os = "macos")]
 const TIME_SCALE: i32 = 600;
 #[cfg(target_os = "macos")]
-const REPLAY_THRESHOLD_SECONDS: f64 = 0.05;
-#[cfg(target_os = "macos")]
 const SETTLE_FRAMES: u32 = 60;
 
 #[cfg(target_os = "macos")]
@@ -67,12 +83,10 @@ fn cm_time(seconds: f64) -> CMTime {
     unsafe { CMTime::with_seconds(seconds, TIME_SCALE) }
 }
 
-#[cfg(target_os = "macos")]
 struct FailedVideoBackend {
     status: PlaybackStatus,
 }
 
-#[cfg(target_os = "macos")]
 impl VideoBackend for FailedVideoBackend {
     fn status(&self) -> PlaybackStatus {
         self.status.clone()
@@ -107,7 +121,6 @@ impl VideoBackend for FailedVideoBackend {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn failed_backend(message: &'static str) -> Box<dyn VideoBackend> {
     Box::new(FailedVideoBackend {
         status: PlaybackStatus::Failed(SharedString::new_static(message)),
@@ -116,6 +129,7 @@ fn failed_backend(message: &'static str) -> Box<dyn VideoBackend> {
 
 #[cfg(target_os = "macos")]
 struct AvFoundationVideoBackend {
+    path: PathBuf,
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
     output: Retained<AVPlayerItemVideoOutput>,
@@ -123,15 +137,14 @@ struct AvFoundationVideoBackend {
     duration: Option<f64>,
     current_time: f64,
     playing: bool,
-    frame: Option<VideoFrame>,
+    frame: Option<CVPixelBuffer>,
     pending_frames: u32,
 }
 
 #[cfg(target_os = "macos")]
 impl AvFoundationVideoBackend {
-    fn new(path: &Path, mtm: MainThreadMarker) -> Option<Self> {
-        let path_text = path.to_string_lossy();
-        let path_string = NSString::from_str(&path_text);
+    fn new(path: PathBuf, mtm: MainThreadMarker) -> Option<Self> {
+        let path_string = NSString::from_str(&path.to_string_lossy());
         let url = NSURL::fileURLWithPath(&path_string);
         let item = unsafe { AVPlayerItem::playerItemWithURL(&url, mtm) };
 
@@ -159,6 +172,7 @@ impl AvFoundationVideoBackend {
         }
 
         Some(Self {
+            path,
             player,
             item,
             output,
@@ -222,7 +236,7 @@ impl VideoBackend for AvFoundationVideoBackend {
     }
 
     fn frame(&self) -> Option<VideoFrame> {
-        self.frame.clone()
+        self.frame.clone().map(VideoFrame::Surface)
     }
 
     fn play(&mut self) {
@@ -303,6 +317,10 @@ impl VideoBackend for AvFoundationVideoBackend {
     fn needs_animation_frame(&self) -> bool {
         self.status == PlaybackStatus::Loading || self.playing || self.pending_frames > 0
     }
+
+    fn fallback(&self) -> Option<Box<dyn VideoBackend>> {
+        Some(Box::new(FfmpegVideoBackend::new(self.path.clone())))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -312,47 +330,10 @@ impl Drop for AvFoundationVideoBackend {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-struct UnsupportedVideoBackend;
-
-#[cfg(not(target_os = "macos"))]
-impl VideoBackend for UnsupportedVideoBackend {
-    fn status(&self) -> PlaybackStatus {
-        PlaybackStatus::Failed(SharedString::new_static(
-            "Video playback is only supported on macOS.",
-        ))
-    }
-
-    fn duration(&self) -> Option<f64> {
-        None
-    }
-
-    fn current_time(&self) -> f64 {
-        0.0
-    }
-
-    fn is_playing(&self) -> bool {
-        false
-    }
-
-    fn frame(&self) -> Option<VideoFrame> {
-        None
-    }
-
-    fn play(&mut self) {}
-
-    fn pause(&mut self) {}
-
-    fn seek(&mut self, _seconds: f64) {}
-
-    fn poll(&mut self) {}
-
-    fn needs_animation_frame(&self) -> bool {
-        false
-    }
-}
-
+/// The containers AVFoundation plays. It is preferred for them, as it decodes in hardware.
 #[cfg(target_os = "macos")]
+const AV_FOUNDATION_EXTENSIONS: &[&str] = &["3g2", "3gp", "m4v", "mov", "mp4", "qt"];
+
 pub fn create_video_backend(path: Option<PathBuf>) -> Box<dyn VideoBackend> {
     let Some(path) = path else {
         return failed_backend("Video playback is only available for local files.");
@@ -360,16 +341,15 @@ pub fn create_video_backend(path: Option<PathBuf>) -> Box<dyn VideoBackend> {
     if !path.is_file() {
         return failed_backend("Video file not found.");
     }
-    let Some(mtm) = MainThreadMarker::new() else {
-        return failed_backend("Video playback must start on the main thread.");
-    };
-    match AvFoundationVideoBackend::new(&path, mtm) {
-        Some(backend) => Box::new(backend),
-        None => failed_backend("Could not play this video."),
+    #[cfg(target_os = "macos")]
+    if path.extension().is_some_and(|extension| {
+        AV_FOUNDATION_EXTENSIONS
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported))
+    }) && let Some(mtm) = MainThreadMarker::new()
+        && let Some(backend) = AvFoundationVideoBackend::new(path.clone(), mtm)
+    {
+        return Box::new(backend);
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn create_video_backend(_path: Option<PathBuf>) -> Box<dyn VideoBackend> {
-    Box::new(UnsupportedVideoBackend)
+    Box::new(FfmpegVideoBackend::new(path))
 }

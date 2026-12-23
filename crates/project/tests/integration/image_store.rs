@@ -76,3 +76,62 @@ fn test_compute_metadata_from_bytes() {
     assert_eq!(metadata.format, image::ImageFormat::Png);
     assert!(metadata.colors.is_some());
 }
+
+#[gpui::test]
+async fn test_opens_formats_without_gpui_support(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({})).await;
+
+    let gray = image::DynamicImage::from(image::Rgba32FImage::from_pixel(
+        3,
+        2,
+        image::Rgba([0.5, 0.5, 0.5, 1.0]),
+    ));
+    let formats = [
+        ("image.tga", image::ImageFormat::Tga, 128),
+        ("image.qoi", image::ImageFormat::Qoi, 128),
+        ("image.ff", image::ImageFormat::Farbfeld, 128),
+        ("image.hdr", image::ImageFormat::Hdr, 188),
+        ("image.exr", image::ImageFormat::OpenExr, 188),
+    ];
+    for (name, format, _) in formats {
+        let image = match format {
+            image::ImageFormat::Farbfeld => gray.to_rgba16().into(),
+            image::ImageFormat::Hdr => gray.to_rgb32f().into(),
+            image::ImageFormat::OpenExr => gray.clone(),
+            _ => image::DynamicImage::from(gray.to_rgba8()),
+        };
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, format).unwrap();
+        fs.insert_file(format!("/root/{name}"), bytes.into_inner())
+            .await;
+    }
+
+    let project = Project::test(fs, ["/root".as_ref()], cx).await;
+    let worktree_id = cx.update(|cx| project.read(cx).worktrees(cx).next().unwrap().read(cx).id());
+
+    for (name, format, expected_gray) in formats {
+        let path = ProjectPath {
+            worktree_id,
+            path: rel_path(name).into(),
+        };
+        let item = project
+            .update(cx, |project, cx| project.open_image(path, cx))
+            .await
+            .unwrap_or_else(|error| panic!("failed to open {name}: {error:#}"));
+        item.read_with(cx, |item, _| {
+            assert_eq!(
+                item.image_metadata.map(|metadata| metadata.format),
+                Some(format)
+            );
+            let decoded = image::load_from_memory(item.image.bytes())
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(decoded.dimensions(), (3, 2), "{name}");
+            let [red, _, _, alpha] = decoded.get_pixel(0, 0).0;
+            assert!(red.abs_diff(expected_gray) <= 1, "{name}: {red}");
+            assert_eq!(alpha, 255, "{name}");
+        });
+    }
+}

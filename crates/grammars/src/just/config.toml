@@ -1,0 +1,14 @@
+name = "Just"
+grammar = "builtin-just"
+path_suffixes = ["justfile", "Justfile", "just"]
+first_line_pattern = '^#!.*\bjust\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+    { start = "`", end = "`", close = true, newline = false },
+]

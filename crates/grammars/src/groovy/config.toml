@@ -1,0 +1,16 @@
+name = "Groovy"
+grammar = "builtin-groovy"
+path_suffixes = ["groovy", "gradle", "gvy", "gy", "gsh", "Jenkinsfile", "jenkinsfile"]
+modeline_aliases = ["jenkinsfile", "jenkins"]
+first_line_pattern = '^#!.*\b(?:groovy|Jenkinsfile)\b'
+line_comments = ["// "]
+block_comment = { start = "/*", prefix = "* ", end = "*/", tab_size = 1 }
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]
+tab_size = 2

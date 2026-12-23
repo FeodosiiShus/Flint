@@ -181,6 +181,10 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
         );
     }
 
+    for name in grammars::HIGHLIGHT_ONLY_LANGUAGES {
+        register_highlight_only_language(&languages, name);
+    }
+
     languages.register_available_lsp_adapter(
         LanguageServerName::new_static("biome"),
         biome_adapter.clone(),
@@ -323,6 +327,29 @@ fn register_language(
     );
 }
 
+fn register_highlight_only_language(languages: &LanguageRegistry, name: &'static str) {
+    let config = load_config(name);
+    languages.register_replaceable_language(
+        config.name.clone(),
+        config.grammar.clone(),
+        config.matcher.clone(),
+        config.hidden,
+        None,
+        Arc::new(move || {
+            let config = config.clone();
+            async move {
+                Ok(LoadedLanguage {
+                    config,
+                    queries: grammars::load_queries(name),
+                    toolchain_provider: None,
+                    manifest_name: None,
+                })
+            }
+            .boxed()
+        }),
+    );
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn language(name: &str, grammar: tree_sitter::Language) -> Arc<Language> {
     Arc::new(
@@ -335,4 +362,282 @@ pub fn language(name: &str, grammar: tree_sitter::Language) -> Arc<Language> {
 fn load_config(name: &str) -> LanguageConfig {
     let grammars_loaded = cfg!(any(feature = "load-grammars", test));
     grammars::load_config_for_feature(name, grammars_loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use std::path::Path;
+    use theme::SyntaxTheme;
+
+    fn highlight_only_registry(cx: &mut TestAppContext) -> Arc<LanguageRegistry> {
+        let languages = Arc::new(LanguageRegistry::test(cx.executor()));
+        languages.register_native_grammars(grammars::native_grammars());
+        for name in grammars::HIGHLIGHT_ONLY_LANGUAGES {
+            register_highlight_only_language(&languages, name);
+        }
+        languages
+    }
+
+    fn language_name_for_path(languages: &Arc<LanguageRegistry>, path: &str) -> Option<String> {
+        languages
+            .language_for_file_path(Path::new(path))
+            .and_then(|language_id| languages.language_name_for_id(language_id))
+            .map(|name| name.to_string())
+    }
+
+    #[gpui::test]
+    async fn highlight_only_languages_load_with_highlights(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        for name in grammars::HIGHLIGHT_ONLY_LANGUAGES {
+            let config = load_config(name);
+            let language = languages
+                .language_for_name(config.name.as_ref())
+                .await
+                .unwrap_or_else(|error| panic!("failed to load {name}: {error:#}"));
+            let grammar = language
+                .grammar()
+                .unwrap_or_else(|| panic!("{name} has no grammar"));
+            let highlights = grammar
+                .highlights_config
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name} has no highlights"));
+            assert!(
+                highlights.query.pattern_count() > 0,
+                "{name} has an empty highlights query"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn highlight_only_languages_are_detected_from_paths(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        for (path, expected) in [
+            ("ci/Jenkinsfile", "Groovy"),
+            ("deploy.jenkinsfile", "Groovy"),
+            ("build.gradle", "Groovy"),
+            ("build.gradle.kts", "Kotlin"),
+            ("Dockerfile", "Dockerfile"),
+            ("api.Dockerfile", "Dockerfile"),
+            ("Containerfile", "Dockerfile"),
+            ("Cargo.toml", "TOML"),
+            ("Cargo.lock", "TOML"),
+            ("Makefile", "Makefile"),
+            ("CMakeLists.txt", "CMake"),
+            ("main.tf", "HCL"),
+            ("pom.xml", "XML"),
+            ("App.csproj", "XML"),
+            ("index.html", "HTML"),
+            ("styles.scss", "SCSS"),
+            ("App.vue", "Vue.js"),
+            ("App.svelte", "Svelte"),
+            ("etc/nginx.conf", "Nginx"),
+            ("app.conf", "ini"),
+            ("app.properties", "ini"),
+            (".editorconfig", "ini"),
+            (".gitattributes", "Git Attributes"),
+            ("home/.ssh/config", "SSH Config"),
+            ("project/.git/config", "ini"),
+            ("schema.prisma", "Prisma"),
+            ("schema.graphql", "GraphQL"),
+            ("service.proto", "Proto"),
+            ("query.sql", "SQL"),
+            ("Main.java", "Java"),
+            ("Program.cs", "CSharp"),
+            ("main.cpp", "C++"),
+            ("header.h", "C++"),
+            ("Gemfile", "Ruby"),
+            ("script.ps1", "PowerShell"),
+            ("justfile", "Just"),
+        ] {
+            assert_eq!(
+                language_name_for_path(&languages, path).as_deref(),
+                Some(expected),
+                "{path}"
+            );
+        }
+    }
+
+    async fn assert_highlights(
+        languages: &Arc<LanguageRegistry>,
+        language_name: &str,
+        capture_names: &[&'static str],
+        source: &str,
+        expected_highlights: &[(&str, &str)],
+    ) {
+        let language = languages.language_for_name(language_name).await.unwrap();
+        let theme = SyntaxTheme::new_test(capture_names.iter().map(|name| (*name, gpui::red())));
+        language.set_theme(&theme);
+
+        let highlights = language
+            .highlight_text(&source.into(), 0..source.len())
+            .into_iter()
+            .filter_map(|(range, id)| Some((source.get(range)?, theme.get_capture_name(id)?)))
+            .collect::<Vec<_>>();
+
+        for expected in expected_highlights {
+            assert!(
+                highlights.contains(expected),
+                "{language_name}: missing {expected:?} in {highlights:?}"
+            );
+        }
+    }
+
+    async fn parsed_buffer(
+        languages: &Arc<LanguageRegistry>,
+        language_name: &str,
+        injected_language_names: &[&str],
+        source: &str,
+        cx: &mut TestAppContext,
+    ) -> BufferSnapshot {
+        for name in injected_language_names {
+            languages.language_for_name(name).await.unwrap();
+        }
+        let language = languages.language_for_name(language_name).await.unwrap();
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local(source, cx);
+            buffer.set_language_registry(languages.clone());
+            buffer.set_language(Some(language), cx);
+            buffer
+        });
+        cx.executor().run_until_parked();
+        buffer.read_with(cx, |buffer, _| buffer.snapshot())
+    }
+
+    #[gpui::test]
+    async fn jenkinsfile_is_highlighted(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        assert_highlights(
+            &languages,
+            "Groovy",
+            &["comment", "keyword", "function", "string"],
+            "// Build\npipeline {\n  stages { stage('Test') { steps { sh 'make' } } }\n}\n",
+            &[
+                ("// Build", "comment"),
+                ("pipeline", "keyword"),
+                ("stage", "function"),
+                ("'Test'", "string"),
+                ("sh", "function"),
+                ("'make'", "string"),
+            ],
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn specific_highlights_win_over_generic_ones(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        let capture_names = [
+            "function",
+            "function.builtin",
+            "function.method",
+            "namespace",
+            "number",
+            "property",
+            "string",
+            "string.regex",
+            "tag",
+            "type",
+            "variable",
+            "variable.parameter",
+        ];
+        let cases: [(&str, &str, &[(&str, &str)]); 8] = [
+            (
+                "KDL",
+                "node key=1\n",
+                &[("node", "type"), ("key", "property")],
+            ),
+            (
+                "Typst",
+                "#foo(calc.max(1))\n",
+                &[("foo", "function"), ("max", "function.method")],
+            ),
+            (
+                "Nix",
+                "{ pkgs }: f (toString 1)\n",
+                &[
+                    ("pkgs", "variable.parameter"),
+                    ("f", "function"),
+                    ("toString", "function.builtin"),
+                ],
+            ),
+            (
+                "SQL",
+                "SELECT 42, 1.5 FROM t;\n",
+                &[("42", "number"), ("1.5", "number")],
+            ),
+            (
+                "Rego",
+                "package p\n\nallow {\n\tstartswith(\"abc\", 2)\n}\n",
+                &[("\"abc\"", "string"), ("2", "number")],
+            ),
+            ("AWK", "/foo/ { print }\n", &[("/foo/", "string.regex")]),
+            ("Starlark", "native.foo()\n", &[("foo", "function")]),
+            ("jq", "def double: . * 2; .\n", &[("double", "function")]),
+        ];
+
+        for (language_name, source, expected_highlights) in cases {
+            assert_highlights(
+                &languages,
+                language_name,
+                &capture_names,
+                source,
+                expected_highlights,
+            )
+            .await;
+        }
+    }
+
+    #[gpui::test]
+    async fn html_around_php_is_parsed_as_html(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let languages = highlight_only_registry(cx);
+        let source = "<?php echo 1; ?>\n<div></div>\n";
+
+        let snapshot = parsed_buffer(&languages, "PHP", &["HTML"], source, cx).await;
+
+        let language = snapshot.language_at(source.find("div").unwrap()).unwrap();
+        assert_eq!(language.name().as_ref(), "HTML");
+    }
+
+    #[gpui::test]
+    async fn style_blocks_are_parsed_once_in_their_own_language(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            register_language(&languages, "css", Vec::new(), None, None, None, cx);
+        });
+        let source = concat!(
+            "<style>a {}</style>\n",
+            "<style lang=\"postcss\">b {}</style>\n",
+            "<style lang=\"scss\">c {}</style>\n",
+            "<style lang=\"css\">d {}</style>\n",
+        );
+
+        for host in ["Vue.js", "Svelte"] {
+            let snapshot = parsed_buffer(&languages, host, &["CSS", "SCSS"], source, cx).await;
+
+            let style_layers = snapshot
+                .syntax_layers()
+                .filter(|layer| layer.language.name().as_ref() != host)
+                .map(|layer| {
+                    format!(
+                        "{}: {}",
+                        layer.language.name().as_ref(),
+                        &source[layer.node().byte_range()]
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                style_layers,
+                ["CSS: a {}", "CSS: b {}", "SCSS: c {}", "CSS: d {}"],
+                "{host}"
+            );
+        }
+    }
 }

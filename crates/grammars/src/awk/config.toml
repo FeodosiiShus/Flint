@@ -1,0 +1,12 @@
+name = "AWK"
+grammar = "builtin-awk"
+path_suffixes = ["awk"]
+first_line_pattern = '^#!.*\b(?:awk|gawk|mawk|nawk)\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]
