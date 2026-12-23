@@ -300,6 +300,27 @@ async fn cmd_i_swaps_the_editor_and_the_agents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_agents_open_where_the_editor_is(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    for editor_frame in [
+        // On a display to the left of the main one.
+        frame(-1900., 40., 1500., 900.),
+        // Zoomed.
+        frame(0., 0., 1920., 1080.),
+        frame(300., 200., 360., 240.),
+    ] {
+        cx.simulate_window_move(editor, editor_frame);
+        press(editor, "cmd-i", cx);
+        let agents: AnyWindowHandle = agents_window(cx).into();
+        assert_swapped(agents, editor, editor_frame, cx);
+        agents
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the agents window is open");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 async fn cmd_i_never_leaves_the_place_empty(cx: &mut TestAppContext) {
     let Setup { editor, .. } = setup(cx).await;
     press(editor, "cmd-i", cx);

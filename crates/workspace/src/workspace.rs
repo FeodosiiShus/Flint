@@ -6709,24 +6709,26 @@ impl Workspace {
     }
 
     fn save_window_bounds(&self, window: &mut Window, cx: &mut App) -> Task<()> {
-        let Some(display) = window.display(cx) else {
-            return Task::ready(());
-        };
-        let Ok(display_uuid) = display.uuid() else {
+        // A hidden window comes back where the one that took its place is by then, also after a
+        // restart.
+        let replacer_place = window.displaced_by().and_then(|replacer| {
+            replacer
+                .update(cx, |_, replacer, cx| WindowPlace::of(replacer, cx))
+                .log_err()
+        });
+        let Some(WindowPlace {
+            display_uuid,
+            window_bounds,
+            native_state,
+        }) = replacer_place.unwrap_or_else(|| WindowPlace::of(window, cx))
+        else {
             return Task::ready(());
         };
 
-        let window_bounds = window.inner_window_bounds();
         let database_id = self.database_id;
         let has_paths = !self.root_paths(cx).is_empty();
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
-        let native_window_state = if database_id.is_some() {
-            window.native_window_state()
-        } else {
-            None
-        };
-
         cx.background_executor().spawn(async move {
             if !has_paths {
                 persistence::write_default_window_bounds(&kvp, window_bounds, display_uuid)
@@ -6738,7 +6740,7 @@ impl Workspace {
                     database_id,
                     SerializedWindowBounds(window_bounds),
                     display_uuid,
-                    native_window_state,
+                    native_state,
                 )
                 .await
                 .log_err();
@@ -9606,6 +9608,23 @@ pub fn workspace_windows_for_location(
             })
         })
         .collect()
+}
+
+/// What is saved of where a window is on screen.
+struct WindowPlace {
+    display_uuid: Uuid,
+    window_bounds: WindowBounds,
+    native_state: Option<Vec<u8>>,
+}
+
+impl WindowPlace {
+    fn of(window: &Window, cx: &App) -> Option<Self> {
+        Some(Self {
+            display_uuid: window.display(cx)?.uuid().ok()?,
+            window_bounds: window.inner_window_bounds(),
+            native_state: window.native_window_state(),
+        })
+    }
 }
 
 /// Brings `window` to the front, hiding `replace_window` if it was opened from there.
