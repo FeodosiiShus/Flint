@@ -2315,9 +2315,13 @@ impl Workspace {
                     let window_to_wait_behind = replace_window
                         .filter(|_| !raise_window)
                         .filter(|_| matches!(place_to_take, Some((_, _, true))));
-                    if !raise_window && window_to_wait_behind.is_none() {
+                    if !raise_window
+                        && open_mode != OpenMode::Add
+                        && window_to_wait_behind.is_none()
+                    {
                         // New windows are hidden until they are activated, which is not going
-                        // to happen here.
+                        // to happen here. With `OpenMode::Add` the caller activates the window
+                        // once it has restored it.
                         options.show = true;
                         options.focus = false;
                     }
