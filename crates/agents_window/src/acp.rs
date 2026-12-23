@@ -30,6 +30,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
+/// The code of the error for something the agent does not have, such as a deleted session.
+pub(crate) const RESOURCE_NOT_FOUND: i64 = -32002;
+
 /// How many lines of the agent's stderr are kept to explain why it stopped.
 const STDERR_LINES_KEPT: usize = 40;
 
@@ -44,6 +47,9 @@ fn request_timeout(method: &str) -> Option<Duration> {
         | "session/set_mode"
         | "session/set_model"
         | "session/list"
+        | "session/delete"
+        | "session/set_title"
+        | "_kiro/session/rename"
         | "_omp/usage" => 20,
         // Replaying or copying a long session takes a while.
         "session/load" | "session/resume" | "session/fork" => 120,

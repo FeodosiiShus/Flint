@@ -26,7 +26,7 @@ use serde_json::Value;
 use util::ResultExt as _;
 
 use crate::{
-    acp::{self, AcpConnection, AgentCommand, AgentEvent, AgentLauncher},
+    acp::{self, AcpConnection, AgentCommand, AgentEvent, AgentEvents, AgentLauncher},
     harness::Harness,
 };
 
@@ -797,6 +797,49 @@ fn client_meta_for(
     }
 }
 
+/// An agent started for a question of its own, without a session. It ends when this is dropped.
+struct BriefAgent {
+    connection: Rc<AcpConnection>,
+    initialize: schema::InitializeResponse,
+    /// Unread, but an agent whose messages nobody takes counts as gone.
+    _events: AgentEvents,
+}
+
+async fn start_brief_agent(
+    options: &StartOptions,
+    launcher: &dyn AgentLauncher,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<BriefAgent> {
+    let transport = launcher.launch(&options.command, &options.directory, executor)?;
+    let (connection, events) = AcpConnection::new(transport, executor);
+    let initialize = connection
+        .initialize(
+            options.client_version.clone(),
+            client_meta_for(options.harness, &launcher.home_directory()),
+        )
+        .await?;
+    acp::ensure_supported_protocol(&initialize)?;
+    Ok(BriefAgent {
+        connection,
+        initialize,
+        _events: events,
+    })
+}
+
+/// Has an agent started just for it delete a stored session, if it can.
+pub(crate) async fn delete_unloaded_session(
+    options: StartOptions,
+    session_id: SharedString,
+    launcher: Arc<dyn AgentLauncher>,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<()> {
+    let agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
+    if !AgentFeatures::from_initialize(&agent.initialize).delete {
+        return Ok(());
+    }
+    sessions::request_delete(&agent.connection, &session_id).await
+}
+
 pub(crate) async fn probe_model_option(
     harness: Harness,
     command: AgentCommand,
@@ -805,13 +848,15 @@ pub(crate) async fn probe_model_option(
     launcher: Arc<dyn AgentLauncher>,
     executor: &gpui::BackgroundExecutor,
 ) -> Result<Option<ThreadOption>> {
-    let transport = launcher.launch(&command, &directory, executor)?;
-    let (connection, _events) = AcpConnection::new(transport, executor);
-    let home_directory = launcher.home_directory();
-    let initialize = connection
-        .initialize(client_version, client_meta_for(harness, &home_directory))
-        .await?;
-    acp::ensure_supported_protocol(&initialize)?;
+    let options = StartOptions {
+        harness,
+        command,
+        directory: directory.clone(),
+        model: None,
+        client_version,
+    };
+    let agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
+    let connection = &agent.connection;
     let raw_session: Value = connection
         .request(
             AGENT_METHOD_NAMES.session_new,
@@ -838,7 +883,6 @@ pub(crate) async fn probe_model_option(
     let model = options
         .into_iter()
         .find(|option| option.category == OptionCategory::Model);
-    drop(connection);
     Ok(model)
 }
 

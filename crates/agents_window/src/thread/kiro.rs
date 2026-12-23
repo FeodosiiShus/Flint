@@ -2759,7 +2759,7 @@ fn collect_usage_lines(value: &Value, prefix: &str, lines: &mut Vec<String>) {
 pub mod checkpoints;
 pub mod commands;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod matrix_tests;
 #[cfg(test)]

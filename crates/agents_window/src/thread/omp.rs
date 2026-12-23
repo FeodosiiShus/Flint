@@ -1807,7 +1807,7 @@ impl AgentThread {
 
 pub mod extension;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 pub mod scheduling;
 #[cfg(test)]
 mod tests;
