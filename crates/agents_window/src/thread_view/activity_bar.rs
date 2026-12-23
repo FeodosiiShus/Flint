@@ -2,7 +2,7 @@
 //! files it changed and the messages that wait their turn. Each part opens on its own.
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
-use editor::Editor;
+use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
@@ -330,7 +330,7 @@ impl ComposerArea {
                     this.child(section_rows("thread-queue-messages").children(
                         queued.iter().enumerate().map(|(index, row)| {
                             match (row.is_edited, &self.queued_edit) {
-                                (true, Some(editor)) => {
+                                (true, Some((editor, _))) => {
                                     render_queued_edit(index, editor, cx).into_any_element()
                                 }
                                 _ => render_queued_row(index, row, cx).into_any_element(),
@@ -369,12 +369,18 @@ impl ComposerArea {
             editor
         });
         window.focus(&editor.focus_handle(cx), cx);
-        self.queued_edit = Some(editor);
+        // The composer's height is only measured again for changes this view tells of.
+        let subscription = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                cx.notify();
+            }
+        });
+        self.queued_edit = Some((editor, subscription));
         cx.notify();
     }
 
     fn save_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.queued_edit.take() {
+        if let Some((editor, _)) = self.queued_edit.take() {
             let text = editor.read(cx).text(cx);
             self.finish_queued_edit(Some(text), window, cx);
         }

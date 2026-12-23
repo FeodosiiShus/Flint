@@ -455,7 +455,15 @@ impl AgentThread {
     /// Shows `session` instead of the current one: the agent replays its
     /// history into the transcript, the way `/resume` does in the terminal.
     pub fn resume_session(&mut self, session: PastSession, cx: &mut Context<Self>) {
-        if self.status.is_running() || !self.can_resume() {
+        if self.status.is_running() {
+            self.push_notice(
+                "Stop the running turn before resuming another conversation.",
+                false,
+            );
+            cx.notify();
+            return;
+        }
+        if !self.can_resume() {
             return;
         }
         self.load_session(session, false, SessionChange::Switched, cx);

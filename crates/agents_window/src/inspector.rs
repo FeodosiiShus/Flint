@@ -130,6 +130,8 @@ struct ChangedFile {
     lines: Arc<[DiffLine]>,
     added: usize,
     removed: usize,
+    /// How often the agent has written the file; the tool that will write it is announced before.
+    writes: usize,
 }
 
 /// The files of one agent session: what the agent changed, the files opened
@@ -274,13 +276,33 @@ impl Inspector {
         self.tree_requested
     }
 
-    pub(crate) fn request_tree(&mut self, requested: bool, cx: &mut Context<Self>) {
+    pub(crate) fn request_tree(
+        &mut self,
+        requested: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tree_requested = requested;
+        if !self.shows_tree(window) {
+            self.keep_focus_of(&self.filter_editor.focus_handle(cx), window, cx);
+        }
         cx.notify();
     }
 
+    fn shows_tree(&self, window: &Window) -> bool {
+        self.tree_requested
+            || panel_width(window.viewport_size().width) >= px(TREE_VISIBLE_MIN_WIDTH)
+    }
+
+    /// Takes the focus from a part of the panel that goes, so that the keys keep working.
+    fn keep_focus_of(&self, part: &FocusHandle, window: &mut Window, cx: &mut App) {
+        if part.contains_focused(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
     fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_tree(true, cx);
+        self.request_tree(true, window, cx);
         self.filter_editor.focus_handle(cx).focus(window, cx);
     }
 
@@ -298,11 +320,14 @@ impl Inspector {
         cx.notify();
     }
 
-    pub fn close_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn close_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        if let FileContent::Loaded { editor, .. } = &closed.content {
+            self.keep_focus_of(&editor.focus_handle(cx), window, cx);
+        }
         if self.active_file.as_deref() == Some(path) {
             // The tab that slides into the closed one's place, as browsers do.
             self.active_file = self
@@ -339,6 +364,16 @@ impl Inspector {
     #[cfg(test)]
     pub(crate) fn active_file(&self) -> Option<&Path> {
         self.active_file.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_file_text(&self, cx: &App) -> Option<String> {
+        let path = self.active_file.as_ref()?;
+        let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
+        match &tab.content {
+            FileContent::Loaded { buffer, .. } => Some(buffer.read(cx).text()),
+            FileContent::Loading | FileContent::Failed(_) => None,
+        }
     }
 
     /// Opens a terminal in the session's folder: Ghostty when it is
@@ -385,11 +420,12 @@ impl Inspector {
 
     /// A file whose lines are still the ones counted before keeps its counts.
     fn read_changes(&self, cx: &App) -> Vec<ChangedFile> {
-        self.thread
-            .read(cx)
+        let thread = self.thread.read(cx);
+        thread
             .changed_diffs()
             .iter()
-            .map(|computed| {
+            .zip(thread.changed_file_writes())
+            .map(|(computed, writes)| {
                 let diff = computed.file.clone();
                 let (added, removed) = self
                     .changes
@@ -402,6 +438,7 @@ impl Inspector {
                     lines: computed.lines.clone(),
                     added,
                     removed,
+                    writes,
                 }
             })
             .collect()
@@ -417,11 +454,12 @@ impl Inspector {
             && changes.iter().zip(&self.changes).all(|(change, previous)| {
                 Arc::ptr_eq(&change.diff, &previous.diff)
                     && Arc::ptr_eq(&change.lines, &previous.lines)
+                    && change.writes == previous.writes
             });
         if unchanged {
             return;
         }
-        let mut new_files = Vec::new();
+        let mut written_files = Vec::new();
         let mut edited_files = Vec::new();
         for change in &changes {
             let previous = self
@@ -429,12 +467,15 @@ impl Inspector {
                 .iter()
                 .find(|previous| previous.diff.path == change.diff.path);
             match previous {
-                Some(previous)
-                    if Arc::ptr_eq(&previous.diff, &change.diff)
-                        || previous.diff.new_text == change.diff.new_text => {}
-                Some(_) => edited_files.push(change.diff.path.clone()),
-                None => {
-                    new_files.push(change.diff.path.clone());
+                Some(previous) if previous.writes == change.writes => {
+                    if !Arc::ptr_eq(&previous.diff, &change.diff)
+                        && previous.diff.new_text != change.diff.new_text
+                    {
+                        edited_files.push(change.diff.path.clone());
+                    }
+                }
+                Some(_) | None => {
+                    written_files.push(change.diff.path.clone());
                     edited_files.push(change.diff.path.clone());
                 }
             }
@@ -442,13 +483,13 @@ impl Inspector {
         self.changes = changes;
         self.sync_changes();
 
-        let new_parents = new_files
+        let written_parents = written_files
             .iter()
             .filter_map(|path| path.parent())
             .filter(|parent| self.listings.contains_key(*parent))
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
-        for parent in new_parents {
+        for parent in written_parents {
             self.load_directory(parent, cx);
         }
         for path in edited_files {
@@ -641,9 +682,9 @@ impl Inspector {
                     CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
                         .aria_label("Close tab")
                         .tooltip(Tooltip::text("Close Tab"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_file(&close_path, cx);
+                            this.close_file(&close_path, window, cx);
                         })),
                 ))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1222,7 +1263,7 @@ impl Render for Inspector {
         }
         self.loading.set_loading(self.is_loading(), cx);
         let width = panel_width(window.viewport_size().width);
-        let show_tree = self.tree_requested || width >= px(TREE_VISIBLE_MIN_WIDTH);
+        let show_tree = self.shows_tree(window);
         let content = match self
             .active_file
             .as_ref()

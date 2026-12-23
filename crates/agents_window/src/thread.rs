@@ -924,6 +924,7 @@ pub(in crate::thread) struct TranscriptState {
 struct ChangedFileSource {
     first: Arc<FileDiff>,
     latest: Arc<FileDiff>,
+    writes: usize,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1291,19 +1292,23 @@ impl AgentThread {
             return;
         }
         let text = text.trim().to_string();
-        if text.is_empty()
-            || self.run_kiro_command(&text, cx)
-            || self.run_omp_local_command(&text, cx)
-        {
+        if text.is_empty() {
+            return;
+        }
+        if self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx) {
+            // A command that sends a message takes the images along.
+            if !std::mem::take(&mut self.pending_images).is_empty() {
+                self.push_notice(
+                    "Images do not go with this command, so it left them out.",
+                    false,
+                );
+            }
             return;
         }
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
         }
-        let message = UserMessage {
-            text: text.into(),
-            images: std::mem::take(&mut self.pending_images),
-        };
+        let message = self.message_with_images(text);
         // A message says that the user goes on, after a Stop too.
         self.queue.resume();
         if self.can_start_turn() {
@@ -1317,6 +1322,14 @@ impl AgentThread {
             self.queue.push(message);
         }
         cx.notify();
+    }
+
+    /// The message `text` with the images attached to it.
+    fn message_with_images(&mut self, text: String) -> UserMessage {
+        UserMessage {
+            text: text.into(),
+            images: std::mem::take(&mut self.pending_images),
+        }
     }
 
     fn push_user_entry(&mut self, text: impl Into<SharedString>) {
@@ -2641,6 +2654,12 @@ impl AgentThread {
         &self.changed_files
     }
 
+    /// How many finished tools changed each of [`Self::changed_diffs`]. A tool tells what it is
+    /// to change before it does, so only this says when a file is another one on disk.
+    pub fn changed_file_writes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.changed_file_sources.iter().map(|source| source.writes)
+    }
+
     pub fn changed_file_count(&self) -> usize {
         self.changed_files.len()
     }
@@ -2657,7 +2676,7 @@ impl AgentThread {
             _ => None,
         });
         let child_tools = self.children.iter().flat_map(|child| child.tools());
-        let mut files: Vec<(&ComputedDiff, &ComputedDiff)> = Vec::new();
+        let mut files: Vec<(&ComputedDiff, &ComputedDiff, usize)> = Vec::new();
         let mut indices: HashMap<&Path, usize> = HashMap::new();
         let mut pending: Vec<Arc<FileDiff>> = Vec::new();
         for tool in own_tools.chain(child_tools) {
@@ -2668,14 +2687,18 @@ impl AgentThread {
                 if tool.status == ToolCallStatus::Failed {
                     continue;
                 }
+                let writes = usize::from(tool.status == ToolCallStatus::Completed);
                 match indices
                     .get(diff.path())
                     .and_then(|index| files.get_mut(*index))
                 {
-                    Some((_, latest)) => *latest = diff,
+                    Some((_, latest, known_writes)) => {
+                        *latest = diff;
+                        *known_writes += writes;
+                    }
                     None => {
                         indices.insert(diff.path(), files.len());
-                        files.push((diff, diff));
+                        files.push((diff, diff, writes));
                     }
                 }
             }
@@ -2688,10 +2711,11 @@ impl AgentThread {
             .collect::<HashMap<_, _>>();
         let (changed_files, sources): (Vec<_>, Vec<_>) = files
             .into_iter()
-            .map(|(first, latest)| {
+            .map(|(first, latest, writes)| {
                 let source = ChangedFileSource {
                     first: first.file.clone(),
                     latest: latest.file.clone(),
+                    writes,
                 };
                 if Arc::ptr_eq(&first.file, &latest.file) {
                     return (first.clone(), source);
@@ -2716,7 +2740,10 @@ impl AgentThread {
                 (diff, source)
             })
             .unzip();
-        if self.changed_files != changed_files {
+        let has_new_writes = !self
+            .changed_file_writes()
+            .eq(sources.iter().map(|source| source.writes));
+        if has_new_writes || self.changed_files != changed_files {
             self.changed_files = changed_files;
             cx.notify();
         }

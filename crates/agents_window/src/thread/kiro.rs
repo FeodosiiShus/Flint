@@ -491,7 +491,8 @@ pub struct KiroState {
     pub context_rules: Vec<ContextRule>,
     pub session_credits: Vec<Credits>,
     pub last_turn_credits: Vec<Credits>,
-    pub knowledge: Option<Vec<KnowledgeEntry>>,
+    /// What Kiro listed last, or why it could not. `None` until it answers.
+    pub knowledge: Option<Result<Vec<KnowledgeEntry>, SharedString>>,
     pub prompts: Vec<SlashCommand>,
     /// `/tools trust-all`: every tool call is allowed once without asking.
     pub trust_all_tools: bool,
@@ -1910,6 +1911,18 @@ impl AgentThread {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
     ) {
+        self.kiro_run_or(method, params, cx, then, |_, _| {});
+    }
+
+    /// [`Self::kiro_run`], where `failed` gets what the call failed with.
+    fn kiro_run_or(
+        &self,
+        method: &'static str,
+        params: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, SharedString) + 'static,
+    ) {
         let params = match params {
             Value::Object(params) => params,
             _ => Map::new(),
@@ -1919,32 +1932,22 @@ impl AgentThread {
         cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
-                match result {
+                let error = match result {
                     Ok(response)
                         if response.get("success").and_then(Value::as_bool) == Some(false) =>
                     {
-                        if method == "_kiro/session/compact"
-                            && let Some(kiro) = this.kiro.as_mut()
-                        {
-                            kiro.compacting = false;
-                        }
-                        this.push_notice(
-                            text(&response, "message")
-                                .map(|message| message.to_string())
-                                .unwrap_or_else(|| format!("{method} failed")),
-                            true,
-                        );
+                        text(&response, "message")
+                            .unwrap_or_else(|| format!("{method} failed").into())
                     }
-                    Ok(response) => then(this, response, cx),
-                    Err(error) => {
-                        if method == "_kiro/session/compact"
-                            && let Some(kiro) = this.kiro.as_mut()
-                        {
-                            kiro.compacting = false;
-                        }
-                        this.push_notice(format!("{error:#}"), true)
+                    Ok(response) => {
+                        then(this, response, cx);
+                        cx.notify();
+                        return;
                     }
-                }
+                    Err(error) => format!("{error:#}").into(),
+                };
+                failed(this, error.clone());
+                this.push_notice(error, true);
                 cx.notify();
             })
             .log_err();
@@ -2036,9 +2039,9 @@ impl AgentThread {
                 if args.is_empty() {
                     self.set_option("mode", PLAN_AGENT.into(), cx);
                 } else {
-                    let prompt = args;
+                    let message = self.message_with_images(args);
                     self.set_option_then("mode", PLAN_AGENT.into(), cx, move |this, cx| {
-                        this.send_to_agent(prompt, cx);
+                        this.send_to_agent(message, cx);
                     });
                 }
             }
@@ -2126,12 +2129,12 @@ impl AgentThread {
         true
     }
 
-    /// Starts a turn with `text` even though it was typed as a command.
-    fn send_to_agent(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Starts a turn with `message` even though it was typed as a command.
+    fn send_to_agent(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         if self.can_start_turn() {
-            self.start_turn(text.into(), cx);
+            self.start_turn(message, cx);
         } else {
-            self.queue.push(text.into());
+            self.queue.push(message);
         }
     }
 
@@ -2231,11 +2234,18 @@ impl AgentThread {
             kiro.compacting = true;
         }
         self.push_notice("Compacting the conversation…", false);
-        self.kiro_run("_kiro/session/compact", params, cx, |this, _, _| {
+        let finish = |this: &mut Self| {
             if let Some(kiro) = this.kiro.as_mut() {
                 kiro.compacting = false;
             }
-        });
+        };
+        self.kiro_run_or(
+            "_kiro/session/compact",
+            params,
+            cx,
+            move |this, _, _| finish(this),
+            move |this, _| finish(this),
+        );
     }
 
     fn run_kiro_context(&mut self, args: &str, cx: &mut Context<Self>) {
@@ -2369,32 +2379,35 @@ impl AgentThread {
             }
             _ => {}
         }
-        let show = subcommand == "show";
-        if show {
+        if subcommand == "show" {
             self.open_kiro_tab(KiroTab::Knowledge, cx);
+            self.refresh_kiro_knowledge(cx);
+            return;
         }
         self.kiro_run("_kiro/knowledge", params, cx, move |this, response, cx| {
-            if show {
-                if let Some(kiro) = this.kiro.as_mut() {
-                    kiro.knowledge = Some(parse_knowledge(&response));
-                }
-            } else {
-                if let Some(message) = text(&response, "message") {
-                    this.push_notice(message.to_string(), false);
-                }
-                this.refresh_kiro_knowledge(cx);
+            if let Some(message) = text(&response, "message") {
+                this.push_notice(message.to_string(), false);
             }
+            this.refresh_kiro_knowledge(cx);
         });
     }
 
     pub fn refresh_kiro_knowledge(&mut self, cx: &mut Context<Self>) {
-        self.kiro_run(
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.knowledge.take_if(|knowledge| knowledge.is_err());
+        }
+        self.kiro_run_or(
             "_kiro/knowledge",
             json!({"subcommand": "show"}),
             cx,
             |this, response, _| {
                 if let Some(kiro) = this.kiro.as_mut() {
-                    kiro.knowledge = Some(parse_knowledge(&response));
+                    kiro.knowledge = Some(Ok(parse_knowledge(&response)));
+                }
+            },
+            |this, error| {
+                if let Some(kiro) = this.kiro.as_mut() {
+                    kiro.knowledge.get_or_insert(Err(error));
                 }
             },
         );
