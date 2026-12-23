@@ -48,6 +48,10 @@ fn idle_agent() -> Arc<FakeLauncher> {
 fn right_click(cx: &mut VisualTestContext, selector: &str) {
     draw(cx);
     let position = assert_bounds(cx, selector).center();
+    right_click_at(cx, position);
+}
+
+fn right_click_at(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
     cx.simulate_event(gpui::MouseDownEvent {
         button: gpui::MouseButton::Right,
         position,
@@ -735,6 +739,30 @@ async fn the_rows_menu_copies_and_scrolls(cx: &mut TestAppContext) {
     let conversation = copied(cx).expect("the conversation is copied");
     let position = |text: &str| conversation.find(text).expect("it is all there");
     assert!(position("list the files") < position("There are **two**."));
+
+    let selected = answer("Selected".repeat(3).as_str(), cx);
+    push_entries(&view, cx, vec![selected]);
+    draw(cx);
+    let text = assert_bounds(cx, "timeline-row-content-3");
+    let on_the_word = gpui::point(text.left() + px(24.), text.center().y);
+    for click_count in 1..=2 {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: on_the_word,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: on_the_word,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    right_click_at(cx, on_the_word);
+    click_at(cx, "MENU_ITEM-Copy Selection");
+    assert_eq!(copied(cx).as_deref(), Some("SelectedSelectedSelected"));
 
     let long = answer(&"Some text.\n\n".repeat(80), cx);
     push_entries(&view, cx, vec![long]);
