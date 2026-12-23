@@ -986,6 +986,8 @@ pub(crate) struct DeferredDraw {
     text_style_stack: Vec<TextStyleRefinement>,
     content_mask: Option<ContentMask<Pixels>>,
     rem_size: Pixels,
+    /// How far the surface this was deferred from has faded out, while it is inert.
+    leaving_opacity: Option<f32>,
     element: Option<AnyElement>,
     absolute_offset: Point<Pixels>,
     prepaint_range: Range<PrepaintStateIndex>,
@@ -3914,7 +3916,15 @@ impl Window {
             traversal_order.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
 
             for deferred_draw_ix in traversal_order {
-                let (element, parent_node, current_view, rem_size, absolute_offset, prepaint_range) = {
+                let (
+                    element,
+                    parent_node,
+                    current_view,
+                    rem_size,
+                    leaving_opacity,
+                    absolute_offset,
+                    prepaint_range,
+                ) = {
                     let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                     self.element_id_stack
                         .clone_from(&deferred_draw.element_id_stack);
@@ -3925,6 +3935,7 @@ impl Window {
                         deferred_draw.parent_node,
                         deferred_draw.current_view,
                         deferred_draw.rem_size,
+                        deferred_draw.leaving_opacity,
                         deferred_draw.absolute_offset,
                         deferred_draw.prepaint_range.clone(),
                     )
@@ -3936,7 +3947,11 @@ impl Window {
                     self.with_rendered_view(current_view, |window| {
                         window.with_rem_size(Some(rem_size), |window| {
                             window.with_absolute_element_offset(absolute_offset, |window| {
-                                element.prepaint(window, cx);
+                                window.with_inert(leaving_opacity.is_some(), |window| {
+                                    window.with_element_opacity(leaving_opacity, |window| {
+                                        element.prepaint(window, cx);
+                                    });
+                                });
                             });
                         });
                     });
@@ -3980,7 +3995,9 @@ impl Window {
                 self.with_rendered_view(deferred_draw.current_view, |window| {
                     window.with_content_mask(content_mask, |window| {
                         window.with_rem_size(Some(deferred_draw.rem_size), |window| {
-                            element.paint(window, cx);
+                            window.with_element_opacity(deferred_draw.leaving_opacity, |window| {
+                                element.paint(window, cx);
+                            });
                         });
                     })
                 })
@@ -4054,6 +4071,7 @@ impl Window {
                     text_style_stack: deferred_draw.text_style_stack.clone(),
                     content_mask: deferred_draw.content_mask,
                     rem_size: deferred_draw.rem_size,
+                    leaving_opacity: deferred_draw.leaving_opacity,
                     priority: deferred_draw.priority,
                     element: None,
                     absolute_offset: deferred_draw.absolute_offset,
@@ -4537,6 +4555,8 @@ impl Window {
             text_style_stack: self.text_style_stack.clone(),
             content_mask,
             rem_size: self.rem_size(),
+            // Content that is only dimmed keeps what it defers, such as its menus, solid.
+            leaving_opacity: (self.inert_depth > 0).then_some(self.element_opacity),
             priority,
             element: Some(element),
             absolute_offset,

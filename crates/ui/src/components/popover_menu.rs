@@ -6,9 +6,10 @@ use std::{
 
 use gpui::{
     Anchor, AnyElement, AnyView, App, Axis, Bounds, DismissEvent, DispatchPhase, Element,
-    ElementId, Entity, EntityId, Focusable as _, GlobalElementId, HitboxBehavior, HitboxId,
-    InteractiveElement, IntoElement, LayoutId, Length, ManagedView, MouseDownEvent, ParentElement,
-    Pixels, Point, Style, Window, anchored, deferred, div, point, prelude::FluentBuilder, px, size,
+    ElementId, Entity, EntityId, FocusHandle, Focusable as _, GlobalElementId, HitboxBehavior,
+    HitboxId, InteractiveElement, IntoElement, LayoutId, Length, ManagedView, MouseDownEvent,
+    ParentElement, Pixels, Point, Style, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder, px, size,
 };
 
 use crate::prelude::*;
@@ -56,9 +57,15 @@ impl<M> Default for PopoverMenuHandle<M> {
     }
 }
 
+struct OpenMenu<M> {
+    menu: Entity<M>,
+    /// What gets the focus back when the menu is dismissed.
+    previous_focus_handle: Option<FocusHandle>,
+}
+
 struct PopoverMenuHandleState<M> {
     menu_builder: Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>>>,
-    menu: Rc<RefCell<Option<Entity<M>>>>,
+    menu: Rc<RefCell<Option<OpenMenu<M>>>>,
     owner: Rc<Cell<Option<EntityId>>>,
     on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -79,9 +86,9 @@ impl<M: ManagedView> PopoverMenuHandle<M> {
 
     pub fn hide(&self, cx: &mut App) {
         if let Some(state) = self.0.borrow().as_ref()
-            && let Some(menu) = state.menu.borrow().as_ref()
+            && let Some(open_menu) = state.menu.borrow().as_ref()
         {
-            menu.update(cx, |_, cx| cx.emit(DismissEvent));
+            open_menu.menu.update(cx, |_, cx| cx.emit(DismissEvent));
         }
     }
 
@@ -108,7 +115,7 @@ impl<M: ManagedView> PopoverMenuHandle<M> {
                 .menu
                 .borrow()
                 .as_ref()
-                .is_some_and(|model| model.focus_handle(cx).is_focused(window))
+                .is_some_and(|open_menu| open_menu.menu.focus_handle(cx).is_focused(window))
         })
     }
 
@@ -136,7 +143,7 @@ pub struct PopoverMenu<M: ManagedView> {
     child_builder: Option<
         Box<
             dyn FnOnce(
-                    Rc<RefCell<Option<Entity<M>>>>,
+                    Rc<RefCell<Option<OpenMenu<M>>>>,
                     Rc<Cell<Option<EntityId>>>,
                     Option<Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>> + 'static>>,
                 ) -> AnyElement
@@ -391,25 +398,31 @@ pub(crate) fn invalidate_owner(owner: &Cell<Option<EntityId>>, window: &mut Wind
 
 fn show_menu<M: ManagedView>(
     builder: &Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>>>,
-    menu: &Rc<RefCell<Option<Entity<M>>>>,
+    menu: &Rc<RefCell<Option<OpenMenu<M>>>>,
     owner: &Rc<Cell<Option<EntityId>>>,
     on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let previous_focus_handle = window.focused(cx);
+    let previous_focus_handle = match menu.borrow().as_ref() {
+        // This menu replaces one that is open. That one has the focus, but is gone when this one
+        // is dismissed.
+        Some(replaced_menu) => replaced_menu.previous_focus_handle.clone(),
+        None => window.focused(cx),
+    };
     let Some(new_menu) = (builder)(window, cx) else {
         return;
     };
     let menu2 = menu.clone();
     let owner2 = owner.clone();
+    let focus_after_dismissal = previous_focus_handle.clone();
 
     window
         .subscribe(&new_menu, cx, move |modal, _: &DismissEvent, window, cx| {
             if modal.focus_handle(cx).contains_focused(window, cx)
-                && let Some(previous_focus_handle) = previous_focus_handle.as_ref()
+                && let Some(focus_after_dismissal) = focus_after_dismissal.as_ref()
             {
-                window.focus(previous_focus_handle, cx);
+                window.focus(focus_after_dismissal, cx);
             }
             *menu2.borrow_mut() = None;
             invalidate_owner(&owner2, window, cx);
@@ -428,7 +441,10 @@ fn show_menu<M: ManagedView>(
             window.focus(&focus_handle, cx);
         });
     });
-    *menu.borrow_mut() = Some(new_menu);
+    *menu.borrow_mut() = Some(OpenMenu {
+        menu: new_menu,
+        previous_focus_handle,
+    });
     invalidate_owner(owner, window, cx);
 
     if let Some(on_open) = on_open {
@@ -437,7 +453,7 @@ fn show_menu<M: ManagedView>(
 }
 
 pub struct PopoverMenuElementState<M> {
-    menu: Rc<RefCell<Option<Entity<M>>>>,
+    menu: Rc<RefCell<Option<OpenMenu<M>>>>,
     owner: Rc<Cell<Option<EntityId>>>,
     child_bounds: Option<Bounds<Pixels>>,
 }
@@ -466,7 +482,7 @@ pub struct PopoverMenuFrameState<M: ManagedView> {
     child_layout_id: Option<LayoutId>,
     child_element: Option<AnyElement>,
     menu_element: Option<AnyElement>,
-    menu_handle: Rc<RefCell<Option<Entity<M>>>>,
+    menu_handle: Rc<RefCell<Option<OpenMenu<M>>>>,
 }
 
 impl<M: ManagedView> Element for PopoverMenu<M> {
@@ -495,7 +511,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                 element_state.owner.set(Some(window.current_view()));
                 let mut menu_layout_id = None;
 
-                let menu_element = element_state.menu.borrow_mut().as_mut().map(|menu| {
+                let menu_element = element_state.menu.borrow().as_ref().map(|open_menu| {
                     let offset = self.resolved_offset(window);
                     let mut anchored = anchored()
                         .snap_to_window_with_margin(px(8.))
@@ -507,7 +523,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                     if let Some(attach_point) = attach_point {
                         anchored = anchored.position(attach_point + offset);
                     }
-                    let anchored = anchored.child(div().occlude().child(menu.clone()));
+                    let anchored = anchored.child(div().occlude().child(open_menu.menu.clone()));
                     let positioned = match self.left_side_distance.zip(attach_point) {
                         Some((left_side_distance, attach_point)) => CrampedSideMenu {
                             anchored,
@@ -627,8 +643,8 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                 // want a click on the toggle to re-open it.
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && child_hitbox.is_hovered(window) {
-                        if let Some(menu) = menu_handle.borrow().as_ref() {
-                            menu.update(cx, |_, cx| {
+                        if let Some(open_menu) = menu_handle.borrow().as_ref() {
+                            open_menu.menu.update(cx, |_, cx| {
                                 cx.emit(DismissEvent);
                             });
                         }

@@ -1562,6 +1562,71 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn models_that_arrive_in_the_open_picker_do_not_cost_the_prompt_its_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let launcher = Arc::new(FakeLauncher::new(
+            |message: &Value, agent: &FakeAgentHandle| {
+                if method(message) == Some("initialize") {
+                    agent.respond(&message["id"], json!({"protocolVersion": 1}));
+                }
+            },
+        ));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("fix ");
+        open_start_model_picker(&view, &mut cx);
+        assert!(view.update_in(&mut cx, |this, window, cx| {
+            this.probing_model_harness.is_some() && this.model_menu.is_focused(window, cx)
+        }));
+
+        let agent = launcher.agent();
+        let request = agent
+            .received
+            .lock()
+            .iter()
+            .find(|message| method(message) == Some("session/new"))
+            .cloned()
+            .expect("the probe asks for a session");
+        agent.respond(
+            &request["id"],
+            json!({"sessionId": "s", "configOptions": start_page_model_options("auto")}),
+        );
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+        assert!(view.update_in(&mut cx, |this, window, cx| {
+            this.model_catalogs.contains_key(&Harness::KiroCli)
+                && this.model_menu.is_focused(window, cx)
+        }));
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!view.read_with(&cx, |this, _| this.model_menu.is_deployed()));
+        cx.simulate_input("it");
+        assert_eq!(
+            view.read_with(&cx, |this, cx| this.prompt_editor.read(cx).text(cx)),
+            "fix it"
+        );
+    }
+
+    #[gpui::test]
     async fn switching_harnesses_switches_the_start_page_catalogs_and_picks(
         cx: &mut TestAppContext,
     ) {

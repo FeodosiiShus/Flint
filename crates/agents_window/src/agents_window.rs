@@ -303,6 +303,7 @@ pub fn open_agents_window(
     match handle {
         Ok(handle) => {
             cx.set_global(GlobalAgentsWindow(handle));
+            cx.set_global(workspace::AgentsWindowHandle(handle.into()));
             handle
                 .update(cx, |agents_window, window, cx| {
                     agents_window.code_window = code_window;

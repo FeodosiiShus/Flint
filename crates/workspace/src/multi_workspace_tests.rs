@@ -2942,3 +2942,46 @@ async fn test_actions_use_the_hidden_workspace_window_instead_of_a_new_one(
     assert!(cx.is_window_on_screen(window_b.into()));
     assert!(!cx.is_window_on_screen(other_window));
 }
+
+#[gpui::test]
+async fn test_a_restored_window_is_shown_once_it_is_ready(cx: &mut TestAppContext) {
+    init_test(cx);
+    let app_state = cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        AppState::test(cx)
+    });
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/project"), json!({ "file.txt": "" }))
+        .await;
+    let saved_window = SerializedMultiWorkspace {
+        active_workspace: SessionWorkspace {
+            workspace_id: WorkspaceId::default(),
+            location: SerializedWorkspaceLocation::Local,
+            paths: PathList::new(&[path!("/project")]),
+            window_id: None,
+        },
+        other_workspaces: Vec::new(),
+        state: MultiWorkspaceState::default(),
+    };
+
+    let restore = cx.spawn(async move |mut cx| {
+        crate::restore_multiworkspace(saved_window, app_state, &mut cx).await
+    });
+    let is_shown = |cx: &mut TestAppContext| {
+        cx.windows()
+            .first()
+            .is_some_and(|window| cx.is_window_on_screen(*window))
+    };
+    while !is_shown(cx) {
+        assert!(cx.executor().tick(), "the window should be shown");
+    }
+    let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    assert!(
+        cx.take_activations()
+            .contains(&TestActivation::Window(window.into())),
+        "it stays hidden until it is activated, which comes after its files are loaded"
+    );
+    assert_eq!(restore.await.unwrap(), window);
+}
