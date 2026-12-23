@@ -1,4 +1,4 @@
-use gpui::Context;
+use gpui::{Context, Subscription};
 use settings::SettingsStore;
 use std::time::Duration;
 use ui::App;
@@ -14,6 +14,7 @@ pub struct BlinkManager {
     enabled: bool,
     /// Whether the blinking is enabled in the settings.
     blink_enabled_in_settings: fn(&App) -> bool,
+    _settings_subscription: Subscription,
 }
 
 impl BlinkManager {
@@ -23,10 +24,9 @@ impl BlinkManager {
         cx: &mut Context<Self>,
     ) -> Self {
         // Make sure we blink the cursors if the setting is re-enabled
-        cx.observe_global::<SettingsStore>(move |this, cx| {
+        let settings_subscription = cx.observe_global::<SettingsStore>(move |this, cx| {
             this.blink_cursors(this.blink_epoch, cx)
-        })
-        .detach();
+        });
 
         Self {
             blink_interval,
@@ -35,6 +35,7 @@ impl BlinkManager {
             visible: true,
             enabled: false,
             blink_enabled_in_settings,
+            _settings_subscription: settings_subscription,
         }
     }
 
