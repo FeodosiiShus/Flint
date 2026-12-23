@@ -4934,7 +4934,7 @@ mod tests {
         let renders = open_markdown_window(
             vec![
                 (Some(markdown.clone()), false),
-                (Some(other.clone()), false),
+                (Some(other), false),
             ],
             cx,
         );
