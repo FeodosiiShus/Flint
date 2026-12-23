@@ -14,6 +14,14 @@ test-group = 'sequential-db-tests'
 filter = 'package(worktree) and test(test_random_worktree_changes)'
 priority = 100
 
+[[profile.default.overrides]]
+filter = 'package(diagnostics) and test(test_random_diagnostics_blocks)'
+priority = 97
+
+[[profile.default.overrides]]
+filter = 'package(editor) and test(test_random_columnar_selections)'
+priority = 96
+
 # Extended timeouts for tests that were timing out at 60s
 [[profile.default.overrides]]
 filter = 'test(test_rainbow_bracket_highlights) or test(test_wrapped_invisibles_drawing) or test(test_random_diagnostics_blocks)'
@@ -22,11 +30,126 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_split_editor)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+priority = 99
 
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_blocks)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+priority = 98
 
 [profile.ci]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.macos]
+inherits = "ci"
+default-filter = '''
+package(gpui_apple)
+| package(gpui_macos)
+| (package(gpui) & kind(lib) & (
+    test(test_wrap_shaped_line)
+    | test(keystroke_display_uppercases)
+    | test(keystroke_display_formats)
+    | test(keystroke_parse_secondary)
+    | test(unparse_platform_modifier)
+    | test(modifiers_secondary_)
+  ))
+| (package(gpui) & (binary(rounded_content_mask) | binary(headless_test_context)))
+| (package(ui) & (binary(glass_pixels) | binary(islands_chrome_pixels) | binary(popup_pixels)))
+| (package(ui) & kind(lib) & test(platform_style_platform_matches_compile_target))
+| (package(zed) & kind(bin) & binary(flint) & (
+    test(design_pixels::)
+    | test(test_base_keymap)
+    | test(test_disabled_keymap_binding)
+    | test(test_project_window_shows_the_title_bar_widgets)
+    | test(test_editor_zoom_with_scroll_wheel)
+  ))
+| (package(platform_title_bar) & kind(lib) & (test(traffic_light) | test(controls_stay_whole_and_centred)))
+| (package(title_bar) & kind(lib) & (
+    test(title_bar_widgets_stay_visible_beside_the_traffic_lights)
+    | test(title_bar_button_layout_standard_follows)
+    | test(title_bar_button_layout_custom_parses)
+  ))
+| (package(workspace) & kind(lib) & (
+    test(test_close_window_platform_default)
+    | test(test_close_window_without_worktrees_prompts)
+    | test(test_cancelled_close_window_resets_removing)
+    | test(test_close_window_quit_app_preserves)
+  ))
+| (package(fs) & kind(lib) & (
+    test(watch_key_folds_unicode_normalization_on_macos)
+    | test(extra_os_watcher_native_recursive_matches_platform)
+    | test(pending_path_is_registered_once_created)
+  ))
+| (package(fs) & binary(integration) & (
+    test(=test_realfs_parallel_rename_without_overwrite_preserves_losing_source)
+    | test(=test_realfs_rename_ignore_if_exists_leaves_source_and_target_unchanged)
+    | test(=test_realfs_watcher_diagnostics)
+    | test(=test_realfs_watch_aliased_watch_paths_deliver_events)
+  ))
+| (package(search) & kind(lib) & (
+    test(test_cmd_e_then_cmd_g)
+    | test(test_focusing_after_find_pasteboard_change)
+  ))
+| (package(terminal) & kind(lib) & test(test_terminal_eof))
+| (package(time_format) & kind(lib) & (
+    test(enhanced_)
+    | test(test_format_date)
+    | test(/test_format_time$/)
+    | test(test_format_absolute_)
+    | test(localized_timestamp_absolute_and_medium)
+  ))
+| (package(settings) & kind(lib) & (
+    test(macos_asset_paths::)
+    | test(base_keymap_lookup_textmate)
+    | test(vscode_import_terminal_env_)
+    | test(vscode_import_shell_path_from_platform_exec)
+    | test(settings_store_platform_override_merges)
+  ))
+| (package(settings_content) & kind(lib) & (
+    test(close_without_items_platform_default)
+    | test(last_window_closed_platform_default)
+    | test(window_button_layout_into_layout_is_none_off_linux)
+  ))
+| (package(project_panel) & kind(lib) & (test(background_image_pixels::) | test(copy_modifier_uses_)))
+| (package(worktree) & binary(integration) & (
+    test(=test_renaming_case_only)
+    | test(=test_changes_inside_excluded_directories_are_reported_without_loading_them)
+    | test(=test_the_first_install_into_a_fresh_checkout_is_reported)
+    | test(=test_root_rescan_keeps_root_watcher_registered)
+    | test(=test_real_fs_scan_symlinks_always)
+    | test(=test_real_fs_scan_symlinks_expanded)
+    | test(=test_write_file)
+    | test(=test_file_scan_inclusions)
+    | test(=test_file_scan_exclusions_overrules_inclusions)
+    | test(=test_file_scan_inclusions_reindexes_on_setting_change)
+    | test(=test_file_scan_exclusions)
+    | test(=test_excluded_directories_stay_in_the_tree_without_their_contents)
+    | test(=test_ide_excluded_directories_apply_live_alongside_the_setting)
+    | test(=test_hidden_files)
+    | test(=test_fs_events_in_exclusions)
+    | test(=test_fs_events_in_dot_git_worktree)
+    | test(=test_create_dir_all_on_create_entry)
+    | test(=test_ref_updates_in_dot_git_subdirectories_are_detected)
+  ))
+| (package(sqlez) & kind(lib) & test(test_sql_has_syntax_errors))
+| (package(util) & kind(lib) & (
+    test(command::darwin::)
+    | test(test_path_compact)
+    | test(path_ext_compact_replaces_home)
+  ))
+| (package(editor) & kind(lib) & (
+    test(test_hover_type_links)
+    | test(test_hover_link_after_multibuffer_path_changes)
+  ))
+| (package(bench_metrics) & kind(lib) & (
+    test(process_instructions_include_threads)
+    | test(calling_thread_instructions_exclude)
+    | test(hardware_events_open_or_fail)
+  ))
+| (package(which_key) & kind(lib) & test(test_map_pending_keystrokes_uses_platform_mapper))
+| (package(agents_window) & kind(lib) & test(the_kiro_database_follows_the_data_home))
+'''

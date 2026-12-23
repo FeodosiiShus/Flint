@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tomllib
+import xml.etree.ElementTree as ElementTree
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+NEXTEST_CONFIG = REPOSITORY_ROOT / ".config" / "nextest.toml"
+
+FULL_RUN_FILES = frozenset(
+    {
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".config/nextest.toml",
+        "script/ci-plan",
+        "script/ci-failure-summary.py",
+    }
+)
+FULL_RUN_PREFIXES = (".cargo/", ".github/")
+LINTS_PREFIX = "tooling/lints/"
+PACKAGES_READING_PATH_PREFIXES = {
+    "assets/": ("settings", "assets"),
+    "assets/fonts/": ("gpui", "gpui_wgpu"),
+    "assets/icons/": ("icons",),
+    "assets/images/": ("theme",),
+    "assets/themes/one/": ("syntax_theme",),
+    "crates/zed/RELEASE_CHANNEL": ("release_channel",),
+    "script/uninstall.sh": ("cli",),
+}
+SCANNED_SOURCE_PREFIX = "crates/"
+SCANNED_SOURCE_SUFFIX = ".rs"
+SOURCE_SCANNING_PACKAGE = "ui"
+UNCHECKED_FILES = frozenset(
+    {
+        ".config/typos.toml",
+        ".git-blame-ignore-revs",
+        ".gitignore",
+        ".mailmap",
+        ".prettierrc",
+        ".rules",
+        "LICENSE-APACHE",
+        "LICENSE-GPL",
+        "corgi.toml",
+    }
+)
+UNCHECKED_PREFIXES = (".agents/", ".zed/", "script/")
+UNCHECKED_SUFFIXES = (".md",)
+
+DYLINT_PACKAGE = "title_bar"
+TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
+
+SOURCE_BYTES_PER_COMPILE_SECOND = 29_000
+MINIMUM_SHARD_BUDGET_SECONDS = 600
+MAXIMUM_SHARDS = 10
+MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
+
+
+@dataclass(frozen=True)
+class Workspace:
+    directories: dict[str, str]
+    names_by_directory: dict[str, str]
+    dependents: dict[str, set[str]]
+
+    def package_containing(self, path: str) -> str | None:
+        for parent in Path(path).parents:
+            if name := self.names_by_directory.get(parent.as_posix()):
+                return name
+        return None
+
+    def with_dependents(self, changed: set[str]) -> set[str]:
+        affected = set(changed)
+        pending = list(changed)
+        while pending:
+            for dependent in self.dependents[pending.pop()] - affected:
+                affected.add(dependent)
+                pending.append(dependent)
+        return affected
+
+
+@dataclass
+class ChangeSet:
+    packages: set[str] = field(default_factory=set)
+    packages_tested_without_dependents: set[str] = field(default_factory=set)
+    lints: bool = False
+    full_run_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class PackageCost:
+    name: str
+    compile_seconds: float
+    test_seconds: float
+
+    @property
+    def total_seconds(self) -> float:
+        return self.compile_seconds + self.test_seconds
+
+
+@dataclass(frozen=True)
+class Shard:
+    name: str
+    packages: list[str]
+    partition: str
+    seconds: float
+
+    def matrix_entry(self) -> dict[str, str]:
+        return {
+            "name": self.name,
+            "packages": " ".join(self.packages),
+            "features": test_support_features(self.packages),
+            "partition": self.partition,
+        }
+
+
+def report(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def command_output(*command: str) -> bytes:
+    completed = subprocess.run(command, cwd=REPOSITORY_ROOT, capture_output=True, check=False)
+    if completed.returncode != 0:
+        sys.stderr.buffer.write(completed.stderr)
+        sys.exit(completed.returncode)
+    return completed.stdout
+
+
+def relative_directory(directory: str | Path) -> str:
+    return Path(os.path.relpath(Path(directory).resolve(), REPOSITORY_ROOT)).as_posix()
+
+
+def load_workspace() -> Workspace:
+    metadata = json.loads(
+        command_output("cargo", "metadata", "--no-deps", "--locked", "--format-version", "1")
+    )
+    member_ids = set(metadata["workspace_members"])
+    members = [package for package in metadata["packages"] if package["id"] in member_ids]
+    directories = {
+        package["name"]: relative_directory(Path(package["manifest_path"]).parent)
+        for package in members
+    }
+    names_by_directory = {directory: name for name, directory in directories.items()}
+    dependents: dict[str, set[str]] = {name: set() for name in directories}
+    for package in members:
+        for dependency in package["dependencies"]:
+            if path := dependency.get("path"):
+                if dependency_name := names_by_directory.get(relative_directory(path)):
+                    dependents[dependency_name].add(package["name"])
+    return Workspace(directories, names_by_directory, dependents)
+
+
+def changed_paths(base: str) -> list[str]:
+    tracked = command_output("git", "diff", "--name-only", "-z", "--no-renames", base, "--")
+    untracked = command_output("git", "ls-files", "-z", "--others", "--exclude-standard")
+    return [os.fsdecode(path) for path in (tracked + untracked).split(b"\0") if path]
+
+
+def is_unchecked(path: str) -> bool:
+    return (
+        path in UNCHECKED_FILES
+        or path.startswith(UNCHECKED_PREFIXES)
+        or path.endswith(UNCHECKED_SUFFIXES)
+    )
+
+
+def packages_using(path: str, workspace: Workspace) -> set[str]:
+    users = {
+        name
+        for prefix, names in PACKAGES_READING_PATH_PREFIXES.items()
+        if path.startswith(prefix)
+        for name in names
+    }
+    if owner := workspace.package_containing(path):
+        users.add(owner)
+    return users
+
+
+def classify(paths: list[str], workspace: Workspace) -> ChangeSet:
+    changes = ChangeSet()
+    for path in paths:
+        if path in FULL_RUN_FILES or path.startswith(FULL_RUN_PREFIXES):
+            changes.full_run_reason = f"{path} changed"
+        elif path.startswith(LINTS_PREFIX):
+            changes.lints = True
+        elif users := packages_using(path, workspace):
+            changes.packages.update(users)
+        elif not is_unchecked(path):
+            changes.full_run_reason = f"{path} is not classified"
+        if path.startswith(SCANNED_SOURCE_PREFIX) and path.endswith(SCANNED_SOURCE_SUFFIX):
+            changes.packages_tested_without_dependents.add(SOURCE_SCANNING_PACKAGE)
+    return changes
+
+
+def is_valid_seconds(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= MAXIMUM_PLAUSIBLE_TEST_SECONDS
+
+
+def load_timings(path: Path | None) -> dict[str, float]:
+    if path is None:
+        return {}
+    try:
+        content = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as error:
+        report(f"warning: ignoring unreadable timings file {path}: {error}")
+        return {}
+    if not isinstance(content, dict):
+        report(f"warning: ignoring timings file {path}: it is not a JSON object")
+        return {}
+    return {name: float(value) for name, value in content.items() if is_valid_seconds(value)}
+
+
+def source_bytes(directory: Path, package_roots: set[str]) -> int:
+    total = 0
+    for current, subdirectories, files in os.walk(directory):
+        subdirectories[:] = [
+            name
+            for name in subdirectories
+            if name != "target" and os.path.join(current, name) not in package_roots
+        ]
+        total += sum(
+            os.path.getsize(os.path.join(current, name)) for name in files if name.endswith(".rs")
+        )
+    return total
+
+
+def package_costs(
+    workspace: Workspace, names: set[str], timings: dict[str, float]
+) -> list[PackageCost]:
+    package_roots = {
+        str(REPOSITORY_ROOT / directory) for directory in workspace.directories.values()
+    }
+    costs = []
+    for name in names:
+        directory = REPOSITORY_ROOT / workspace.directories[name]
+        compile_seconds = source_bytes(directory, package_roots) / SOURCE_BYTES_PER_COMPILE_SECOND
+        costs.append(PackageCost(name, compile_seconds, timings.get(name, compile_seconds)))
+    return costs
+
+
+def partition_counts(costs: list[PackageCost], budget: float) -> dict[str, int]:
+    test_seconds = {cost.name: cost.test_seconds for cost in costs}
+    counts = {
+        cost.name: math.ceil(cost.test_seconds / budget)
+        for cost in costs
+        if cost.test_seconds > budget
+    }
+    while sum(counts.values()) + (len(counts) < len(costs)) > MAXIMUM_SHARDS:
+        name = min(counts, key=lambda name: (test_seconds[name] / (counts[name] - 1), name))
+        counts[name] -= 1
+        if counts[name] == 1:
+            del counts[name]
+    return counts
+
+
+def partitioned_shards(cost: PackageCost, count: int) -> list[Shard]:
+    return [
+        Shard(
+            name=f"{cost.name} {index}/{count}",
+            packages=[cost.name],
+            partition=f"slice:{index}/{count}",
+            seconds=cost.compile_seconds + cost.test_seconds / count,
+        )
+        for index in range(1, count + 1)
+    ]
+
+
+def packed_shards(costs: list[PackageCost], budget: float, available: int) -> list[Shard]:
+    if not costs:
+        return []
+    wanted = math.ceil(sum(cost.total_seconds for cost in costs) / budget)
+    bins: list[list[PackageCost]] = [[] for _ in range(max(1, min(wanted, available)))]
+    loads = [0.0] * len(bins)
+    for cost in costs:
+        lightest = loads.index(min(loads))
+        bins[lightest].append(cost)
+        loads[lightest] += cost.total_seconds
+    return [
+        Shard(
+            name=members[0].name + (f" +{len(members) - 1}" if len(members) > 1 else ""),
+            packages=[cost.name for cost in members],
+            partition="",
+            seconds=load,
+        )
+        for members, load in zip(bins, loads)
+        if members
+    ]
+
+
+def build_shards(costs: list[PackageCost]) -> list[Shard]:
+    ordered = sorted(costs, key=lambda cost: (-cost.total_seconds, cost.name))
+    total_seconds = sum(cost.total_seconds for cost in ordered)
+    budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / MAXIMUM_SHARDS)
+    counts = partition_counts(ordered, budget)
+    shards = [
+        shard
+        for cost in ordered
+        if cost.name in counts
+        for shard in partitioned_shards(cost, counts[cost.name])
+    ]
+    unpartitioned = [cost for cost in ordered if cost.name not in counts]
+    shards += packed_shards(unpartitioned, budget, MAXIMUM_SHARDS - len(shards))
+    return sorted(shards, key=lambda shard: (-shard.seconds, shard.name))
+
+
+def test_support_features(packages: list[str]) -> str:
+    return ",".join(f"{name}/test-support" for name in TEST_SUPPORT_PACKAGES if name in packages)
+
+
+def macos_filter_packages(workspace: Workspace) -> set[str]:
+    config = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
+    default_filter = config.get("profile", {}).get("macos", {}).get("default-filter")
+    if default_filter is None:
+        sys.exit(f"error: {NEXTEST_CONFIG} has no profile.macos.default-filter")
+    names = {name.strip() for name in re.findall(r"\bpackage\(([^()]*)\)", default_filter)}
+    if unknown := sorted(names - workspace.directories.keys()):
+        sys.exit(
+            f"error: profile.macos.default-filter in {NEXTEST_CONFIG} names packages "
+            f"that are not workspace members: {', '.join(unknown)}"
+        )
+    return names
+
+
+def changes_since(base: str | None, workspace: Workspace) -> ChangeSet:
+    if base is None:
+        return ChangeSet(full_run_reason="no --base revision")
+    return classify(changed_paths(base), workspace)
+
+
+def affected_packages(changes: ChangeSet, workspace: Workspace) -> set[str]:
+    if changes.full_run_reason is not None:
+        return set(workspace.directories)
+    return workspace.with_dependents(changes.packages)
+
+
+def list_macos_packages(base: str | None) -> None:
+    workspace = load_workspace()
+    affected = affected_packages(changes_since(base, workspace), workspace)
+    for name in sorted(macos_filter_packages(workspace) & affected):
+        print(name)
+
+
+def plan(base: str | None, timings_path: Path | None) -> None:
+    workspace = load_workspace()
+    changes = changes_since(base, workspace)
+    full = changes.full_run_reason is not None
+    affected = affected_packages(changes, workspace)
+    tested = affected | changes.packages_tested_without_dependents
+    shards = build_shards(package_costs(workspace, tested, load_timings(timings_path)))
+
+    if full:
+        report(f"full run: {changes.full_run_reason}")
+    report(f"changed packages: {' '.join(sorted(changes.packages)) or 'none'}")
+    if scanners := sorted(changes.packages_tested_without_dependents):
+        report(f"tested for source scans: {' '.join(scanners)}")
+    report(f"affected packages: {len(affected)}")
+    report(f"tested packages: {len(tested)}")
+    for shard in shards:
+        report(f"shard {shard.name} (~{shard.seconds:.0f}s): {' '.join(shard.packages)}")
+
+    matrix = json.dumps([shard.matrix_entry() for shard in shards], separators=(",", ":"))
+    print(f"rust={json.dumps(full or bool(affected))}")
+    print(f"dylint={json.dumps(full or changes.lints or DYLINT_PACKAGE in affected)}")
+    print(f"shards={matrix}")
+
+
+def junit_test_seconds(directory: Path) -> dict[str, float]:
+    totals: defaultdict[str, float] = defaultdict(float)
+    for junit_file in sorted(directory.rglob("*.xml")):
+        for testcase in ElementTree.parse(junit_file).getroot().iter("testcase"):
+            package = testcase.attrib["classname"].split("::", 1)[0]
+            totals[package] += float(testcase.get("time", "0"))
+    return totals
+
+
+def merge_timings(junit_directory: Path, previous: Path | None, output: Path) -> None:
+    merged = load_timings(previous) | junit_test_seconds(junit_directory)
+    rounded = {package: round(seconds, 1) for package, seconds in merged.items()}
+    output.write_text(json.dumps(rounded, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="script/ci-plan")
+    commands = parser.add_subparsers(dest="command", required=True)
+    plan_parser = commands.add_parser("plan")
+    plan_parser.add_argument("--base")
+    plan_parser.add_argument("--timings", type=Path)
+    macos_parser = commands.add_parser("macos-packages")
+    macos_parser.add_argument("--base")
+    timings_parser = commands.add_parser("timings")
+    timings_parser.add_argument("--junit", type=Path, required=True)
+    timings_parser.add_argument("--previous", type=Path)
+    timings_parser.add_argument("--output", type=Path, required=True)
+    return parser.parse_args()
+
+
+def main() -> None:
+    arguments = parse_arguments()
+    if arguments.command == "plan":
+        plan(arguments.base, arguments.timings)
+    elif arguments.command == "macos-packages":
+        list_macos_packages(arguments.base)
+    else:
+        merge_timings(arguments.junit, arguments.previous, arguments.output)
+
+
+if __name__ == "__main__":
+    main()

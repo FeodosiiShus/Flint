@@ -1,9 +1,7 @@
 name: Checks
 
 on:
-  push:
-    branches:
-      - "**"
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -17,205 +15,76 @@ defaults:
   run:
     shell: bash
 
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: "1"
-
 jobs:
-  changes:
-    name: Compute changed packages
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      full: ${{ steps.filter.outputs.full }}
-      filterset: ${{ steps.filter.outputs.filterset }}
-      packages: ${{ steps.filter.outputs.packages }}
-      run_gpui: ${{ steps.filter.outputs.run_gpui }}
-      run_ui: ${{ steps.filter.outputs.run_ui }}
-      run_zed: ${{ steps.filter.outputs.run_zed }}
+      rust: ${{ steps.plan.outputs.rust }}
+      dylint: ${{ steps.plan.outputs.dylint }}
+      shards: ${{ steps.plan.outputs.shards }}
+      has_previous_timings: ${{ steps.plan.outputs.has_previous_timings }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 1
-          persist-credentials: true
+          fetch-depth: 2
+          persist-credentials: false
 
-      - name: Compute changed packages
-        id: filter
+      - name: Download previous test timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          download_timings() {
+            local artifacts artifact_id
+            artifacts="$(gh api --paginate "repos/${GH_REPO}/actions/artifacts?name=test-timings&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | "\(.created_at) \(.id)"')" || return 1
+            artifact_id="$(sort <<< "$artifacts" | tail -n 1 | cut -d ' ' -f 2)"
+            if [ -z "$artifact_id" ]; then
+              echo "No previous test timings."
+              return 0
+            fi
+            gh api "repos/${GH_REPO}/actions/artifacts/${artifact_id}/zip" > "${RUNNER_TEMP}/test-timings.zip" &&
+              unzip -o "${RUNNER_TEMP}/test-timings.zip" -d "${RUNNER_TEMP}/previous-timings"
+          }
+          if ! download_timings; then
+            echo "::warning::Could not download previous test timings; planning shards without them."
+          fi
+
+      - name: Plan the jobs
+        id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          BEFORE: ${{ github.event.before }}
         run: |
-          set -euo pipefail
-          emit_full() {
-            {
-              echo "full=true"
-              echo "filterset="
-              echo "packages=[]"
-              echo "run_gpui=true"
-              echo "run_ui=true"
-              echo "run_zed=true"
-            } >> "$GITHUB_OUTPUT"
-          }
-          if [ "$EVENT_NAME" != "push" ] || [ "$REF" = "refs/heads/main" ]; then
-            emit_full
-            exit 0
+          arguments=(plan)
+          timings="${RUNNER_TEMP}/previous-timings/test-timings.json"
+          if [ -f "$timings" ]; then
+            arguments+=(--timings "$timings")
+            echo "has_previous_timings=true" >> "$GITHUB_OUTPUT"
           fi
-          if [ -z "$BEFORE" ] || [[ "$BEFORE" =~ ^0+$ ]]; then
-            emit_full
-            exit 0
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            arguments+=(--base HEAD^1)
           fi
-          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            if ! git fetch --no-tags --depth=1 origin "$BEFORE"; then
-              emit_full
-              exit 0
-            fi
-          fi
-          changed_file="$(mktemp)"
-          trap 'rm -f "$changed_file"' EXIT
-          if ! git diff --name-only "$BEFORE" HEAD -- > "$changed_file"; then
-            emit_full
-            exit 0
-          fi
-          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.config/nextest\.toml|\.github/|\.cargo/)' "$changed_file"; then
-            emit_full
-            exit 0
-          fi
-          if ! python3 - "$changed_file" <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          import subprocess
-          import sys
+          script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
-
-          def full_output():
-              return [
-                  "full=true",
-                  "filterset=",
-                  "packages=[]",
-                  "run_gpui=true",
-                  "run_ui=true",
-                  "run_zed=true",
-              ]
-
-
-          def main():
-              root = os.path.realpath(os.getcwd())
-              changed_path = sys.argv[1]
-              with open(changed_path, encoding="utf-8") as handle:
-                  changed_files = [line.strip() for line in handle if line.strip()]
-              completed = subprocess.run(
-                  ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"],
-                  cwd=root,
-                  capture_output=True,
-                  text=True,
-                  check=False,
-              )
-              if completed.returncode != 0:
-                  return full_output()
-              metadata = json.loads(completed.stdout)
-              workspace_members = set(metadata["workspace_members"])
-              packages_by_id = {package["id"]: package for package in metadata["packages"]}
-              workspace_packages = []
-              for package_id in workspace_members:
-                  package = packages_by_id[package_id]
-                  directory = os.path.realpath(os.path.dirname(package["manifest_path"]))
-                  workspace_packages.append((package["name"], package, directory))
-              package_names = {name for name, _, _ in workspace_packages}
-              dirs_to_names = {}
-              for name, _, directory in workspace_packages:
-                  dirs_to_names.setdefault(directory, set()).add(name)
-              relative_dirs = []
-              for name, _, directory in workspace_packages:
-                  relative = os.path.relpath(directory, root)
-                  if relative == ".":
-                      relative = ""
-                  else:
-                      relative = relative.replace(os.sep, "/")
-                  relative_dirs.append((name, relative))
-
-              direct_changed = set()
-              for changed_entry in changed_files:
-                  normalized = changed_entry.replace(os.sep, "/")
-                  best_length = None
-                  matched = []
-                  for name, relative in relative_dirs:
-                      if relative == "":
-                          matches = True
-                          prefix_length = 0
-                      else:
-                          matches = normalized == relative or normalized.startswith(relative + "/")
-                          prefix_length = len(relative)
-                      if not matches:
-                          continue
-                      if best_length is None or prefix_length > best_length:
-                          best_length = prefix_length
-                          matched = [name]
-                      elif prefix_length == best_length:
-                          matched.append(name)
-                  direct_changed.update(matched)
-
-              if any(path.startswith("assets/") for path in changed_files):
-                  for conditional_name in ("settings", "assets"):
-                      if conditional_name in package_names:
-                          direct_changed.add(conditional_name)
-
-              if not direct_changed:
-                  return full_output()
-
-              reverse_dependencies = {}
-              for name, package, _ in workspace_packages:
-                  for dependency in package.get("dependencies", []):
-                      dependency_path = dependency.get("path")
-                      if not dependency_path:
-                          continue
-                      if not os.path.isabs(dependency_path):
-                          dependency_path = os.path.join(root, dependency_path)
-                      dependency_directory = os.path.realpath(dependency_path)
-                      for dependency_name in dirs_to_names.get(dependency_directory, ()):
-                          if dependency_name == name:
-                              continue
-                          reverse_dependencies.setdefault(dependency_name, set()).add(name)
-
-              closure = set(direct_changed)
-              stack = list(direct_changed)
-              while stack:
-                  current = stack.pop()
-                  for dependent in reverse_dependencies.get(current, ()):
-                      if dependent not in closure:
-                          closure.add(dependent)
-                          stack.append(dependent)
-
-              direct_names = sorted(direct_changed)
-              closure_names = sorted(closure)
-              filterset = "|".join(f"rdeps({name})" for name in direct_names)
-              run_gpui = "true" if "gpui" in closure else "false"
-              run_ui = "true" if ("gpui_apple" in closure or "ui" in closure) else "false"
-              run_zed = "true" if "zed" in closure else "false"
-              return [
-                  "full=false",
-                  f"filterset={filterset}",
-                  f"packages={json.dumps(closure_names, separators=(',', ':'))}",
-                  f"run_gpui={run_gpui}",
-                  f"run_ui={run_ui}",
-                  f"run_zed={run_zed}",
-              ]
-
-
-          try:
-              output_lines = main()
-          except Exception:
-              output_lines = full_output()
-          sys.stdout.write("\n".join(output_lines) + "\n")
-          PY
-          then
-            emit_full
-          fi
+      - name: Keep previous test timings for this run
+        if: steps.plan.outputs.has_previous_timings == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: previous-test-timings
+          path: ${{ runner.temp }}/previous-timings/test-timings.json
+          retention-days: 1
+          overwrite: true
 
   check-app:
     name: Format and check app
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -224,29 +93,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
         with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: linux-app
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -254,340 +104,10 @@ jobs:
       - name: Check app crates compile
         run: cargo check --locked --package zed --package cli
 
-  test-core:
-    name: Core tests (${{ matrix.shard }}/5)
-    needs: changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config \
-            libegl1 \
-            libgl1-mesa-dri \
-            libvulkan1 \
-            mesa-vulkan-drivers
-
-      - name: Configure git identity
-        run: |
-          git config --global user.name "Flint CI"
-          git config --global user.email "flint-ci@users.noreply.github.com"
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Select shard packages
-        id: shard
-        env:
-          SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: 5
-          AFFECTED: ${{ needs.changes.outputs.packages }}
-        run: |
-          python3 - "$GITHUB_OUTPUT" <<'PY'
-          import json
-          import os
-          import subprocess
-          import sys
-
-          shard = int(os.environ["SHARD"]) - 1
-          shard_count = int(os.environ["SHARD_COUNT"])
-          affected = json.loads(os.environ.get("AFFECTED") or "[]")
-          metadata = json.loads(
-              subprocess.check_output(
-                  ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-                  text=True,
-              )
-          )
-          members = set(metadata["workspace_members"])
-          packages = sorted(
-              package["name"]
-              for package in metadata["packages"]
-              if package["id"] in members
-              and package["name"] not in {"zed", "gpui"}
-              and (not affected or package["name"] in affected)
-          )
-          selected = packages[shard::shard_count]
-          features = []
-          if "fs" in selected:
-              features.append("fs/test-support")
-          if "project" in selected:
-              features.append("project/test-support")
-          if "worktree" in selected:
-              features.append("worktree/test-support")
-          with open(sys.argv[1], "a", encoding="utf-8") as output:
-              output.write("packages=" + " ".join(selected) + "\n")
-              output.write("features=" + ",".join(features) + "\n")
-          PY
-
-      - name: Run core tests
-        if: steps.shard.outputs.packages != ''
-        env:
-          NEXTEST_FILTERSET: ${{ needs.changes.outputs.filterset }}
-          SHARD_PACKAGES: ${{ steps.shard.outputs.packages }}
-          SHARD_FEATURES: ${{ steps.shard.outputs.features }}
-        run: |
-          set -o pipefail
-          args=(
-            nextest run --locked --profile ci --tests --no-fail-fast --no-tests=warn
-          )
-          for package in ${SHARD_PACKAGES}; do
-            args+=(--package "${package}")
-          done
-          if [ -n "${SHARD_FEATURES}" ]; then
-            args+=(--features "${SHARD_FEATURES}")
-          fi
-          if [ -n "${NEXTEST_FILTERSET}" ]; then
-            args+=(-E "${NEXTEST_FILTERSET}")
-          fi
-          cargo "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest-core.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Core tests
-          SUMMARY_LOG_NAME: nextest-core.log
-        run: python3 script/ci-failure-summary.py
-
-  test-gpui:
-    name: GPUI tests
-    needs: changes
-    if: needs.changes.outputs.run_gpui == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run gpui tests
-        run: |
-          set -o pipefail
-          cargo test --locked --no-fail-fast --package gpui 2>&1 | tee "${RUNNER_TEMP}/gpui-tests.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: GPUI tests
-          SUMMARY_LOG_NAME: gpui-tests.log
-        run: python3 script/ci-failure-summary.py
-
-  test-ui:
-    name: Renderer and glass pixel tests
-    needs: changes
-    if: needs.changes.outputs.run_ui == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run renderer and glass pixel tests
-        run: |
-          set -o pipefail
-          # gpui_apple and ui hold the Metal renderer's tests and the pixel tests of the glass,
-          # which compile only for macOS, so no other job runs them.
-          cargo test --locked --no-fail-fast --tests --package gpui_apple --package ui 2>&1 | tee "${RUNNER_TEMP}/ui-pixel-tests.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Renderer and glass pixel tests
-          SUMMARY_LOG_NAME: ui-pixel-tests.log
-        run: python3 script/ci-failure-summary.py
-
-  test-app:
-    name: App tests
-    needs: changes
-    if: needs.changes.outputs.run_zed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run app tests
-        run: |
-          set -o pipefail
-          cargo test --locked --no-fail-fast --package zed --bin flint 2>&1 | tee "${RUNNER_TEMP}/app-tests.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: App tests
-          SUMMARY_LOG_NAME: app-tests.log
-        run: python3 script/ci-failure-summary.py
-
-  test-compile:
-    name: Test compilation checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check tests of crates changed by Flint compile
-        run: |
-          set -o pipefail
-          cargo check --locked --tests --package editor --package workspace --package client --package settings_ui --package settings_content --package terminal_view --package language_tools --package diagnostics --package extension_host --package markdown --package markdown_preview --package media_viewer 2>&1 | tee "${RUNNER_TEMP}/test-compile.log"
-
-      - name: Check Flint-changed project test targets compile
-        run: |
-          set -o pipefail
-          cargo check --locked --tests --package project --package project_panel --features fs/test-support,project/test-support 2>&1 | tee -a "${RUNNER_TEMP}/test-compile.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Test compilation checks
-          SUMMARY_LOG_NAME: test-compile.log
-        run: python3 script/ci-failure-summary.py
-
   clippy:
     name: Clippy
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -596,31 +116,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
         with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: linux-clippy
 
       # The workspace lints in Cargo.toml only hold if something checks them.
       - name: Run clippy
@@ -628,6 +127,8 @@ jobs:
 
   dylint:
     name: Dylint
+    needs: plan
+    if: needs.plan.outputs.dylint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -636,32 +137,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: |
-          # rust-cache keys on every installed toolchain, so the runner image's own stable
-          # would turn each image update into a cache miss.
-          rustup toolchain uninstall stable || true
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
-
       # Restored before the install, so `cargo install` finds the cached dylint binaries.
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
         with:
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: linux-dylint
 
       - name: Install dylint tools and pinned nightly
         run: |
@@ -711,3 +191,131 @@ jobs:
       # locked versions; unmaintained crates only warn.
       - name: Check Cargo.lock against the RustSec advisory database
         run: cargo audit
+
+  test:
+    name: Tests (${{ matrix.shard.name }})
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "Flint CI"
+          git config --global user.email "flint-ci@users.noreply.github.com"
+
+      - name: Run tests
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_FEATURES: ${{ matrix.shard.features }}
+          SHARD_PARTITION: ${{ matrix.shard.partition }}
+        run: |
+          set -o pipefail
+          arguments=(nextest run --locked --profile ci --tests --no-tests=warn)
+          for package in ${SHARD_PACKAGES}; do
+            arguments+=(--package "${package}")
+          done
+          if [ -n "${SHARD_FEATURES}" ]; then
+            arguments+=(--features "${SHARD_FEATURES}")
+          fi
+          if [ -n "${SHARD_PARTITION}" ]; then
+            arguments+=(--partition "${SHARD_PARTITION}")
+          fi
+          cargo "${arguments[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest.log"
+
+      - name: Run gpui doctests
+        if: >-
+          !cancelled() && steps.setup.outcome == 'success'
+          && contains(format(' {0} ', matrix.shard.packages), ' gpui ')
+          && (matrix.shard.partition == '' || startsWith(matrix.shard.partition, 'slice:1/'))
+        run: |
+          set -o pipefail
+          cargo test --locked --doc --package gpui 2>&1 | tee -a "${RUNNER_TEMP}/nextest.log"
+
+      - name: Failure summary
+        if: always()
+        env:
+          SUMMARY_TITLE: Tests (${{ matrix.shard.name }})
+          SUMMARY_LOG_NAME: nextest.log
+        run: python3 script/ci-failure-summary.py
+
+      - name: Upload test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-${{ strategy.job-index }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 1
+          overwrite: true
+
+  result:
+    name: Checks result
+    needs:
+      - plan
+      - check-app
+      - clippy
+      - dylint
+      - audit
+      - test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fail when a needed job failed or was cancelled
+        if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+        run: exit 1
+
+      - name: Check out repository
+        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download previous test timings
+        if: ${{ !cancelled() && needs.test.result == 'success' && needs.plan.outputs.has_previous_timings == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: previous-test-timings
+          path: ${{ runner.temp }}/previous-timings
+
+      - name: Download test reports
+        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: junit-*
+          path: ${{ runner.temp }}/junit
+
+      - name: Merge test timings
+        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        run: |
+          arguments=(timings --junit "${RUNNER_TEMP}/junit" --output "${RUNNER_TEMP}/test-timings.json")
+          previous="${RUNNER_TEMP}/previous-timings/test-timings.json"
+          if [ -f "$previous" ]; then
+            arguments+=(--previous "$previous")
+          fi
+          script/ci-plan "${arguments[@]}"
+
+      - name: Upload test timings
+        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-timings
+          path: ${{ runner.temp }}/test-timings.json
+          retention-days: 90
+          overwrite: true
