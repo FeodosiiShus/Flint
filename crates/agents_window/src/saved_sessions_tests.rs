@@ -768,7 +768,7 @@ async fn the_agent_learns_a_new_title_when_the_session_loads(cx: &mut TestAppCon
 async fn the_switcher_loads_only_the_session_it_ends_on(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = agent(Harness::ClaudeCode, |_, _| false);
-    let mut window = open(app_state, launcher.clone(), cx);
+    let mut window = open(app_state, launcher, cx);
     let first = add_session(&window.view, Harness::ClaudeCode, "first", &mut window.cx);
     let second = add_session(&window.view, Harness::ClaudeCode, "second", &mut window.cx);
     let launcher = agent(Harness::ClaudeCode, |_, _| false);

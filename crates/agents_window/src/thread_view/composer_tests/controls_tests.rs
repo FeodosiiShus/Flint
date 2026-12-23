@@ -1831,7 +1831,7 @@ async fn omps_terminal_hands_the_session_back(cx: &mut TestAppContext) {
             .map(String::from)
             .to_vec(),
     );
-    assert_eq!(*cli.terminals.lock(), [terminal.clone()]);
+    assert_eq!(*cli.terminals.lock(), std::slice::from_ref(&terminal));
     assert!(is_in_terminal(cx));
 
     click_at(cx, "omp-pick-up");

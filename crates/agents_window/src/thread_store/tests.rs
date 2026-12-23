@@ -107,7 +107,7 @@ async fn every_change_is_kept(cx: &mut TestAppContext) {
         archived: true,
         ..first
     };
-    assert_eq!(listed(&store, cx), [expected.clone()]);
+    assert_eq!(listed(&store, cx), std::slice::from_ref(&expected));
     store.read_with(cx, |store, _| {
         assert_eq!(
             store
