@@ -2,15 +2,13 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::Arc,
-    time::Instant,
 };
 
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    Animation, AnimationExt as _, App, Context, Empty, Entity, EventEmitter, FocusHandle,
-    Focusable, KeyContext, ListAlignment, ListState, MouseButton, Render, SharedString, Task,
-    Window, ease_out_quint, list,
+    App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment,
+    ListState, MouseButton, Render, SharedString, Task, Window, list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -18,9 +16,9 @@ use menu::{
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    GLASS_MOTION_LONG, HighlightedLabel, ScrollAxes, Scrollbars, ThreadItem,
+    HighlightedLabel, ScrollAxes, Scrollbars, SurfaceMotion, SurfacePresence, ThreadItem,
     ThreadItemWorktreeInfo, TintColor, ToolbarWidgetColors, Tooltip, WithScrollbar as _,
-    WorktreeKind, component_corner_radii, glass_motion_duration, prelude::*,
+    WorktreeKind, component_corner_radii, prelude::*,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -154,8 +152,8 @@ pub(crate) struct AgentsSidebar {
     selection: Option<EntryId>,
     hovered_session: Option<SessionId>,
     collapsed_projects: HashSet<Arc<Path>>,
-    /// When each session that joined an already filled list appeared, for its fade-in.
-    appeared: HashMap<SessionId, Instant>,
+    /// How far the row of each session that joined an already filled list has come in.
+    joined: HashMap<SessionId, SurfacePresence>,
     reveal_active_session: bool,
     update_task: Option<Task<()>>,
     #[cfg(test)]
@@ -200,7 +198,7 @@ impl AgentsSidebar {
             selection: None,
             hovered_session: None,
             collapsed_projects: HashSet::new(),
-            appeared: HashMap::new(),
+            joined: HashMap::new(),
             reveal_active_session: false,
             update_task: None,
             #[cfg(test)]
@@ -219,15 +217,14 @@ impl AgentsSidebar {
         if self.snapshot == snapshot {
             return;
         }
-        let now = Instant::now();
-        self.appeared.retain(|id, appeared| {
-            now.duration_since(*appeared) < GLASS_MOTION_LONG
-                && snapshot.sessions.iter().any(|session| session.id == *id)
-        });
+        self.joined
+            .retain(|id, _| snapshot.sessions.iter().any(|session| session.id == *id));
         if !self.snapshot.sessions.is_empty() {
             for session in &snapshot.sessions {
                 if self.summary(session.id).is_none() {
-                    self.appeared.insert(session.id, now);
+                    let mut presence = SurfacePresence::new();
+                    presence.show();
+                    self.joined.insert(session.id, presence);
                 }
             }
         }
@@ -887,20 +884,12 @@ impl AgentsSidebar {
                 .debug_selector(move || format!("agent-session-row-{id}"))
                 .child(item),
         );
-        let appear = glass_motion_duration(GLASS_MOTION_LONG, cx.reduce_motion());
-        let is_new = self
-            .appeared
-            .get(&id)
-            .is_some_and(|appeared| appeared.elapsed() < appear);
-        if !is_new {
-            return row.into_any_element();
+        match self.joined.get(&id) {
+            Some(presence) => {
+                presence.present("agent-session-row", SurfaceMotion::ROW, true, row, cx)
+            }
+            None => row.into_any_element(),
         }
-        row.with_animation(
-            ("agent-session-appear", id),
-            Animation::new(appear).with_easing(ease_out_quint()),
-            |row, delta| row.opacity(delta),
-        )
-        .into_any_element()
     }
 
     fn render_session_action(

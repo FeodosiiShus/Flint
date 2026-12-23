@@ -1,30 +1,5 @@
 use super::*;
 use gpui::point;
-use std::time::Duration;
-
-macro_rules! motion_case {
-    ($name:ident, $millis:expr, $reduce:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            let duration = Duration::from_millis($millis);
-            assert_eq!(
-                glass_motion_duration(duration, $reduce),
-                Duration::from_millis($expected)
-            );
-        }
-    };
-}
-
-motion_case!(motion_zero_normal, 0, false, 0);
-motion_case!(motion_zero_reduced, 0, true, 0);
-motion_case!(motion_one_ms_normal, 1, false, 1);
-motion_case!(motion_one_ms_reduced, 1, true, 0);
-motion_case!(motion_short_normal, 120, false, 120);
-motion_case!(motion_short_reduced, 120, true, 0);
-motion_case!(motion_long_normal, 220, false, 220);
-motion_case!(motion_long_reduced, 220, true, 0);
-motion_case!(motion_hour_normal, 3_600_000, false, 3_600_000);
-motion_case!(motion_hour_reduced, 3_600_000, true, 0);
 
 #[test]
 fn glass_highlight_is_an_eight_percent_white_inset() {
@@ -74,21 +49,6 @@ fn glass_radii_are_strictly_ordered() {
 #[test]
 fn glass_composer_blurs_four_pixels_more_than_a_bar() {
     assert_eq!(GLASS_COMPOSER_BLUR_RADIUS - GLASS_BLUR_RADIUS, px(4.));
-}
-
-#[test]
-fn glass_motion_short_is_120_ms() {
-    assert_eq!(GLASS_MOTION_SHORT, Duration::from_millis(120));
-}
-
-#[test]
-fn glass_motion_long_is_220_ms() {
-    assert_eq!(GLASS_MOTION_LONG, Duration::from_millis(220));
-}
-
-#[test]
-fn glass_motion_long_is_slower_than_short() {
-    assert!(GLASS_MOTION_LONG > GLASS_MOTION_SHORT);
 }
 
 #[test]

@@ -399,8 +399,8 @@ mod tests {
         let (host, _) = gate(cx);
         set_loading(&host, true, cx);
         let phase = host.read_with(cx, |host, _| host.guard.phase.clone());
-        drop(host);
-        cx.run_until_parked();
+        // An entity is released when the app is updated next, which every event does.
+        cx.update(|_| drop(host));
         wait(1000, cx);
         assert_eq!(phase.get(), LoadingPhase::Waiting);
     }
