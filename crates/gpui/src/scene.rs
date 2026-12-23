@@ -148,6 +148,226 @@ impl Scene {
             .push(PaintOperation::Primitive(primitive));
     }
 
+    fn draw_order(&mut self, clipped_bounds: Bounds<ScaledPixels>) -> DrawOrder {
+        self.layer_stack
+            .last()
+            .copied()
+            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds))
+    }
+
+    pub(crate) fn insert_orbiting_quad(&mut self, mut quad: Quad, orbit: ScaledOrbit) {
+        if orbit.period.is_zero() {
+            self.insert_primitive(quad);
+            return;
+        }
+
+        let clipped_reach = orbit
+            .reach(quad.bounds)
+            .intersect(&quad.content_mask.bounds);
+        if clipped_reach.is_empty() {
+            return;
+        }
+
+        quad.order = self.draw_order(clipped_reach);
+        self.orbiting_quads.push(OrbitingQuad {
+            order: quad.order,
+            index: self.quads.len(),
+            preceding_quads: 0,
+            rest_origin: quad.bounds.origin,
+            orbit,
+            composited: None,
+        });
+        self.quads.push(quad);
+        self.paint_operations
+            .push(PaintOperation::OrbitingQuad { quad, orbit });
+    }
+
+    pub(crate) fn has_orbits(&self) -> bool {
+        !self.orbiting_quads.is_empty()
+    }
+
+    pub(crate) fn hand_over_orbits(
+        &mut self,
+        scale_factor: f32,
+        handed_over: &mut Vec<CompositedOrbit>,
+    ) {
+        for position in (0..self.orbiting_quads.len()).rev() {
+            let composited = self.composited_orbit(position, scale_factor);
+            if let Some(orbiting) = self.orbiting_quads.get_mut(position) {
+                orbiting.composited = composited;
+            }
+        }
+
+        let mut composited_indices = self
+            .orbiting_quads
+            .iter()
+            .filter(|orbiting| orbiting.composited.is_some())
+            .map(|orbiting| orbiting.index)
+            .peekable();
+        let mut index = 0;
+        self.quads.retain(|_| {
+            let kept = composited_indices.next_if_eq(&index).is_none();
+            index += 1;
+            kept
+        });
+
+        let mut removed = 0;
+        self.orbiting_quads
+            .retain_mut(|orbiting| match orbiting.composited.take() {
+                Some(composited) => {
+                    handed_over.push(composited);
+                    removed += 1;
+                    false
+                }
+                None => {
+                    orbiting.index -= removed;
+                    true
+                }
+            });
+    }
+
+    fn composited_orbit(&self, position: usize, scale_factor: f32) -> Option<CompositedOrbit> {
+        let (orbiting, above) = self.orbiting_quads.get(position..)?.split_first()?;
+        let quad = self.quads.get(orbiting.index)?;
+        let color = quad.background.as_solid()?;
+        let radii = &quad.corner_radii;
+        let corner_radius = radii.top_left;
+        let uniform_radius = radii.top_right == corner_radius
+            && radii.bottom_right == corner_radius
+            && radii.bottom_left == corner_radius;
+        let visible_border =
+            !quad.border_color.is_transparent() && quad.border_widths != Edges::default();
+        if !uniform_radius || visible_border {
+            return None;
+        }
+
+        let reach = orbiting.orbit.reach(quad.bounds);
+        if !mask_leaves_whole(&quad.content_mask, reach)
+            || self.is_painted_over(orbiting, above, reach)
+        {
+            return None;
+        }
+
+        let to_pixels = |value: ScaledPixels| px(value.0 / scale_factor);
+        Some(CompositedOrbit {
+            bounds: quad.bounds.map(to_pixels),
+            corner_radius: to_pixels(corner_radius),
+            color,
+            orbit: orbiting.orbit.unscale(scale_factor),
+        })
+    }
+
+    fn is_painted_over(
+        &self,
+        orbiting: &OrbitingQuad,
+        above: &[OrbitingQuad],
+        reach: Bounds<ScaledPixels>,
+    ) -> bool {
+        let order = orbiting.order;
+        let overlaps = |bounds: &Bounds<ScaledPixels>, mask: &ContentMask<ScaledPixels>| {
+            !bounds.intersect(&mask.bounds).intersect(&reach).is_empty()
+        };
+
+        above.iter().any(|other| {
+            other.composited.is_none()
+                && self.quads.get(other.index).is_some_and(|quad| {
+                    overlaps(&other.orbit.reach(quad.bounds), &quad.content_mask)
+                })
+        }) || self
+            .quads
+            .iter()
+            .enumerate()
+            .skip(orbiting.index + 1)
+            .any(|(index, quad)| {
+                overlaps(&quad.bounds, &quad.content_mask)
+                    && !above.iter().any(|other| other.index == index)
+            })
+            || self
+                .backdrops
+                .iter()
+                .rev()
+                .take_while(|backdrop| backdrop.order > order)
+                .any(|backdrop| overlaps(&backdrop.bounds, &backdrop.content_mask))
+            || self
+                .shadows
+                .iter()
+                .rev()
+                .take_while(|shadow| shadow.order > order)
+                .any(|shadow| {
+                    let blurred = shadow
+                        .bounds
+                        .dilate(ScaledPixels(3. * shadow.blur_radius.0));
+                    overlaps(&blurred, &shadow.content_mask)
+                })
+            || self
+                .paths
+                .iter()
+                .rev()
+                .take_while(|path| path.order >= order)
+                .any(|path| overlaps(&path.bounds, &path.content_mask))
+            || self
+                .underlines
+                .iter()
+                .rev()
+                .take_while(|underline| underline.order >= order)
+                .any(|underline| overlaps(&underline.bounds, &underline.content_mask))
+            || self
+                .monochrome_sprites
+                .iter()
+                .rev()
+                .take_while(|sprite| sprite.order >= order)
+                .any(|sprite| overlaps(&sprite.bounds, &sprite.content_mask))
+            || self
+                .subpixel_sprites
+                .iter()
+                .rev()
+                .take_while(|sprite| sprite.order >= order)
+                .any(|sprite| overlaps(&sprite.bounds, &sprite.content_mask))
+            || self
+                .polychrome_sprites
+                .iter()
+                .rev()
+                .take_while(|sprite| sprite.order >= order)
+                .any(|sprite| overlaps(&sprite.bounds, &sprite.content_mask))
+            || self
+                .surfaces
+                .iter()
+                .rev()
+                .take_while(|surface| surface.order >= order)
+                .any(|surface| overlaps(&surface.bounds, &surface.content_mask))
+    }
+
+    pub(crate) fn advance_orbits(&mut self, time: Duration) {
+        for orbiting in &self.orbiting_quads {
+            if let Some(quad) = self.quads.get_mut(orbiting.index) {
+                quad.bounds.origin = orbiting.rest_origin + orbiting.orbit.displacement(time);
+            }
+        }
+    }
+
+    fn index_orbiting_quads(&mut self) {
+        if self.orbiting_quads.is_empty() {
+            return;
+        }
+
+        self.orbiting_quads
+            .sort_unstable_by_key(|orbiting| (orbiting.order, orbiting.index));
+        for (index, quad) in self.quads.iter().enumerate() {
+            let following = self.orbiting_quads.partition_point(|orbiting| {
+                (orbiting.order, orbiting.index) <= (quad.order, index)
+            });
+            if let Some(orbiting) = self.orbiting_quads.get_mut(following) {
+                orbiting.preceding_quads += 1;
+            }
+        }
+
+        let mut sorted_index = 0;
+        for orbiting in &mut self.orbiting_quads {
+            sorted_index += mem::take(&mut orbiting.preceding_quads);
+            orbiting.index = sorted_index;
+        }
+    }
+
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
         for operation in &prev_scene.paint_operations[range] {
             match operation {
@@ -1087,5 +1307,242 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REST_X: f32 = 100.;
+
+    fn area(x: f32, y: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(4.), ScaledPixels(4.)),
+        }
+    }
+
+    fn tagged_quad(tag: f32, bounds: Bounds<ScaledPixels>) -> Quad {
+        Quad {
+            bounds,
+            content_mask: ContentMask {
+                bounds: Bounds {
+                    origin: Point::default(),
+                    size: size(ScaledPixels(1000.), ScaledPixels(1000.)),
+                },
+                ..Default::default()
+            },
+            border_widths: Edges {
+                top: ScaledPixels(tag),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn orbit(radius_x: f32, radius_y: f32) -> ScaledOrbit {
+        ScaledOrbit {
+            radius: point(ScaledPixels(radius_x), ScaledPixels(radius_y)),
+            period: Duration::from_secs(1),
+            phase: 0.,
+        }
+    }
+
+    fn tags(scene: &Scene) -> Vec<f32> {
+        scene
+            .quads
+            .iter()
+            .map(|quad| quad.border_widths.top.0)
+            .collect()
+    }
+
+    fn displaced_tags(scene: &Scene) -> Vec<f32> {
+        scene
+            .quads
+            .iter()
+            .filter(|quad| quad.bounds.origin.x.0 != REST_X)
+            .map(|quad| quad.border_widths.top.0)
+            .collect()
+    }
+
+    fn assert_first_quad_origin(scene: &Scene, x: f32, y: f32) {
+        let bounds = scene.quads.first().expect("a painted quad").bounds;
+        assert!(
+            (bounds.origin.x.0 - x).abs() < 0.001 && (bounds.origin.y.0 - y).abs() < 0.001,
+            "expected ({x}, {y}), got {:?}",
+            bounds.origin
+        );
+        assert_eq!(bounds.size, size(ScaledPixels(4.), ScaledPixels(4.)));
+    }
+
+    #[test]
+    fn finish_keeps_orbiting_quads_in_draw_and_insertion_order() {
+        let mut scene = Scene::default();
+        let shared = area(REST_X, 100.);
+        let elsewhere = area(REST_X, 500.);
+
+        scene.insert_primitive(tagged_quad(1., shared));
+        scene.insert_orbiting_quad(tagged_quad(2., shared), orbit(10., 0.));
+        scene.push_layer(shared);
+        scene.insert_primitive(tagged_quad(3., shared));
+        scene.insert_orbiting_quad(tagged_quad(4., shared), orbit(10., 0.));
+        scene.insert_primitive(tagged_quad(5., shared));
+        scene.insert_orbiting_quad(tagged_quad(6., shared), orbit(10., 0.));
+        scene.insert_primitive(tagged_quad(7., shared));
+        scene.pop_layer();
+        scene.insert_primitive(tagged_quad(8., elsewhere));
+        scene.insert_orbiting_quad(tagged_quad(9., elsewhere), orbit(10., 0.));
+        scene.finish();
+
+        assert_eq!(tags(&scene), [1., 8., 2., 9., 3., 4., 5., 6., 7.]);
+        scene.advance_orbits(Duration::ZERO);
+        assert_eq!(displaced_tags(&scene), [2., 9., 4., 6.]);
+        assert_eq!(tags(&scene), [1., 8., 2., 9., 3., 4., 5., 6., 7.]);
+    }
+
+    #[test]
+    fn orbiting_quads_are_ordered_by_the_area_they_can_reach() {
+        let mut scene = Scene::default();
+
+        scene.insert_primitive(tagged_quad(1., area(110., 100.)));
+        scene.insert_orbiting_quad(tagged_quad(2., area(REST_X, 100.)), orbit(10., 0.));
+        scene.insert_primitive(tagged_quad(3., area(90., 100.)));
+        scene.finish();
+
+        assert_eq!(tags(&scene), [1., 2., 3.]);
+        let orders: Vec<_> = scene.quads.iter().map(|quad| quad.order).collect();
+        assert!(
+            orders.windows(2).all(|pair| pair[0] < pair[1]),
+            "{orders:?}"
+        );
+    }
+
+    #[test]
+    fn advance_orbits_moves_quads_along_their_orbit_without_snapping() {
+        let mut scene = Scene::default();
+        scene.insert_orbiting_quad(tagged_quad(1., area(100.25, 100.5)), orbit(10., 5.));
+        scene.finish();
+
+        scene.advance_orbits(Duration::ZERO);
+        assert_first_quad_origin(&scene, 110.25, 100.5);
+        scene.advance_orbits(Duration::from_millis(125));
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        assert_first_quad_origin(&scene, 100.25 + 10. * diagonal, 100.5 + 5. * diagonal);
+        scene.advance_orbits(Duration::from_millis(250));
+        assert_first_quad_origin(&scene, 100.25, 105.5);
+        scene.advance_orbits(Duration::from_millis(500));
+        assert_first_quad_origin(&scene, 90.25, 100.5);
+        scene.advance_orbits(Duration::from_millis(3_250));
+        assert_first_quad_origin(&scene, 100.25, 105.5);
+    }
+
+    #[test]
+    fn advance_orbits_applies_the_phase() {
+        let mut scene = Scene::default();
+        let quarter_turn_ahead = ScaledOrbit {
+            phase: std::f32::consts::FRAC_PI_2,
+            ..orbit(10., 5.)
+        };
+        scene.insert_orbiting_quad(tagged_quad(1., area(100., 100.)), quarter_turn_ahead);
+        scene.finish();
+
+        scene.advance_orbits(Duration::ZERO);
+        assert_first_quad_origin(&scene, 100., 105.);
+    }
+
+    #[test]
+    fn a_zero_period_leaves_the_quad_at_rest() {
+        let mut scene = Scene::default();
+        let still = ScaledOrbit {
+            period: Duration::ZERO,
+            ..orbit(10., 5.)
+        };
+        scene.insert_orbiting_quad(tagged_quad(1., area(100., 100.)), still);
+        scene.finish();
+
+        scene.advance_orbits(Duration::from_millis(250));
+        assert_first_quad_origin(&scene, 100., 100.);
+        assert!(!scene.has_orbits());
+    }
+
+    #[test]
+    fn orbiting_quads_are_clipped_by_the_area_they_can_reach() {
+        let insert = |bounds, orbit| {
+            let mut scene = Scene::default();
+            let mut quad = tagged_quad(1., bounds);
+            quad.content_mask.bounds.size = size(ScaledPixels(100.), ScaledPixels(100.));
+            scene.insert_orbiting_quad(quad, orbit);
+            (scene.len(), scene.quads.len(), scene.has_orbits())
+        };
+
+        assert_eq!(insert(area(105., 50.), orbit(10., 0.)), (1, 1, true));
+        assert_eq!(insert(area(105., 50.), orbit(-10., 0.)), (1, 1, true));
+        assert_eq!(insert(area(105., 50.), orbit(2., 0.)), (0, 0, false));
+        assert_eq!(insert(area(50., 105.), orbit(10., 0.)), (0, 0, false));
+    }
+
+    #[test]
+    fn only_orbits_with_nothing_drawn_above_are_handed_over() {
+        let mut scene = Scene::default();
+        let shared = area(REST_X, 100.);
+        let underlined = area(REST_X, 500.);
+        let underline = Underline {
+            order: 0,
+            pad: 0,
+            bounds: underlined,
+            content_mask: tagged_quad(0., underlined).content_mask,
+            color: Hsla::default(),
+            thickness: ScaledPixels(1.),
+            wavy: false.into(),
+        };
+        let dot = |tag, bounds| {
+            let mut quad = tagged_quad(tag, bounds);
+            quad.background = Hsla::default().into();
+            quad
+        };
+
+        scene.insert_primitive(tagged_quad(1., shared));
+        scene.insert_orbiting_quad(dot(2., shared), orbit(10., 0.));
+        scene.insert_orbiting_quad(dot(3., shared), orbit(10., 0.));
+        scene.push_layer(underlined);
+        scene.insert_primitive(underline);
+        scene.insert_orbiting_quad(dot(4., underlined), orbit(10., 0.));
+        scene.pop_layer();
+        scene.finish();
+
+        let mut handed_over = Vec::new();
+        scene.hand_over_orbits(2., &mut handed_over);
+
+        assert_eq!(handed_over.len(), 2);
+        assert_eq!(
+            handed_over.first().map(|orbit| orbit.bounds.origin),
+            Some(point(px(REST_X / 2.), px(50.)))
+        );
+        assert_eq!(tags(&scene), [1., 4.]);
+        scene.advance_orbits(Duration::ZERO);
+        assert_eq!(displaced_tags(&scene), [4.]);
+    }
+
+    #[test]
+    fn replay_keeps_the_orbit() {
+        let mut previous = Scene::default();
+        previous.insert_orbiting_quad(tagged_quad(1., area(100., 100.)), orbit(10., 5.));
+        previous.finish();
+        previous.advance_orbits(Duration::ZERO);
+
+        let mut scene = Scene::default();
+        scene.replay(0..previous.len(), &previous);
+        scene.finish();
+        assert!(scene.has_orbits());
+        assert_eq!(scene.len(), previous.len());
+        assert_first_quad_origin(&scene, 100., 100.);
+
+        scene.advance_orbits(Duration::from_millis(250));
+        assert_first_quad_origin(&scene, 100., 105.);
+
+        scene.clear();
+        assert!(!scene.has_orbits());
+        assert!(scene.is_empty());
     }
 }

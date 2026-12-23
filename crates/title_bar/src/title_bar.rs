@@ -1069,13 +1069,7 @@ impl TitleBar {
                                         .debug_selector(move || {
                                             format!("PROJECT_TAB_{label}-{activity_debug_title}")
                                         })
-                                        .child(
-                                            ActivityIndicator::new(
-                                                ("project-tab-activity", workspace_id.as_u64()),
-                                                kind,
-                                            )
-                                            .size(IconSize::Small),
-                                        ),
+                                        .child(ActivityIndicator::new(kind).size(IconSize::Small)),
                                 )
                             }),
                     );

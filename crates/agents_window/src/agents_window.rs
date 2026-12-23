@@ -2695,10 +2695,7 @@ fn render_status(
             slot.child(
                 div()
                     .debug_selector(move || format!("agent-session-{label}-{id}"))
-                    .child(
-                        ActivityIndicator::new(("agent-session-activity", id), kind)
-                            .size(IconSize::XSmall),
-                    ),
+                    .child(ActivityIndicator::new(kind).size(IconSize::XSmall)),
             )
         })
 }
