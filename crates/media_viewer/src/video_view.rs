@@ -248,7 +248,7 @@ impl Render for VideoView {
         let status = self.player.status();
         let frame = self.player.frame();
         // The player reports its state only when it is asked, which happens once per frame.
-        let waiting = frame.is_none() && !matches!(status, PlaybackStatus::Failed(_));
+        let waiting = frame.is_none() && status == PlaybackStatus::Loading;
         self.loading.set_loading(waiting, cx);
         let playing = self.player.is_playing();
         let duration = self.player.duration();

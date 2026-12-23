@@ -468,7 +468,7 @@ async fn messages_typed_while_a_new_conversation_starts_reach_it_in_order(cx: &m
     cx.run_until_parked();
     let first = ("session-2".to_string(), "first".to_string());
     let second = ("session-2".to_string(), "second".to_string());
-    assert_eq!(prompts(&launcher), [first.clone()]);
+    assert_eq!(prompts(&launcher), std::slice::from_ref(&first));
     thread.read_with(cx, |thread, _| assert_eq!(messages(thread), ["> first"]));
     end_turn(&launcher, cx);
     assert_eq!(prompts(&launcher), [first, second]);
@@ -542,7 +542,7 @@ async fn messages_typed_while_a_session_loads_come_after_its_history(cx: &mut Te
     cx.run_until_parked();
     let first = ("earlier".to_string(), "go on".to_string());
     let second = ("earlier".to_string(), "please".to_string());
-    assert_eq!(prompts(&launcher), [first.clone()]);
+    assert_eq!(prompts(&launcher), std::slice::from_ref(&first));
     end_turn(&launcher, cx);
     assert_eq!(prompts(&launcher), [first, second]);
     thread.read_with(cx, |thread, _| {

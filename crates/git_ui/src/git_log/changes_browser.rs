@@ -1443,6 +1443,7 @@ mod tests {
                 serde_json::json!({ ".git": {}, "file.txt": "content" }),
             )
             .await;
+            fs.set_commit_data(&Path::new(root).join(".git"), [history_commit(8, &[])]);
         }
         let roots = [Path::new("/first"), Path::new("/second")];
         let project = project::Project::test(fs.clone(), roots, cx).await;
@@ -1488,7 +1489,7 @@ mod tests {
         cx.run_until_parked();
         browser.update(cx, |browser, cx| {
             assert!(!browser.loading.is_loading());
-            assert!(browser.rows.is_empty(), "the unknown commit has no changes");
+            assert!(browser.rows.is_empty(), "the commit has no changes");
 
             show_change(browser);
             browser.set_commits(Some(repositories[1].clone()), vec![oid(8)], cx);

@@ -362,26 +362,23 @@ impl KiroCli for GitKiroCli {
 #[gpui::test]
 async fn checkpoints_of_a_new_session_count_from_its_first_message(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|_, _| {});
-    let thread = cx.new({
-        let launcher = launcher.clone();
-        |cx| {
-            let options = StartOptions {
-                harness: Harness::KiroCli,
-                command: AgentCommand {
-                    program: PathBuf::from("kiro-cli"),
-                    arguments: Vec::new(),
-                    environment: Vec::new(),
-                },
-                directory: PathBuf::from("/code/app"),
-                model: None,
-                client_version: "0.0.0".into(),
-            };
-            let prompt = Some("fix the build".to_string());
-            let mut thread = AgentThread::start(options, prompt, launcher, None, cx);
-            thread.set_kiro_cli(Arc::new(GitKiroCli::default()));
-            thread.kiro.as_mut().unwrap().checkpoints_on_start = true;
-            thread
-        }
+    let thread = cx.new(|cx| {
+        let options = StartOptions {
+            harness: Harness::KiroCli,
+            command: AgentCommand {
+                program: PathBuf::from("kiro-cli"),
+                arguments: Vec::new(),
+                environment: Vec::new(),
+            },
+            directory: PathBuf::from("/code/app"),
+            model: None,
+            client_version: "0.0.0".into(),
+        };
+        let prompt = Some("fix the build".to_string());
+        let mut thread = AgentThread::start(options, prompt, launcher, None, cx);
+        thread.set_kiro_cli(Arc::new(GitKiroCli::default()));
+        thread.kiro.as_mut().unwrap().checkpoints_on_start = true;
+        thread
     });
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {

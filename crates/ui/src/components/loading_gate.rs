@@ -400,7 +400,8 @@ mod tests {
         set_loading(&host, true, cx);
         let phase = host.read_with(cx, |host, _| host.guard.phase.clone());
         drop(host);
-        cx.run_until_parked();
+        // Dropped entities are released with the next update.
+        cx.update(|_| {});
         wait(1000, cx);
         assert_eq!(phase.get(), LoadingPhase::Waiting);
     }
