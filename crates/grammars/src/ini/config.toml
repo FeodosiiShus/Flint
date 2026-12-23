@@ -1,0 +1,12 @@
+name = "ini"
+grammar = "builtin-ini"
+path_suffixes = ["ini", "cfg", "conf", "cnf", "properties", "editorconfig", "gitconfig", "gitmodules", "git/config", "npmrc", "yarnrc", "pylintrc", "flake8", "coveragerc", "hgrc", "service", "timer", "socket", "mount", "target", "desktop"]
+modeline_aliases = ["dosini", "cfg", "conf"]
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]

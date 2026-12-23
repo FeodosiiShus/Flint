@@ -1,3 +1,4 @@
+mod ffmpeg_player;
 mod image_view;
 #[cfg(test)]
 mod tests;

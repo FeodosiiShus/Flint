@@ -1,0 +1,13 @@
+name = "Clojure"
+grammar = "builtin-clojure"
+path_suffixes = ["clj", "cljs", "cljc", "cljd", "edn", "bb"]
+first_line_pattern = '^#!.*\bbb\b'
+line_comments = ["; "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]
+tab_size = 2

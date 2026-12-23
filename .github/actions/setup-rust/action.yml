@@ -27,10 +27,13 @@ runs:
         TEST_ENVIRONMENT: ${{ inputs.test-environment }}
       run: |
         packages=(
+          libasound2-dev
+          libclang1
           libfontconfig1-dev
           libfreetype-dev
           libxkbcommon-dev
           libxkbcommon-x11-dev
+          nasm
           pkg-config
         )
         if [ "$TEST_ENVIRONMENT" = "true" ]; then

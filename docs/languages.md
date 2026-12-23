@@ -16,7 +16,7 @@ Flint highlights many languages. Completion, navigation and problems come from l
 | oxlint                 | `oxlint`                                | oxlint is installed, and configured or listed as a dependency                                |
 | Biome                  | `biome`                                 | Biome is configured or listed as a dependency                                                |
 
-C, Go and Bash have highlighting only. C++ isn't supported.
+Every other language in [Highlighting only](#highlighting-only) has no server unless an extension brings one.
 
 Servers are downloaded the first time they are needed, so that first start needs a network connection. ESLint, oxlint and Biome run from the version installed in your project.
 
@@ -27,6 +27,25 @@ To start a server where its rule doesn't apply, name it in `language_servers`. T
   "languages": {
     "Python": { "language_servers": ["!basedpyright", "..."] }
   }
+}
+```
+
+## Highlighting only
+
+These are highlighted without any setup:
+
+- **Languages:** Bash, Batch, C, C++, Clojure, Dart, Elixir, Erlang, Fish, Go, Groovy, Kotlin, Lua, Nix, Objective-C, Perl, PHP, PowerShell, R, Ruby, Scala, Solidity, Swift, Vim script, Zig
+- **Web:** GraphQL, HTML, Jinja2, Less, Prisma, SCSS, Svelte, Vue
+- **Build and infrastructure:** CMake, Dockerfile, HCL and Terraform, Jenkinsfile and Gradle (as Groovy), Just, Makefile, Meson, Ninja, Starlark
+- **Configuration and data:** AWK, Caddyfile, Git attributes, INI (also `.conf`, `.properties`, `.editorconfig`, `.npmrc` and systemd units), jq, KDL, Nginx, Protocol Buffers, Rego, RON, SQL, SSH config, Text Proto, Thrift, TOML, Typst, WIT, XML
+
+Java and C# are highlighted too before their extensions are installed. An installed extension takes the place of the built-in language with the same name.
+
+To use a language for other file names, list them in `file_types`:
+
+```json
+{
+  "file_types": { "Groovy": ["*.pipeline"] }
 }
 ```
 

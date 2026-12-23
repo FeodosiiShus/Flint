@@ -1,0 +1,13 @@
+name = "Erlang"
+grammar = "builtin-erlang"
+path_suffixes = ["erl", "hrl", "escript", "rebar.config", "app.src"]
+first_line_pattern = '^#!.*\bescript\b'
+line_comments = ["% "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]

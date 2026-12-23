@@ -14,9 +14,16 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+cpal.workspace = true
+ffmpeg-next.workspace = true
+ffmpeg-sys-next.workspace = true
 gpui.workspace = true
+image.workspace = true
+log.workspace = true
+parking_lot.workspace = true
 path.workspace = true
 project.workspace = true
+smallvec.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
@@ -42,6 +49,7 @@ gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

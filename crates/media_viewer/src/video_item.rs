@@ -5,7 +5,8 @@ use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
 use util::maybe;
 
 const VIDEO_EXTENSIONS: &[&str] = &[
-    "avi", "m4v", "mkv", "mov", "mp4", "webm", "wmv", "qt", "3gp", "3g2", "mpeg", "mpg", "ogv",
+    "3g2", "3gp", "asf", "avi", "f4v", "flv", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg",
+    "ogm", "ogv", "qt", "vob", "webm", "wmv",
 ];
 
 pub struct VideoItem {

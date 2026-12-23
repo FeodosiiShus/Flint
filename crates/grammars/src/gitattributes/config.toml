@@ -1,0 +1,11 @@
+name = "Git Attributes"
+grammar = "builtin-gitattributes"
+path_suffixes = ["gitattributes", "git/info/attributes"]
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]

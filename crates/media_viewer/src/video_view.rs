@@ -1,12 +1,10 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-#[cfg(target_os = "macos")]
-use gpui::ObjectFit;
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Task,
-    WeakEntity, Window, canvas, div, fill, px,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size,
+    Styled, StyledImage, Task, WeakEntity, Window, canvas, div, fill, img, px,
 };
 use path::PathStyle;
 use project::Project;
@@ -29,6 +27,8 @@ pub struct VideoView {
     focus_handle: FocusHandle,
     player: Box<dyn VideoBackend>,
     seek_preview: Option<f32>,
+    /// The image of the last rendered frame, which stays in the sprite atlas until it is dropped.
+    displayed_image: Option<Arc<RenderImage>>,
 }
 
 impl VideoView {
@@ -43,11 +43,18 @@ impl VideoView {
         player: Box<dyn VideoBackend>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_release(|this, cx| {
+            if let Some(image) = this.displayed_image.take() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         Self {
             item,
             focus_handle: cx.focus_handle(),
             player,
             seek_preview: None,
+            displayed_image: None,
         }
     }
 
@@ -60,6 +67,11 @@ impl VideoView {
         self.player = player;
         self.seek_preview = None;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn displayed_image(&self) -> Option<&Arc<RenderImage>> {
+        self.displayed_image.as_ref()
     }
 
     #[cfg(test)]
@@ -184,18 +196,34 @@ impl VideoView {
         .size_full()
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn render_frame(frame: VideoFrame) -> AnyElement {
-        #[cfg(target_os = "macos")]
-        {
-            gpui::surface(frame)
+        match frame {
+            #[cfg(target_os = "macos")]
+            VideoFrame::Surface(surface) => gpui::surface(surface)
                 .object_fit(ObjectFit::Contain)
                 .size_full()
-                .into_any_element()
+                .into_any_element(),
+            VideoFrame::Image(image) => img(image)
+                .object_fit(ObjectFit::Contain)
+                .size_full()
+                .into_any_element(),
         }
-        #[cfg(not(target_os = "macos"))]
+    }
+
+    fn update_displayed_image(&mut self, frame: Option<&VideoFrame>, window: &mut Window) {
+        let image = match frame {
+            Some(VideoFrame::Image(image)) => Some(image.clone()),
+            #[cfg(target_os = "macos")]
+            Some(VideoFrame::Surface(_)) => None,
+            None => None,
+        };
+        if image != self.displayed_image
+            && let Some(previous_image) = std::mem::replace(&mut self.displayed_image, image)
         {
-            div().size_full().into_any_element()
+            // It is part of the presented scene until the next frame is drawn.
+            window.on_next_frame(move |window, _cx| {
+                window.drop_image(previous_image).log_err();
+            });
         }
     }
 }
@@ -235,6 +263,11 @@ impl Focusable for VideoView {
 impl Render for VideoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.player.poll();
+        if matches!(self.player.status(), PlaybackStatus::Failed(_))
+            && let Some(fallback) = self.player.fallback()
+        {
+            self.player = fallback;
+        }
         if self.player.needs_animation_frame() {
             window.request_animation_frame();
         }
@@ -245,6 +278,7 @@ impl Render for VideoView {
         let thumb_color = cx.theme().colors().text;
         let status = self.player.status();
         let frame = self.player.frame();
+        self.update_displayed_image(frame.as_ref(), window);
         let playing = self.player.is_playing();
         let duration = self.player.duration();
         let current_time = self.player.current_time();

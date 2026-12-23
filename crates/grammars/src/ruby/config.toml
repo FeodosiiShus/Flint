@@ -1,0 +1,16 @@
+name = "Ruby"
+grammar = "builtin-ruby"
+path_suffixes = ["rb", "rake", "gemspec", "ru", "podspec", "jbuilder", "builder", "Gemfile", "Rakefile", "Podfile", "Fastfile", "Appfile", "Matchfile", "Brewfile", "Vagrantfile", "Guardfile", "Capfile", "Berksfile", "Dangerfile", "irbrc", "pryrc"]
+modeline_aliases = ["rb"]
+first_line_pattern = '^#!.*\bruby\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+    { start = "`", end = "`", close = true, newline = false },
+]
+tab_size = 2

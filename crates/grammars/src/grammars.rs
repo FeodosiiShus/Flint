@@ -1,3 +1,6 @@
+#[cfg(feature = "load-grammars")]
+mod highlight_only;
+
 use std::borrow::Cow;
 
 use anyhow::Context as _;
@@ -12,13 +15,75 @@ util::fs_embed! {
     exclude = ["*.rs"],
 }
 
+/// Languages that only get syntax highlighting, without a language server or other tooling.
+pub const HIGHLIGHT_ONLY_LANGUAGES: &[&str] = &[
+    "awk",
+    "batch",
+    "caddy",
+    "clojure",
+    "cmake",
+    "cpp",
+    "csharp",
+    "dart",
+    "dockerfile",
+    "elixir",
+    "erlang",
+    "fish",
+    "gitattributes",
+    "graphql",
+    "groovy",
+    "hcl",
+    "html",
+    "ini",
+    "java",
+    "jinja2",
+    "jq",
+    "just",
+    "kdl",
+    "kotlin",
+    "less",
+    "lua",
+    "make",
+    "meson",
+    "nginx",
+    "ninja",
+    "nix",
+    "objc",
+    "perl",
+    "php",
+    "powershell",
+    "prisma",
+    "proto",
+    "r",
+    "rego",
+    "ron",
+    "ruby",
+    "scala",
+    "scss",
+    "solidity",
+    "sql",
+    "ssh_config",
+    "starlark",
+    "svelte",
+    "swift",
+    "textproto",
+    "thrift",
+    "toml",
+    "typst",
+    "vim",
+    "vue",
+    "wit",
+    "xml",
+    "zig",
+];
+
 /// Register all built-in native tree-sitter grammars with the provided registration function.
 ///
 /// Each grammar is registered as a `(&str, tree_sitter_language::LanguageFn)` pair.
 /// This must be called before loading language configs/queries.
 #[cfg(feature = "load-grammars")]
-pub fn native_grammars() -> Vec<(&'static str, tree_sitter::Language)> {
-    vec![
+pub fn native_grammars() -> Vec<(Cow<'static, str>, tree_sitter::Language)> {
+    [
         ("bash", tree_sitter_bash::LANGUAGE.into()),
         ("c", tree_sitter_c::LANGUAGE.into()),
         ("css", tree_sitter_css::LANGUAGE.into()),
@@ -42,6 +107,10 @@ pub fn native_grammars() -> Vec<(&'static str, tree_sitter::Language)> {
         ("yaml", tree_sitter_yaml::LANGUAGE.into()),
         ("gitcommit", tree_sitter_gitcommit::LANGUAGE.into()),
     ]
+    .into_iter()
+    .map(|(name, language)| (Cow::Borrowed(name), language))
+    .chain(highlight_only::native_grammars().map(|(name, language)| (Cow::Owned(name), language)))
+    .collect()
 }
 
 /// Load and parse the `config.toml` for a given language name.
@@ -87,7 +156,12 @@ pub fn get_file(path: &str) -> Option<rust_embed::EmbeddedFile> {
 
 /// Load all Tree-sitter query files for a given language name.
 pub fn load_queries(name: &str) -> LanguageQueries {
-    LanguageQueries::from_files(GrammarDir::iter().filter_map(|path| {
+    #[cfg(feature = "load-grammars")]
+    let default_queries = highlight_only::default_queries(name);
+    #[cfg(not(feature = "load-grammars"))]
+    let default_queries = Vec::new();
+
+    let query_files = GrammarDir::iter().filter_map(|path| {
         let file_name = path.strip_prefix(name)?.strip_prefix('/')?;
         let query_file = file_name.parse::<QueryFile>().ok()?;
         let contents = match GrammarDir::get(path.as_ref())?.data {
@@ -95,5 +169,15 @@ pub fn load_queries(name: &str) -> LanguageQueries {
             Cow::Owned(bytes) => Cow::Owned(String::from_utf8(bytes).ok()?),
         };
         Some(QueryFileContents::new(query_file, contents))
-    }))
+    });
+    #[cfg_attr(not(feature = "load-grammars"), allow(unused_mut))]
+    let mut queries = LanguageQueries::from_files(default_queries.into_iter().chain(query_files));
+
+    #[cfg(feature = "load-grammars")]
+    if HIGHLIGHT_ONLY_LANGUAGES.contains(&name) {
+        queries.highlights = queries
+            .highlights
+            .map(|query| Cow::Owned(highlight_only::normalize_highlights(name, &query)));
+    }
+    queries
 }

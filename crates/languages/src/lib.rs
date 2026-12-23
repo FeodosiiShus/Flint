@@ -181,6 +181,10 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
         );
     }
 
+    for name in grammars::HIGHLIGHT_ONLY_LANGUAGES {
+        register_highlight_only_language(&languages, name);
+    }
+
     languages.register_available_lsp_adapter(
         LanguageServerName::new_static("biome"),
         biome_adapter.clone(),
@@ -323,6 +327,29 @@ fn register_language(
     );
 }
 
+fn register_highlight_only_language(languages: &LanguageRegistry, name: &'static str) {
+    let config = load_config(name);
+    languages.register_replaceable_language(
+        config.name.clone(),
+        config.grammar.clone(),
+        config.matcher.clone(),
+        config.hidden,
+        None,
+        Arc::new(move || {
+            let config = config.clone();
+            async move {
+                Ok(LoadedLanguage {
+                    config,
+                    queries: grammars::load_queries(name),
+                    toolchain_provider: None,
+                    manifest_name: None,
+                })
+            }
+            .boxed()
+        }),
+    );
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn language(name: &str, grammar: tree_sitter::Language) -> Arc<Language> {
     Arc::new(
@@ -335,4 +362,135 @@ pub fn language(name: &str, grammar: tree_sitter::Language) -> Arc<Language> {
 fn load_config(name: &str) -> LanguageConfig {
     let grammars_loaded = cfg!(any(feature = "load-grammars", test));
     grammars::load_config_for_feature(name, grammars_loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::path::Path;
+    use theme::SyntaxTheme;
+
+    fn highlight_only_registry(cx: &mut TestAppContext) -> Arc<LanguageRegistry> {
+        let languages = Arc::new(LanguageRegistry::test(cx.executor()));
+        languages.register_native_grammars(grammars::native_grammars());
+        for name in grammars::HIGHLIGHT_ONLY_LANGUAGES {
+            register_highlight_only_language(&languages, name);
+        }
+        languages
+    }
+
+    fn language_name_for_path(languages: &Arc<LanguageRegistry>, path: &str) -> Option<String> {
+        languages
+            .language_for_file_path(Path::new(path))
+            .and_then(|language_id| languages.language_name_for_id(language_id))
+            .map(|name| name.to_string())
+    }
+
+    #[gpui::test]
+    async fn highlight_only_languages_load_with_highlights(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        for name in grammars::HIGHLIGHT_ONLY_LANGUAGES {
+            let config = load_config(name);
+            let language = languages
+                .language_for_name(config.name.as_ref())
+                .await
+                .unwrap_or_else(|error| panic!("failed to load {name}: {error:#}"));
+            let grammar = language
+                .grammar()
+                .unwrap_or_else(|| panic!("{name} has no grammar"));
+            let highlights = grammar
+                .highlights_config
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name} has no highlights"));
+            assert!(
+                highlights.query.pattern_count() > 0,
+                "{name} has an empty highlights query"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn highlight_only_languages_are_detected_from_paths(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        for (path, expected) in [
+            ("ci/Jenkinsfile", "Groovy"),
+            ("deploy.jenkinsfile", "Groovy"),
+            ("build.gradle", "Groovy"),
+            ("build.gradle.kts", "Kotlin"),
+            ("Dockerfile", "Dockerfile"),
+            ("api.Dockerfile", "Dockerfile"),
+            ("Containerfile", "Dockerfile"),
+            ("Cargo.toml", "TOML"),
+            ("Cargo.lock", "TOML"),
+            ("Makefile", "Makefile"),
+            ("CMakeLists.txt", "CMake"),
+            ("main.tf", "HCL"),
+            ("pom.xml", "XML"),
+            ("App.csproj", "XML"),
+            ("index.html", "HTML"),
+            ("styles.scss", "SCSS"),
+            ("App.vue", "Vue.js"),
+            ("App.svelte", "Svelte"),
+            ("etc/nginx.conf", "Nginx"),
+            ("app.conf", "ini"),
+            ("app.properties", "ini"),
+            (".editorconfig", "ini"),
+            (".gitattributes", "Git Attributes"),
+            ("home/.ssh/config", "SSH Config"),
+            ("project/.git/config", "ini"),
+            ("schema.prisma", "Prisma"),
+            ("schema.graphql", "GraphQL"),
+            ("service.proto", "Proto"),
+            ("query.sql", "SQL"),
+            ("Main.java", "Java"),
+            ("Program.cs", "CSharp"),
+            ("main.cpp", "C++"),
+            ("header.h", "C++"),
+            ("Gemfile", "Ruby"),
+            ("script.ps1", "PowerShell"),
+            ("justfile", "Just"),
+        ] {
+            assert_eq!(
+                language_name_for_path(&languages, path).as_deref(),
+                Some(expected),
+                "{path}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn jenkinsfile_is_highlighted(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        let groovy = languages.language_for_name("Groovy").await.unwrap();
+        let theme = SyntaxTheme::new_test([
+            ("comment", gpui::red()),
+            ("keyword", gpui::blue()),
+            ("function", gpui::green()),
+            ("string", gpui::yellow()),
+        ]);
+        groovy.set_theme(&theme);
+
+        let source =
+            "// Build\npipeline {\n  stages { stage('Test') { steps { sh 'make' } } }\n}\n";
+        let highlights = groovy
+            .highlight_text(&source.into(), 0..source.len())
+            .into_iter()
+            .filter_map(|(range, id)| Some((source.get(range)?, theme.get_capture_name(id)?)))
+            .collect::<Vec<_>>();
+
+        for expected in [
+            ("// Build", "comment"),
+            ("pipeline", "keyword"),
+            ("stage", "function"),
+            ("'Test'", "string"),
+            ("sh", "function"),
+            ("'make'", "string"),
+        ] {
+            assert!(
+                highlights.contains(&expected),
+                "missing {expected:?} in {highlights:?}"
+            );
+        }
+    }
 }

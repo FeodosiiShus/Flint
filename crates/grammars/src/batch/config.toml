@@ -1,0 +1,12 @@
+name = "Batch"
+grammar = "builtin-batch"
+path_suffixes = ["bat", "cmd"]
+modeline_aliases = ["dosbatch"]
+line_comments = ["REM "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]

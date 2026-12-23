@@ -18,11 +18,16 @@ pub struct AvailableLanguage {
     pub(super) loaded: bool,
     pub(super) manifest_name: Option<ManifestName>,
     pub(super) origin: LanguageOrigin,
+    /// The replaceable language an extension took the place of, restored once the extension is
+    /// removed.
+    pub(super) replaced: Option<Box<AvailableLanguage>>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LanguageOrigin {
     Native,
+    /// Built in, but an extension providing a language with the same name takes its place.
+    Replaceable,
     Extension,
 }
 
@@ -71,11 +76,16 @@ impl AvailableLanguages {
             .iter_mut()
             .find(|existing_language| existing_language.name == name)
         {
-            if origin == LanguageOrigin::Extension
-                && existing_language.origin == LanguageOrigin::Native
-            {
-                return None;
-            }
+            let replaced = match (origin, existing_language.origin) {
+                (LanguageOrigin::Extension, LanguageOrigin::Native) => return None,
+                (LanguageOrigin::Extension, LanguageOrigin::Replaceable) => {
+                    Some(Box::new(existing_language.clone()))
+                }
+                (LanguageOrigin::Extension, LanguageOrigin::Extension) => {
+                    existing_language.replaced.take()
+                }
+                (LanguageOrigin::Native | LanguageOrigin::Replaceable, _) => None,
+            };
             existing_language.id = LanguageId::new();
             existing_language.grammar = grammar;
             existing_language.matcher = matcher;
@@ -83,6 +93,7 @@ impl AvailableLanguages {
             existing_language.load = load;
             existing_language.manifest_name = manifest_name;
             existing_language.origin = origin;
+            existing_language.replaced = replaced;
             let was_loaded = existing_language.loaded;
             existing_language.loaded = false;
             Some(was_loaded)
@@ -97,6 +108,7 @@ impl AvailableLanguages {
                 loaded: false,
                 manifest_name,
                 origin,
+                replaced: None,
             });
             Some(false)
         }
@@ -183,13 +195,20 @@ impl AvailableLanguages {
         names: &[LanguageName],
     ) -> Vec<LanguageName> {
         let mut removed = Vec::new();
-        self.0.retain(|language| {
-            let should_remove =
-                language.origin == LanguageOrigin::Extension && names.contains(&language.name);
-            if should_remove {
-                removed.push(language.name.clone());
+        self.0.retain_mut(|language| {
+            if language.origin != LanguageOrigin::Extension || !names.contains(&language.name) {
+                return true;
             }
-            !should_remove
+            removed.push(language.name.clone());
+            let Some(replaced) = language.replaced.take() else {
+                return false;
+            };
+            *language = AvailableLanguage {
+                id: LanguageId::new(),
+                loaded: false,
+                ..*replaced
+            };
+            true
         });
         removed
     }
@@ -449,6 +468,7 @@ mod tests {
             loaded: false,
             manifest_name: None,
             origin,
+            replaced: None,
         }
     }
 
@@ -565,6 +585,44 @@ mod tests {
         assert_eq!(unchanged.origin, LanguageOrigin::Native);
         assert_eq!(unchanged.matcher.path_suffixes, vec!["rs"]);
         assert!(unchanged.loaded);
+    }
+
+    #[test]
+    fn extension_replaces_replaceable_language_until_removed() {
+        let mut languages = AvailableLanguages::default();
+        register(
+            &mut languages,
+            "Java",
+            &["java"],
+            LanguageOrigin::Replaceable,
+        );
+        let builtin_id = languages.0[0].id;
+        languages.mark_loaded(builtin_id);
+
+        for suffix in ["jav", "jsh"] {
+            assert_eq!(
+                register(&mut languages, "Java", &[suffix], LanguageOrigin::Extension),
+                Some(suffix == "jav")
+            );
+            assert_eq!(languages.0.len(), 1);
+            assert_eq!(languages.0[0].origin, LanguageOrigin::Extension);
+            assert_eq!(languages.0[0].matcher.path_suffixes, vec![suffix]);
+        }
+
+        let name = LanguageName::new("Java");
+        assert_eq!(
+            languages.remove_extension_languages(std::slice::from_ref(&name)),
+            vec![name.clone()]
+        );
+        assert_eq!(languages.0.len(), 1);
+        let restored = &languages.0[0];
+        assert_eq!(restored.origin, LanguageOrigin::Replaceable);
+        assert_eq!(restored.matcher.path_suffixes, vec!["java"]);
+        assert!(!restored.loaded);
+        assert_ne!(restored.id, builtin_id);
+
+        assert!(languages.remove_extension_languages(&[name]).is_empty());
+        assert_eq!(languages.0.len(), 1);
     }
 
     #[test]
