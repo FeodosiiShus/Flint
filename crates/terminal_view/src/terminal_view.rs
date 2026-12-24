@@ -2544,6 +2544,31 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn focusing_the_terminal_saves_modified_files_before_the_autosave_delay(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        set_autosave(
+            settings::AutosaveSetting::AfterDelay {
+                milliseconds: 500.into(),
+            },
+            cx,
+        );
+        let item = add_modified_item(&workspace, window_handle, cx);
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 0));
+
+        add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| {
+            assert_eq!(
+                item.save_count, 1,
+                "commands in the terminal see the last edit"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn focusing_the_terminal_keeps_modified_files_when_autosave_is_off(
         cx: &mut TestAppContext,
     ) {
