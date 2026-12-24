@@ -3857,7 +3857,8 @@ impl GitRepository for RealGitRepository {
                     ])
                     .output()
                     .await?;
-                let output = std::str::from_utf8(&output.stdout)?;
+                // Git passes on text in another encoding when the commit does not declare it.
+                let output = String::from_utf8_lossy(&output.stdout);
                 let fields = output.split('\0').collect::<Vec<_>>();
                 if fields.len() != 6 {
                     bail!("unexpected git-show output for {commit:?}: {output:?}")
