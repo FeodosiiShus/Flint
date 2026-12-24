@@ -550,7 +550,7 @@ impl Search {
                     continue;
                 };
 
-                if matched_buffers > max_files || matches > Search::MAX_SEARCH_RESULT_RANGES {
+                if matched_buffers >= max_files || matches > Search::MAX_SEARCH_RESULT_RANGES {
                     _ = tx.send(SearchResult::LimitReached).await;
                     return anyhow::Ok(());
                 }
