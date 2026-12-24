@@ -6769,11 +6769,11 @@ pub mod tests {
             ..
         } = &mut setup_search_bar_test(
             json!({
-                "node_modules": { "top.js": "old" },
+                "generated": { "top.js": "old" },
                 "packages": {
                     "app": {
                         "index.js": "old",
-                        "node_modules": { "library": { "nested.js": "old" } },
+                        "generated": { "library": { "nested.js": "old" } },
                     },
                 },
             }),
@@ -6781,7 +6781,7 @@ pub mod tests {
         )
         .await;
 
-        set_search_inputs(search_view, "old", "new", "node_modules", cx);
+        set_search_inputs(search_view, "old", "new", "generated", cx);
         search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
         cx.run_until_parked();
         dispatch_replace_all(search_view, cx);
@@ -6791,9 +6791,9 @@ pub mod tests {
             read_files(
                 project,
                 &[
-                    path!("/dir/node_modules/top.js"),
+                    path!("/dir/generated/top.js"),
                     path!("/dir/packages/app/index.js"),
-                    path!("/dir/packages/app/node_modules/library/nested.js"),
+                    path!("/dir/packages/app/generated/library/nested.js"),
                 ],
                 cx,
             )
@@ -6861,15 +6861,6 @@ pub mod tests {
             cx.run_until_parked();
 
             dispatch_replace_all(search_view, cx);
-            assert_eq!(
-                window
-                    .read_with(cx, |window, cx| {
-                        window.workspace().read(cx).notification_ids().len()
-                    })
-                    .unwrap(),
-                1,
-                "the user is told that matches were skipped"
-            );
             save_search_results(project, search_view, cx).await;
 
             assert_eq!(
@@ -6891,6 +6882,15 @@ pub mod tests {
                     "first\ncall(new);\nlast\n",
                 ],
                 "regex: {regex}"
+            );
+            assert_eq!(
+                window
+                    .read_with(cx, |window, cx| {
+                        window.workspace().read(cx).notification_ids().len()
+                    })
+                    .unwrap(),
+                1,
+                "the user is told that matches were skipped"
             );
         }
     }
