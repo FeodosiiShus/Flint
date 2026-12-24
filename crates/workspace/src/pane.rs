@@ -17,6 +17,7 @@ use crate::{
     workspace_settings::{AutosaveSetting, FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
 };
 use anyhow::Result;
+use client::{ErrorCode, ErrorExt as _};
 use collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use futures::{StreamExt, stream::FuturesUnordered};
 use gpui::{
@@ -2323,6 +2324,23 @@ impl Pane {
     }
 
     pub async fn save_item(
+        project: Entity<Project>,
+        pane: Entity<Pane>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        match Self::try_save_item(project.clone(), pane.clone(), item, save_intent, cx).await {
+            // Saving found out that another program changed the file. The item knows about it now,
+            // so the second attempt asks what to do, as for any other conflict.
+            Err(error) if error.error_code() == ErrorCode::FileChangedOnDisk => {
+                Self::try_save_item(project, pane, item, save_intent, cx).await
+            }
+            result => result,
+        }
+    }
+
+    async fn try_save_item(
         project: Entity<Project>,
         pane: Entity<Pane>,
         item: &dyn ItemHandle,

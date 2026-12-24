@@ -698,6 +698,7 @@ wax = "0.7"
 web-time = "1.1.0"
 webpki-roots = "1.0.8"
 which = "8"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 notify-rust = "4"
 zeroize = "1.8"
 zstd = "0.14"

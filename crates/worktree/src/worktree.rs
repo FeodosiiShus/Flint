@@ -10,8 +10,8 @@ use file_content::{
     ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
 };
 use fs::{
-    CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher,
-    copy_recursive, read_dir_items,
+    ContentDigest, CreateOptions, DigestingReader, Fs, MTime, PathEvent, PathEventKind,
+    RemoveOptions, TrashId, Watcher, copy_recursive, read_dir_items,
 };
 use futures::{
     FutureExt as _, Stream, StreamExt,
@@ -32,7 +32,7 @@ use git::{
 };
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Priority,
-    Task,
+    Task, WeakEntity,
 };
 pub use ignore::{IgnoreKind, IgnoreStack};
 use language::DiskState;
@@ -61,7 +61,7 @@ use std::{
     ffi::OsStr,
     fmt,
     future::Future,
-    io::Read,
+    io::{Read, Seek as _},
     mem::{self},
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
@@ -122,6 +122,26 @@ pub struct LoadedFile {
     pub encoding: &'static Encoding,
     pub has_bom: bool,
     pub is_writable: bool,
+    pub digest: ContentDigest,
+}
+
+/// What a file is expected to look like right before it is overwritten. Anything else means that
+/// another program changed it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExpectedFile {
+    pub digest: Option<ContentDigest>,
+    pub metadata: Option<(MTime, u64)>,
+    pub can_be_missing: bool,
+}
+
+#[derive(Debug)]
+pub enum FileWrite {
+    Written {
+        file: Arc<File>,
+        digest: ContentDigest,
+    },
+    /// The file didn't match the [`ExpectedFile`] and was left alone.
+    ChangedOnDisk { current_file: Arc<File> },
 }
 
 pub struct LoadedBinaryFile {
@@ -978,11 +998,12 @@ impl Worktree {
         line_ending: LineEnding,
         encoding: &'static Encoding,
         has_bom: bool,
+        expected: Option<ExpectedFile>,
         cx: &Context<Worktree>,
-    ) -> Task<Result<Arc<File>>> {
+    ) -> Task<Result<FileWrite>> {
         match self {
             Worktree::Local(this) => {
-                this.write_file(path, text, line_ending, encoding, has_bom, cx)
+                this.write_file(path, text, line_ending, encoding, has_bom, expected, cx)
             }
             Worktree::Remote(_) => {
                 Task::ready(Err(anyhow!("remote worktree can't yet write files")))
@@ -1762,7 +1783,7 @@ impl LocalWorktree {
             {
                 anyhow::bail!("File is too large to load");
             }
-            let (text, line_ending, encoding, has_bom) =
+            let (text, line_ending, encoding, has_bom, digest) =
                 decode_file_text_to_rope(fs.as_ref(), &abs_path).await?;
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
@@ -1800,6 +1821,7 @@ impl LocalWorktree {
                 encoding,
                 has_bom,
                 is_writable,
+                digest,
             })
         })
     }
@@ -1897,6 +1919,7 @@ impl LocalWorktree {
         })
     }
 
+    /// Writes the file unless `expected` is given and the file on disk differs from it.
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -1904,8 +1927,9 @@ impl LocalWorktree {
         line_ending: LineEnding,
         encoding: &'static Encoding,
         has_bom: bool,
+        expected: Option<ExpectedFile>,
         cx: &Context<Worktree>,
-    ) -> Task<Result<Arc<File>>> {
+    ) -> Task<Result<FileWrite>> {
         let fs = self.fs.clone();
         let is_private = self.is_path_private(&path);
         let abs_path = self.absolutize(&path);
@@ -1917,7 +1941,12 @@ impl LocalWorktree {
                 // For UTF-8, use the optimized `fs.save` which writes Rope chunks directly to disk
                 // without allocating a contiguous string.
                 if encoding == encoding_rs::UTF_8 && !has_bom {
-                    return fs.save(&abs_path, &text, line_ending).await;
+                    let digest = ContentDigest::of_saved_text(&text, line_ending);
+                    if !can_overwrite(fs.as_ref(), &abs_path, expected).await? {
+                        return Ok(None);
+                    }
+                    fs.save(&abs_path, &text, line_ending).await?;
+                    return Ok(Some(digest));
                 }
 
                 // For legacy encodings (e.g. Shift-JIS), we fall back to converting the entire Rope
@@ -1933,12 +1962,22 @@ impl LocalWorktree {
                 };
 
                 let bytes = encode_text(normalized_text, encoding, has_bom)?;
-                fs.write(&abs_path, &bytes).await
+                let digest = ContentDigest::of_bytes(&bytes);
+                if !can_overwrite(fs.as_ref(), &abs_path, expected).await? {
+                    return Ok(None);
+                }
+                fs.write(&abs_path, &bytes).await?;
+                anyhow::Ok(Some(digest))
             }
         });
 
         cx.spawn(async move |this, cx| {
-            write.await?;
+            let Some(digest) = write.await? else {
+                let current_file =
+                    Self::file_after_external_change(this, path, abs_path, is_private, fs, cx)
+                        .await?;
+                return Ok(FileWrite::ChangedOnDisk { current_file });
+            };
             let entry = this
                 .update(cx, |this, cx| {
                     this.as_local_mut()
@@ -1947,8 +1986,8 @@ impl LocalWorktree {
                 })?
                 .await?;
             let worktree = this.upgrade().context("worktree dropped")?;
-            if let Some(entry) = entry {
-                Ok(File::for_entry(entry, worktree))
+            let file = if let Some(entry) = entry {
+                File::for_entry(entry, worktree)
             } else {
                 let metadata = fs
                     .metadata(&abs_path)
@@ -1959,7 +1998,7 @@ impl LocalWorktree {
                     .with_context(|| {
                         format!("Excluded buffer {path:?} got removed during saving")
                     })?;
-                Ok(Arc::new(File {
+                Arc::new(File {
                     worktree,
                     path,
                     disk_state: DiskState::Present {
@@ -1969,9 +2008,49 @@ impl LocalWorktree {
                     entry_id: None,
                     is_local: true,
                     is_private,
-                }))
-            }
+                })
+            };
+            Ok(FileWrite::Written { file, digest })
         })
+    }
+
+    /// Catches up with a change that the file system has not reported yet.
+    async fn file_after_external_change(
+        this: WeakEntity<Worktree>,
+        path: Arc<RelPath>,
+        abs_path: PathBuf,
+        is_private: bool,
+        fs: Arc<dyn Fs>,
+        cx: &mut AsyncApp,
+    ) -> Result<Arc<File>> {
+        let mut refresh = this.read_with(cx, |this, _| {
+            let this = this.as_local()?;
+            (!this.settings.is_path_excluded(&path))
+                .then(|| this.refresh_entries_for_paths(vec![path.clone()]))
+        })?;
+        if let Some(refresh) = &mut refresh {
+            refresh.recv().await;
+        }
+        let entry = this.read_with(cx, |this, _| this.entry_for_path(&path).cloned())?;
+        let worktree = this.upgrade().context("worktree dropped")?;
+        if let Some(entry) = entry {
+            return Ok(File::for_entry(entry, worktree));
+        }
+        let disk_state = match fs.metadata(&abs_path).await? {
+            Some(metadata) => DiskState::Present {
+                mtime: metadata.mtime,
+                size: metadata.len,
+            },
+            None => DiskState::Deleted,
+        };
+        Ok(Arc::new(File {
+            worktree,
+            path,
+            disk_state,
+            entry_id: None,
+            is_local: true,
+            is_private,
+        }))
     }
 
     pub fn trash_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<TrashId>> {
@@ -7462,19 +7541,68 @@ impl fs::Watcher for NullWatcher {
 
 const STREAM_BLOCK_BYTES: usize = 1024 * 1024;
 
+/// Whether overwriting `abs_path` loses nothing that Flint has not seen.
+async fn can_overwrite(
+    fs: &dyn Fs,
+    abs_path: &Path,
+    expected: Option<ExpectedFile>,
+) -> Result<bool> {
+    let Some(expected) = expected else {
+        return Ok(true);
+    };
+    loop {
+        let Some(metadata) = fs.metadata(abs_path).await? else {
+            return Ok(expected.can_be_missing);
+        };
+        // Reading a pipe would wait for a writer.
+        if metadata.is_fifo || expected.metadata == Some((metadata.mtime, metadata.len)) {
+            return Ok(true);
+        }
+        let digest = match fs.open_sync(abs_path).await {
+            Ok(mut file) => ContentDigest::of_reader(&mut *file)
+                .with_context(|| format!("reading the file {abs_path:?} before saving it"))?,
+            // The target of a symlink can be missing.
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(expected.can_be_missing);
+            }
+            Err(error) => {
+                return Err(
+                    error.context(format!("opening the file {abs_path:?} before saving it"))
+                );
+            }
+        };
+        if expected.digest != Some(digest) {
+            return Ok(false);
+        }
+        // Reading a large file takes long enough for another program to write it meanwhile.
+        let is_unchanged = fs.metadata(abs_path).await?.is_some_and(|current| {
+            (current.inode, current.mtime, current.len)
+                == (metadata.inode, metadata.mtime, metadata.len)
+        });
+        if is_unchanged {
+            return Ok(true);
+        }
+    }
+}
+
 /// Reads and decodes a file straight into a [`Rope`].
 /// The returned rope has already had its line endings normalized, the
 /// [`LineEnding`] detected before normalizing is returned alongside it.
 pub async fn decode_file_text_to_rope(
     fs: &dyn Fs,
     abs_path: &Path,
-) -> Result<(Rope, LineEnding, &'static Encoding, bool)> {
-    let mut file = fs
-        .open_sync(abs_path)
-        .await
-        .with_context(|| format!("opening file {abs_path:?}"))?;
+) -> Result<(Rope, LineEnding, &'static Encoding, bool, ContentDigest)> {
+    let mut file = DigestingReader::new(
+        fs.open_sync(abs_path)
+            .await
+            .with_context(|| format!("opening file {abs_path:?}"))?,
+    );
 
-    let (prefix, reached_eof) = read_byte_header(&mut *file)
+    let (prefix, reached_eof) = read_byte_header(&mut file)
         .with_context(|| format!("reading bytes of the file {abs_path:?}"))?;
     let (bom_encoding, byte_content) = decode_byte_header(&prefix);
     anyhow::ensure!(
@@ -7485,26 +7613,33 @@ pub async fn decode_file_text_to_rope(
     if bom_encoding.is_none()
         && byte_content == ByteContent::Unknown
         && let Some((rope, line_ending)) =
-            stream_utf8_into_rope(&mut *file, prefix, reached_eof, abs_path, true).await?
+            stream_utf8_into_rope(&mut file, prefix, reached_eof, abs_path, true).await?
     {
-        return Ok((rope, line_ending, encoding_rs::UTF_8, false));
+        return Ok((rope, line_ending, encoding_rs::UTF_8, false, file.digest()));
     }
 
     file.rewind()?;
     let encoding = match bom_encoding.or(byte_content.encoding()) {
         Some(encoding) => encoding,
         None => {
-            let encoding = detect_encoding(&mut *file).await?;
+            let encoding = detect_encoding(&mut file).await?;
             file.rewind()?;
             encoding
         }
     };
-    let mut reader = DecodingReader::new(&mut *file, encoding);
+    let mut reader = DecodingReader::new(&mut file, encoding);
     let (rope, line_ending) =
         stream_utf8_into_rope(&mut reader, Vec::new(), false, abs_path, false)
             .await?
             .with_context(|| format!("decoding the file {abs_path:?}"))?;
-    Ok((rope, line_ending, reader.encoding(), bom_encoding.is_some()))
+    let encoding = reader.encoding();
+    Ok((
+        rope,
+        line_ending,
+        encoding,
+        bom_encoding.is_some(),
+        file.digest(),
+    ))
 }
 
 /// Streams a presumed-UTF-8 file into a [`Rope`], normalizing line endings as it
