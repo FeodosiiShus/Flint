@@ -685,16 +685,15 @@ impl SearchQuery {
     /// Check match full paths to determine whether you're required to pass a fully qualified
     /// project path (starts with a project root).
     pub fn match_path(&self, file_path: &RelPath) -> bool {
+        let mut is_included = self.files_to_include().sources().next().is_none();
         let mut path = file_path.to_rel_path_buf();
         loop {
             if self.files_to_exclude().is_match(&path) {
                 return false;
-            } else if self.files_to_include().sources().next().is_none()
-                || self.files_to_include().is_match(&path)
-            {
-                return true;
-            } else if !path.pop() {
-                return false;
+            }
+            is_included = is_included || self.files_to_include().is_match(&path);
+            if !path.pop() || path.is_empty() {
+                return is_included;
             }
         }
     }
