@@ -59,6 +59,7 @@ use pretty_assertions::{assert_eq, assert_matches};
 use project::{
     Event,
     git_store::{GitStoreEvent, Repository, RepositoryEvent, StatusEntry, pending_op},
+    project_search::Search,
     search::{SearchQuery, SearchResult},
     *,
 };
@@ -13545,16 +13546,20 @@ async fn test_search_with_inclusions(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 async fn test_search_reports_that_it_left_out_files(cx: &mut gpui::TestAppContext) {
-    const MAX_FILES: usize = 5_000;
+    const MAX_FILES: usize = 3;
     init_test(cx);
 
-    for (file_count, expect_limit) in [(MAX_FILES, false), (MAX_FILES + 5, true)] {
+    for (file_count, expect_limit) in [
+        (MAX_FILES, false),
+        (MAX_FILES + 1, true),
+        (MAX_FILES + 5, true),
+    ] {
         let fs = FakeFs::new(cx.executor());
         let files = (0..file_count)
             .map(|index| (format!("{index}.txt"), json!("needle")))
             .collect::<serde_json::Map<_, _>>();
         fs.insert_tree(path!("/dir"), files.into()).await;
-        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
         let query = SearchQuery::text(
             "needle",
             false,
@@ -13567,7 +13572,17 @@ async fn test_search_reports_that_it_left_out_files(cx: &mut gpui::TestAppContex
         )
         .unwrap();
 
-        let results = project.update(cx, |project, cx| project.search(query, cx));
+        let results = project.update(cx, |project, cx| {
+            Search::local(
+                fs,
+                project.buffer_store().clone(),
+                project.worktree_store(),
+                MAX_FILES,
+                cx,
+            )
+            .into_handle(query, cx)
+            .results(cx)
+        });
         let mut found_files = 0;
         let mut limit_reached = false;
         while let Ok(result) = results.rx.recv().await {
@@ -13577,8 +13592,8 @@ async fn test_search_reports_that_it_left_out_files(cx: &mut gpui::TestAppContex
                 SearchResult::WaitingForScan | SearchResult::Searching => {}
             }
         }
-        assert_eq!(found_files, MAX_FILES);
-        assert_eq!(limit_reached, expect_limit);
+        assert_eq!(found_files, MAX_FILES, "of {file_count} files");
+        assert_eq!(limit_reached, expect_limit, "of {file_count} files");
     }
 }
 
