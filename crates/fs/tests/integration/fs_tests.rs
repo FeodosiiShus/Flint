@@ -409,6 +409,112 @@ async fn test_copy_recursive_with_overwriting(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
+async fn test_realfs_copying_a_file_onto_itself_keeps_its_content(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let file = directory.path().join("file.txt");
+    let symbolic_link = directory.path().join("symbolic.txt");
+    let hard_link = directory.path().join("hard.txt");
+    std::fs::write(&file, "content").unwrap();
+    std::os::unix::fs::symlink(&file, &symbolic_link).unwrap();
+    std::fs::hard_link(&file, &hard_link).unwrap();
+
+    let fs = RealFs::new(None, cx.executor());
+    for target in [&file, &symbolic_link, &hard_link] {
+        let options = CopyOptions {
+            overwrite: true,
+            ..Default::default()
+        };
+        fs.copy_file(&file, target, options).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "content",
+            "{target:?}"
+        );
+    }
+}
+
+async fn assert_folder_survives_being_replaced_by_itself(fs: &dyn Fs, root: &Path, alias: &Path) {
+    let options = CopyOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    let result = copy_recursive(fs, &root.join("project/folder"), alias, options).await;
+
+    assert!(result.is_err(), "{alias:?} is the folder itself");
+    assert_eq!(
+        fs.load(&root.join("project/folder/file.txt"))
+            .await
+            .unwrap(),
+        "content"
+    );
+}
+
+#[gpui::test]
+async fn test_copy_recursive_keeps_a_folder_reached_through_a_link(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let real_fs = RealFs::new(None, cx.executor()) as Arc<dyn Fs>;
+    let fake_fs = FakeFs::new(cx.executor()) as Arc<dyn Fs>;
+    for fs in [real_fs, fake_fs] {
+        fs.create_dir(&root.join("project/folder")).await.unwrap();
+        fs.write(&root.join("project/folder/file.txt"), b"content")
+            .await
+            .unwrap();
+        fs.create_symlink(&root.join("link"), root.join("project"))
+            .await
+            .unwrap();
+        let alias = root.join("link/folder");
+        assert_folder_survives_being_replaced_by_itself(fs.as_ref(), &root, &alias).await;
+    }
+}
+
+#[gpui::test]
+async fn test_copy_recursive_keeps_a_folder_spelled_differently(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor);
+    fs.set_case_sensitive(false);
+    let root = Path::new(path!("/root"));
+    fs.insert_tree(
+        root,
+        json!({"project": {"folder": {"file.txt": "content"}}}),
+    )
+    .await;
+    let alias = root.join("project/FOLDER");
+    assert_folder_survives_being_replaced_by_itself(fs.as_ref(), root, &alias).await;
+}
+
+#[gpui::test]
+async fn test_copy_recursive_replaces_a_link_to_the_source(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("folder")).unwrap();
+    std::fs::write(root.join("folder/file.txt"), "content").unwrap();
+    std::os::unix::fs::symlink(root.join("folder"), root.join("link")).unwrap();
+
+    let fs = RealFs::new(None, cx.executor());
+    let options = CopyOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    copy_recursive(
+        fs.as_ref(),
+        &root.join("folder"),
+        &root.join("link"),
+        options,
+    )
+    .await
+    .unwrap();
+
+    assert!(!root.join("link").is_symlink());
+    for folder in ["folder", "link"] {
+        let file = root.join(folder).join("file.txt");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "content");
+    }
+}
+
+#[gpui::test]
 async fn test_copy_recursive_never_deletes_the_source_to_overwrite_its_parent(
     executor: BackgroundExecutor,
 ) {
