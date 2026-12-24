@@ -1017,6 +1017,10 @@ pub(super) fn content_text(term: &Term<ZedListener>) -> String {
     term.bounds_to_string(start, end)
 }
 
+pub(super) fn is_alternate_screen(term: &AlacrittyTerm) -> bool {
+    term.mode().contains(TermMode::ALT_SCREEN)
+}
+
 pub(super) fn total_lines(term: &Term<ZedListener>) -> usize {
     term.total_lines()
 }

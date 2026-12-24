@@ -67,12 +67,13 @@ use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches, apply_config,
     clear_saved_screen, content_text, display_offset, display_only_term_config,
-    find_from_terminal_point, full_content_range, last_non_empty_lines, make_content, new_term,
-    open_pty, pty_options, pty_term_config, resize, restore_selection, screen_lines,
-    scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, snapshot_selection, spawn_event_loop,
-    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
-    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
+    find_from_terminal_point, full_content_range, is_alternate_screen, last_non_empty_lines,
+    make_content, new_term, open_pty, pty_options, pty_term_config, resize, restore_selection,
+    screen_lines, scroll_display, scroll_to_point, search_matches, selection_text,
+    set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
+    snapshot_selection, spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode, total_lines,
+    update_selection as update_term_selection, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -1066,6 +1067,7 @@ impl TerminalBuilder {
             path_style,
             cwd_history: Vec::new(),
             pending_cwd_boundary: None,
+            cwd_history_total_lines: None,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
             #[cfg(test)]
@@ -1357,6 +1359,7 @@ impl TerminalBuilder {
                         .unwrap_or_default()
                 },
                 pending_cwd_boundary: None,
+                cwd_history_total_lines: None,
                 #[cfg(any(test, feature = "test-support"))]
                 input_log: Vec::new(),
                 #[cfg(test)]
@@ -1543,6 +1546,9 @@ pub struct Terminal {
     path_style: PathStyle,
     cwd_history: Vec<CwdHistoryEntry>,
     pending_cwd_boundary: Option<i32>,
+    /// Lines on the main screen and in its scrollback when it was last drawn. Fewer lines than
+    /// that mean that a program cleared the scrollback, which moves every line of `cwd_history`.
+    cwd_history_total_lines: Option<usize>,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
     #[cfg(test)]
@@ -1719,6 +1725,7 @@ impl Terminal {
                 }
 
                 resize(term, new_bounds);
+                self.cwd_history_total_lines = None;
                 if columns_changed {
                     self.reset_cwd_history();
                 }
@@ -1833,8 +1840,8 @@ impl Terminal {
                     self.path_style,
                 ) {
                     Some(hyperlink) => {
-                        let history_size = term.history_size();
-                        self.process_hyperlink(hyperlink, *open, history_size, cx);
+                        let working_directory = self.working_directory_of_link(&hyperlink, term);
+                        self.process_hyperlink(hyperlink, *open, working_directory, cx);
                     }
                     None => {
                         self.clear_hyperlink(cx);
@@ -1842,11 +1849,22 @@ impl Terminal {
                 }
             }
             InternalEvent::ProcessHyperlink(hyperlink, open) => {
-                // history_size must be read here since process_hyperlink cannot lock term
-                // (sync() already holds the lock when dispatching events)
-                let history_size = term.history_size();
-                self.process_hyperlink(hyperlink.clone(), *open, history_size, cx);
+                let working_directory = self.working_directory_of_link(hyperlink, term);
+                self.process_hyperlink(hyperlink.clone(), *open, working_directory, cx);
             }
+        }
+    }
+
+    fn working_directory_of_link(
+        &self,
+        hyperlink: &HyperlinkMatch,
+        term: &AlacrittyTerm,
+    ) -> Option<PathBuf> {
+        // `cwd_history` describes the scrollback, which the alternate screen isn't part of.
+        if is_alternate_screen(term) {
+            self.working_directory()
+        } else {
+            self.cwd_at_line(hyperlink.range.start().line, term.history_size())
         }
     }
 
@@ -1854,7 +1872,7 @@ impl Terminal {
         &mut self,
         hyperlink: HyperlinkMatch,
         open: bool,
-        history_size: usize,
+        working_directory: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let HyperlinkMatch {
@@ -1863,8 +1881,6 @@ impl Terminal {
             range,
         } = hyperlink;
         let prev_hovered_word = self.last_content.last_hovered_word.take();
-        let match_line = range.start().line;
-        let working_directory = self.cwd_at_line(match_line, history_size);
 
         let target = if is_url {
             if let Some(path) = maybe_url_or_path.strip_prefix("file://") {
@@ -2039,6 +2055,7 @@ impl Terminal {
         self.mouse_down_hyperlink = None;
         self.cwd_history.clear();
         self.pending_cwd_boundary = None;
+        self.cwd_history_total_lines = None;
         self.write_raw_output(bytes, cx);
         cx.emit(Event::BlinkChanged(
             self.term.lock().cursor_style().blinking,
@@ -2311,10 +2328,12 @@ impl Terminal {
         let input = input.into();
         if !self.is_remote_terminal && input.contains(&b'\r') {
             let term = self.term.lock_unfair();
-            self.pending_cwd_boundary = Some(Self::scrollback_position(
-                term.grid().cursor.point.line.0,
-                term.history_size(),
-            ));
+            if !is_alternate_screen(&term) {
+                self.pending_cwd_boundary = Some(Self::scrollback_position(
+                    term.grid().cursor.point.line.0,
+                    term.history_size(),
+                ));
+            }
         }
 
         self.events.push_back(InternalEvent::Scroll(Scroll::Bottom));
@@ -2488,6 +2507,13 @@ impl Terminal {
         if let Some(drag_selection) = &self.drag_selection {
             restore_selection(&mut terminal, drag_selection);
         }
+        if !is_alternate_screen(&terminal)
+            && self
+                .cwd_history_total_lines
+                .is_some_and(|total_lines| terminal.total_lines() < total_lines)
+        {
+            self.reset_cwd_history();
+        }
         //Note that the ordering of events matters for event processing
         while let Some(e) = self.events.pop_front() {
             self.process_terminal_event(&e, &mut terminal, window, cx)
@@ -2497,6 +2523,9 @@ impl Terminal {
         } else {
             None
         };
+        if !is_alternate_screen(&terminal) {
+            self.cwd_history_total_lines = Some(terminal.total_lines());
+        }
 
         self.last_content = make_content(&terminal, &self.last_content);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
@@ -3105,10 +3134,15 @@ impl Terminal {
             return;
         }
 
-        let scrollback_position = self.pending_cwd_boundary.take().unwrap_or_else(|| {
+        let scrollback_position = self.pending_cwd_boundary.take().or_else(|| {
             let term = self.term.lock_unfair();
-            Self::scrollback_position(term.grid().cursor.point.line.0, term.history_size())
+            (!is_alternate_screen(&term)).then(|| {
+                Self::scrollback_position(term.grid().cursor.point.line.0, term.history_size())
+            })
         });
+        let Some(scrollback_position) = scrollback_position else {
+            return;
+        };
         self.cwd_history.push(CwdHistoryEntry {
             scrollback_position,
             working_directory: new_working_directory,
