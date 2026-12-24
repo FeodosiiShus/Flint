@@ -50,7 +50,7 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 2. Don't run tests on this machine. Compile at most the crate you edit, then push and open a pull request: the tests run in CI.
 3. Wait with `script/ci-watch checks`, which ends at the first failed job. Fix it and push again at once, without waiting for the other jobs. Repeat until everything is green.
 4. Merge as soon as CI is green, without asking. Never merge before that.
-5. If the app changed, publish it: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
+5. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
 
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
 - Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a hook refuses it.

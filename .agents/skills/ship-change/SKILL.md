@@ -10,7 +10,7 @@ description: >-
 
 # Ship a change
 
-The work is finished when the pull request is merged and, if the app changed, the new version is published. Don't stop earlier and don't ask in between.
+The work is finished when the pull request is merged. The app is published once for all planned changes, see step 4. Don't stop earlier and don't ask in between.
 
 Tests run in GitHub Actions, never on this machine, whether that is a Mac or a cloud container. The most to run here is a compile check of the crate you edit: `cargo check -p <crate> --tests` with the prefix from `.rules`.
 
@@ -47,7 +47,7 @@ script/ci-watch status [--ref <branch>]
 
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
 - "No checks started" usually means a conflict with `main`. Merge `origin/main` into the branch and push.
-- If the change touches code that only compiles on macOS, Ubuntu can't check it. Before merging, also run `script/ci-watch build --ref <branch>`. A branch build publishes nothing.
+- Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run `script/ci-watch build --ref <branch>`, and take the commit out again before merging.
 
 ## 3. Merge
 
@@ -62,7 +62,7 @@ Don't merge when a job is red, still running or cancelled. The two lines at the 
 
 ## 4. Publish
 
-Only when the app changed. In both cases the app is compiled once, the tests run on it, and that same DMG is released.
+Only when the app changed, and once from `main`, after everything planned for this version is merged. If other sessions still have open pull requests for it, leave the build to whoever coordinates them. In both cases the app is compiled once, the tests run on it, and that same DMG is released.
 
 | Where you work  | Command                 |
 | --------------- | ----------------------- |
@@ -75,4 +75,4 @@ Only when the app changed. In both cases the app is compiled once, the tests run
 
 ## Report
 
-Give the pull request, the checks that passed, and the published version. If something couldn't be done, name the command and what blocked it.
+Give the pull request, the checks that passed, and the published version if you published one. If something couldn't be done, name the command and what blocked it.
