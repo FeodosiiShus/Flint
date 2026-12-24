@@ -180,11 +180,12 @@ class ResultTest(unittest.TestCase):
             noise={},
         )
 
-    def report(self, result):
+    def report(self, result, folder="mutants-result-0"):
         self.plan.write(self.directory / "plan.json")
         if result is not None:
-            (self.directory / "mutants-0").mkdir()
-            (self.directory / "mutants-0" / "result.json").write_text(json.dumps(result))
+            folder = self.directory / folder
+            folder.mkdir(exist_ok=True)
+            (folder / "result-0.json").write_text(json.dumps(result))
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             ci_mutants.write_report(
@@ -204,6 +205,15 @@ class ResultTest(unittest.TestCase):
         text = self.report({"outcomes": {survived: "missed"}, "problems": ["it broke"]})
         self.assertIn("it broke", text)
         self.assertIn("**1** were planned but not reached", text)
+
+    def test_the_only_result_can_be_without_a_folder(self):
+        result = {"outcomes": {self.mutants[0].name: "caught"}, "problems": []}
+        self.assertIn("noticed 1 and missed **0**", self.report(result, folder="."))
+
+    def test_nothing_to_mutate_is_said(self):
+        self.plan.mutants.clear()
+        self.plan.shards.clear()
+        self.assertIn("nothing to mutate", self.report(None))
 
     def test_a_sample_names_the_crates_it_leaves_out(self):
         self.plan.left_out["panel"] = 5

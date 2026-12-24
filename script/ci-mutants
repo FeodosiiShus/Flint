@@ -771,7 +771,7 @@ def run(plan_path: Path, shard: int, output: Path, seconds: float) -> None:
         if problem:
             problems.append(problem)
     result = {"outcomes": outcomes, "problems": problems}
-    (output / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    (output / f"result-{shard}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     if problems:
         sys.exit("error: " + "; ".join(problems))
 
@@ -781,8 +781,9 @@ def write_report(plan_path: Path, results: Path, save: Path, url: str) -> None:
     outcomes = dict(planned.known)
     problems = []
     for index in range(len(planned.shards)):
-        path = results / f"mutants-{index}" / "result.json"
-        if not path.exists():
+        # The action that downloads the results only makes a folder for each if there are several.
+        path = next(results.rglob(f"result-{index}.json"), None)
+        if path is None:
             problems.append(f"shard {index + 1} ended without a result")
             continue
         result = json.loads(path.read_text(encoding="utf-8"))
