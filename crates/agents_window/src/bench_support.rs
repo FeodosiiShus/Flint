@@ -184,6 +184,9 @@ impl AgentsScenario {
                             interacted_at: time,
                             archived: false,
                             choices: Vec::new(),
+                            lines_added: index,
+                            lines_removed: 0,
+                            draft: None,
                         },
                         cx,
                     );
