@@ -1424,9 +1424,7 @@ impl Render for TerminalView {
                         let has_selected_text = this
                             .terminal
                             .read(cx)
-                            .last_content
-                            .selection_text
-                            .as_ref()
+                            .selection_text()
                             .is_some_and(|text| !text.trim().is_empty());
                         if !has_selected_text {
                             this.terminal.update(cx, |terminal, _| {
@@ -2006,9 +2004,7 @@ impl SearchableItem for TerminalView {
     ) -> String {
         self.terminal()
             .read(cx)
-            .last_content
-            .selection_text
-            .clone()
+            .selection_text()
             .unwrap_or_default()
     }
 
@@ -2397,10 +2393,7 @@ mod tests {
         cx.simulate_keystrokes("v l");
         assert!(
             terminal
-                .read_with(&cx, |terminal, _| terminal
-                    .last_content
-                    .selection_text
-                    .clone())
+                .read_with(&cx, |terminal, _| terminal.selection_text())
                 .is_some_and(|text| !text.is_empty()),
         );
         cx.simulate_keystrokes("y");

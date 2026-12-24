@@ -497,7 +497,6 @@ pub struct Content {
     pub display_offset: usize,
     pub columns: usize,
     pub screen_lines: usize,
-    pub selection_text: Option<String>,
     pub selection: Option<SelectionRange>,
     pub cursor: Cursor,
     pub cursor_char: char,
@@ -532,7 +531,6 @@ impl Default for Content {
             display_offset: Default::default(),
             columns: Default::default(),
             screen_lines: Default::default(),
-            selection_text: Default::default(),
             selection: Default::default(),
             cursor: Cursor {
                 shape: CursorShape::Block,
@@ -2101,6 +2099,11 @@ impl Terminal {
         for match_to_select in matches_to_select {
             self.set_selection(Some(Selection::simple_range(match_to_select)));
         }
+    }
+
+    /// Copies the selected text, which can be the whole scrollback, so don't call it per frame.
+    pub fn selection_text(&self) -> Option<String> {
+        selection_text(&self.term.lock_unfair())
     }
 
     pub fn select_all(&mut self) {
@@ -5736,7 +5739,7 @@ mod tests {
                 );
                 terminal.last_content = make_content(&term, &terminal.last_content);
             }
-            assert_eq!(terminal.last_content.selection_text.as_deref(), Some("old"));
+            assert_eq!(terminal.selection_text().as_deref(), Some("old"));
             terminal.events.push_back(InternalEvent::Copy(None));
             terminal
                 .events
@@ -5754,7 +5757,7 @@ mod tests {
             assert_eq!(terminal.last_content.terminal_bounds, bounds);
             assert_eq!(terminal.viewport_lines(), bounds.num_lines());
             assert!(terminal.matches.is_empty());
-            assert!(terminal.last_content.selection_text.is_none());
+            assert!(terminal.selection_text().is_none());
             assert!(terminal.events.is_empty());
             assert!(
                 !terminal
