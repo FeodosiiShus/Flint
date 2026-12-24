@@ -65,7 +65,7 @@ pub(crate) enum ChangesBrowserEvent {
 
 /// What the user asked for a file whose commits were still being read.
 struct AfterLoad {
-    path: RepoPath,
+    path: Option<RepoPath>,
     window: AnyWindowHandle,
     action: fn(&mut ChangesBrowser, &mut Window, &mut Context<ChangesBrowser>),
 }
@@ -198,13 +198,18 @@ impl ChangesBrowser {
         let Some(repository) = self.repository.as_ref() else {
             return;
         };
+        if self.loading.is_loading() {
+            let path = self
+                .selected_changes()
+                .into_iter()
+                .next()
+                .map(|change| change.path);
+            self.run_after_load(path, Self::show_diff, window);
+            return;
+        }
         let Some((change, group)) = self.first_change_with_group() else {
             return;
         };
-        if self.loading.is_loading() {
-            self.run_after_load(change.path, Self::show_diff, window);
-            return;
-        }
         let is_local = self
             .workspace
             .upgrade()
@@ -235,7 +240,7 @@ impl ChangesBrowser {
     /// their commits are not the ones to act on.
     fn run_after_load(
         &mut self,
-        path: RepoPath,
+        path: Option<RepoPath>,
         action: fn(&mut Self, &mut Window, &mut Context<Self>),
         window: &Window,
     ) {
@@ -247,7 +252,7 @@ impl ChangesBrowser {
     }
 
     fn first_change_with_group(&self) -> Option<(Change, Option<SharedString>)> {
-        let candidates: Vec<&SharedString> = if self.selected_changes().is_empty() {
+        let candidates: Vec<&SharedString> = if self.selection.is_empty() {
             self.tree.iter().map(|node| &node.id).collect()
         } else {
             self.selection.iter().collect()
@@ -283,6 +288,9 @@ impl ChangesBrowser {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.context_menu = None;
         self.after_load = None;
+        self.selection.clear();
+        self.selection_anchor = None;
+        cx.notify();
         let repository = self
             .repository
             .as_ref()
@@ -307,7 +315,17 @@ impl ChangesBrowser {
                         this.range_base = range_base;
                         this.state =
                             changes_state(&this.loaded, &this.parent_labels, this.show_anyway);
+                        let selected = this
+                            .selection
+                            .iter()
+                            .flat_map(|id| this.selection_paths(id))
+                            .collect::<Vec<_>>();
+                        let anchor = this
+                            .selection_anchor
+                            .clone()
+                            .and_then(|id| this.selection_paths(&id).into_iter().next());
                         this.rebuild(true, cx);
+                        this.restore_selection(selected, anchor, cx);
                     }
                     Err(error) => {
                         log::error!("error loading changes of the selected commits: {error:#}");
@@ -315,9 +333,16 @@ impl ChangesBrowser {
                     }
                 }
                 let after_load = this.after_load.take()?;
-                let mut ids = Vec::new();
-                ids_of_path(&this.tree, &after_load.path, &mut ids);
-                this.selection = vec![ids.into_iter().next()?];
+                if let Some(path) = after_load.path.as_ref() {
+                    let mut ids = Vec::new();
+                    ids_of_path(&this.tree, path, &mut ids);
+                    let id = ids.into_iter().next()?;
+                    this.selection = vec![id.clone()];
+                    this.selection_anchor = Some(id);
+                } else {
+                    this.selection.clear();
+                    this.selection_anchor = None;
+                }
                 Some(after_load)
             });
             if let Ok(Some(AfterLoad { window, action, .. })) = after_load {
@@ -342,6 +367,44 @@ impl ChangesBrowser {
                     .map(|name| name.to_string_lossy().to_string())
             })
             .unwrap_or_default()
+    }
+
+    fn selection_paths(&self, id: &SharedString) -> Vec<(RepoPath, Option<SharedString>)> {
+        let Some(node) = find_node(&self.tree, id) else {
+            return Vec::new();
+        };
+        let previous_id = matches!(node.kind, NodeKind::Change { .. }).then(|| id.clone());
+        let mut changes = Vec::new();
+        node.changes(&mut changes);
+        changes
+            .into_iter()
+            .map(|change| (change.path, previous_id.clone()))
+            .collect()
+    }
+
+    fn restore_selection(
+        &mut self,
+        selected: Vec<(RepoPath, Option<SharedString>)>,
+        anchor: Option<(RepoPath, Option<SharedString>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection.clear();
+        self.selection_anchor = None;
+        for (path, previous_id) in selected {
+            let mut ids = Vec::new();
+            ids_of_path(&self.tree, &path, &mut ids);
+            if let Some(id) = ids.into_iter().next().or(previous_id)
+                && !self.selection.contains(&id)
+            {
+                self.selection.push(id);
+            }
+        }
+        if let Some((path, previous_id)) = anchor {
+            let mut ids = Vec::new();
+            ids_of_path(&self.tree, &path, &mut ids);
+            self.selection_anchor = ids.into_iter().next().or(previous_id);
+        }
+        cx.notify();
     }
 
     fn rebuild(&mut self, reset_tree_state: bool, cx: &mut Context<Self>) {
@@ -406,7 +469,7 @@ impl ChangesBrowser {
         };
         if self.loading.is_loading() {
             let path = change.path.clone();
-            self.run_after_load(path, Self::show_history, window);
+            self.run_after_load(Some(path), Self::show_history, window);
             return;
         }
         let repository_id = repository.read(cx).id;
@@ -598,6 +661,9 @@ impl ChangesBrowser {
             if row.has_children {
                 self.set_node_expanded(&row.id, !row.expanded, cx);
             } else {
+                self.selection = vec![id.clone()];
+                self.selection_anchor = Some(id.clone());
+                cx.notify();
                 self.show_diff(window, cx);
             }
             return;
