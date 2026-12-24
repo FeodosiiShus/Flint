@@ -37,7 +37,13 @@ It ends as soon as one job fails, and prints why. Don't wait for the other jobs:
 1. Fix the cause. Look through the output for other failures that you can fix in the same push.
 2. Commit, push, and start `script/ci-watch checks` again.
 
-Repeat until it reports `passed`. A new push cancels the old run, and checks that already passed for the same code are skipped, so pushing early costs little. `cancelled` means that a newer push replaced the run: watch that one.
+Repeat until it reports `passed`. A new push cancels the old run, and checks that already passed for the same code are skipped, so pushing early costs little.
+
+The last lines name the commit, the run, its attempt and the next step. `replaced` means that the branch has a newer commit: there is nothing to fix in that run. To see where a branch stands at any moment, or whether a failure that GitHub reports is still current, use this instead of writing `gh api` queries:
+
+```sh
+script/ci-watch status [--ref <branch>]
+```
 
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
 - "No checks started" usually means a conflict with `main`. Merge `origin/main` into the branch and push.
@@ -63,7 +69,7 @@ Only when the app changed. In both cases the app is compiled once, the tests run
 | On a Mac        | `script/publish-mac`    |
 | Everywhere else | `script/ci-watch build` |
 
-- `script/ci-watch build` starts "Build macOS" on `main`. If GitHub has no Mac runner, it starts the job again until there is one. It takes over an hour, so run it in the background. If your shell ends it, go on with `script/ci-watch build --run <id>`.
+- `script/ci-watch build` starts "Build macOS" on `main`. If GitHub finds no Mac runner within 15 minutes, it gives the job up, and `ci-watch` starts the next attempt of the same run until there is one. The run ID stays the same and no place in a queue is lost, so don't cancel or start a second build. It takes over an hour, so run it in the background. If your shell ends it, go on with `script/ci-watch build --run <id>`.
 - If a build or a test fails, nothing is published. Fix it in a new pull request, starting at step 1.
 - If only the upload failed, run `script/publish-mac` again, or re-run the failed job in GitHub Actions. Both reuse the DMG that was already tested.
 
