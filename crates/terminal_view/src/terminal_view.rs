@@ -376,8 +376,8 @@ impl TerminalView {
         }
     }
 
-    /// A new search replaces the running one, so invalidating the matches on every chunk of output
-    /// would keep the search from ever finishing while a program prints.
+    /// Invalidating the matches starts a search, so doing it on every chunk of output would lock
+    /// the terminal almost without a pause, and hold up both the output and the frames.
     fn invalidate_matches(&mut self, cx: &mut Context<Self>) {
         if self.search_refresh.is_some() {
             self.matches_outdated = true;
