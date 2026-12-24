@@ -425,6 +425,12 @@ impl TestAppContext {
         self.test_platform.read_from_clipboard()
     }
 
+    /// Makes windows behave as on Linux and Windows, where one cannot be hidden in the place of
+    /// another: [`Window::take_place_of`] only activates the window.
+    pub fn simulate_no_window_places(&self) {
+        self.test_platform.set_cannot_take_places();
+    }
+
     /// Simulates choosing a File in the platform's "Open" dialog.
     pub fn simulate_new_path_selection(
         &self,

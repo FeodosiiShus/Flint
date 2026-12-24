@@ -462,7 +462,8 @@ impl PlatformWindow for TestWindow {
     }
 
     fn can_take_places(&self) -> bool {
-        true
+        let platform = self.0.lock().platform.upgrade();
+        platform.is_some_and(|platform| platform.can_take_places())
     }
 
     fn displaced_by(&self) -> Option<AnyWindowHandle> {

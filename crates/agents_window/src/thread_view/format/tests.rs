@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::thread::SubagentStatus;
+use crate::thread::{FileDiff, SubagentStatus};
 
 #[test]
 fn token_counts_read_like_omp() {
@@ -1111,4 +1111,32 @@ fn tool_label_execute_title_is_preserved() {
     let mut tool = labelled_tool(ToolKind::Execute, ToolCallStatus::Completed, &[]);
     tool.title = "make test".into();
     assert_eq!(tool_label(&tool).as_ref(), "Ran make test");
+}
+
+#[test]
+fn total_counts_are_withheld_until_every_diff_is_ready() {
+    let file = |path: &str, old_text: Option<String>, new_text: String| FileDiff {
+        path: PathBuf::from(path),
+        old_text,
+        new_text,
+    };
+    let ready = ComputedDiff::new(file("/a", Some("a\n".into()), "b\n".into()));
+    assert_eq!(
+        total_counts_if_ready(std::slice::from_ref(&ready)),
+        Some((1, 1))
+    );
+    let pending = ComputedDiff::deferred(file(
+        "/b",
+        Some("a".repeat(80 * 1024)),
+        "b".repeat(80 * 1024),
+    ));
+    assert_eq!(pending.state, DiffState::Pending);
+    assert_eq!(total_counts_if_ready(&[ready, pending]), None);
+    let too_large = ComputedDiff::deferred(file(
+        "/c",
+        None,
+        "a".repeat(crate::thread::MAX_DIFF_BYTES + 1),
+    ));
+    assert_eq!(too_large.state, DiffState::TooLarge);
+    assert_eq!(total_counts_if_ready(&[too_large]), None);
 }

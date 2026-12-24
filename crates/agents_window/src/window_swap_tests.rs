@@ -933,3 +933,26 @@ async fn quitting_asks_in_the_agents_window_while_they_work(cx: &mut TestAppCont
         press(agents.into(), "cmd-i", cx);
     }
 }
+
+#[gpui::test]
+async fn where_windows_cannot_swap_the_shortcut_still_switches(cx: &mut TestAppContext) {
+    cx.simulate_no_window_places();
+    let Setup { editor, .. } = setup(cx).await;
+
+    press(editor, "cmd-i", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    assert_eq!(active_window(cx), Some(agents));
+
+    press(agents, "cmd-i", cx);
+    assert_eq!(active_window(cx), Some(editor));
+    assert!(is_open(agents, cx), "the agents go on behind the editor");
+
+    press(editor, "cmd-i", cx);
+    assert_eq!(active_window(cx), Some(agents));
+    assert_eq!(AnyWindowHandle::from(agents_window(cx)), agents);
+    for window in [editor, agents] {
+        let visibility =
+            VisualTestContext::from_window(window, cx).update(|window, _| window.visibility());
+        assert_eq!(visibility, WindowVisibility::Visible, "neither is hidden");
+    }
+}

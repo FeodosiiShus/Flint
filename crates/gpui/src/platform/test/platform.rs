@@ -39,6 +39,7 @@ pub(crate) struct TestPlatform {
     /// Every window, also the ones that are not on screen.
     windows: RefCell<Vec<Weak<Mutex<TestWindowState>>>>,
     window_places: RefCell<WindowPlaces>,
+    cannot_take_places: Cell<bool>,
     #[cfg(any(test, feature = "test-support"))]
     activations: RefCell<Vec<TestActivation>>,
     active_display: Rc<dyn PlatformDisplay>,
@@ -182,6 +183,7 @@ impl TestPlatform {
             window_stack: Default::default(),
             windows: Default::default(),
             window_places: Default::default(),
+            cannot_take_places: Cell::new(false),
             #[cfg(any(test, feature = "test-support"))]
             activations: Default::default(),
             expect_restart: Default::default(),
@@ -332,7 +334,19 @@ impl TestPlatform {
         }
     }
 
+    pub(crate) fn set_cannot_take_places(&self) {
+        self.cannot_take_places.set(true);
+    }
+
+    pub(crate) fn can_take_places(&self) -> bool {
+        !self.cannot_take_places.get()
+    }
+
     pub(crate) fn take_place(&self, window: TestWindow, other: AnyWindowHandle, stays: bool) {
+        if !self.can_take_places() {
+            self.activate_window(window);
+            return;
+        }
         self.record_activation(&window);
         let stays = stays && self.stack_index(&window).is_some();
         let swap = self
