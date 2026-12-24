@@ -2238,6 +2238,30 @@ fn probe_operation_detects_revert_in_progress() {
 }
 
 #[test]
+fn sequencer_operation_is_named_by_the_first_command() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(sequencer_operation(dir.path()), None);
+
+    std::fs::create_dir(dir.path().join("sequencer")).unwrap();
+    for (todo, expected) in [
+        (
+            "pick abc one\nrevert def two\n",
+            Some(RepositoryOperation::CherryPick),
+        ),
+        ("revert abc one\n", Some(RepositoryOperation::Revert)),
+        (
+            "\n# a comment\nrevert abc one\n",
+            Some(RepositoryOperation::Revert),
+        ),
+        ("# only a comment\n", None),
+        ("exec true\n", None),
+    ] {
+        std::fs::write(dir.path().join("sequencer/todo"), todo).unwrap();
+        assert_eq!(sequencer_operation(dir.path()), expected, "{todo:?}");
+    }
+}
+
+#[test]
 fn probe_operation_detects_rebase_merge_directory() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(crate::REBASE_MERGE_DIR)).unwrap();

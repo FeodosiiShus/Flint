@@ -315,6 +315,8 @@ impl PickerDelegate for EncodingSelectorDelegate {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use project::Project;
+    use std::path::Path;
     use workspace::AppState;
 
     fn choose_encoding(
@@ -369,6 +371,57 @@ mod tests {
         buffer.read_with(cx, |buffer, _| {
             assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
             assert!(!buffer.has_bom());
+        });
+    }
+
+    #[gpui::test]
+    fn test_converting_to_utf_16_adds_the_byte_order_mark(cx: &mut TestAppContext) {
+        for encoding in [encoding_rs::UTF_16LE, encoding_rs::UTF_16BE] {
+            let buffer = cx.new(|cx| Buffer::local("text", cx));
+
+            choose_encoding(&buffer, encoding, cx);
+
+            buffer.read_with(cx, |buffer, _| {
+                assert_eq!(buffer.encoding(), encoding);
+                assert!(buffer.has_bom());
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_file_is_only_read_again_without_unsaved_changes(cx: &mut TestAppContext) {
+        let app_state = cx.update(AppState::test);
+        let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode("привет");
+        app_state
+            .fs
+            .create_dir(Path::new("/folder"))
+            .await
+            .expect("the folder is created");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file("/folder/a.txt", bytes.into_owned())
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new("/folder")], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/folder/a.txt", cx)
+            })
+            .await
+            .expect("the file opens");
+
+        choose_encoding(&buffer, encoding_rs::WINDOWS_1251, cx);
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "привет");
+            assert_eq!(buffer.encoding(), encoding_rs::WINDOWS_1251);
+        });
+
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "new ")], None, cx));
+        choose_encoding(&buffer, encoding_rs::KOI8_R, cx);
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "new привет");
+            assert_eq!(buffer.encoding(), encoding_rs::KOI8_R);
+            assert!(buffer.is_dirty());
         });
     }
 }

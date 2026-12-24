@@ -1455,6 +1455,57 @@ fn resolve_worktree_switch_remapping_mixed_repos_with_ambiguous_basename_fall_ba
 }
 
 #[test]
+fn resolve_worktree_switch_remapping_finds_the_selected_worktree_in_any_repository() {
+    let main = |path| make_worktree(path, Some("main"));
+    let feature = |path| make_worktree(path, Some("feature"));
+    let cases = [
+        (
+            "the branch comes from the second repository",
+            "/repos/backend-feature",
+            [
+                vec![main("/repos/frontend"), feature("/custom/frontend")],
+                vec![main("/repos/backend"), feature("/repos/backend-feature")],
+            ],
+            ["/custom/frontend", "/repos/backend-feature"],
+        ),
+        (
+            "the selected folder wins over another one of the same name",
+            "/selected/feature",
+            [
+                vec![feature("/other/feature"), feature("/selected/feature")],
+                vec![main("/repos/backend"), main("/third/feature")],
+            ],
+            ["/selected/feature", "/third/feature"],
+        ),
+        (
+            "a folder that no repository lists still matches by name",
+            "/gone/feature",
+            [
+                vec![main("/repos/frontend"), main("/other/feature")],
+                vec![main("/repos/backend"), feature("/other/renamed")],
+            ],
+            ["/other/feature", "/repos/backend"],
+        ),
+    ];
+    for (description, selected, [frontend, backend], expected) in cases {
+        let repositories = [
+            (PathBuf::from("/repos/frontend"), frontend),
+            (PathBuf::from("/repos/backend"), backend),
+        ];
+        let remapping =
+            resolve_worktree_switch_remapping(Path::new(selected), &repositories).unwrap();
+        assert_eq!(
+            remapping,
+            [
+                (PathBuf::from("/repos/frontend"), PathBuf::from(expected[0])),
+                (PathBuf::from("/repos/backend"), PathBuf::from(expected[1])),
+            ],
+            "{description}"
+        );
+    }
+}
+
+#[test]
 fn worktree_creation_scope_default_request_is_none_and_flags_false() {
     let scope = WorktreeCreationScope::default();
     assert!(scope.only_repository.is_none());
