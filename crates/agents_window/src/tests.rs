@@ -5851,6 +5851,38 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn the_session_keys_work_from_the_changes(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        let app_state = window.app_state.clone();
+        window
+            .cx
+            .update(|_, cx| AppState::set_global(app_state, cx));
+        let first = window.add("/code/app", "one");
+        let second = window.add("/code/app", "two");
+        window.launcher.agent().update(
+            "s",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+                "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                    "path": "/code/app/main.rs", "oldText": "a\n", "newText": "b\n"}]}),
+        );
+        window.press("cmd-shift-r");
+
+        for keys in ["cmd-}", "cmd-{"] {
+            window.view.update_in(&mut window.cx, |this, window, cx| {
+                this.activate_session(Some(second), window, cx);
+                let session = this.active_session().expect("a session is shown");
+                let changes = session.view.read(cx).review_panel().cloned();
+                let changes = changes.expect("the changes are shown");
+                window.focus(&changes.focus_handle(cx), cx);
+            });
+            window.draw();
+            assert!(window.bounds("agents-inspector").is_some());
+            window.press(keys);
+            assert_eq!(window.active(), Some(first), "{keys}");
+        }
+    }
+
+    #[gpui::test]
     async fn the_window_keys_work_from_every_editor(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         let first = window.add("/code/app", "one");
@@ -5882,15 +5914,6 @@ pub(crate) mod shell {
             .expect("a session is shown");
         window.press("cmd-shift-r");
         assert!(session.read_with(&window.cx, |view, _| view.review_open));
-        window.cx.update(|window, cx| {
-            let inspector = session.read(cx).inspector.clone();
-            let inspector = inspector.expect("the changes are shown");
-            window.focus(&inspector.focus_handle(cx), cx);
-        });
-        window.press("cmd-}");
-        assert_eq!(window.active(), Some(first), "from the changes");
-        window.press("cmd-{");
-        assert_eq!(window.active(), Some(second));
         window.press("cmd-f cmd-shift-r");
         assert!(!session.read_with(&window.cx, |view, _| view.review_open));
 
