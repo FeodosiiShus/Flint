@@ -88,6 +88,8 @@ Flint looks for Ghostty when it starts. The built-in terminal is still there: `t
 
 To replace text, or to search with a regular expression or file filters, use `pane: deploy search` from the command palette.
 
+- A folder name in the exclude filter, such as `node_modules`, leaves out every folder with that name, however deep it is.
+
 ### Project Diagnostics
 
 The File tab lists the problems of the current file, and the Project tab those of the whole project. The button in the bar shows the number of errors.
