@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-macos-15
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
@@ -42,7 +42,7 @@ jobs:
   build:
     name: Build and test aarch64-apple-darwin
     needs: version
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     permissions:
       actions: write
