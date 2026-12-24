@@ -79,6 +79,7 @@ members = [
     "crates/outline",
     "crates/path",
     "crates/paths",
+    "crates/performance_checks",
     "crates/picker",
     "crates/picker_preview",
     "crates/platform_title_bar",
@@ -438,6 +439,7 @@ futures-concurrency = "7.7.1"
 futures-lite = "2"
 globset = "0.4"
 hashbrown = { version = "0.17", default-features = false }
+gungraun = "0.20.2"
 hdrhistogram = { version = "7", default-features = false }
 heapless = "0.9.2"
 heck = "0.5"

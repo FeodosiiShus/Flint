@@ -23,7 +23,9 @@ where
 {
     pub fn subscribe(&mut self) -> Subscription<T> {
         let subscription = Subscription(Default::default());
-        self.0.get_mut().push(Arc::downgrade(&subscription.0));
+        let subscriptions = self.0.get_mut();
+        subscriptions.retain(|existing| existing.strong_count() > 0);
+        subscriptions.push(Arc::downgrade(&subscription.0));
         subscription
     }
 

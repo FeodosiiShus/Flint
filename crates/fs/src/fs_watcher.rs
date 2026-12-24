@@ -731,11 +731,15 @@ fn push_notify_event(
         // A rescan event names the subtrees that lost sync (FSEvents
         // `MustScanSubDirs`); only a pathless one (inotify queue overflow) means
         // the whole watched root is suspect.
-        if path_events.is_empty() {
-            path_events.push(PathEvent {
+        let covers_whole_root = event.paths.is_empty()
+            || event.paths.iter().any(|event_path| {
+                path_is_under(root_path, SanitizedPath::new(event_path), case_insensitive)
+            });
+        if covers_whole_root {
+            path_events = vec![PathEvent {
                 path: watched_root.to_path_buf(),
                 kind: Some(PathEventKind::Rescan),
-            });
+            }];
         } else {
             for path_event in &mut path_events {
                 path_event.kind = Some(PathEventKind::Rescan);
@@ -2758,10 +2762,10 @@ mod tests {
     }
 
     #[test]
-    fn extra_push_notify_outside_rescan_uses_watched_root() {
+    fn extra_push_notify_rescan_of_a_parent_uses_watched_root() {
         let event = Event::new(EventKind::Other)
             .set_flag(notify::event::Flag::Rescan)
-            .add_path(PathBuf::from("/other/sub"));
+            .add_path(PathBuf::from("/"));
         let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
         assert_eq!(
             pending,
@@ -2770,6 +2774,35 @@ mod tests {
                 kind: Some(PathEventKind::Rescan),
             }]
         );
+    }
+
+    #[test]
+    fn extra_push_notify_rescan_of_another_root_is_ignored() {
+        let event = Event::new(EventKind::Other)
+            .set_flag(notify::event::Flag::Rescan)
+            .add_path(PathBuf::from("/other/sub"));
+        let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
+        assert_eq!(pending, Vec::new());
+    }
+
+    #[test]
+    fn an_overflow_rescans_every_root_once() {
+        let roots = (0..11)
+            .map(|index| format!("/root-{index}"))
+            .collect::<Vec<_>>();
+        let rescans = roots
+            .iter()
+            .flat_map(|overflowed| {
+                let event = Event::new(EventKind::Other)
+                    .set_flag(notify::event::Flag::Rescan)
+                    .add_path(PathBuf::from(overflowed));
+                roots
+                    .iter()
+                    .flat_map(move |root| extra_push_event(root, root, &event, false))
+            })
+            .map(|rescan| rescan.path)
+            .collect::<Vec<_>>();
+        assert_eq!(rescans, roots.iter().map(PathBuf::from).collect::<Vec<_>>());
     }
 
     #[test]
