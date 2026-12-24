@@ -17,8 +17,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutosaveTrigger {
     /// The user switches to another application or to the built-in terminal, where a build or
-    /// another tool may read the files from disk. Saves when `autosave` is `on_window_change` or
-    /// `on_focus_change`.
+    /// another tool may read the files from disk. Saves unless `autosave` is `off`. With
+    /// `after_delay` it saves what the delay hasn't saved yet.
     SwitchAway,
     /// Nothing has been typed or clicked for `autosave_when_idle.seconds`.
     Idle,
@@ -27,11 +27,22 @@ pub enum AutosaveTrigger {
 impl AutosaveTrigger {
     fn is_enabled(self, settings: &WorkspaceSettings) -> bool {
         match self {
-            Self::SwitchAway => matches!(
-                settings.autosave,
-                AutosaveSetting::OnWindowChange | AutosaveSetting::OnFocusChange
-            ),
+            Self::SwitchAway => match settings.autosave {
+                AutosaveSetting::OnWindowChange
+                | AutosaveSetting::OnFocusChange
+                | AutosaveSetting::AfterDelay { .. } => true,
+                AutosaveSetting::Off => false,
+            },
             Self::Idle => settings.autosave_when_idle.is_some(),
+        }
+    }
+
+    fn formats(self, settings: &WorkspaceSettings) -> bool {
+        match self {
+            // Whether an `after_delay` file gets formatted must not depend on whether the user
+            // switched away before or after the delay had passed.
+            Self::SwitchAway => !matches!(settings.autosave, AutosaveSetting::AfterDelay { .. }),
+            Self::Idle => true,
         }
     }
 }
@@ -99,9 +110,10 @@ impl Workspace {
             .into_iter()
             .map(|item| {
                 let file_name = item.tab_content_text(0, cx);
+                let format = trigger.formats(item.workspace_settings(cx));
                 let save = item.save(
                     SaveOptions {
-                        format: true,
+                        format,
                         force_format: false,
                         autosave: true,
                     },
