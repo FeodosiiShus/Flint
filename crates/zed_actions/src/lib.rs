@@ -197,7 +197,11 @@ pub mod agents_window {
             /// Opens the agents window, where coding agents run side by side.
             OpenAgentsWindow,
             /// Switches between the agents window and the code window used last.
-            ToggleAgentsWindow
+            ToggleAgentsWindow,
+            /// Switches to the next window. The agents window comes last and opens if needed.
+            NextWindow,
+            /// Switches to the previous window. The agents window comes last and opens if needed.
+            PreviousWindow
         ]
     );
 }

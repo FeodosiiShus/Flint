@@ -2,6 +2,8 @@
 
 Flint has no AI of its own. It runs the command-line coding agents you already use, with your own accounts, in a separate Agents window. Open it with `⌘I` or Window → Agents. The Agents window takes the place and size of the code window, which is hidden, not closed. Press `⌘I` again to swap back.
 
+``⌘` `` goes through all of Flint's windows in turn, with the Agents window last, and opens it if needed. ``⇧⌘` `` goes the other way. Minimized windows are skipped.
+
 > [!WARNING]
 > Sessions start without asking for approval. If the agent offers such a mode, Flint turns it on, so the agent edits files and runs commands on its own. See [Approvals](#approvals) before you start a session in a folder you care about.
 
@@ -71,6 +73,7 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 
 | Key               | Action                                |
 | ----------------- | ------------------------------------- |
+| ``⌘` ``, ``⇧⌘` `` | Next or previous window               |
 | `⌘N`              | New session                           |
 | `⌘W`              | Close the session                     |
 | `⇧⌘]`, `⇧⌘[`      | Next or previous session              |

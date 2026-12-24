@@ -3160,6 +3160,23 @@ impl AgentThread {
                     return Some((first.clone(), source));
                 }
                 let known = known.get(first.path());
+                // Combining excerpts searches all their texts, too slow to repeat for every
+                // file each time the agent touches one.
+                if let Some((diff, known)) = known
+                    && !known.waits_for_edits
+                    && known.edits.len() == source.edits.len()
+                    && known
+                        .edits
+                        .iter()
+                        .zip(&source.edits)
+                        .all(|(known, edit)| Arc::ptr_eq(known, edit))
+                {
+                    if diff.state == DiffState::Pending {
+                        pending.push(diff.file.clone());
+                    }
+                    source.combined = known.combined.clone();
+                    return Some((ComputedDiff::clone(diff), source));
+                }
                 if !are_whole_files(&edits) {
                     let mut excerpts = Vec::new();
                     for (sent, combined) in combined_excerpts(&edits) {
@@ -3189,23 +3206,12 @@ impl AgentThread {
                     source.waits_for_edits = joined.state == DiffState::Pending;
                     return Some((joined, source));
                 }
-                let unchanged = known.filter(|(_, known)| {
-                    known.edits.len() == source.edits.len()
-                        && known
-                            .edits
-                            .iter()
-                            .zip(&source.edits)
-                            .all(|(known, edit)| Arc::ptr_eq(known, edit))
-                });
-                let diff = match unchanged {
-                    Some((diff, _)) => ComputedDiff::clone(diff),
-                    None => ComputedDiff::deferred(FileDiff {
-                        path: first.file.path.clone(),
-                        old_text: first.file.old_text.clone(),
-                        new_text: latest.file.new_text.clone(),
-                    })
-                    .replacing(known.map(|(diff, _)| *diff)),
-                };
+                let diff = ComputedDiff::deferred(FileDiff {
+                    path: first.file.path.clone(),
+                    old_text: first.file.old_text.clone(),
+                    new_text: latest.file.new_text.clone(),
+                })
+                .replacing(known.map(|(diff, _)| *diff));
                 if diff.state == DiffState::Pending {
                     pending.push(diff.file.clone());
                 }

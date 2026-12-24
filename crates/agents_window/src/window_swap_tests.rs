@@ -305,6 +305,107 @@ async fn cmd_i_swaps_the_editor_and_the_agents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn cmd_backtick_opens_the_agents_and_goes_on_to_the_editor(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    let editor_frame = cx.window_bounds(editor);
+
+    press(editor, "cmd-`", cx);
+    let agents = agents_window(cx);
+    assert_swapped(agents.into(), editor, editor_frame, cx);
+    let selected_folder = agents
+        .read_with(cx, |this, _| this.selected_folder.clone())
+        .expect("the agents window is open");
+    assert_eq!(selected_folder, Some(PathBuf::from("/code/app")));
+
+    press(agents.into(), "cmd-`", cx);
+    assert_swapped(editor, agents.into(), editor_frame, cx);
+    press(editor, "cmd-~", cx);
+    assert_swapped(agents.into(), editor, editor_frame, cx);
+    press(agents.into(), "cmd-~", cx);
+    assert_swapped(editor, agents.into(), editor_frame, cx);
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
+async fn cmd_backtick_goes_through_every_window(cx: &mut TestAppContext) {
+    let Setup { app_state, editor } = setup(cx).await;
+    let editor_frame = cx.window_bounds(editor);
+    let lib_frame = frame(500., 300., 1200., 700.);
+    let lib_editor = open_editor(&app_state, "/code/lib", lib_frame, cx).await;
+    // Any other window of the app, such as the settings.
+    let settings: AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    editor
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the editor is open");
+    cx.run_until_parked();
+
+    press(editor, "cmd-`", cx);
+    assert_eq!(active_window(cx), Some(lib_editor));
+    press(lib_editor, "cmd-`", cx);
+    assert_eq!(active_window(cx), Some(settings));
+    press(settings, "cmd-~", cx);
+    assert_eq!(active_window(cx), Some(lib_editor));
+    press(lib_editor, "cmd-~", cx);
+    assert_eq!(active_window(cx), Some(editor));
+
+    press(editor, "cmd-~", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    assert_swapped(agents, editor, editor_frame, cx);
+    press(agents, "cmd-~", cx);
+    assert_eq!(active_window(cx), Some(settings));
+    press(settings, "cmd-~", cx);
+    assert_eq!(active_window(cx), Some(lib_editor));
+    assert_eq!(cx.window_bounds(lib_editor), lib_frame);
+
+    // The agents move on to the place of the editor the user comes from now.
+    press(lib_editor, "cmd-`", cx);
+    press(settings, "cmd-`", cx);
+    assert_eq!(active_window(cx), Some(agents));
+    press(agents, "cmd-`", cx);
+    assert_swapped(editor, agents, editor_frame, cx);
+    assert!(cx.is_window_on_screen(lib_editor));
+    assert_eq!(cx.window_bounds(lib_editor), lib_frame);
+}
+
+#[gpui::test]
+async fn cmd_backtick_leaves_minimized_editors_in_the_dock(cx: &mut TestAppContext) {
+    let Setup { app_state, editor } = setup(cx).await;
+    let editor_frame = cx.window_bounds(editor);
+    let minimized = open_editor(&app_state, "/code/lib", frame(500., 300., 1200., 700.), cx).await;
+    minimized
+        .update(cx, |_, window, _| window.minimize_window())
+        .expect("the editor is open");
+    editor
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the editor is open");
+    cx.run_until_parked();
+
+    press(editor, "cmd-`", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    assert_swapped(agents, editor, editor_frame, cx);
+    press(agents, "cmd-`", cx);
+    assert_swapped(editor, agents, editor_frame, cx);
+    assert!(cx.is_window_minimized(minimized));
+}
+
+#[gpui::test]
+async fn cmd_backtick_opens_an_editor_when_only_the_agents_are_left(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-`", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    let agents_frame = cx.window_bounds(agents);
+    editor
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the editor is open");
+    cx.run_until_parked();
+
+    press(agents, "cmd-`", cx);
+    let new_editor = active_window(cx).expect("the new editor is active");
+    assert!(new_editor.downcast::<MultiWorkspace>().is_some());
+    assert_swapped(new_editor, agents, agents_frame, cx);
+}
+
+#[gpui::test]
 async fn the_agents_open_where_the_editor_is(cx: &mut TestAppContext) {
     let Setup { editor, .. } = setup(cx).await;
     for editor_frame in [
