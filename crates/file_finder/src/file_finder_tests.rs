@@ -3601,6 +3601,91 @@ async fn test_worktree_entry_updates_are_coalesced(cx: &mut gpui::TestAppContext
     });
 }
 
+/// A build, a package install or an agent can change files several times a second for minutes.
+#[gpui::test]
+async fn test_search_finishes_while_files_keep_changing(cx: &mut gpui::TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/src", json!({ "lib.rs": "", "main.rs": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), ["/src".as_ref()], cx).await;
+    let (picker, _, cx) = build_find_picker(project, cx);
+    simulate_input(cx, "generated");
+
+    let mut created_file_count = 0;
+    for _ in 0..30 {
+        created_file_count += 1;
+        create_file_and_wait_for_scan(&app_state, created_file_count, cx).await;
+    }
+    picker.update(cx, |picker, _| {
+        assert!(
+            !collect_search_matches(picker).search.is_empty(),
+            "files created three seconds ago must be found while more files are created"
+        );
+    });
+
+    cx.simulate_input("_1.rs");
+    for _ in 0..5 {
+        created_file_count += 1;
+        create_file_and_wait_for_scan(&app_state, created_file_count, cx).await;
+    }
+    picker.update(cx, |picker, _| {
+        assert_eq!(
+            collect_search_matches(picker).search_paths_only().first(),
+            Some(&rel_path("generated_1.rs").into()),
+            "the typed query must be searched for while files are created"
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_confirm_opens_the_selected_file_while_files_keep_changing(
+    cx: &mut gpui::TestAppContext,
+) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/src", json!({ "lib.rs": "", "main.rs": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), ["/src".as_ref()], cx).await;
+    let (_, workspace, cx) = build_find_picker(project, cx);
+    simulate_input(cx, "main");
+    create_file_and_wait_for_scan(&app_state, 1, cx).await;
+
+    cx.dispatch_action(Confirm);
+    for file_index in 2..10 {
+        create_file_and_wait_for_scan(&app_state, file_index, cx).await;
+    }
+
+    cx.read(|cx| {
+        let active_editor = workspace
+            .read(cx)
+            .active_item_as::<Editor>(cx)
+            .expect("the selected file must open although files are still being created");
+        assert_eq!(active_editor.read(cx).title(cx), "main.rs");
+    });
+}
+
+async fn create_file_and_wait_for_scan(
+    app_state: &Arc<AppState>,
+    file_index: usize,
+    cx: &mut VisualTestContext,
+) {
+    app_state
+        .fs
+        .create_file(
+            Path::new(&format!("/src/generated_{file_index}.rs")),
+            Default::default(),
+        )
+        .await
+        .expect("the file can be created");
+    cx.executor().advance_clock(FS_WATCH_LATENCY);
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn test_search_results_refreshed_on_standalone_file_creation(cx: &mut gpui::TestAppContext) {
     let app_state = init_test(cx);
