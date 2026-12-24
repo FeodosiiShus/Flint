@@ -70,24 +70,29 @@ else
 fi
 
 cd "${publish_worktree}"
-bash script/local-ci-tests --macos --all
-CARGO_PROFILE_RELEASE_DEBUG=none CARGO_INCREMENTAL=0 \
-  CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix=${HOME}=/build" \
-  script/bundle-mac -s
-
 release_directory="${PWD}/target/${target_triple}/release"
-shopt -s nullglob
-apps=("${release_directory}/dmg/"*.app)
-shopt -u nullglob
-[[ ${#apps[@]} -eq 1 ]] || fail "expected exactly one app bundle in ${release_directory}/dmg, found ${#apps[@]}"
-script/verify-macos-document-icon "${apps[0]}"
-codesign --verify --deep --strict "${apps[0]}"
-
-files_with_home_path="$(grep -rlaF "${HOME}" "${apps[0]}" || true)"
-[[ -z "${files_with_home_path}" ]] || fail "the app contains the path of your home directory, not publishing it: ${files_with_home_path}"
-
 dmg="${release_directory}/Flint-aarch64.dmg"
-[[ -f "${dmg}" ]] || fail "DMG not found: ${dmg}"
+tested_record="${release_directory}/Flint-aarch64.tested"
+
+describe_dmg() {
+  local checksum
+  checksum="$(shasum -a 256 "${dmg}")"
+  echo "${commit} ${checksum%% *}"
+}
+
+if [[ -f "${dmg}" && -f "${tested_record}" && "$(<"${tested_record}")" == "$(describe_dmg)" ]]; then
+  echo "This commit is already built and tested, using ${dmg}"
+else
+  rm -f "${tested_record}"
+  bash script/local-ci-tests --macos --all
+  CARGO_PROFILE_RELEASE_DEBUG=none CARGO_INCREMENTAL=0 \
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix=${HOME}=/build" \
+    script/bundle-mac -s
+  files_with_home_path="$(grep -rlaF "${HOME}" "${release_directory}/dmg" || true)"
+  [[ -z "${files_with_home_path}" ]] || fail "the app contains the path of your home directory, not publishing it: ${files_with_home_path}"
+  script/test-mac-app "${dmg}"
+  describe_dmg >"${tested_record}"
+fi
 
 if [[ "${build_only}" == true ]]; then
   checksum="$(shasum -a 256 "${dmg}")"
