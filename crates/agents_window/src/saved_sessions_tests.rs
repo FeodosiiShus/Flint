@@ -1161,7 +1161,101 @@ async fn resuming_a_session_another_agent_works_in_shows_that_one(cx: &mut TestA
     window.click(&row(other));
     resume_first_past_session(&mut window);
     assert_eq!(window.active(), Some(working));
+    assert_eq!(
+        requests(&launcher, "session/load").len(),
+        0,
+        "what was typed there stays"
+    );
+    assert_eq!(composer_text(&window), "hello");
+
+    // With nothing to lose there, the agent asked goes on in it.
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        let session = this.active_session().expect("the session has an agent");
+        let composer = session.view.read(cx).composer().clone();
+        composer.update(cx, |editor, cx| editor.set_text("", window, cx));
+    });
+    window.click(&row(other));
+    resume_first_past_session(&mut window);
+    assert_eq!(window.active(), Some(working));
     assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(stored_count(&window), 2);
+}
+
+#[gpui::test]
+async fn a_session_that_gets_work_while_another_agent_loads_it_keeps_its_agent(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let working_session = recorded(Harness::ClaudeCode).1["sessionId"].clone();
+    let load = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::ClaudeCode, {
+        let working_session = working_session.clone();
+        let load = load.clone();
+        move |message, agent| match method(message) {
+            Some("session/list") => {
+                agent.respond(
+                    &message["id"],
+                    json!({"sessions": [
+                        {"sessionId": working_session, "cwd": "/code/app", "title": "long task"}
+                    ]}),
+                );
+                true
+            }
+            Some("session/load") => {
+                *load.lock() = Some(message["id"].clone());
+                true
+            }
+            Some("session/prompt") => message["params"]["prompt"][0]["text"] == "go on",
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "long task",
+        &mut window.cx,
+    );
+    let other = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "quick task",
+        &mut window.cx,
+    );
+
+    window.click(&row(other));
+    resume_first_past_session(&mut window);
+    let load_id = load.lock().take().expect("the load is pending");
+    window.click(&row(first));
+    window.type_text("go on");
+    window.press("enter");
+    assert!(status(&window).is_some_and(|status| status.is_running()));
+
+    launcher.agents.lock()[1].respond(&load_id, json!({}));
+    window.cx.run_until_parked();
+
+    let sessions = window.view.read_with(&window.cx, |this, cx| {
+        this.sessions
+            .iter()
+            .map(|session| {
+                let thread = session.thread.read(cx);
+                (
+                    session.id,
+                    thread.session_id().map(|id| id.to_string()),
+                    thread.status.is_running(),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    let working_session = working_session.as_str().map(str::to_string);
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.contains(&(first, working_session.clone(), true)));
+    assert!(
+        sessions
+            .iter()
+            .any(|(id, session, _)| *id == other && *session != working_session),
+        "the agent that asked stays in its own conversation: {sessions:?}"
+    );
     assert_eq!(stored_count(&window), 2);
 }
 

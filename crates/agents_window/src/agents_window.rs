@@ -391,6 +391,20 @@ struct AgentSession {
     _subscriptions: Vec<Subscription>,
 }
 
+impl AgentSession {
+    /// Whether stopping the agent would lose work or input, so that no other one takes over
+    /// its conversation.
+    fn keeps_its_agent(&self, cx: &App) -> bool {
+        self.thread.read(cx).status.is_running()
+            || self
+                .view
+                .read(cx)
+                .composer_area
+                .read(cx)
+                .has_unsent_messages(cx)
+    }
+}
+
 impl From<&ThreadMetadata> for PastSession {
     fn from(thread: &ThreadMetadata) -> Self {
         Self {
@@ -2188,7 +2202,7 @@ impl AgentsWindow {
             .cloned()
             .filter(|stored| {
                 self.session(stored.id)
-                    .is_none_or(|session| !session.thread.read(cx).status.is_running())
+                    .is_none_or(|session| !session.keeps_its_agent(cx))
             });
         let next_id = stored
             .as_ref()
@@ -2220,8 +2234,9 @@ impl AgentsWindow {
         cx.notify();
     }
 
-    /// The session whose agent works in the stored one `session_id`, other than `own_thread`.
-    fn running_session(
+    /// The session that keeps the stored one `session_id` to its own agent, other than the one
+    /// of `own_thread`.
+    fn kept_session(
         &self,
         harness: Harness,
         session_id: &str,
@@ -2235,8 +2250,7 @@ impl AgentsWindow {
             .id;
         self.session(stored)
             .filter(|session| {
-                session.thread.entity_id() != own_thread
-                    && session.thread.read(cx).status.is_running()
+                session.thread.entity_id() != own_thread && session.keeps_its_agent(cx)
             })
             .map(|session| session.id)
     }
@@ -2723,7 +2737,7 @@ impl AgentsWindow {
             thread.set_show_running_session(move |session_id, cx| {
                 let running = agents_window
                     .read_with(cx, |this, cx| {
-                        this.running_session(harness, session_id, own_thread, cx)
+                        this.kept_session(harness, session_id, own_thread, cx)
                     })
                     .ok()
                     .flatten();

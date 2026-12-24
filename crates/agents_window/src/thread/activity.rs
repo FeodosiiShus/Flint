@@ -536,6 +536,18 @@ impl AgentThread {
             return;
         };
         self.loading_id += 1;
+        // Asked again, as the other agent may have got work while this one loaded the session.
+        let end = match (&loading, self.session_id.clone(), end) {
+            (Loading::Switch(_), Some(session_id), LoadingEnd::Opened)
+                if self.shows_running_session(&session_id.0, cx) =>
+            {
+                if self.features.close {
+                    self.close_session(session_id, cx);
+                }
+                LoadingEnd::Failed("Another agent went on in that conversation.".into())
+            }
+            (_, _, end) => end,
+        };
         let succeeded = matches!(end, LoadingEnd::Opened);
         let change = match &loading {
             Loading::First | Loading::Restored => Some(SessionChange::Started),

@@ -470,12 +470,13 @@ impl AgentThread {
     }
 
     /// Has `show` asked before this thread's agent goes on in another stored session. It shows
-    /// the session where another agent works in it, and says whether one does.
+    /// the session where another agent works in it or holds unsent input, and says whether one
+    /// does.
     pub fn set_show_running_session(&mut self, show: impl Fn(&str, &mut App) -> bool + 'static) {
         self.show_running_session = Some(Box::new(show));
     }
 
-    /// Whether another agent works in the stored session `session_id`, which shows then: two of
+    /// Whether another agent keeps the stored session `session_id`, which shows then: two of
     /// them would write to the same conversation.
     pub(in crate::thread) fn shows_running_session(&self, session_id: &str, cx: &mut App) -> bool {
         self.show_running_session
