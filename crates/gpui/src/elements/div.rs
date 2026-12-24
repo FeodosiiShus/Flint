@@ -4084,7 +4084,14 @@ impl GroupHitboxes {
     }
 
     pub fn pop(name: &SharedString, cx: &mut App) {
-        cx.default_global::<Self>().0.get_mut(name).unwrap().pop();
+        let groups = &mut cx.default_global::<Self>().0;
+        if let Some(hitboxes) = groups.get_mut(name) {
+            hitboxes.pop();
+            // Rows are groups named after what they show, so names kept here would add up.
+            if hitboxes.is_empty() {
+                groups.remove(name);
+            }
+        }
     }
 }
 
@@ -4551,6 +4558,12 @@ mod tests {
             .unwrap();
         assert_eq!(anonymous_paint_count.get(), 0);
         assert_eq!(stateful_width.get(), px(10.));
+        cx.update(|cx| {
+            assert!(
+                cx.default_global::<GroupHitboxes>().0.is_empty(),
+                "a group is forgotten once it is painted"
+            )
+        });
 
         let move_mouse = |cx: &mut TestAppContext, position| {
             cx.update_window(window, |_, window, cx| {
