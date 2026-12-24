@@ -310,11 +310,11 @@ class RecordTest(unittest.TestCase):
             ],
         }
 
-    def report(self, index, exit_code, junit="<testsuites/>"):
-        directory = self.directory / f"junit-{index}"
-        directory.mkdir()
-        (directory / "exit-code").write_text(f"{exit_code}\n")
-        (directory / "junit.xml").write_text(junit)
+    def report(self, index, exit_code, junit="<testsuites/>", folder=True):
+        directory = self.directory / f"junit-{index}" if folder else self.directory
+        directory.mkdir(exist_ok=True)
+        (directory / f"exit-code-{index}").write_text(f"{exit_code}\n")
+        (directory / f"junit-{index}.xml").write_text(junit)
 
     def passed(self, jobs=None):
         return ci_plan.passed_keys(self.plan, self.directory, jobs or {})
@@ -336,6 +336,14 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(self.passed(), set())
         self.report(2, 0)
         self.assertEqual(self.passed(), {"key-ui"})
+
+    def test_a_single_report_is_downloaded_without_a_folder(self):
+        self.report(0, 100, JUNIT.format(panel='<failure type="test failure"/>'), folder=False)
+        self.assertEqual(self.passed(), {"key-engine"})
+
+    def test_a_single_report_counts_only_for_its_own_shard(self):
+        self.report(1, 0, folder=False)
+        self.assertEqual(self.passed(), set())
 
     def test_a_shard_without_a_report_records_nothing(self):
         self.assertEqual(self.passed(), set())

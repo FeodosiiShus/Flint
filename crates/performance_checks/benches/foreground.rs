@@ -81,8 +81,8 @@ fn type_in_composer(mut agents: OpenAgents) -> OpenAgents {
 }
 
 #[library_benchmark]
-#[bench::steps_10(args = (10), setup = OpenAgents::with_conversation)]
-#[bench::steps_400(args = (400), setup = OpenAgents::with_conversation)]
+#[bench::steps_10(args = (10), setup = OpenAgents::with_still_conversation)]
+#[bench::steps_400(args = (400), setup = OpenAgents::with_still_conversation)]
 fn scroll_conversation(mut agents: OpenAgents) -> OpenAgents {
     agents.scroll(SCROLLED_FRAMES, -PIXELS_PER_FRAME);
     agents
