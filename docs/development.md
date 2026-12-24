@@ -33,7 +33,9 @@ The tests run in GitHub Actions for every pull request, so there is no need to r
 script/ci-watch checks
 ```
 
-It stops at the first failed job and prints the reason.
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count.
+
+`script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
 To debug a test by hand:
 

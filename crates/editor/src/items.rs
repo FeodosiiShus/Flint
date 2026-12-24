@@ -957,7 +957,7 @@ impl Item for Editor {
             .map(|handle| handle.read(cx).base_buffer().unwrap_or(handle.clone()))
             .collect::<HashSet<_>>();
 
-        let buffers_to_save = if self.buffer.read(cx).is_singleton() && !options.autosave {
+        let mut buffers_to_save = if self.buffer.read(cx).is_singleton() && !options.autosave {
             buffers
         } else {
             buffers
@@ -967,10 +967,18 @@ impl Item for Editor {
                 // `save_as`. Trying to save it here errors and aborts the whole save.
                 .filter(|buffer| {
                     let buffer = buffer.read(cx);
-                    buffer.is_dirty() && !buffer.read_only() && buffer.file().is_some()
+                    (buffer.is_dirty() || (options.format && buffer.needs_format_after_autosave()))
+                        && !buffer.read_only()
+                        && buffer.file().is_some()
                 })
-                .collect()
+                .collect::<HashSet<_>>()
         };
+        let skips_formatting = options.autosave && !options.format;
+        if !skips_formatting {
+            for buffer in &buffers_to_save {
+                buffer.update(cx, |buffer, _| buffer.clear_autosaved_without_formatting());
+            }
+        }
 
         let format_trigger = if options.force_format {
             FormatTrigger::Manual
@@ -997,12 +1005,34 @@ impl Item for Editor {
                 }
             }
 
+            if options.autosave && options.format {
+                // Formatting takes time, and an autosave neither writes a file that it left
+                // unchanged nor overwrites one that changed on disk meanwhile.
+                buffers_to_save.retain(|buffer| {
+                    buffer.read_with(cx, |buffer, _| buffer.is_dirty() && !buffer.has_conflict())
+                });
+            }
+
             if !buffers_to_save.is_empty() {
-                project
-                    .update(cx, |project, cx| {
-                        project.save_buffers(buffers_to_save.clone(), cx)
+                let saved_versions = buffers_to_save
+                    .iter()
+                    .map(|buffer| {
+                        (
+                            buffer.clone(),
+                            buffer.read_with(cx, |buffer, _| buffer.version()),
+                        )
                     })
+                    .collect::<Vec<_>>();
+                project
+                    .update(cx, |project, cx| project.save_buffers(buffers_to_save, cx))
                     .await?;
+                if skips_formatting {
+                    for (buffer, version) in saved_versions {
+                        buffer.update(cx, |buffer, _| {
+                            buffer.did_autosave_without_formatting(version)
+                        });
+                    }
+                }
             }
 
             Ok(())

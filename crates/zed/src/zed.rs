@@ -4075,6 +4075,202 @@ mod tests {
         );
     }
 
+    async fn open_file_in_new_workspace(
+        app_state: &Arc<AppState>,
+        contents: &str,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, VisualTestContext) {
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "file.txt": contents }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let editor = workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/root/file.txt")),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    async fn file_on_disk(app_state: &Arc<AppState>) -> String {
+        app_state
+            .fs
+            .load(Path::new(path!("/root/file.txt")))
+            .await
+            .unwrap()
+    }
+
+    fn wait_for_autosave(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+
+    fn switch_to_another_application(cx: &mut VisualTestContext) {
+        cx.deactivate_window();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_typing_reaches_the_disk_after_a_pause_with_the_default_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("first ");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.simulate_input("second ");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(
+            file_on_disk(&app_state).await,
+            "contents",
+            "the file isn't written while the user keeps typing"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(
+            file_on_disk(&app_state).await,
+            // Formatting would have added a final newline.
+            "first second contents"
+        );
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_dirty(cx)));
+    }
+
+    #[gpui::test]
+    async fn test_switching_to_another_application_formats_an_autosaved_file_once(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+        let write_count = || {
+            app_state
+                .fs
+                .as_fake()
+                .write_count_for_path(path!("/root/file.txt"))
+        };
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents  ");
+
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents\n");
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "edited contents\n");
+            assert!(!editor.is_dirty(cx));
+        });
+
+        let writes = write_count();
+        wait_for_autosave(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        switch_to_another_application(cx);
+        assert_eq!(write_count(), writes, "nothing was edited since");
+
+        // An edit that leaves nothing to format is written once, by the autosave.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_input("again ");
+        wait_for_autosave(cx);
+        assert_eq!(write_count(), writes + 1);
+        switch_to_another_application(cx);
+        assert_eq!(write_count(), writes + 1);
+    }
+
+    #[gpui::test]
+    async fn test_idle_formats_an_autosaved_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        cx.executor().advance_clock(Duration::from_secs(14));
+        cx.run_until_parked();
+        assert_eq!(file_on_disk(&app_state).await, "edited contents  ");
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(file_on_disk(&app_state).await, "edited contents\n");
+    }
+
+    #[gpui::test]
+    async fn test_switching_away_leaves_files_alone_that_were_not_edited(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+
+        switch_to_another_application(&mut cx);
+        assert_eq!(file_on_disk(&app_state).await, "contents  ");
+    }
+
+    #[gpui::test]
+    async fn test_switching_away_leaves_files_alone_that_changed_on_disk(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"from an agent  ".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "from an agent  ");
+        });
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "from an agent  ");
+
+        // Unsaved edits on top of a change on disk are a conflict.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_input("unsaved ");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"agent again  ".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert!(editor.has_conflict(cx)));
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "agent again  ");
+    }
+
+    #[gpui::test]
+    async fn test_switching_away_respects_saving_without_formatting(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        cx.dispatch_action(workspace::SaveWithoutFormat);
+        cx.run_until_parked();
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents  ");
+    }
+
     #[gpui::test]
     async fn test_editor_zoom_with_scroll_wheel(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
