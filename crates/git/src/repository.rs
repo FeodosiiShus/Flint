@@ -5646,7 +5646,7 @@ impl GitRepository for RealGitRepository {
                     command.env(LITERAL_PATHSPECS_ENV, "1");
                 }
                 let output = ensure_git_success(command.output().await?)?;
-                let stdout = String::from_utf8(output.stdout)?;
+                let stdout = String::from_utf8_lossy(&output.stdout);
                 Ok(crate::status::parse_numstat(&stdout))
             })
             .boxed()
