@@ -48,6 +48,8 @@ mod macos {
     const POLL_INTERVAL: Duration = Duration::from_millis(50);
     /// How long a window has to stay in front, so that a late reordering is noticed.
     const SETTLE_TIME: Duration = Duration::from_millis(300);
+    const FULLSCREEN_ANIMATION: Duration = Duration::from_millis(1500);
+    const FULLSCREEN_STYLE: NSUInteger = 1 << 14;
 
     struct Test {
         name: &'static str,
@@ -82,6 +84,20 @@ mod macos {
         Test {
             name: "simple_full_screen_moves_along",
             run: |cx| simple_full_screen_moves_along(cx).boxed_local(),
+        },
+        Test {
+            name: "native_full_screen_shows_both_windows_in_one_space",
+            run: |cx| native_full_screen_shows_both_windows_in_one_space(cx).boxed_local(),
+        },
+        Test {
+            name: "a_switch_during_the_full_screen_animation_waits_for_its_end",
+            run: |cx| a_switch_during_the_full_screen_animation_waits_for_its_end(cx).boxed_local(),
+        },
+        Test {
+            name: "closing_a_window_in_a_shared_full_screen_space_shows_the_other",
+            run: |cx| {
+                closing_a_window_in_a_shared_full_screen_space_shows_the_other(cx).boxed_local()
+            },
         },
         Test {
             name: "a_window_with_a_sheet_is_hidden_once_the_sheet_ends",
@@ -339,6 +355,64 @@ mod macos {
                 .await;
             cx.background_executor().timer(SETTLE_TIME).await;
             self.frame()
+        }
+
+        fn alpha(&self) -> f64 {
+            // SAFETY: see `is_visible`.
+            unsafe { msg_send![self.native, alphaValue] }
+        }
+
+        fn owns_fullscreen_space(&self) -> bool {
+            // SAFETY: see `is_visible`.
+            let style_mask: NSUInteger = unsafe { msg_send![self.native, styleMask] };
+            style_mask & FULLSCREEN_STYLE != 0
+        }
+
+        fn is_on_active_space(&self) -> bool {
+            // SAFETY: see `is_visible`.
+            let is_on_active_space: BOOL = unsafe { msg_send![self.native, isOnActiveSpace] };
+            is_on_active_space == YES
+        }
+
+        async fn assert_covers(
+            &self,
+            host: &Self,
+            frame: [f64; 4],
+            has_key_status: bool,
+            cx: &mut AsyncApp,
+        ) -> Result<()> {
+            let covers = || {
+                self.is_visible()
+                    && self.frame() == frame
+                    && self.is_in_front()
+                    && self.is_on_active_space()
+                    && host.is_on_active_space()
+                    && host.owns_fullscreen_space()
+                    && !self.owns_fullscreen_space()
+                    && host.alpha() == 0.
+                    && (!has_key_status || self.is_key())
+            };
+            let is_covered = wait_until(covers, cx).await;
+            let reports_fullscreen = self
+                .handle
+                .update(cx, |_, window, _| window.is_fullscreen())?;
+            ensure!(
+                is_covered && reports_fullscreen,
+                "{} should cover {} at {frame:?} in the same Space: visible {}, frame {:?}, in \
+                 front {}, on the active Space {} and {}, own Space {}, alpha of the other {}, \
+                 key {}, reports full screen {reports_fullscreen}",
+                self.name,
+                host.name,
+                self.is_visible(),
+                self.frame(),
+                self.is_in_front(),
+                self.is_on_active_space(),
+                host.is_on_active_space(),
+                self.owns_fullscreen_space(),
+                host.alpha(),
+                self.is_key(),
+            );
+            Ok(())
         }
 
         /// Whether the window server asks the window for frames.
@@ -699,6 +773,167 @@ mod macos {
         editor
             .assert_replaces(&agents, frame, has_key_status, cx)
             .await
+    }
+
+    async fn native_full_screen_shows_both_windows_in_one_space(cx: &mut AsyncApp) -> Result<()> {
+        let Pair {
+            editor,
+            agents,
+            frame,
+            has_key_status,
+        } = open_pair(WindowOptions::default(), cx).await?;
+        editor
+            .handle
+            .update(cx, |_, window, _| window.toggle_fullscreen())?;
+        if !wait_until(|| editor.owns_fullscreen_space(), cx).await {
+            println!("SKIPPED, because this macOS session has no native full screen");
+            return Ok(());
+        }
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        let screen_frame = editor.frame();
+
+        for _ in 0..2 {
+            agents.take_place_of(&editor, cx)?;
+            agents
+                .assert_covers(&editor, screen_frame, has_key_status, cx)
+                .await?;
+            editor.take_place_of(&agents, cx)?;
+            ensure!(
+                wait_until(
+                    || editor.alpha() == 1.
+                        && editor.is_in_front()
+                        && !agents.is_visible()
+                        && (!has_key_status || editor.is_key()),
+                    cx
+                )
+                .await,
+                "the editor should be back: alpha {}, in front {}, the agents window visible {}, \
+                 key {}",
+                editor.alpha(),
+                editor.is_in_front(),
+                agents.is_visible(),
+                editor.is_key(),
+            );
+        }
+
+        agents.take_place_of(&editor, cx)?;
+        agents
+            .assert_covers(&editor, screen_frame, has_key_status, cx)
+            .await?;
+        agents
+            .handle
+            .update(cx, |_, window, _| window.toggle_fullscreen())?;
+        ensure!(
+            wait_until(|| !editor.owns_fullscreen_space(), cx).await,
+            "leaving full screen from the agents window should end the shared Space"
+        );
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        agents
+            .assert_replaces(&editor, frame, has_key_status, cx)
+            .await?;
+        editor.take_place_of(&agents, cx)?;
+        editor
+            .assert_replaces(&agents, frame, has_key_status, cx)
+            .await
+    }
+
+    async fn a_switch_during_the_full_screen_animation_waits_for_its_end(
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let Pair {
+            editor,
+            agents,
+            has_key_status,
+            ..
+        } = open_pair(WindowOptions::default(), cx).await?;
+        editor
+            .handle
+            .update(cx, |_, window, _| window.toggle_fullscreen())?;
+        if !wait_until(|| editor.owns_fullscreen_space(), cx).await {
+            println!("SKIPPED, because this macOS session has no native full screen");
+            return Ok(());
+        }
+        agents.take_place_of(&editor, cx)?;
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        agents
+            .assert_covers(&editor, editor.frame(), has_key_status, cx)
+            .await
+    }
+
+    async fn closing_a_window_in_a_shared_full_screen_space_shows_the_other(
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let Pair {
+            editor,
+            agents,
+            frame,
+            has_key_status,
+        } = open_pair(WindowOptions::default(), cx).await?;
+        let second_agents = TestWindow::open_with(
+            "the second agents window",
+            WindowOptions {
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+        )?;
+        editor
+            .handle
+            .update(cx, |_, window, _| window.toggle_fullscreen())?;
+        if !wait_until(|| editor.owns_fullscreen_space(), cx).await {
+            println!("SKIPPED, because this macOS session has no native full screen");
+            return Ok(());
+        }
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        let screen_frame = editor.frame();
+
+        agents.take_place_of(&editor, cx)?;
+        agents
+            .assert_covers(&editor, screen_frame, has_key_status, cx)
+            .await?;
+        agents
+            .handle
+            .update(cx, |_, window, _| window.remove_window())?;
+        ensure!(
+            wait_until(
+                || editor.alpha() == 1.
+                    && editor.owns_fullscreen_space()
+                    && (!has_key_status || editor.is_key()),
+                cx
+            )
+            .await,
+            "closing the window in front should show the editor in full screen again: alpha {}, \
+             key {}",
+            editor.alpha(),
+            editor.is_key(),
+        );
+
+        second_agents.take_place_of(&editor, cx)?;
+        second_agents
+            .assert_covers(&editor, screen_frame, has_key_status, cx)
+            .await?;
+        editor
+            .handle
+            .update(cx, |_, window, _| window.remove_window())?;
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        ensure!(
+            wait_until(
+                || second_agents.is_visible()
+                    && second_agents.frame() == frame
+                    && second_agents.is_on_active_space()
+                    && (!has_key_status || second_agents.is_key()),
+                cx
+            )
+            .await,
+            "closing the editor should leave the agents window at {frame:?}: visible {}, frame \
+             {:?}, on the active Space {}, key {}",
+            second_agents.is_visible(),
+            second_agents.frame(),
+            second_agents.is_on_active_space(),
+            second_agents.is_key(),
+        );
+        Ok(())
     }
 
     async fn a_window_with_a_sheet_is_hidden_once_the_sheet_ends(cx: &mut AsyncApp) -> Result<()> {
