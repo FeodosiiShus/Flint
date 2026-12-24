@@ -3280,6 +3280,19 @@ impl LocalSnapshot {
         is_dir: bool,
         fs: &dyn Fs,
     ) -> IgnoreStack {
+        self.ignore_stack_for_abs_path_in_batch(abs_path, is_dir, &mut HashMap::default(), fs)
+            .await
+    }
+
+    /// `is_repo_root_by_dir` remembers which directories contain a git directory, so that
+    /// loading thousands of files doesn't check the ancestors they share again for each file.
+    async fn ignore_stack_for_abs_path_in_batch(
+        &self,
+        abs_path: &Path,
+        is_dir: bool,
+        is_repo_root_by_dir: &mut HashMap<PathBuf, bool>,
+        fs: &dyn Fs,
+    ) -> IgnoreStack {
         let mut new_ignores = Vec::new();
         let mut repo_excludes = Vec::new();
         let mut repo_root = None;
@@ -3299,10 +3312,18 @@ impl LocalSnapshot {
                 repo_excludes.push(repo_exclude.clone());
             }
 
-            let is_repo_root = fs
-                .metadata(&ancestor.join(DOT_GIT))
-                .await
-                .is_ok_and(|metadata| metadata.is_some());
+            let is_repo_root = if index == 0 && !is_dir {
+                false
+            } else if let Some(is_repo_root) = is_repo_root_by_dir.get(ancestor) {
+                *is_repo_root
+            } else {
+                let is_repo_root = fs
+                    .metadata(&ancestor.join(DOT_GIT))
+                    .await
+                    .is_ok_and(|metadata| metadata.is_some());
+                is_repo_root_by_dir.insert(ancestor.to_path_buf(), is_repo_root);
+                is_repo_root
+            };
             if is_repo_root {
                 if repo_root.is_none() {
                     repo_root = Some(Arc::from(ancestor));
@@ -6024,13 +6045,19 @@ impl BackgroundScanner {
             paths_to_process.push((path, metadata, removed_descendant_paths));
         }
 
+        let mut is_repo_root_by_dir = HashMap::default();
         for (path, metadata, removed_descendant_abs_paths) in paths_to_process {
             let abs_path: Arc<Path> = root_abs_path.join(path.as_std_path()).into();
             match metadata {
                 Ok(Some((metadata, canonical_path))) => {
                     let ignore_stack = state
                         .snapshot
-                        .ignore_stack_for_abs_path(&abs_path, metadata.is_dir, self.fs.as_ref())
+                        .ignore_stack_for_abs_path_in_batch(
+                            &abs_path,
+                            metadata.is_dir,
+                            &mut is_repo_root_by_dir,
+                            self.fs.as_ref(),
+                        )
                         .await;
                     let is_external = !canonical_path.starts_with(&root_canonical_path);
                     let entry_id = state.entry_id_for(self.next_entry_id.as_ref(), path, &metadata);

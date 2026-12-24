@@ -2257,6 +2257,89 @@ async fn test_a_batch_of_changed_files_checks_each_ancestor_for_a_repository_onc
 }
 
 #[gpui::test]
+async fn test_a_batch_of_events_notices_added_and_removed_nested_repositories(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let home = paths::home_dir();
+    let project = home.join("project");
+    let fs = FakeFs::new(cx.background_executor.clone());
+    // `/build` is resolved against the innermost repository that contains the file.
+    fs.insert_tree(
+        home,
+        json!({
+            ".config": { "git": { "ignore": "/build\n" } },
+            "project": {
+                ".git": {},
+                "vendor": { "library": { "main.c": "" }, "other": { "main.c": "" } },
+            },
+        }),
+    )
+    .await;
+    let tree = Worktree::local(
+        project.clone(),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+    cx.run_until_parked();
+
+    let nested_git_directory = project.join("vendor/library/.git");
+    let write_to_both_directories = async || {
+        for directory in ["vendor/library", "vendor/other"] {
+            for name in ["main.c", "build"] {
+                fs.write(&project.join(directory).join(name), b"changed")
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    let expect_ignored = |ignored: bool, cx: &mut TestAppContext| {
+        tree.read_with(cx, |tree, _| {
+            let is_ignored = |path| tree.entry_for_path(rel_path(path)).unwrap().is_ignored;
+            assert_eq!(is_ignored("vendor/library/build"), ignored);
+            assert!(!is_ignored("vendor/library/main.c"));
+            assert!(!is_ignored("vendor/other/build"));
+            assert_eq!(
+                tree.as_local().unwrap().repositories().len(),
+                if ignored { 2 } else { 1 }
+            );
+        });
+    };
+
+    for _ in 0..2 {
+        fs.pause_events();
+        write_to_both_directories().await;
+        fs.create_dir(&nested_git_directory).await.unwrap();
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+        expect_ignored(true, cx);
+
+        fs.pause_events();
+        write_to_both_directories().await;
+        fs.remove_dir(
+            &nested_git_directory,
+            RemoveOptions {
+                recursive: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+        expect_ignored(false, cx);
+    }
+}
+
+#[gpui::test]
 async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
     init_test(cx);
     stop_excluding_node_modules(cx);
