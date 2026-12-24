@@ -3858,7 +3858,8 @@ mod tests {
         VisualTestContext, bounds, point, size,
     };
     use parking_lot::Mutex;
-    use util::{shell::Shell, shell_builder::ShellBuilder};
+    use serde_json::json;
+    use util::{shell::Shell, shell_builder::ShellBuilder, test::TempTree};
 
     #[test]
     fn test_init_command_startup_marker_commands_do_not_contain_marker() {
@@ -6826,6 +6827,186 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// Changes into a subfolder in a real shell, runs `command`, which has to print `main.rs` in
+    /// the top left corner, and returns the folder in which a secondary click looks for the file.
+    #[cfg(unix)]
+    async fn directory_of_clicked_link_after(
+        command: &str,
+        cx: &mut TestAppContext,
+    ) -> (Option<PathBuf>, PathBuf) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let tree = TempTree::new(json!({ "nested": {} }));
+        let root = tree.path().canonicalize().unwrap();
+        let nested = root.join("nested");
+        let builder = cx
+            .update(|cx| {
+                TerminalBuilder::new(
+                    Some(root),
+                    TerminalMode::interactive(),
+                    Shell::Program("/bin/sh".to_string()),
+                    HashMap::default(),
+                    SettingsCursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    vec!["[^ ]+".to_string()],
+                    Duration::from_secs(1),
+                    false,
+                    0,
+                    cx,
+                    vec![],
+                    PathStyle::local(),
+                )
+            })
+            .await
+            .unwrap();
+        let terminal = cx.new(|cx| builder.subscribe(cx));
+        let opened = Arc::new(Mutex::new(None));
+        cx.update(|cx| {
+            let opened = opened.clone();
+            cx.subscribe(&terminal, move |_, event, _| {
+                if let Event::Open(MaybeNavigationTarget::PathLike(target)) = event {
+                    *opened.lock() = Some(target.clone());
+                }
+            })
+        })
+        .detach();
+        let window = cx.add_empty_window();
+        let run = |command: &str, window: &mut VisualTestContext| {
+            terminal.update(window, |terminal, _| {
+                terminal.input(format!("{command}\r").into_bytes())
+            });
+        };
+        let draw = |window: &mut VisualTestContext| {
+            terminal.update_in(window, |terminal, window, cx| terminal.sync(window, cx));
+        };
+
+        terminal.update(window, |terminal, _| {
+            terminal.set_size(TerminalBounds::new(
+                px(20.),
+                px(10.),
+                bounds(point(px(0.), px(0.)), size(px(800.), px(480.))),
+            ))
+        });
+        draw(window);
+        run("seq 1 60", window);
+        assert_content_eventually(&terminal, "59\n60", window).await;
+        run("cd nested", window);
+        run("echo moved", window);
+        for _ in 0..500 {
+            if terminal.read_with(window, |terminal, _| terminal.working_directory())
+                == Some(nested.clone())
+            {
+                break;
+            }
+            window
+                .background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(
+            terminal.read_with(window, |terminal, _| terminal.working_directory()),
+            Some(nested.clone())
+        );
+        draw(window);
+
+        run(command, window);
+        for _ in 0..500 {
+            if terminal
+                .read_with(window, |terminal, _| terminal.get_content())
+                .starts_with("main.rs")
+            {
+                break;
+            }
+            window
+                .background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        draw(window);
+        assert!(
+            terminal
+                .read_with(window, |terminal, _| terminal.get_content())
+                .starts_with("main.rs")
+        );
+
+        let position = point(px(15.), px(10.));
+        terminal.update(window, |terminal, cx| {
+            terminal.mouse_down(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::secondary_key(),
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                MouseInputMode::ReportToTerminal,
+                cx,
+            );
+            terminal.mouse_up(
+                &MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::secondary_key(),
+                    click_count: 1,
+                },
+                cx,
+            );
+        });
+        draw(window);
+        window.run_until_parked();
+
+        let target = opened.lock().clone().expect("the click opens the file");
+        assert_eq!(target.maybe_path, "main.rs");
+        (target.working_directory, nested)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_link_in_a_full_screen_program_resolves_in_its_directory(cx: &mut TestAppContext) {
+        let (directory, expected) =
+            directory_of_clicked_link_after("printf '\\033[?1049h\\033[Hmain.rs'; sleep 30", cx)
+                .await;
+        assert_eq!(directory, Some(expected));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_link_after_a_program_cleared_the_scrollback_resolves_in_the_current_directory(
+        cx: &mut TestAppContext,
+    ) {
+        let (directory, expected) = directory_of_clicked_link_after(
+            "printf '\\033[H\\033[2J\\033[3Jmain.rs'; sleep 30",
+            cx,
+        )
+        .await;
+        assert_eq!(directory, Some(expected));
+    }
+
+    #[gpui::test]
+    async fn test_output_does_not_copy_the_selected_text_on_every_frame(cx: &mut TestAppContext) {
+        let (terminal, window) = init_terminal_test_with_window(cx, b"");
+        let lines = (0..2000).map(|line| format!("line {line}\n")).join("");
+        terminal.update_in(window, |terminal, window, cx| {
+            terminal.write_output(lines.as_bytes(), cx);
+            terminal.select_all();
+            terminal.sync(window, cx);
+        });
+
+        alacritty::SELECTION_COPIES.with(|copies| copies.set(0));
+        for _ in 0..10 {
+            terminal.update_in(window, |terminal, window, cx| {
+                terminal.write_output(b"more\n", cx);
+                terminal.sync(window, cx);
+            });
+        }
+        assert!(terminal.read_with(window, |terminal, _| {
+            terminal.last_content.selection.is_some()
+        }));
+        assert_eq!(alacritty::SELECTION_COPIES.with(|copies| copies.get()), 0);
     }
 
     /// Polls the terminal content until `expected` appears, or panics after ~1s.

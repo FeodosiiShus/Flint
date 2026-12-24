@@ -288,4 +288,69 @@ mod tests {
             "foreground process churn retained {churned_len} process entries"
         );
     }
+
+    #[gpui::test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test needs a real child process and may block"
+    )]
+    fn test_change_during_a_refresh_is_noticed(cx: &mut gpui::TestAppContext) {
+        use std::io::{BufRead as _, Write as _};
+
+        let tree = util::test::TempTree::new(serde_json::json!({ "nested": {} }));
+        let root = tree
+            .path()
+            .canonicalize()
+            .expect("failed to resolve the folder");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "read line; cd nested; echo moved; read line"])
+            .current_dir(&root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("failed to spawn child process");
+        let mut stdin = child.stdin.take().expect("the child has a stdin");
+        let mut stdout =
+            std::io::BufReader::new(child.stdout.take().expect("the child has a stdout"));
+
+        let terminal = cx.new(|cx| {
+            crate::TerminalBuilder::new_display_only(
+                Default::default(),
+                crate::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let info = Arc::new(PtyProcessInfo::new(ProcessIdGetter::new(-1, child.id())));
+        let directory = || {
+            info.current
+                .read()
+                .as_ref()
+                .map(|process| process.cwd.clone())
+        };
+
+        terminal.update(cx, |_, cx| info.emit_title_changed_if_changed(cx));
+        while directory().is_none() {
+            assert!(cx.executor().tick(), "the refresh never ran");
+        }
+        assert_eq!(directory(), Some(root.clone()));
+
+        stdin
+            .write_all(b"\n")
+            .expect("failed to write to the child");
+        let mut line = String::new();
+        stdout
+            .read_line(&mut line)
+            .expect("failed to read from the child");
+        assert_eq!(line, "moved\n");
+        terminal.update(cx, |_, cx| info.emit_title_changed_if_changed(cx));
+        cx.run_until_parked();
+
+        assert_eq!(directory(), Some(root.join("nested")));
+        child.kill().expect("failed to kill child process");
+        child.wait().expect("failed to wait for child process");
+    }
 }

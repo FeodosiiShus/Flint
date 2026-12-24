@@ -3711,6 +3711,179 @@ mod tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    async fn focus_is_reported_to_the_program_that_runs_now_in_a_hidden_tab(
+        cx: &mut TestAppContext,
+    ) {
+        const REPORT_FOCUS: &[u8] = b"\x1b[?1004h";
+        const STOP_REPORTING_FOCUS: &[u8] = b"\x1b[?1004l";
+        const FOCUS_IN: &[u8] = b"\x1b[I";
+
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (pane, terminal, _terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        let show_tab = |index: usize, cx: &mut VisualTestContext| {
+            pane.update_in(cx, |pane, window, cx| {
+                pane.activate_item(index, true, true, window, cx)
+            });
+            cx.run_until_parked();
+        };
+
+        for (while_shown, while_hidden, expects_report) in [
+            (REPORT_FOCUS, STOP_REPORTING_FOCUS, false),
+            (STOP_REPORTING_FOCUS, REPORT_FOCUS, true),
+        ] {
+            show_tab(0, &mut cx);
+            terminal.update(&mut cx, |terminal, cx| {
+                terminal.write_raw_output(while_shown, cx)
+            });
+            cx.run_until_parked();
+            show_tab(1, &mut cx);
+            terminal.update(&mut cx, |terminal, cx| {
+                terminal.write_raw_output(while_hidden, cx);
+                terminal.take_pty_write_log();
+            });
+            cx.run_until_parked();
+
+            show_tab(0, &mut cx);
+
+            let written = terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
+            assert_eq!(
+                written.iter().any(|bytes| bytes == FOCUS_IN),
+                expects_report,
+                "written to the program: {written:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn search_keeps_up_with_output_without_restarting_on_every_chunk(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+
+        // Searches the way the search bar does: a new search replaces the one that is running.
+        let searches = Rc::new(std::cell::Cell::new(0));
+        let match_count = Rc::new(std::cell::Cell::new(0));
+        let running_search = Rc::new(std::cell::RefCell::new(None));
+        cx.update(|window, cx| {
+            let query = Arc::new(
+                SearchQuery::text(
+                    "needle",
+                    false,
+                    false,
+                    false,
+                    Default::default(),
+                    Default::default(),
+                    false,
+                    None,
+                )
+                .unwrap(),
+            );
+            let searches = searches.clone();
+            let match_count = match_count.clone();
+            window
+                .subscribe(&terminal_view, cx, move |view, event, window, cx| {
+                    if let SearchEvent::MatchesInvalidated = event {
+                        searches.set(searches.get() + 1);
+                        let matches = view
+                            .update(cx, |view, cx| view.find_matches(query.clone(), window, cx));
+                        let match_count = match_count.clone();
+                        running_search.replace(Some(cx.spawn(async move |_| {
+                            match_count.set(matches.await.len());
+                        })));
+                    }
+                })
+                .detach();
+        });
+
+        for _ in 0..100 {
+            terminal.update(&mut cx, |terminal, cx| {
+                terminal.write_output(b"needle\n", cx)
+            });
+            cx.executor().advance_clock(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert!(
+            (2..=6).contains(&searches.get()),
+            "half a second of output started {} searches",
+            searches.get()
+        );
+        assert!(match_count.get() > 1, "no result while output arrives");
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(match_count.get(), 100);
+    }
+
+    #[cfg(unix)]
+    async fn assert_opens_in(terminal: &Entity<Terminal>, directory: &Path, cx: &TestAppContext) {
+        let working_directory =
+            || terminal.read_with(cx, |terminal, _| terminal.working_directory());
+        for _ in 0..500 {
+            if working_directory().is_some() {
+                break;
+            }
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(working_directory().as_deref(), Some(directory));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn terminals_of_a_deleted_folder_open_in_its_closest_existing_parent(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (_, workspace) = init_test(cx).await;
+        let project = Project::test(project::RealFs::new(None, cx.executor()), [], cx).await;
+
+        let tree = util::test::TempTree::new(serde_json::json!({ "worktrees": { "feature": {} } }));
+        let parent = tree.path().canonicalize().unwrap().join("worktrees");
+        let folder = parent.join("feature");
+        let terminal = project
+            .update(cx, |project, cx| {
+                project.create_terminal_shell(Some(folder.clone()), cx)
+            })
+            .await
+            .unwrap();
+        assert_opens_in(&terminal, &folder, cx).await;
+        std::fs::remove_dir(&folder).unwrap();
+
+        let restored = project
+            .update(cx, |project, cx| {
+                project.create_terminal_shell(Some(folder.clone()), cx)
+            })
+            .await
+            .unwrap();
+        assert_opens_in(&restored, &parent, cx).await;
+
+        let window = cx.add_window(|window, cx| {
+            TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            )
+        });
+        let split = window
+            .update(cx, |view, window, cx| view.clone_on_split(None, window, cx))
+            .unwrap()
+            .await
+            .expect("the terminal is split");
+        let split = split.read_with(cx, |view, _| view.terminal().clone());
+        assert_opens_in(&split, &parent, cx).await;
+    }
+
     // Terminal rename tests
 
     #[gpui::test]

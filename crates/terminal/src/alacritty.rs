@@ -265,7 +265,14 @@ pub(super) fn update_selection(
     true
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SELECTION_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn selection_text(term: &AlacrittyTerm) -> Option<String> {
+    #[cfg(test)]
+    SELECTION_COPIES.with(|copies| copies.set(copies.get() + 1));
     term.selection_to_string()
 }
 
@@ -966,7 +973,7 @@ pub(super) fn make_content(term: &Term<ZedListener>, last_content: &Content) -> 
     }));
 
     let selection_text = if content.selection.is_some() {
-        term.selection_to_string()
+        selection_text(term)
     } else {
         None
     };
