@@ -4,9 +4,9 @@ The editor is set up to feel like WebStorm: the JetBrains keymap is the default,
 
 ## Saving
 
-There is no need to press `⌘S`. Flint saves a file half a second after your last edit. If you switch to another app or move to the terminal sooner, it saves all modified files right away. These saves don't format the file: press `⌘S` for that. Flint saves before commits and branch operations too, also without formatting. Closing a tab saves that file.
+There is no need to press `⌘S`. Flint saves a file half a second after your last edit. If you switch to another app or move to the terminal sooner, it saves all modified files right away. Flint saves before commits and branch operations too. Closing a tab saves that file.
 
-Files that are still modified after 15 seconds without a key press or click, for example ones restored from the last session, are saved and formatted then.
+Files aren't formatted while you type. Flint formats the open files you edited when you switch to another app, when you move to the terminal, and after 15 seconds without a key press or click. It leaves files alone that you didn't edit or that another program changed after they were saved. `⌘S` saves and formats right away. If you close a tab before any of that, the file stays as it was last saved.
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
@@ -21,11 +21,11 @@ If a file's encoding can't hold a character you typed, Flint doesn't save the fi
 
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 
-- `"on_window_change"`: save and format when you switch to another app or to the terminal.
+- `"on_window_change"`: save only when you switch to another app or to the terminal.
 - `"on_focus_change"`: the same, and also when you leave a file.
 - `"off"`: don't save after edits or when you switch.
 
-The idle save is separate and takes 1 to 300 seconds.
+Formatting follows `format_on_save`. The idle save is separate and takes 1 to 300 seconds.
 
 ## Find usages
 

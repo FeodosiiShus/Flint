@@ -36,15 +36,6 @@ impl AutosaveTrigger {
             Self::Idle => settings.autosave_when_idle.is_some(),
         }
     }
-
-    fn formats(self, settings: &WorkspaceSettings) -> bool {
-        match self {
-            // Whether an `after_delay` file gets formatted must not depend on whether the user
-            // switched away before or after the delay had passed.
-            Self::SwitchAway => !matches!(settings.autosave, AutosaveSetting::AfterDelay { .. }),
-            Self::Idle => true,
-        }
-    }
 }
 
 pub(crate) struct IdleAutosave {
@@ -94,23 +85,25 @@ impl WorkspaceError for AutosaveError {
 impl Workspace {
     /// Saves every modified file of the workspace, in the center and in the docks, like
     /// IntelliJ's `saveAllDocuments(isExplicit = false)`. Files without a path, with a conflict,
-    /// deleted on disk or read only stay unsaved, and a failed save is shown to the user.
+    /// deleted on disk or read only stay unsaved, and a failed save is shown to the user. Also
+    /// formats the files that `after_delay` saved without formatting.
     pub fn autosave_dirty_items(
         &mut self,
         trigger: AutosaveTrigger,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let items = self.items_to_autosave(trigger, cx);
-        if items.is_empty() {
-            return Task::ready(());
-        }
-
+        let items = self.items_to_autosave(trigger, |item, cx| item.can_autosave(cx), cx);
         let saves = items
             .into_iter()
             .map(|item| {
                 let file_name = item.tab_content_text(0, cx);
-                let format = trigger.formats(item.workspace_settings(cx));
+                // With `after_delay` the text goes to disk first, so that a slow formatter doesn't
+                // keep it from the tool the user switches to. Formatting follows below.
+                let format = !matches!(
+                    item.workspace_settings(cx).autosave,
+                    AutosaveSetting::AfterDelay { .. }
+                );
                 let save = item.save(
                     SaveOptions {
                         format,
@@ -124,6 +117,52 @@ impl Workspace {
                 (file_name, save)
             })
             .collect::<Vec<_>>();
+        if saves.is_empty() {
+            return self.format_autosaved_items(trigger, window, cx);
+        }
+
+        let saves = Self::report_failed_autosaves(saves, window, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            saves.await;
+            if let Some(format) = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.format_autosaved_items(trigger, window, cx)
+                })
+                .log_err()
+            {
+                format.await;
+            }
+        })
+    }
+
+    /// Formats the files that `after_delay` saves wrote as they were typed.
+    fn format_autosaved_items(
+        &mut self,
+        trigger: AutosaveTrigger,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let saves = self
+            .items_to_autosave(trigger, |item, cx| item.can_format_after_autosave(cx), cx)
+            .into_iter()
+            .map(|item| {
+                let file_name = item.tab_content_text(0, cx);
+                let save = item.save(
+                    SaveOptions {
+                        format: true,
+                        force_format: false,
+                        autosave: true,
+                    },
+                    self.project.clone(),
+                    window,
+                    cx,
+                );
+                (file_name, save)
+            })
+            .collect::<Vec<_>>();
+        if saves.is_empty() {
+            return Task::ready(());
+        }
         Self::report_failed_autosaves(saves, window, cx)
     }
 
@@ -224,12 +263,19 @@ impl Workspace {
             .log_err();
     }
 
-    fn items_to_autosave(&self, trigger: AutosaveTrigger, cx: &App) -> Vec<Box<dyn ItemHandle>> {
+    fn items_to_autosave(
+        &self,
+        trigger: AutosaveTrigger,
+        needs_save: impl Fn(&dyn ItemHandle, &App) -> bool,
+        cx: &App,
+    ) -> Vec<Box<dyn ItemHandle>> {
         let mut items = Vec::new();
         let mut vetoed_buffers = HashSet::default();
         for pane in self.panes_including_docks(cx) {
             for item in pane.read(cx).items() {
-                if !trigger.is_enabled(item.workspace_settings(cx)) || !item.can_autosave(cx) {
+                if !trigger.is_enabled(item.workspace_settings(cx))
+                    || !needs_save(item.as_ref(), cx)
+                {
                     continue;
                 }
                 // Switching away saves an item anyway: the tool the user switches to reads the

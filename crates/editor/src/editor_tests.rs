@@ -20159,6 +20159,102 @@ async fn test_idle_autosave_waits_for_the_completion_menu_to_close(cx: &mut Test
 }
 
 #[gpui::test]
+async fn test_switching_away_saves_before_a_slow_formatter_finishes(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "file.rs": "one\n" }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                document_formatting_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(*window, cx);
+    let editor = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(
+                PathBuf::from(path!("/dir/file.rs")),
+                OpenOptions::default(),
+                window,
+                cx,
+            )
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    let format_requests = Arc::new(AtomicUsize::new(0));
+    fake_server.set_request_handler::<lsp::request::Formatting, _, _>({
+        let format_requests = format_requests.clone();
+        let executor = cx.executor();
+        move |_, _| {
+            format_requests.fetch_add(1, atomic::Ordering::SeqCst);
+            let executor = executor.clone();
+            async move {
+                executor.timer(Duration::from_secs(1)).await;
+                Ok(Some(vec![lsp::TextEdit::new(
+                    lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 0)),
+                    "formatted ".to_string(),
+                )]))
+            }
+        }
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    editor.update_in(cx, |editor, window, cx| {
+        editor.handle_input("edited ", window, cx)
+    });
+    cx.deactivate_window();
+    cx.run_until_parked();
+    let path = Path::new(path!("/dir/file.rs"));
+    assert_eq!(
+        fs.load(path).await.unwrap(),
+        "edited one\n",
+        "the text is on disk while the formatter is still running"
+    );
+    assert_eq!(format_requests.load(atomic::Ordering::SeqCst), 1);
+
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(fs.load(path).await.unwrap(), "formatted edited one\n");
+    assert_eq!(format_requests.load(atomic::Ordering::SeqCst), 1);
+
+    cx.update(|window, cx| {
+        window.activate_window();
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.all_languages.defaults.format_on_save = Some(FormatOnSave::Off);
+            });
+        });
+    });
+    editor.update_in(cx, |editor, window, cx| {
+        editor.handle_input("again ", window, cx)
+    });
+    cx.deactivate_window();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        format_requests.load(atomic::Ordering::SeqCst),
+        1,
+        "`format_on_save` still decides whether files are formatted"
+    );
+}
+
+#[gpui::test]
 async fn test_autosave_after_delay_keeps_the_completion_menu_open(cx: &mut TestAppContext) {
     init_test(cx, |language_settings| {
         language_settings.defaults.completions = Some(CompletionSettingsContent {

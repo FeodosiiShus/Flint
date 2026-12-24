@@ -586,7 +586,8 @@ pub enum AutosaveSetting {
     /// Disable autosave.
     Off,
     /// Save each buffer `milliseconds` after its last edit, without formatting it. Switching to
-    /// another application or to the built-in terminal saves at once.
+    /// another application or to the built-in terminal saves at once and then formats the files
+    /// saved this way.
     AfterDelay { milliseconds: DelayMs },
     /// Autosave when focus leaves a buffer, and when switching to another application or to
     /// the built-in terminal.
