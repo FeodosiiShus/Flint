@@ -2195,6 +2195,68 @@ async fn test_a_batch_of_events_checks_each_ancestor_for_a_git_directory_once(
 }
 
 #[gpui::test]
+async fn test_a_batch_of_changed_files_checks_each_ancestor_for_a_repository_once(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    const FILE_COUNT: usize = 50;
+    const DIRECTORY: &str = "/root/packages/app/src/components/table/cells";
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree("/root", json!({ ".git": {}, ".gitignore": "*.log\n" }))
+        .await;
+    fs.create_dir(Path::new(DIRECTORY)).await.unwrap();
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+
+    fs.pause_events();
+    for index in 0..FILE_COUNT {
+        for extension in ["ts", "log"] {
+            fs.create_file(
+                &Path::new(DIRECTORY).join(format!("{index}.{extension}")),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let metadata_calls_before = fs.metadata_call_count();
+    fs.unpause_events_and_flush();
+    cx.executor().run_until_parked();
+
+    let metadata_calls = fs.metadata_call_count() - metadata_calls_before;
+    let changed_files = 2 * FILE_COUNT;
+    assert!(
+        metadata_calls < 2 * changed_files,
+        "changing {changed_files} files of one directory must not check every ancestor of every \
+        file for a git directory, but made {metadata_calls} metadata calls"
+    );
+    tree.read_with(cx, |tree, _| {
+        let is_ignored = |path: &str| {
+            let path = Path::new(DIRECTORY)
+                .strip_prefix("/root")
+                .unwrap()
+                .join(path);
+            tree.entry_for_path(&RelPath::new(&path, PathStyle::local()).unwrap())
+                .unwrap()
+                .is_ignored
+        };
+        assert!(!is_ignored("7.ts"));
+        assert!(is_ignored("7.log"));
+    });
+}
+
+#[gpui::test]
 async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
     init_test(cx);
     stop_excluding_node_modules(cx);
