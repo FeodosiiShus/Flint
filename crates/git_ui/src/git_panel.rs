@@ -3453,7 +3453,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
-        cx.update(git_hosting_providers::init);
+        cx.update(|cx| {
+            GitHostingProviderRegistry::set_global(Arc::new(GitHostingProviderRegistry::new()), cx);
+            git_hosting_providers::init(cx);
+        });
         let (fs, _, workspace, panel, mut cx) =
             setup_git_panel_with_changes(cx, json!({ ".git": {}, "file": "content\n" }), &[]).await;
         workspace.update_in(&mut cx, |workspace, window, cx| {
