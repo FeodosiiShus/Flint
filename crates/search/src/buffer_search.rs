@@ -1577,6 +1577,7 @@ impl BufferSearchBar {
 
                 self.active_search = Some(query.clone());
                 let query_text = query.as_str().to_string();
+                let searched_query = query.clone();
 
                 let matches_with_token =
                     active_searchable_item.find_matches_with_token(query, window, cx);
@@ -1586,6 +1587,12 @@ impl BufferSearchBar {
                     let (matches, token) = matches_with_token.await;
 
                     this.update_in(cx, |this, window, cx| {
+                        if searched_query.gave_up() {
+                            this.query_error = Some(
+                                "The pattern is too complex for this text, matches can be missing"
+                                    .to_string(),
+                            );
+                        }
                         if let Some(active_searchable_item) =
                             WeakSearchableItemHandle::upgrade(active_searchable_item.as_ref(), cx)
                         {

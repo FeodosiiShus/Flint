@@ -769,11 +769,12 @@ async fn consume_search_stream(
             if let Some(reused_results) = reused_results {
                 reused_results.finish(project_search, cx);
             }
-            project_search.search_state = if project_search.match_ranges.is_empty() {
-                SearchState::Completed(SearchCompletion::NoResults)
-            } else {
-                SearchState::Completed(SearchCompletion::Results { limit_reached })
-            };
+            project_search.search_state =
+                if project_search.match_ranges.is_empty() && !limit_reached {
+                    SearchState::Completed(SearchCompletion::NoResults)
+                } else {
+                    SearchState::Completed(SearchCompletion::Results { limit_reached })
+                };
             project_search.pending_search.take();
             cx.notify();
         })
@@ -1041,6 +1042,9 @@ impl Render for ProjectSearchView {
                     ..
                 } => "Searching…",
                 SearchState::Completed(SearchCompletion::NoResults) => "No Results",
+                SearchState::Completed(SearchCompletion::Results {
+                    limit_reached: true,
+                }) => "Search Limits Reached",
                 _ => "Search All Files",
             };
 
@@ -1053,6 +1057,13 @@ impl Render for ProjectSearchView {
                 SearchState::Idle => Some(self.landing_text_minor(cx).into_any_element()),
                 _ if model.search_state.no_results_so_far() => Some(
                     Label::new("No results found in this project for the provided query")
+                        .size(LabelSize::Small)
+                        .into_any_element(),
+                ),
+                SearchState::Completed(SearchCompletion::Results {
+                    limit_reached: true,
+                }) => Some(
+                    Label::new("Matches can be missing. Try a simpler query")
                         .size(LabelSize::Small)
                         .into_any_element(),
                 ),

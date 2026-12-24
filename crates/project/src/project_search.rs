@@ -194,6 +194,7 @@ impl Search {
                 let (find_all_matches_tx, find_all_matches_rx) =
                     bounded(MAX_CONCURRENT_BUFFER_OPENS);
                 let query = Arc::new(query);
+                let result_query = query.clone();
                 let (candidate_searcher, tasks) = match self.kind {
                     SearchKind::OpenBuffersOnly => {
                         let open_buffers = cx.update(|cx| self.all_loaded_buffers(&query, cx));
@@ -307,8 +308,12 @@ impl Search {
                 };
                 let ensure_matches_are_reported_in_order = if should_find_all_matches {
                     Some(
-                        Self::ensure_matched_ranges_are_reported_in_order(sorted_matches_rx, tx)
-                            .boxed_local(),
+                        Self::ensure_matched_ranges_are_reported_in_order(
+                            result_query,
+                            sorted_matches_rx,
+                            tx,
+                        )
+                        .boxed_local(),
                     )
                 } else {
                     drop(tx);
@@ -526,6 +531,7 @@ impl Search {
     }
 
     async fn ensure_matched_ranges_are_reported_in_order(
+        query: Arc<SearchQuery>,
         rx: Receiver<oneshot::Receiver<(Entity<Buffer>, Vec<Range<language::Anchor>>)>>,
         tx: Sender<SearchResult>,
     ) {
@@ -542,12 +548,15 @@ impl Search {
                     || matches > Search::MAX_SEARCH_RESULT_RANGES
                 {
                     _ = tx.send(SearchResult::LimitReached).await;
-                    break;
+                    return anyhow::Ok(());
                 }
                 matched_buffers += 1;
                 matches += ranges.len();
 
                 _ = tx.send(SearchResult::Buffer { buffer, ranges }).await?;
+            }
+            if query.gave_up() {
+                _ = tx.send(SearchResult::LimitReached).await;
             }
             anyhow::Ok(())
         })
