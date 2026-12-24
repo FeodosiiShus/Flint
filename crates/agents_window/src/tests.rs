@@ -4254,11 +4254,11 @@ mod keyboard {
                 .collect::<Vec<_>>()
         });
         assert_eq!(active(cx), Some(ids[0]));
-        press(window, "cmd-shift-]", cx);
+        press(window, "cmd-}", cx);
         assert_eq!(active(cx), Some(ids[1]));
-        press(window, "cmd-shift-]", cx);
+        press(window, "cmd-}", cx);
         assert_eq!(active(cx), Some(ids[0]));
-        press(window, "cmd-shift-[", cx);
+        press(window, "cmd-{", cx);
         assert_eq!(active(cx), Some(ids[1]));
         assert_eq!(user_messages(agents, cx), ["first task"]);
 
@@ -5856,11 +5856,11 @@ pub(crate) mod shell {
         let first = window.add("/code/app", "one");
         let second = window.add("/code/app", "two");
 
-        window.press("cmd-shift-]");
+        window.press("cmd-}");
         assert_eq!(window.active(), Some(first), "from a session's composer");
         window.press("cmd-f");
         assert!(window.filter_is_focused());
-        window.press("cmd-shift-[");
+        window.press("cmd-{");
         assert_eq!(window.active(), Some(second), "from the search");
 
         window.press("cmd-f cmd-n");
@@ -5871,7 +5871,7 @@ pub(crate) mod shell {
         assert_eq!(window.bounds("agents-window-sidebar"), None);
         window.press("cmd-alt-j");
         assert!(window.bounds("agents-window-sidebar").is_some());
-        window.press("cmd-f cmd-shift-]");
+        window.press("cmd-f cmd-}");
         assert_eq!(window.active(), Some(second));
 
         let session = window
@@ -5882,6 +5882,15 @@ pub(crate) mod shell {
             .expect("a session is shown");
         window.press("cmd-shift-r");
         assert!(session.read_with(&window.cx, |view, _| view.review_open));
+        window.cx.update(|window, cx| {
+            let inspector = session.read(cx).inspector.clone();
+            let inspector = inspector.expect("the changes are shown");
+            window.focus(&inspector.focus_handle(cx), cx);
+        });
+        window.press("cmd-}");
+        assert_eq!(window.active(), Some(first), "from the changes");
+        window.press("cmd-{");
+        assert_eq!(window.active(), Some(second));
         window.press("cmd-f cmd-shift-r");
         assert!(!session.read_with(&window.cx, |view, _| view.review_open));
 

@@ -146,7 +146,7 @@ pub struct ThreadView {
     permission_prompts: Entity<PermissionPrompts>,
     layout: Rc<ConversationLayout>,
     pulses: Pulses,
-    inspector: Option<Entity<Inspector>>,
+    pub(crate) inspector: Option<Entity<Inspector>>,
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     review_presence: SurfacePresence,
