@@ -181,7 +181,7 @@ pub struct TerminalSettingsContent {
     pub button: Option<bool>,
     /// The terminal that opens for new terminals. Ghostty is used only when it is installed.
     ///
-    /// Default: ghostty
+    /// Default: built_in
     pub default_app: Option<TerminalApp>,
     pub dock: Option<TerminalDockPosition>,
     /// Whether the terminal panel should open on startup.
@@ -506,11 +506,11 @@ pub enum TerminalBell {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalApp {
-    /// Open new terminals in Ghostty.
+    /// Open new terminals inside Flint.
     #[default]
-    Ghostty,
-    /// Open new terminals in the built-in terminal.
     BuiltIn,
+    /// Open new terminals in a window of Ghostty.
+    Ghostty,
 }
 
 #[derive(

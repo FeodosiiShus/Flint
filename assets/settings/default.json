@@ -1653,7 +1653,7 @@
     "open_links_in_mouse_mode": true,
     // Whether to show the terminal button in the tool window bar
     "button": true,
-    "default_app": "ghostty",
+    "default_app": "built_in",
     // Any key-value pairs added to this list will be added to the terminal's
     // environment. Use `:` to separate multiple values.
     "env": {

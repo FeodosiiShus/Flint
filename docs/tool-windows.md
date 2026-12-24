@@ -66,19 +66,21 @@ To hide a tool window, click — in its header or its button in the bar. To show
 
 ### Terminal
 
-If [Ghostty](https://ghostty.org) is in an Applications folder, Flint uses it as the terminal: `⌘T`, `⌥F12` and Open in Terminal open the project's folder there. Flint looks for Ghostty when it starts.
+`⌥F12` opens the Terminal tool window, and `⌘T` opens a terminal in the editor area. While you are in a terminal, `⌘T` adds another tab next to the current one.
 
-The built-in terminal opens from the Terminal button in the bar. While you are in it, `⌘T` adds another tab next to the current one. Without Ghostty, `⌥F12` opens it as a tool window and `⌘T` opens it in the editor area. To always use the built-in terminal, choose it in Settings → Terminal → Default Terminal, or:
+`⌘`-click opens a link; a plain click never does. To copy a link's address, right-click it and choose Copy Link. In a program that uses the mouse itself, hold `⇧` while you right-click.
+
+"Open External Terminal" in the `+` menu and in the command palette opens the project's folder in a window of [Ghostty](https://ghostty.org), or of the macOS Terminal app if Ghostty isn't in an Applications folder.
+
+To make `⌘T`, `⌥F12` and Open in Terminal always open Ghostty, choose it in Settings → Terminal → Default Terminal, or:
 
 ```json
 {
-  "terminal": { "default_app": "built_in" }
+  "terminal": { "default_app": "ghostty" }
 }
 ```
 
-"Open External Terminal" in the `+` menu of the built-in terminal and in the command palette opens Ghostty, or the macOS Terminal app if Ghostty isn't installed.
-
-In the built-in terminal, `⌘`-click opens a link; a plain click never does. To copy a link's address, right-click it and choose Copy Link. In a program that uses the mouse itself, hold `⇧` while you right-click.
+Flint looks for Ghostty when it starts. The built-in terminal is still there: `terminal panel: toggle focus` in the command palette opens it, and `⌘T` in it adds a tab.
 
 ### Search
 

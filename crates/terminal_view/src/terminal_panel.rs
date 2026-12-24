@@ -1545,7 +1545,7 @@ impl Panel for TerminalPanel {
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {
-        Box::new(ToggleFocus)
+        Box::new(Toggle)
     }
 
     fn pane(&self) -> Option<Entity<Pane>> {
@@ -3312,7 +3312,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_ghostty_opens_new_terminals_by_default(cx: &mut TestAppContext) {
+    async fn test_ghostty_opens_new_terminals_when_it_is_the_default(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         init_test(cx);
 
@@ -3320,6 +3320,7 @@ mod tests {
         let folder = std::env::temp_dir();
         let other_folder = folder.join("other");
         set_working_directory(cx, &folder);
+        set_default_terminal(cx, TerminalApp::Ghostty);
         let launched = install_recording_launcher(cx);
 
         dispatch_action(cx, window_handle, Toggle);
@@ -3370,14 +3371,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_built_in_default_terminal_ignores_ghostty(cx: &mut TestAppContext) {
+    async fn test_terminals_open_inside_flint_by_default(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         init_test(cx);
 
         let (window_handle, _terminal_panel) = init_workspace_with_panel(cx).await;
         let folder = std::env::temp_dir();
         set_working_directory(cx, &folder);
-        set_default_terminal(cx, TerminalApp::BuiltIn);
         let launched = install_recording_launcher(cx);
 
         dispatch_action(cx, window_handle, Toggle);
@@ -3404,6 +3404,7 @@ mod tests {
         let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
         let folder = std::env::temp_dir();
         set_working_directory(cx, &folder);
+        set_default_terminal(cx, TerminalApp::Ghostty);
         let launched = install_recording_launcher(cx);
         dispatch_action(cx, window_handle, ToggleFocus);
         let focus_handle = terminal_panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
@@ -3430,6 +3431,7 @@ mod tests {
         init_test(cx);
 
         let (window_handle, _terminal_panel) = init_workspace_with_panel(cx).await;
+        set_default_terminal(cx, TerminalApp::Ghostty);
         let launched = install_recording_launcher(cx);
 
         dispatch_action(cx, window_handle, ToggleFocus);
@@ -3454,6 +3456,7 @@ mod tests {
         let (window_handle, _terminal_panel) = init_workspace_with_panel(cx).await;
         let folder = std::env::temp_dir();
         set_working_directory(cx, &folder);
+        set_default_terminal(cx, TerminalApp::Ghostty);
         install_failing_launcher(cx);
 
         dispatch_action(cx, window_handle, Toggle);
