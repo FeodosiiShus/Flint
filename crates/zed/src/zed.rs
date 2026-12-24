@@ -4076,6 +4076,67 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_typing_reaches_the_disk_after_a_pause_with_the_default_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "file.txt": "contents" }))
+            .await;
+
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/root/file.txt")),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("first ");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.simulate_input("second ");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(
+            app_state
+                .fs
+                .load(Path::new(path!("/root/file.txt")))
+                .await
+                .unwrap(),
+            "contents",
+            "the file isn't written while the user keeps typing"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(
+            app_state
+                .fs
+                .load(Path::new(path!("/root/file.txt")))
+                .await
+                .unwrap(),
+            // Formatting would have added a final newline.
+            "first second contents"
+        );
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_dirty(cx)));
+    }
+
+    #[gpui::test]
     async fn test_editor_zoom_with_scroll_wheel(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         app_state

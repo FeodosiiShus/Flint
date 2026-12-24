@@ -20159,6 +20159,59 @@ async fn test_idle_autosave_waits_for_the_completion_menu_to_close(cx: &mut Test
 }
 
 #[gpui::test]
+async fn test_autosave_after_delay_keeps_the_completion_menu_open(cx: &mut TestAppContext) {
+    init_test(cx, |language_settings| {
+        language_settings.defaults.completions = Some(CompletionSettingsContent {
+            words: Some(WordsCompletionMode::Disabled),
+            words_min_length: Some(0),
+            lsp_insert_mode: Some(LspInsertMode::Insert),
+            ..Default::default()
+        });
+    });
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            completion_provider: Some(lsp::CompletionOptions::default()),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(settings::AutosaveSetting::AfterDelay {
+                    milliseconds: 500.into(),
+                });
+            });
+        });
+    });
+
+    cx.set_state(indoc! {"ˇ
+        first
+        second
+    "});
+    cx.update_editor(|editor, window, cx| {
+        editor.show_word_completions(&ShowWordCompletions, window, cx);
+    });
+    cx.executor().run_until_parked();
+    assert!(cx.update_editor(|editor, _, _| editor.context_menu_visible()));
+
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        assert!(
+            !editor.buffer().read(cx).read(cx).is_dirty(),
+            "the buffer is saved while the menu is open"
+        );
+        assert!(editor.context_menu_visible(), "saving leaves the menu open");
+    });
+    cx.assert_editor_state(indoc! {"ˇ
+        first
+        second
+    "});
+}
+
+#[gpui::test]
 async fn test_format_selections_action_available_when_range_formatting_is_supported(
     cx: &mut TestAppContext,
 ) {

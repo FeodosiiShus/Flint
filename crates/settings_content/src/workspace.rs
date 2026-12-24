@@ -39,7 +39,7 @@ pub struct WorkspaceSettingsContent {
     pub confirm_quit: Option<bool>,
     /// When to automatically save edited buffers.
     ///
-    /// Default: on_window_change
+    /// Default: after_delay, 500 milliseconds
     pub autosave: Option<AutosaveSetting>,
     /// Whether to save edited buffers after a while without input, independently of `autosave`.
     ///
