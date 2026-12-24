@@ -20,6 +20,7 @@ import argparse
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
@@ -28,7 +29,7 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 
@@ -55,7 +56,17 @@ STRING_OR_COMMENT = re.compile(
 MODULE = re.compile(r"^([ \t]*(?:pub(?:\([^)\n]*\))?\s+)?mod\s+\w+\s*;)", re.MULTILINE)
 SHIPPED_AND_TESTED_ON = ("macos", "linux")
 UNSHIPPED = "code for tests or for other systems"
-NOISE: dict[str, re.Pattern] = {}
+# Every replacement for a boxed future fails to compile: cargo-mutants wraps the value in the type
+# alias instead of a pinned box.
+NOISE = {
+    "replacements that never compile": re.compile(r" with BoxFuture::"),
+}
+# What a crate may add to the first build, and to the build of every mutant, before its tests are
+# too expensive to run for the crates that it uses. In seconds of `ci-plan`'s compile estimate.
+MAXIMUM_ADDED_SECONDS = 100
+MAXIMUM_REBUILT_SECONDS = 50
+MAXIMUM_DEPENDENTS = 2
+MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME = 4
 
 MAXIMUM_SHARDS = 3
 SHARD_BUDGET_SECONDS = 480
@@ -69,7 +80,6 @@ TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeou
 # cargo-mutants reports with these that it did its work: nothing survived, something did, or a
 # mutant ran into the time limit.
 FINISHED_EXIT_CODES = (0, 2, 3)
-BASELINE_FAILED_EXIT_CODE = 4
 
 MISSING_CHECK = {
     "FnValue": "no test notices what this function returns or does",
@@ -219,6 +229,8 @@ class Mutant:
     line: int
     function: str
     genre: str
+    # Crates that use the function but whose tests are too expensive to run for every mutant.
+    untested_users: tuple[str, ...] = ()
 
     @classmethod
     def from_listing(cls, entry: dict) -> "Mutant":
@@ -305,6 +317,58 @@ def fill_shards(
     return shards, left_out
 
 
+def users_by_function(
+    snapshot, package: str, functions: set[str]
+) -> dict[str, set[str]]:
+    """The crates built on `package` that mention each function by name."""
+    users: dict[str, set[str]] = {function: set() for function in functions}
+    names: defaultdict[str, set[str]] = defaultdict(set)
+    for function in functions - {""}:
+        names[function.rsplit("::", 1)[-1]].add(function)
+    if not names:
+        return users
+    mention = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
+    for name, dependent in snapshot.packages.items():
+        if name == package or package not in snapshot.reachable(name, with_tests=True)[0]:
+            continue
+        for content in rust_sources(REPOSITORY_ROOT, [dependent.directory]).values():
+            for mentioned in set(mention.findall(content.decode(errors="replace"))):
+                for function in names[mentioned]:
+                    users[function].add(name)
+    return users
+
+
+def rebuild_seconds(
+    snapshot, package: str, dependent: str, compile_seconds: dict[str, float]
+) -> tuple[float, float]:
+    """What testing `dependent` as well adds to the first build and to that of every mutant."""
+    reachable = snapshot.reachable(dependent, with_tests=True)[0]
+    added = reachable - snapshot.reachable(package, with_tests=True)[0]
+    rebuilt = {
+        name
+        for name in reachable - {package}
+        if package in snapshot.reachable(name, with_tests=name == dependent)[0]
+    }
+    return (
+        sum(compile_seconds[name] for name in added),
+        sum(compile_seconds[name] for name in rebuilt),
+    )
+
+
+def dependents_to_test(
+    users: dict[str, set[str]], costs: dict[str, tuple[float, float]]
+) -> list[str]:
+    """Code is often tested by the crate that uses it, so the cheap ones are tested as well."""
+    mentions = Counter(name for names in users.values() for name in names)
+    affordable = [
+        name
+        for name in mentions
+        if costs[name][0] <= MAXIMUM_ADDED_SECONDS and costs[name][1] <= MAXIMUM_REBUILT_SECONDS
+    ]
+    affordable.sort(key=lambda name: (-mentions[name], costs[name], name))
+    return sorted(affordable[:MAXIMUM_DEPENDENTS])
+
+
 def rust_sources(root: Path, directories: list[str]) -> dict[str, bytes]:
     listing = ci_plan.command_output(
         "git", "ls-files", "-z", "--", *(f"{directory}/*.rs" for directory in directories),
@@ -354,50 +418,76 @@ def noise_reason(mutant: Mutant) -> str | None:
 # --- Running a shard ---
 
 
+def nextest_arguments(tested_packages: list[str]) -> list[str]:
+    """Incremental builds and no debug info for the crates that are built again for every mutant.
+    Only those, because everything else comes from the cache of the ordinary tests."""
+    arguments = ["--locked", "--tests"]
+    for package in tested_packages:
+        profile = f"profile.dev.package.{package}"
+        arguments += [f"--config={profile}.incremental=true", f"--config={profile}.debug=false"]
+    return arguments
+
+
 def run_package(
-    package: str, names: list[str], output: Path, seconds: float | None = None
+    checkout: Path, tested_packages: list[str], names: list[str], output: Path, seconds: float | None
 ) -> tuple[dict[str, str], str | None]:
-    """The outcomes of the mutants that were tested, and what went wrong with the tool. With a
-    limit in seconds this checkout is mutated itself, so that the build in it is reused."""
+    """The outcomes of the mutants that were tested, and what went wrong with the tool."""
+    deadline = None if seconds is None else time.monotonic() + seconds
     output.mkdir(parents=True, exist_ok=True)
+    cargo_arguments = nextest_arguments(tested_packages)
+    features = ci_plan.test_support_features(tested_packages)
+    baseline = ["cargo", "nextest", "run", *cargo_arguments]
+    baseline += [f"--package={package}" for package in tested_packages]
+    if features:
+        baseline.append(f"--features={features}")
+    # cargo-mutants would only try the tests of the mutated crate, and a test that fails without
+    # any mutation would make every mutant look caught.
+    for step in (["--no-run"], []):
+        started = time.monotonic()
+        exit_code = run_until(baseline + step, checkout, deadline)
+        if exit_code is None:
+            return {}, None
+        if exit_code != 0:
+            return {}, f"tests of {', '.join(tested_packages)} fail without any mutation"
+    test_seconds = time.monotonic() - started
+
     configuration = output / "mutants.toml"
     patterns = [f"^{re.escape(name)}$" for name in names]
     configuration.write_text(f"examine_re = {json.dumps(patterns)}\n", encoding="utf-8")
-    profile = f"profile.dev.package.{package}"
     command = [
-        "cargo", "mutants",
+        "cargo",
+        "mutants",
+        "--in-place",
         f"--config={configuration}",
         f"--output={output}",
-        f"--package={package}",
+        f"--package={tested_packages[0]}",
+        f"--test-package={','.join(tested_packages)}",
         "--test-tool=nextest",
+        "--baseline=skip",
+        f"--timeout={max(30, math.ceil(3 * test_seconds))}",
         "--annotations=none",
         "--colors=never",
-        "--timeout-multiplier=3",
-        "--minimum-test-timeout=30",
-        "--cargo-arg=--locked",
-        "--cargo-arg=--tests",
-        f"--cargo-arg=--config={profile}.incremental=true",
-        f"--cargo-arg=--config={profile}.debug=false",
         "--cargo-test-arg=--max-fail=1:immediate",
+        *(f"--cargo-arg={argument}" for argument in cargo_arguments),
     ]
-    if seconds is not None:
-        command.append("--in-place")
-    if features := ci_plan.test_support_features([package]):
+    if features:
         command.append(f"--features={features}")
-    process = subprocess.Popen(command, cwd=REPOSITORY_ROOT, start_new_session=True)
-    ran_out_of_time = False
-    try:
-        exit_code = process.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        ran_out_of_time = True
-        os.killpg(process.pid, signal.SIGINT)
-        exit_code = process.wait()
+    exit_code = run_until(command, checkout, deadline)
     outcomes = read_outcomes(output / "mutants.out" / "outcomes.json")
-    if ran_out_of_time or exit_code in FINISHED_EXIT_CODES:
+    if exit_code is None or exit_code in FINISHED_EXIT_CODES:
         return outcomes, None
-    if exit_code == BASELINE_FAILED_EXIT_CODE:
-        return outcomes, f"the tests of {package} don't build or fail without any mutation"
-    return outcomes, f"cargo-mutants ended with exit code {exit_code} in {package}"
+    return outcomes, f"cargo-mutants ended with exit code {exit_code} in {tested_packages[0]}"
+
+
+def run_until(command: list[str], directory: Path, deadline: float | None) -> int | None:
+    """The exit code, or None when the time ran out."""
+    process = subprocess.Popen(command, cwd=directory, start_new_session=True)
+    try:
+        return process.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGINT)
+        process.wait()
+        return None
 
 
 def read_outcomes(path: Path) -> dict[str, str]:
@@ -421,6 +511,8 @@ class Plan:
     mutants: dict[str, Mutant]
     keys: dict[str, str]
     shards: list[dict[str, list[str]]]
+    # The crate itself first, then the crates that use it and whose tests run as well.
+    tested_packages: dict[str, list[str]]
     known: dict[str, str]
     left_out: int
     noise: dict[str, int]
@@ -484,7 +576,11 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
         for mutant in sorted(missed, key=lambda mutant: (mutant.file, mutant.line, mutant.name)):
             place = f"[{mutant.file}:{mutant.line}]({url}/{mutant.file}#L{mutant.line})"
             change = mutant.change.replace("|", "\\|")
-            lines.append(f"| {place} | `{change}` | {MISSING_CHECK.get(mutant.genre, '')} |")
+            missing = MISSING_CHECK.get(mutant.genre, "")
+            if mutant.untested_users:
+                users = ", ".join(mutant.untested_users)
+                missing += f"; also used in {users}, whose tests did not run"
+            lines.append(f"| {place} | `{change}` | {missing} |")
         lines.append("")
     skipped = []
     if plan.left_out:
@@ -504,11 +600,47 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
 # --- Commands ---
 
 
-def package_costs(snapshot, packages: set[str], timings: dict[str, float]) -> dict[str, Cost]:
-    return {
-        cost.name: cost_of(cost.compile_seconds, cost.test_seconds)
-        for cost in ci_plan.package_costs(snapshot, sorted(packages), timings)
+def with_users(
+    snapshot, package: str, mutants: list[Mutant], compile_seconds: dict[str, float]
+) -> tuple[list[Mutant], list[str]]:
+    """The mutants, each with the crates that use its function but aren't tested with it, and the
+    crates whose tests run for them."""
+    users = users_by_function(snapshot, package, {mutant.function for mutant in mutants})
+    dependents = {name for names in users.values() for name in names}
+    costs = {
+        name: rebuild_seconds(snapshot, package, name, compile_seconds) for name in dependents
     }
+    tested = dependents_to_test(users, costs)
+
+    def untested_users(function: str) -> tuple[str, ...]:
+        # A name like `new` is found everywhere and says nothing.
+        if len(users[function]) > MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME:
+            return ()
+        return tuple(sorted(users[function] - set(tested)))
+
+    marked = [
+        replace(mutant, untested_users=untested_users(mutant.function)) for mutant in mutants
+    ]
+    return marked, [package, *tested]
+
+
+def estimated_compile_seconds(snapshot) -> dict[str, float]:
+    return {
+        cost.name: cost.compile_seconds
+        for cost in ci_plan.package_costs(snapshot, snapshot.packages, {})
+    }
+
+
+def mutation_costs(
+    snapshot, tested_packages: dict[str, list[str]], timings: dict[str, float]
+) -> dict[str, Cost]:
+    costs = {}
+    for package, tested in tested_packages.items():
+        own = ci_plan.package_costs(snapshot, tested, timings)
+        costs[package] = cost_of(
+            sum(cost.compile_seconds for cost in own), sum(cost.test_seconds for cost in own)
+        )
+    return costs
 
 
 def plan(base: str, previous: Path | None, timings: Path | None, output: Path) -> None:
@@ -523,10 +655,21 @@ def plan(base: str, previous: Path | None, timings: Path | None, output: Path) -
     sources = rust_sources(REPOSITORY_ROOT, directories) if directories else {}
     mutants, noise = without_noise(found, sources)
 
-    keys = {name: snapshot.test_key(name) for name in sorted(packages)}
+    compile_seconds = estimated_compile_seconds(snapshot)
+    tested_packages = {}
+    prepared = []
+    for package in sorted(packages):
+        own = [mutant for mutant in mutants if mutant.package == package]
+        own, tested_packages[package] = with_users(snapshot, package, own, compile_seconds)
+        prepared += own
+    mutants = prepared
+    keys = {
+        package: ci_plan.digest([snapshot.test_key(name) for name in names])
+        for package, names in tested_packages.items()
+    }
     known = known_outcomes(mutants, keys, load_results(previous))
     pending = [mutant for mutant in mutants if mutant.name not in known]
-    costs = package_costs(snapshot, packages, ci_plan.load_timings(timings))
+    costs = mutation_costs(snapshot, tested_packages, ci_plan.load_timings(timings))
     shards, left_out = fill_shards(pending, costs)
 
     report(f"mutants of the changed lines: {len(found)}")
@@ -542,6 +685,7 @@ def plan(base: str, previous: Path | None, timings: Path | None, output: Path) -
         mutants={mutant.name: mutant for mutant in mutants},
         keys=keys,
         shards=[shard.packages for shard in shards],
+        tested_packages=tested_packages,
         known=known,
         left_out=len(left_out),
         noise=dict(noise),
@@ -558,7 +702,8 @@ def shard_name(packages: dict[str, list[str]]) -> str:
 
 
 def run(plan_path: Path, shard: int, output: Path, seconds: float) -> None:
-    packages = Plan.read(plan_path).shards[shard]
+    planned = Plan.read(plan_path)
+    packages = planned.shards[shard]
     deadline = time.monotonic() + seconds
     outcomes: dict[str, str] = {}
     problems = []
@@ -566,7 +711,9 @@ def run(plan_path: Path, shard: int, output: Path, seconds: float) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        tested, problem = run_package(package, names, output / package, remaining)
+        tested, problem = run_package(
+            REPOSITORY_ROOT, planned.tested_packages[package], names, output / package, remaining
+        )
         outcomes |= tested
         if problem:
             problems.append(problem)
@@ -600,8 +747,7 @@ def local(package: str, base: str, file: str | None, limit: int) -> None:
         (REPOSITORY_ROOT / "tooling/lints/rust-toolchain.toml").read_text(encoding="utf-8")
     )["toolchain"]["channel"]
     compiler = ci_plan.command_output("rustup", "which", "rustc").decode().strip()
-    # The same environment as in script/local-ci-tests. cargo-mutants works in a copy of the
-    # checkout, and the target directory lets it reuse the dependencies that are already built.
+    # The same environment as in script/local-ci-tests, with the dependencies that are already built.
     os.environ.update(
         RUSTUP_TOOLCHAIN=toolchain,
         RUSTC=compiler,
@@ -618,19 +764,29 @@ def local(package: str, base: str, file: str | None, limit: int) -> None:
             diff.flush()
             selection = f"--in-diff={diff.name}"
         found = list_mutants([f"--package={package}", selection])
-    directories = sorted({str(Path(mutant.file).parts[0]) for mutant in found})
-    mutants, noise = without_noise(found, rust_sources(REPOSITORY_ROOT, directories))
+    snapshot = ci_plan.take_snapshot(REPOSITORY_ROOT)
+    sources = rust_sources(REPOSITORY_ROOT, [snapshot.packages[package].directory])
+    mutants, noise = without_noise(found, sources)
+    mutants, tested_packages = with_users(
+        snapshot, package, mutants, estimated_compile_seconds(snapshot)
+    )
     chosen = in_order_of_interest(mutants)[:limit]
     if not chosen:
         print("There is nothing to mutate.")
         return
     output = REPOSITORY_ROOT / "target" / "mutants"
-    outcomes, problem = run_package(package, [mutant.name for mutant in chosen], output)
+    # A disposable checkout with the uncommitted changes to tracked files.
+    commit = ci_plan.command_output("git", "stash", "create").decode().strip() or "HEAD"
+    with ci_plan.checked_out(commit) as checkout:
+        outcomes, problem = run_package(
+            checkout, tested_packages, [mutant.name for mutant in chosen], output, None
+        )
     result = Plan(
         commit="",
         mutants={mutant.name: mutant for mutant in mutants},
         keys={},
         shards=[],
+        tested_packages={},
         known={},
         left_out=len(mutants) - len(chosen),
         noise=dict(noise),

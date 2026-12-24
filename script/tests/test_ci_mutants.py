@@ -135,6 +135,7 @@ class ResultTest(unittest.TestCase):
             mutants={entry.name: entry for entry in self.mutants},
             keys={"engine": "key"},
             shards=[{"engine": [entry.name for entry in self.mutants]}],
+            tested_packages={"engine": ["engine"]},
             known={},
             left_out=0,
             noise={},
