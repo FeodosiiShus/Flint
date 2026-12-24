@@ -522,6 +522,9 @@ impl Default for EditorStyle {
     fn default() -> Self {
         static NONE_SYNTAX: std::sync::LazyLock<Arc<SyntaxTheme>> =
             std::sync::LazyLock::new(|| Arc::new(SyntaxTheme::default()));
+        // Views build a style on every render, and these colors are parsed from their hex codes.
+        static DARK_STATUS: std::sync::LazyLock<StatusColors> =
+            std::sync::LazyLock::new(StatusColors::dark);
         Self {
             background: Hsla::default(),
             border: Hsla::default(),
@@ -532,7 +535,7 @@ impl Default for EditorStyle {
             // HACK: Status colors don't have a real default.
             // We should look into removing the status colors from the editor
             // style and retrieve them directly from the theme.
-            status: StatusColors::dark(),
+            status: DARK_STATUS.clone(),
             inlay_hints_style: HighlightStyle::default(),
             unnecessary_code_fade: Default::default(),
             show_underlines: true,
