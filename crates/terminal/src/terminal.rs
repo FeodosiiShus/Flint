@@ -3302,9 +3302,8 @@ impl Terminal {
     }
 
     pub fn clone_builder(&self, cx: &App, cwd: Option<PathBuf>) -> Task<Result<TerminalBuilder>> {
-        let working_directory = self.working_directory().or_else(|| cwd);
         TerminalBuilder::new(
-            working_directory,
+            cwd,
             TerminalMode::interactive(),
             self.template.shell.clone(),
             self.template.env.clone(),
