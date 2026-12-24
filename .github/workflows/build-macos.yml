@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-macos-15
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
@@ -42,7 +42,7 @@ jobs:
   build:
     name: Build and test aarch64-apple-darwin
     needs: version
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       actions: write
@@ -78,15 +78,13 @@ jobs:
           defaults read com.apple.dock || true
           system_profiler SPDisplaysDataType || true
           rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
-          failures=0
-          for attempt in 1 2 3; do
-            for test in native_full_screen_shows closing_a_window_in_a_shared a_switch_during; do
-              echo "ATTEMPT ${attempt} ${test}"
-              script/local-ci-tests -p gpui_macos --test window_activation -- "${test}" || failures=$((failures + 1))
+          for variant in ABC AC A B C D AD BC ABC AC; do
+            for test in native_full_screen_shows closing_a_window_in_a_shared; do
+              echo "ATTEMPT ${variant} ${test}"
+              FLINT_VARIANT="${variant}" script/local-ci-tests -p gpui_macos --test window_activation -- "${test}" || true
             done
           done
-          echo "FAILURES ${failures}"
-          exit "${failures}"
+          FLINT_VARIANT=ABC script/local-ci-tests -p gpui_macos --test window_activation
 
   release:
     name: Publish release

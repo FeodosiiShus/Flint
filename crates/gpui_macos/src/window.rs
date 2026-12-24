@@ -485,6 +485,10 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
             );
         }
         decl.add_method(
+            sel!(hostDidExitFullScreen:),
+            host_did_exit_full_screen as extern "C" fn(&Object, Sel, id),
+        );
+        decl.add_method(
             sel!(windowDidMove:),
             window_did_move as extern "C" fn(&Object, Sel, id),
         );
@@ -654,6 +658,10 @@ struct SimpleFullscreenState {
     cover: Option<FullscreenCover>,
 }
 
+fn variant(letter: char) -> bool {
+    std::env::var("FLINT_VARIANT").is_ok_and(|variant| variant.contains(letter))
+}
+
 struct FullscreenCover {
     host: AnyWindowHandle,
     collection_behavior: NSWindowCollectionBehavior,
@@ -807,6 +815,8 @@ struct MacWindowState {
     app_owns_titlebar_drag: bool,
     fullscreen_restore_bounds: Bounds<Pixels>,
     fullscreen_restore_frame: Option<NSRect>,
+    fullscreen_restore_screen_frame: Option<NSRect>,
+    frame_after_host_exit: Option<NSRect>,
     last_fullscreen_transition: Option<FullscreenTransition>,
     is_exiting_fullscreen: bool,
     simple_fullscreen_state: Option<SimpleFullscreenState>,
@@ -976,6 +986,7 @@ impl MacWindowState {
                 self.fullscreen_restore_bounds = self.bounds();
                 self.fullscreen_restore_frame =
                     Some(unsafe { NSWindow::frame(self.native_window) });
+                self.fullscreen_restore_screen_frame = self.screen_frame();
                 self.is_exiting_fullscreen = false;
                 self.pre_fullscreen_traffic_light_frames = self.traffic_light_frames;
                 self.restore_traffic_light();
@@ -1180,6 +1191,11 @@ impl MacWindowState {
         }
     }
 
+    fn screen_frame(&self) -> Option<NSRect> {
+        let screen = self.screen();
+        (screen != nil).then(|| unsafe { NSScreen::frame(screen) })
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         let mut window_frame = unsafe { NSWindow::frame(self.native_window) };
         let screen = self.screen();
@@ -1331,11 +1347,19 @@ impl MacWindow {
                 NSScreen::frame(screen)
             });
 
+            let top_left = NSPoint::new(
+                screen_frame.origin.x + bounds.origin.x.as_f32() as f64,
+                screen_frame.origin.y
+                    + (display.bounds().size.height - bounds.origin.y).as_f32() as f64,
+            );
             let window_rect = NSRect::new(
                 NSPoint::new(
-                    screen_frame.origin.x + bounds.origin.x.as_f32() as f64,
-                    screen_frame.origin.y
-                        + (display.bounds().size.height - bounds.origin.y).as_f32() as f64,
+                    top_left.x,
+                    if variant('A') {
+                        top_left.y - bounds.size.height.as_f32() as f64
+                    } else {
+                        top_left.y
+                    },
                 ),
                 NSSize::new(
                     bounds.size.width.as_f32() as f64,
@@ -1415,6 +1439,8 @@ impl MacWindow {
                 app_owns_titlebar_drag,
                 fullscreen_restore_bounds: Bounds::default(),
                 fullscreen_restore_frame: None,
+                fullscreen_restore_screen_frame: None,
+                frame_after_host_exit: None,
                 last_fullscreen_transition: None,
                 is_exiting_fullscreen: false,
                 simple_fullscreen_state: None,
@@ -1590,7 +1616,7 @@ impl MacWindow {
             // Although we already specified the position using `initWithContentRect_styleMask_backing_defer_screen_`,
             // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
             //  is different from the primary screen.
-            NSWindow::setFrameTopLeftPoint_(native_window, window_rect.origin);
+            NSWindow::setFrameTopLeftPoint_(native_window, top_left);
             {
                 let mut window_state = window.0.lock();
                 window_state.move_traffic_light();
@@ -2025,7 +2051,8 @@ fn place_window(window_state: &Arc<Mutex<MacWindowState>>, placement: &WindowPla
     }
     leave_simple_fullscreen(window_state);
     let (native_window, native_view) = {
-        let lock = window_state.lock();
+        let mut lock = window_state.lock();
+        lock.frame_after_host_exit = None;
         (lock.native_window, lock.native_view.as_ptr() as id)
     };
     unsafe {
@@ -2109,6 +2136,9 @@ fn leave_simple_fullscreen(window_state: &Arc<Mutex<MacWindowState>>) {
         match saved.cover {
             Some(cover) => native_window.setCollectionBehavior_(cover.collection_behavior),
             None => pop_simple_fullscreen_presentation_options(),
+        }
+        if variant('D') {
+            native_window.setFrame_display_(saved.frame, NO);
         }
         native_window.setStyleMask_(saved.style_mask);
         native_window.setFrame_display_(saved.frame, NO);
@@ -2233,11 +2263,47 @@ fn return_displaced_windows(window_state: &Arc<Mutex<MacWindowState>>) {
         unsafe { msg_send![native_window, setAnimationBehavior: NSWindowAnimationBehaviorNone] };
 }
 
+/// AppKit can bring a window back from full screen with a frame it had long before.
+fn restore_frame_after_fullscreen(window_state: &Arc<Mutex<MacWindowState>>) {
+    let (native_window, frame) = {
+        let lock = window_state.lock();
+        // On another screen the old frame could be out of reach.
+        let is_same_screen = lock
+            .fullscreen_restore_screen_frame
+            .zip(lock.screen_frame())
+            .is_some_and(|(before, now)| is_same_frame(before, now));
+        if !is_same_screen {
+            return;
+        }
+        (lock.native_window, lock.fullscreen_restore_frame)
+    };
+    if let Some(frame) = frame {
+        restore_frame(native_window, frame);
+    }
+}
+
+fn restore_frame(native_window: id, frame: NSRect) {
+    unsafe {
+        if !is_same_frame(NSWindow::frame(native_window), frame) {
+            native_window.setFrame_display_(frame, YES);
+        }
+    }
+}
+
+fn is_same_frame(first: NSRect, second: NSRect) -> bool {
+    first.origin.x == second.origin.x
+        && first.origin.y == second.origin.y
+        && first.size.width == second.size.width
+        && first.size.height == second.size.height
+}
+
 fn return_cover_of_closed_host(window_state: &Arc<Mutex<MacWindowState>>) {
-    let (handle, executor, placement) = {
+    let (handle, native_host, is_host_fullscreen, executor, placement) = {
         let lock = window_state.lock();
         (
             lock.handle,
+            lock.native_window,
+            lock.is_fullscreen(),
             lock.foreground_executor.clone(),
             WindowPlacement {
                 mode: PlacementMode::Windowed,
@@ -2256,6 +2322,19 @@ fn return_cover_of_closed_host(window_state: &Arc<Mutex<MacWindowState>>) {
         native_cover.orderOut_(nil);
     });
     place_window(&cover, &placement);
+    if is_host_fullscreen && variant('C') {
+        unsafe {
+            let center: id = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![
+                center,
+                addObserver: native_cover
+                selector: sel!(hostDidExitFullScreen:)
+                name: ns_string("NSWindowDidExitFullScreenNotification")
+                object: native_host
+            ];
+            cover.lock().frame_after_host_exit = Some(NSWindow::frame(native_cover));
+        }
+    }
     executor
         .spawn(async move {
             if_window_not_closed(closed, || bring_to_front(&cover, WindowAnimation::None))
@@ -3987,6 +4066,9 @@ extern "C" fn window_fullscreen_transition(this: &Object, selector: Sel, _: id) 
     if is_return_replaced {
         remove_cover_picture(&window_state);
     }
+    if transition == FullscreenTransition::DidExit && variant('B') {
+        restore_frame_after_fullscreen(&window_state);
+    }
     if transition == FullscreenTransition::WillExit
         && let Some(cover) = fullscreen_cover_of(&window_places, handle)
     {
@@ -4045,6 +4127,25 @@ fn ns_error_description(error: id) -> String {
     unsafe {
         let description: id = msg_send![error, localizedDescription];
         description.to_str().to_owned()
+    }
+}
+
+/// AppKit resizes the windows on screen to fit it once a closed window has left full screen, and
+/// gives one that covered it the size of the screen again.
+extern "C" fn host_did_exit_full_screen(this: &Object, _: Sel, notification: id) {
+    unsafe {
+        let center: id = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let name: id = msg_send![notification, name];
+        let host: id = msg_send![notification, object];
+        let _: () = msg_send![center, removeObserver: this name: name object: host];
+    }
+    let window_state = unsafe { get_window_state(this) };
+    let (native_window, frame) = {
+        let mut lock = window_state.lock();
+        (lock.native_window, lock.frame_after_host_exit.take())
+    };
+    if let Some(frame) = frame {
+        restore_frame(native_window, frame);
     }
 }
 
