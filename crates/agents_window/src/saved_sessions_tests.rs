@@ -1838,7 +1838,7 @@ async fn the_window_opens_again_on_the_start_page_the_user_left(cx: &mut TestApp
     assert_eq!(launch_count(&launcher), 0);
 
     // The folder the window is opened from counts more than the one of the last time.
-    let window = restart_from(window, launcher.clone(), &["/code/app"], programs.path());
+    let window = restart_from(window, launcher, &["/code/app"], programs.path());
     assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
     assert_eq!(prompt_text(&window), "redo the front page");
 }
