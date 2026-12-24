@@ -1153,6 +1153,57 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn usage_is_fetched_again_when_a_turn_finishes(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let programs = FakePrograms::new("usage-after-turn");
+        let (view, mut cx) = open_with_services(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            Arc::new(RecordingCommands::default()),
+            Some(programs.0.clone().into_os_string()),
+            cx,
+        );
+        let reason = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                match this.usage.read(cx).state(Harness::ClaudeCode) {
+                    crate::usage::UsageState::Unavailable(reason) => reason.to_string(),
+                    other => panic!("nobody is signed in: {other:?}"),
+                }
+            })
+        };
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.select_harness(Harness::ClaudeCode, cx);
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        let signed_out = reason(&mut cx);
+
+        let expired = json!({"claudeAiOauth": {"accessToken": "old", "expiresAt": 1000}});
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/home/nobody/.claude",
+                json!({".credentials.json": expired.to_string()}),
+            )
+            .await;
+        cx.run_until_parked();
+        assert_eq!(reason(&mut cx), signed_out, "nothing asked again yet");
+
+        view.update(&mut cx, |this, cx| {
+            let session = this.active_session().expect("a session is open");
+            session
+                .thread
+                .update(cx, |thread, cx| thread.send("hello".into(), cx));
+        });
+        cx.run_until_parked();
+        assert_ne!(reason(&mut cx), signed_out);
+        assert!(reason(&mut cx).contains("expired"), "{}", reason(&mut cx));
+    }
+
+    #[gpui::test]
     async fn the_last_harness_and_model_are_used_for_the_next_session(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let launcher = agent_with_models();

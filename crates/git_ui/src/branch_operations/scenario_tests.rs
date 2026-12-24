@@ -166,6 +166,17 @@ async fn asked(fixture: &mut GitFixture) {
         .await;
 }
 
+/// Waits for the git commands that were started so far, so that a test can see that none of them
+/// did something it shouldn't.
+async fn git_jobs_finished(fixture: &mut GitFixture) {
+    let barrier = fixture
+        .context
+        .repository
+        .update(&mut fixture.cx, |repository, _| repository.barrier());
+    barrier.await.expect("the repository is open");
+    fixture.cx.run_until_parked();
+}
+
 async fn answer(fixture: &mut GitFixture, button: &str) {
     asked(fixture).await;
     fixture.cx.simulate_prompt_answer(button);
@@ -898,6 +909,7 @@ async fn cancelling_the_overwrite_question_keeps_the_branch(cx: &mut TestAppCont
     let old = tip(&root, "old").await;
 
     answer(&mut fixture, "Cancel").await;
+    git_jobs_finished(&mut fixture).await;
 
     assert_eq!(current(&root).await, "main");
     assert_eq!(tip(&root, "old").await, old);
@@ -1337,6 +1349,10 @@ async fn updating_by_merge_keeps_staged_work(cx: &mut TestAppContext) {
     let (_fixture, root) = update_with_staged_work(cx, UpdateMethod::Merge).await;
 
     assert_eq!(read_file(root.join("file.txt")), LAST_LINE_CHANGED);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).await,
+        "file.txt"
+    );
     assert!(root.join("remote.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
@@ -1346,6 +1362,10 @@ async fn updating_by_rebase_keeps_staged_work(cx: &mut TestAppContext) {
     let (_fixture, root) = update_with_staged_work(cx, UpdateMethod::Rebase).await;
 
     assert_eq!(read_file(root.join("file.txt")), LAST_LINE_CHANGED);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).await,
+        "file.txt"
+    );
     assert!(root.join("remote.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
@@ -2085,6 +2105,11 @@ async fn pushing_without_a_remote_keeps_the_dialog_and_does_nothing(cx: &mut Tes
 
     menu(&mut fixture, MenuAction::Push, RefTarget::local("main"));
     let dialog = modal::<PushDialog>(&mut fixture).await;
+    fixture
+        .wait_for("the dialog to look for remotes", |fixture| {
+            dialog.read_with(&fixture.cx, |dialog, _| dialog.found_no_remote())
+        })
+        .await;
     submit_push(&mut fixture, &dialog);
 
     assert!(has_modal(&mut fixture));

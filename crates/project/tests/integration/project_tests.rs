@@ -19138,7 +19138,6 @@ async fn test_git_events_after_project_excludes_dot_git(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
-#[ignore]
 async fn test_git_status_postprocessing(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -19191,7 +19190,10 @@ async fn test_git_status_postprocessing(cx: &mut gpui::TestAppContext) {
                     worktree_status: StatusCode::Added
                 }
                 .into(),
-                diff_stat: None,
+                diff_stat: Some(DiffStat {
+                    added: 0,
+                    deleted: 0,
+                }),
                 staged_diff_stat: Some(DiffStat {
                     added: 0,
                     deleted: 0,

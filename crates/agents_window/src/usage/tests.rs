@@ -428,6 +428,11 @@ async fn an_expired_claude_sign_in_is_read_again_on_the_timer(cx: &mut TestAppCo
 #[gpui::test]
 async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
+    let kiro_database = kiro_database(&environment(true));
+    fs.create_dir(kiro_database.parent().unwrap())
+        .await
+        .unwrap();
+    fs.insert_file(kiro_database, Vec::new()).await;
     fs.insert_tree(
         "/home/dev/.codex",
         json!({"auth.json": json!({"tokens": {"access_token": "stale", "account_id": "acct"}}).to_string()}),
@@ -439,8 +444,14 @@ async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
             .body(AsyncBody::empty())
             .unwrap())
     });
-    let commands =
-        FakeCommands::new([("/usr/bin/security", Err("user denied access".to_string()))]);
+    let kiro_sign_in = json!([kiro_token(
+        "kirocli:odic:token",
+        json!({"access_token": "stale"})
+    )]);
+    let commands = FakeCommands::new([
+        ("/usr/bin/security", Err("user denied access".to_string())),
+        ("sqlite3", Ok(kiro_sign_in.to_string())),
+    ]);
     let sources = UsageSources::new(http_client, fs, commands.clone(), environment(true));
 
     let codex = fetch_usage(Harness::Codex, &sources, current_time()).await;
@@ -457,7 +468,10 @@ async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
     );
 
     let kiro = fetch_usage(Harness::KiroCli, &sources, current_time()).await;
-    assert!(matches!(kiro, Err(UsageError::NeedsUser(_))), "{kiro:?}");
+    assert!(
+        matches!(&kiro, Err(UsageError::NeedsUser(message)) if message.contains("refused")),
+        "{kiro:?}"
+    );
     let omp = fetch_usage(Harness::Omp, &sources, current_time()).await;
     assert!(
         matches!(omp, Err(UsageError::Failed(_))),
@@ -573,7 +587,7 @@ async fn the_claude_token_is_kept_until_it_is_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext) {
+async fn a_harness_is_asked_again_on_request(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     let commands = FakeCommands::new([("/usr/bin/security", Err("denied".to_string()))]);
     let sources = UsageSources::new(
