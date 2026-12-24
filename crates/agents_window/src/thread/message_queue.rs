@@ -62,6 +62,10 @@ impl MessageQueue {
         self.is_paused && !self.is_empty()
     }
 
+    pub(super) fn waits_for_the_user(&self) -> bool {
+        self.is_paused
+    }
+
     fn position(&self, id: QueuedMessageId) -> Option<usize> {
         self.messages.iter().position(|queued| queued.id == id)
     }

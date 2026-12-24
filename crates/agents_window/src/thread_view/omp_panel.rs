@@ -878,14 +878,12 @@ fn model_button(
                 .child(Label::new(name).size(LabelSize::Small).truncate())
                 .when_some(provider, move |this, provider| {
                     this.child(
-                        div()
-                            .debug_selector(move || provider_selector.clone())
-                            .child(
-                                Label::new(provider)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
+                        div().debug_selector(move || provider_selector).child(
+                            Label::new(provider)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
                     )
                 })
                 .child(

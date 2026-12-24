@@ -362,8 +362,6 @@ impl ComposerArea {
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
         let count = items.len();
-        self.suggestion_scroll
-            .scroll_to_item(selected, ScrollStrategy::Nearest);
         let list = uniform_list(
             "composer-suggestion-list",
             count,

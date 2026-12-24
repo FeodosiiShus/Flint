@@ -9,8 +9,8 @@ use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyContext, ListAlignment, ListState, MouseButton, MouseDownEvent, Render, SharedString,
-    Subscription, Task, Window, list,
+    KeyContext, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, Render,
+    SharedString, Subscription, Task, Window, list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -190,6 +190,7 @@ pub(crate) struct AgentsSidebar {
     entries: Vec<ListEntry>,
     selection: Option<EntryId>,
     last_clicked: Option<EntryId>,
+    history_closed_by_click: bool,
     hovered_session: Option<ThreadId>,
     collapsed_projects: HashSet<Arc<Path>>,
     renaming: Option<Renaming>,
@@ -242,6 +243,7 @@ impl AgentsSidebar {
             entries: Vec::new(),
             selection: None,
             last_clicked: None,
+            history_closed_by_click: false,
             hovered_session: None,
             collapsed_projects: HashSet::new(),
             renaming: None,
@@ -265,13 +267,6 @@ impl AgentsSidebar {
 
     pub(crate) fn shows_history(&self) -> bool {
         self.history.is_some()
-    }
-
-    pub(crate) fn selected_session(&self) -> Option<ThreadId> {
-        match &self.selection {
-            Some(EntryId::Session(id)) => Some(*id),
-            _ => None,
-        }
     }
 
     pub(crate) fn rename_session(
@@ -706,6 +701,7 @@ impl AgentsSidebar {
         let Some(title) = self.summary(id).map(|session| session.title.clone()) else {
             return;
         };
+        self.reveal_session_row(id, window, cx);
         let previous_focus = window.focused(cx);
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
@@ -730,6 +726,35 @@ impl AgentsSidebar {
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    fn reveal_session_row(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.summary(id).map(|session| session.project.clone()) else {
+            return;
+        };
+        let row = EntryId::Session(id);
+        if self.index_of(&row).is_none() {
+            self.collapsed_projects.remove(&project);
+            self.update_entries(cx);
+        }
+        if self.index_of(&row).is_none() {
+            self.clear_filter(window, cx);
+            self.update_entries(cx);
+        }
+        let Some(index) = self.index_of(&row) else {
+            return;
+        };
+        let scroll_top = self.list_state.logical_scroll_top().item_ix;
+        let is_measured_up_to_row =
+            (scroll_top..=index).all(|item| self.list_state.bounds_for_item(item).is_some());
+        if is_measured_up_to_row {
+            self.reveal_entry(index);
+        } else {
+            self.list_state.scroll_to(ListOffset {
+                item_ix: index.saturating_sub(1),
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     /// Ends editing a title, which is kept as it was if `accept` is false or nothing is left of
@@ -795,6 +820,7 @@ impl AgentsSidebar {
     pub(crate) fn close_history(&mut self, cx: &mut Context<Self>) {
         if self.history.take().is_some() {
             self.last_clicked = None;
+            self.history_closed_by_click = true;
             cx.notify();
         }
     }
@@ -1365,10 +1391,9 @@ impl Render for AgentsSidebar {
                     .pt_2()
                     .capture_any_mouse_down(cx.listener(
                         |this, event: &MouseDownEvent, window, _| {
-                            let ends_a_double_click_begun_in_the_history = event.click_count == 2
-                                && this.history.is_none()
-                                && this.last_clicked.is_none();
-                            if ends_a_double_click_begun_in_the_history {
+                            if event.click_count == 1 {
+                                this.history_closed_by_click = false;
+                            } else if this.history_closed_by_click {
                                 window.prevent_default();
                             }
                         },

@@ -935,20 +935,20 @@ pub(crate) async fn probe_model_option(
             Ok(())
         }
     };
-    let mut cleanup = Box::pin(cleanup);
-    for _ in 0..16 {
-        match futures::future::select(cleanup.as_mut(), Box::pin(smol::future::yield_now())).await {
-            futures::future::Either::Left((result, _)) => {
-                result.log_err();
-                break;
-            }
-            futures::future::Either::Right((_, _)) => {}
+    let cleanup = std::pin::pin!(cleanup);
+    let timeout = executor.timer(PROBE_CLEANUP_TIME);
+    match futures::future::select(cleanup, timeout).await {
+        futures::future::Either::Left((result, _)) => {
+            result.log_err();
+        }
+        futures::future::Either::Right(_) => {
+            log::warn!("{} did not remove the session of a probe", harness.name());
         }
     }
-    drop(cleanup);
     Ok(model)
 }
 
+const PROBE_CLEANUP_TIME: Duration = Duration::from_secs(2);
 /// What a session is called until the agent or the first message names it.
 pub const UNTITLED: &str = "New session";
 /// How often omp's subscription numbers are fetched while nothing happens.
@@ -997,6 +997,7 @@ struct JoiningMessage {
     id: usize,
     entry: usize,
     send_now: bool,
+    turn_started: Option<Instant>,
 }
 
 /// Diffs a background task works on.
@@ -1560,18 +1561,19 @@ impl AgentThread {
             id: self.next_joining_message,
             entry: self.entries.len().saturating_sub(1),
             send_now,
+            turn_started: self.turn.as_ref().map(|turn| turn.started),
         });
         self.next_joining_message
     }
 
-    /// The entry of a message that was on its way into a turn. `None` when the
-    /// thread has left the session meanwhile.
-    fn take_joining_message(&mut self, id: usize) -> Option<usize> {
+    /// The message that was on its way into a turn. `None` when the thread has
+    /// left the session meanwhile.
+    fn take_joining_message(&mut self, id: usize) -> Option<JoiningMessage> {
         let index = self
             .joining_messages
             .iter()
             .position(|joining| joining.id == id)?;
-        Some(self.joining_messages.remove(index).entry)
+        Some(self.joining_messages.remove(index))
     }
 
     /// Queues a message the running turn did not take, and shows it again only
@@ -1582,20 +1584,19 @@ impl AgentThread {
         message: UserMessage,
         cx: &mut Context<Self>,
     ) {
-        let send_now = self
-            .joining_messages
-            .iter()
-            .any(|joining_message| joining_message.id == joining && joining_message.send_now);
-        let Some(entry) = self.take_joining_message(joining) else {
+        let Some(joining) = self.take_joining_message(joining) else {
             return;
         };
-        self.remove_entry(entry);
-        if send_now {
+        self.remove_entry(joining.entry);
+        if joining.send_now {
             self.queue.push_front(message);
-            self.queue.resume();
+            let still_runs = self
+                .turn
+                .as_ref()
+                .is_some_and(|turn| Some(turn.started) == joining.turn_started);
             if self.can_start_turn() {
                 self.run_waiting_work(cx);
-            } else {
+            } else if still_runs && !self.is_stopping() && !self.queue.waits_for_the_user() {
                 self.stop_turn(cx);
             }
         } else {
@@ -1655,6 +1656,7 @@ impl AgentThread {
         self.last_turn_failed = false;
         let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
         turn.message = Some(message.clone());
+        turn.asked_before = self.open_requests().cloned().collect();
         self.turn = Some(turn);
         self.streamed_output_chars = 0;
         self.turn_credits = None;
@@ -1720,15 +1722,8 @@ impl AgentThread {
         let failed = response.is_err();
         self.last_turn_failed = failed;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
+        self.show_held_kiro_text(cx);
         self.sent_messages.clear();
-        let visible = self.kiro_flush_visible_text();
-        if !visible.is_empty() {
-            self.end_open_thoughts();
-            self.streamed_output_chars = self
-                .streamed_output_chars
-                .saturating_add(visible.chars().count() as u64);
-            self.append_assistant_text(&visible, cx);
-        }
         self.flush_streamed_text(cx);
         self.end_thoughts();
         self.restore_effort(cx);
@@ -1792,13 +1787,15 @@ impl AgentThread {
                 }
             }
             Err(error) => {
+                let message = format!("{error:#}");
+                let waits_for_login =
+                    sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();
                 // The next message would most likely fail the same way. A turn
                 // ended for the sake of a queued message still makes way for it.
-                if !turn.is_stopping() {
+                if !turn.is_stopping() && !waits_for_login {
                     self.queue.pause();
                 }
-                let message = format!("{error:#}");
-                if sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty() {
+                if waits_for_login {
                     self.opening_prompt = turn.message.take();
                     auth_failure = Some(message);
                 } else if !kiro_error_shown {

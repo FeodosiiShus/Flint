@@ -305,6 +305,21 @@ async fn a_message_sent_beside_a_background_permission_starts_a_turn(cx: &mut Te
         assert_eq!(thread.status, ThreadStatus::NeedsApproval);
         assert_eq!(thread.permissions.len(), 1);
     });
+    std::thread::sleep(Duration::from_millis(5));
+    let prompt = requests(&launcher, "session/prompt")[0]["id"].clone();
+    launcher.agent().respond(
+        &prompt,
+        json!({"stopReason": "end_turn",
+            "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let duration = thread.last_turn.as_ref().map(|turn| turn.duration);
+        assert!(
+            duration.is_some_and(|duration| duration >= Duration::from_millis(5)),
+            "the older question does not hold the turn up: {duration:?}"
+        );
+    });
 }
 
 #[gpui::test]

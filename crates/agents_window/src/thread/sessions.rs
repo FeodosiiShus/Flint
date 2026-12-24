@@ -4,6 +4,7 @@
 //! the same connection, and a missing login is `authenticate`.
 
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -21,10 +22,10 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, SessionChange, SlashCommand, ThreadEntry, ThreadEvent,
-    ThreadStatus, UNTITLED,
+    ThreadOption, ThreadStatus, UNTITLED,
     activity::{Loading, LoadingEnd, PreviousSession},
     legacy_models,
-    message_queue::{MessageQueue, UserMessage},
+    message_queue::MessageQueue,
     thread_options,
 };
 use crate::{
@@ -570,6 +571,7 @@ impl AgentThread {
             } else {
                 self.queue.take()
             },
+            opening_prompt: self.opening_prompt.take(),
             change,
             title: self.title.clone(),
             has_agent_title: self.has_agent_title,
@@ -726,10 +728,26 @@ impl AgentThread {
         });
         let sets_approval = is_first || !kept.is_empty() && !keeps_approval;
         let startup_model = self.startup_model.clone().filter(|_| is_first);
+        let session_id = self.session_id.clone();
         cx.spawn(async move |this, cx| {
             let (done, finished) = futures::channel::oneshot::channel();
+            let options_at_timeout = Rc::new(RefCell::new(None::<Vec<ThreadOption>>));
             let set_up_this = this.clone();
+            let shown_options = options_at_timeout.clone();
             let set_up = cx.spawn(async move |cx| {
+                let may_choose = |this: &Self, option_id: Option<&SharedString>| {
+                    let current = |options: &[ThreadOption]| {
+                        options
+                            .iter()
+                            .find(|option| Some(&option.id) == option_id)
+                            .map(|option| option.current.clone())
+                    };
+                    let shown_options = shown_options.borrow();
+                    this.session_id == session_id
+                        && shown_options.as_ref().is_none_or(|shown_options| {
+                            option_id.is_some() && current(shown_options) == current(&this.options)
+                        })
+                };
                 let result: anyhow::Result<()> = async {
                     if let Some(model) = startup_model {
                         let change =
@@ -739,15 +757,23 @@ impl AgentThread {
                         }
                     }
                     for choice in kept {
-                        let change =
-                            set_up_this.update(cx, |this, cx| this.keep_choice(choice, cx))?;
+                        let change = set_up_this.update(cx, |this, cx| {
+                            if !may_choose(this, Some(&choice.option_id)) {
+                                return None;
+                            }
+                            this.keep_choice(choice, cx)
+                        })?;
                         if let Some(change) = change {
                             change.await;
                         }
                     }
                     if sets_approval {
-                        let change =
-                            set_up_this.update(cx, |this, cx| this.auto_approval_request(cx))?;
+                        let change = set_up_this.update(cx, |this, cx| {
+                            if !may_choose(this, None) {
+                                return None;
+                            }
+                            this.auto_approval_request(cx)
+                        })?;
                         if let Some(change) = change {
                             change.await;
                         }
@@ -763,6 +789,7 @@ impl AgentThread {
             let ended = futures::future::select(finished, timer).await;
             if matches!(ended, Either::Right(_)) {
                 this.update(cx, |this, _| {
+                    *options_at_timeout.borrow_mut() = Some(this.options.clone());
                     this.push_notice(
                         "The agent did not confirm the session's options in time.",
                         true,
@@ -851,32 +878,6 @@ impl AgentThread {
         self.entries
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::User { .. }))
-    }
-
-    /// The first message as it was sent, which the transcript shows as `text`.
-    pub fn first_message(&self, text: String) -> UserMessage {
-        let images = self
-            .entries
-            .iter()
-            .enumerate()
-            .find_map(|(index, entry)| match entry {
-                ThreadEntry::User { text: entry_text } if entry_text.as_ref() == text.as_str() => {
-                    self.entries.user_images(index)
-                }
-                ThreadEntry::User { .. }
-                | ThreadEntry::Assistant { .. }
-                | ThreadEntry::Thought { .. }
-                | ThreadEntry::Tool(_)
-                | ThreadEntry::Notice { .. }
-                | ThreadEntry::TurnEnd(_)
-                | ThreadEntry::Subagent(_) => None,
-            })
-            .map(|images| images.to_vec())
-            .unwrap_or_default();
-        UserMessage {
-            text: text.into(),
-            images,
-        }
     }
 
     /// Calls the session `title`, and tells the agent if it keeps titles. The task ends once the
@@ -1022,6 +1023,13 @@ impl AgentThread {
             )
             .await;
         });
+    }
+
+    pub(super) fn stop_signing_in(&mut self, cx: &mut Context<Self>) {
+        self._turn = Task::ready(());
+        self.status = ThreadStatus::Failed(format!("{SIGN_IN_FAILED}: stopped").into());
+        cx.emit(ThreadEvent::StatusChanged);
+        cx.notify();
     }
 
     fn resume_after_sign_in(&mut self, cx: &mut Context<Self>) {

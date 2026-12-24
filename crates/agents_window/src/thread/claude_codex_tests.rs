@@ -1063,6 +1063,7 @@ async fn claude_signs_in_from_a_terminal_after_a_prompt_fails(cx: &mut TestAppCo
     thread.update(cx, |thread, cx| {
         thread.attach_images(vec![image]);
         thread.send("Hello".into(), cx);
+        thread.queue.push("And then this".to_string().into());
     });
     cx.run_until_parked();
     assert_eq!(requests(&launcher, "session/prompt").len(), 1);
@@ -1083,7 +1084,12 @@ async fn claude_signs_in_from_a_terminal_after_a_prompt_fails(cx: &mut TestAppCo
     assert!(requests(&launcher, "authenticate").is_empty());
     assert_eq!(requests(&launcher, "session/new").len(), 1);
     let prompts = requests(&launcher, "session/prompt");
-    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(
+        prompts[2]["prompt"],
+        json!([{"type": "text", "text": "And then this"}]),
+        "what waited behind the prompt follows it"
+    );
     assert_eq!(prompts[0]["prompt"], prompts[1]["prompt"]);
     assert_eq!(
         prompts[1]["prompt"],
@@ -1096,8 +1102,32 @@ async fn claude_signs_in_from_a_terminal_after_a_prompt_fails(cx: &mut TestAppCo
         assert!(!thread.needs_sign_in());
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert_eq!(thread.session_id(), Some("session-1"));
-        assert_eq!(root_entries(thread), ["user: Hello"]);
+        assert_eq!(root_entries(thread), ["user: Hello", "user: And then this"]);
     });
+}
+
+#[gpui::test]
+async fn a_prompt_that_waits_for_a_login_stays_out_of_other_conversations(cx: &mut TestAppContext) {
+    let mut claude = adapter(CLAUDE_SESSION);
+    claude.initialize["authMethods"] = json!([
+        {"id": "claude-ai-login", "name": "Claude Subscription"},
+    ]);
+    let launcher = replaying_agent(claude, turn(""), move |message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.fail(&message["id"], "Authentication required (-32000)");
+            return true;
+        }
+        false
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("Hello".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(thread.needs_sign_in()));
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/new").len(), 2);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
 }
 
 #[gpui::test]

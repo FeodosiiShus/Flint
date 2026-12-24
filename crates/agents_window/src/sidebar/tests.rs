@@ -449,6 +449,109 @@ async fn a_click_on_a_project_folds_its_sessions(cx: &mut TestAppContext) {
     assert_eq!(window.rows(), ["app", "  work"]);
 }
 
+fn focus_composer(window: &mut TestWindow) {
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        window.focus(&this.focus_handle(cx), cx)
+    });
+    window.draw();
+}
+
+#[gpui::test]
+async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let id = window.add("/code/app", "work");
+    let row = format!("agent-session-row-{id}");
+
+    window.click("agent-project-/code/app");
+    assert_eq!(window.rows(), ["app"]);
+    focus_composer(&mut window);
+    window.press("f2");
+    assert_eq!(window.rows(), ["app", "  work"]);
+    let editor = window.expect_bounds("agent-session-title-editor");
+    assert!(window.expect_bounds(&row).contains(&editor.center()));
+    window.press("escape");
+
+    window.press("cmd-f");
+    window.type_text("nothing like it");
+    assert_eq!(window.rows(), Vec::<String>::new());
+    focus_composer(&mut window);
+    window.press("f2");
+    assert_eq!(window.filter_text(), "");
+    let editor = window.expect_bounds("agent-session-title-editor");
+    assert!(window.expect_bounds(&row).contains(&editor.center()));
+}
+
+#[gpui::test]
+async fn renaming_scrolls_to_a_row_far_down_a_folded_project(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let oldest = window.add("/code/app", "oldest");
+    for index in 0..30 {
+        window.add("/code/app", &format!("newer {index}"));
+    }
+    window.draw();
+    window.click("agent-project-/code/app");
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        this.activate_session(Some(oldest), window, cx)
+    });
+    window.draw();
+
+    window.press("f2");
+    let editor = window.expect_bounds("agent-session-title-editor");
+    assert!(
+        window
+            .expect_bounds("agents-window-sidebar")
+            .contains(&editor.center())
+    );
+}
+
+#[gpui::test]
+async fn renaming_from_the_composer_names_the_shown_session(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.add("/code/app", "two");
+    window.press("cmd-alt-; down down down");
+    assert_eq!(window.selected_row().as_deref(), Some("  one"));
+
+    focus_composer(&mut window);
+    window.press("f2");
+    window.type_text("renamed");
+    window.press("enter");
+    assert_eq!(window.rows(), ["app", "  renamed", "  one"]);
+}
+
+#[gpui::test]
+async fn a_double_click_in_the_search_selects_a_word(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one more");
+    window.press("cmd-f");
+    window.type_text("one more");
+    let text = window
+        .sidebar()
+        .read_with(&window.cx, |sidebar, cx| {
+            sidebar.filter_editor.read(cx).last_bounds().copied()
+        })
+        .expect("the search is drawn");
+    let position = point(text.left() + px(4.), text.center().y);
+    for click_count in [1, 2] {
+        window.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        window.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+        });
+    }
+    window.draw();
+    window.type_text("two");
+    assert_eq!(window.filter_text(), "two more");
+}
+
 #[gpui::test]
 async fn projects_of_the_same_name_are_told_apart(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);

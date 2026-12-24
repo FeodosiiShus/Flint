@@ -21,7 +21,7 @@ use util::ResultExt as _;
 use super::{
     AgentThread, OptionCategory, OptionChoice, SessionChange, SlashCommand, ThreadEntry,
     ThreadEvent, ThreadOption, ToolFailure,
-    activity::{Loading, LoadingEnd},
+    activity::{Loading, LoadingEnd, SentMessage},
     message_queue::UserMessage,
 };
 
@@ -29,6 +29,7 @@ use super::{
 /// its V2 name in V3, and V3 does not list it among its extension methods.
 const STEER_METHOD: &str = "_session/steer";
 const STEERING_MARKER_START: &str = "[STEERING ";
+const LONGEST_STEERING_MARKER: usize = 4096;
 const OPEN_URL_METHOD: &str = "_kiro/openExternalUrl";
 const FORK_METHOD: &str = "session/fork";
 /// The sign-in Kiro lists when no one is logged in.
@@ -1593,10 +1594,13 @@ impl AgentThread {
             for (entry, _) in dropped_steering.iter().rev() {
                 self.remove_entry(*entry);
             }
-            for (_, message) in dropped_steering {
-                self.queue.push(message);
+            let others_wait = !self.queue.is_empty();
+            for (_, message) in dropped_steering.into_iter().rev() {
+                self.queue.push_front(message);
             }
-            self.queue.pause();
+            if !others_wait {
+                self.queue.pause();
+            }
             self.publish(cx);
         }
         cx.notify();
@@ -1957,7 +1961,10 @@ impl AgentThread {
                     }
                 };
                 if queued {
-                    let Some(entry) = this.take_joining_message(joining) else {
+                    let Some(entry) = this
+                        .take_joining_message(joining)
+                        .map(|joining| joining.entry)
+                    else {
                         return;
                     };
                     let mut id = message_id;
@@ -1987,6 +1994,13 @@ impl AgentThread {
         let Some(kiro) = self.kiro.as_mut() else {
             return chunk.to_string();
         };
+        let longest_marker = LONGEST_STEERING_MARKER
+            + self
+                .sent_messages
+                .iter()
+                .map(|sent| sent.text.len())
+                .max()
+                .unwrap_or_default();
         let mut buffer = std::mem::take(&mut kiro.visible_tail);
         buffer.push_str(chunk);
         let mut visible = String::new();
@@ -1999,21 +2013,40 @@ impl AgentThread {
                 return visible;
             };
             visible.push_str(&buffer[..start]);
-            if let Some(close) = steering_marker_close(&buffer, start) {
+            if let Some(close) = steering_marker_close(&buffer, start, &self.sent_messages) {
                 buffer = buffer[close + 1..].to_string();
                 continue;
+            }
+            if buffer.len() - start > longest_marker {
+                visible.push_str(&strip_final_steering_markers(
+                    &buffer[start..],
+                    &self.sent_messages,
+                ));
+                return visible;
             }
             kiro.visible_tail = buffer[start..].to_string();
             return visible;
         }
     }
 
-    pub(super) fn kiro_flush_visible_text(&mut self) -> String {
+    pub(super) fn show_held_kiro_text(&mut self, cx: &mut Context<Self>) {
+        let held = self.kiro_flush_visible_text();
+        if held.is_empty() {
+            return;
+        }
+        self.end_open_thoughts();
+        self.streamed_output_chars = self
+            .streamed_output_chars
+            .saturating_add(held.chars().count() as u64);
+        self.append_assistant_text(&held, cx);
+    }
+
+    fn kiro_flush_visible_text(&mut self) -> String {
         let Some(kiro) = self.kiro.as_mut() else {
             return String::new();
         };
         let tail = std::mem::take(&mut kiro.visible_tail);
-        strip_final_steering_markers(&tail)
+        strip_final_steering_markers(&tail, &self.sent_messages)
     }
 
     /// An `_kiro/openExternalUrl` request: the page is shown for the user to
@@ -3098,7 +3131,17 @@ fn kiro_edit_tool_update(update: &schema::ToolCallUpdate) -> Option<schema::Tool
     Some(update)
 }
 
-fn steering_marker_close(text: &str, start: usize) -> Option<usize> {
+fn steering_marker_close(text: &str, start: usize, sent: &[SentMessage]) -> Option<usize> {
+    if let Some(colon) = text[start..].find(": ") {
+        let content = start + colon + 2;
+        let close = sent.iter().find_map(|sent| {
+            let rest = text[content..].strip_prefix(sent.text.as_str())?;
+            rest.starts_with(']').then_some(content + sent.text.len())
+        });
+        if close.is_some() {
+            return close;
+        }
+    }
     let mut depth = 0usize;
     for (offset, character) in text[start..].char_indices() {
         match character {
@@ -3126,13 +3169,13 @@ fn trailing_steering_prefix(text: &str) -> usize {
     hold
 }
 
-fn strip_final_steering_markers(text: &str) -> String {
+fn strip_final_steering_markers(text: &str, sent: &[SentMessage]) -> String {
     let mut visible = String::new();
     let mut position = 0;
     while let Some(relative) = text[position..].find(STEERING_MARKER_START) {
         let start = position + relative;
         visible.push_str(&text[position..start]);
-        let close = steering_marker_close(text, start)
+        let close = steering_marker_close(text, start, sent)
             .or_else(|| text[start..].find(']').map(|offset| start + offset));
         match close {
             Some(close) => position = close + 1,

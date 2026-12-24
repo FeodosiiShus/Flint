@@ -2232,7 +2232,7 @@ impl AgentThread {
                 } else {
                     "_kiro/permissions/presets/remove"
                 };
-                self.resolve_kiro_preset(preset.clone(), cx, move |this, preset_id, cx| {
+                self.resolve_kiro_preset(preset, cx, move |this, preset_id, cx| {
                     this.change_kiro_preset(method, scope, preset_id, messages, cx);
                 });
             }

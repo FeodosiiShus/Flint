@@ -5846,7 +5846,12 @@ pub(crate) mod shell {
     async fn a_narrow_window_keeps_every_shell_control_in_reach(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         install_every_harness(&mut window);
-        window.add("/code/app", "one");
+        window.add_in(
+            "/code/app",
+            "/trees/quiet-otter",
+            Some("feature/a-branch-name-long-enough-to-crowd-the-title-row-all-by-itself"),
+            "a session title long enough to push every control out of a narrow title row",
+        );
         window
             .cx
             .simulate_resize(gpui::size(gpui::px(720.), gpui::px(440.)));

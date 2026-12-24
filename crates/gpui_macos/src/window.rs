@@ -3926,15 +3926,19 @@ extern "C" fn window_fullscreen_transition(this: &Object, selector: Sel, _: id) 
         return;
     };
     let window_state = unsafe { get_window_state(this) };
-    let (handle, window_places, executor, pending_activation) = {
+    let (handle, window_places, executor, pending_activation, is_return_replaced) = {
         let mut lock = window_state.lock();
         lock.apply_fullscreen_transition(transition);
-        let pending_activation = if lock.is_in_fullscreen_transition() {
-            None
+        let (pending_activation, is_return_replaced) = if lock.is_in_fullscreen_transition() {
+            (None, false)
         } else {
             let returning_cover = lock.returning_cover.take();
             let handle = lock.handle;
-            lock.activation_after_transition.take().or_else(|| {
+            let activation = lock.activation_after_transition.take();
+            let is_return_replaced = returning_cover
+                .zip(activation.as_ref())
+                .is_some_and(|(cover, activation)| activation.window != cover);
+            let pending_activation = activation.or_else(|| {
                 returning_cover.map(|window| PendingActivation {
                     window,
                     take_place: Some(TakePlace {
@@ -3942,15 +3946,20 @@ extern "C" fn window_fullscreen_transition(this: &Object, selector: Sel, _: id) 
                         stays: false,
                     }),
                 })
-            })
+            });
+            (pending_activation, is_return_replaced)
         };
         (
             lock.handle,
             lock.window_places.clone(),
             lock.foreground_executor.clone(),
             pending_activation,
+            is_return_replaced,
         )
     };
+    if is_return_replaced {
+        remove_cover_picture(&window_state);
+    }
     if transition == FullscreenTransition::WillExit
         && let Some(cover) = fullscreen_cover_of(&window_places, handle)
     {

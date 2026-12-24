@@ -985,6 +985,23 @@ async fn a_worktree_form_problem_is_shown_once_and_clears_when_edited(cx: &mut T
 }
 
 #[gpui::test]
+async fn starting_a_worktree_without_a_name_says_why(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    let form = test.show_form().await;
+
+    test.view.update_in(&mut test.cx, |this, window, cx| {
+        this.start_session(&StartSession, window, cx);
+    });
+    test.cx.run_until_parked();
+
+    let problem = form.read_with(&test.cx, |form, cx| form.request(cx).err());
+    assert!(problem.is_some());
+    assert_eq!(test.error(), problem);
+    assert!(test.cx.debug_bounds("start-session-error").is_some());
+}
+
+#[gpui::test]
 async fn switching_to_an_existing_branch_forgets_a_failed_fetch(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut test = failed_default_fetch(&fixture, cx).await;

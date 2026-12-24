@@ -737,7 +737,6 @@ async fn unanswered_messages_keep_the_images_of_every_message(cx: &mut TestAppCo
         assert_eq!(unanswered.len(), 1);
         assert_eq!(unanswered[0].text, "first");
         assert_eq!(unanswered[0].images.len(), 1);
-        assert_eq!(thread.first_message("first".to_string()).images.len(), 1);
     });
     thread.update(cx, |thread, cx| {
         thread.attach_images(vec![image]);
@@ -763,7 +762,6 @@ async fn unanswered_messages_keep_the_images_of_every_message(cx: &mut TestAppCo
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
         assert!(thread.unanswered_messages().is_empty());
-        assert!(thread.first_message("first".to_string()).images.is_empty());
     });
 }
 
@@ -792,20 +790,122 @@ async fn another_session_does_not_get_the_queued_messages(cx: &mut TestAppContex
         assert!(queued(&thread, cx).is_empty());
         finish(&launcher);
         cx.run_until_parked();
-        assert_eq!(queued(&thread, cx), ["second"]);
-        thread.read_with(cx, |thread, _| {
-            assert!(thread.queue().is_paused());
-            assert_eq!(
-                thread
-                    .queue()
-                    .iter()
-                    .map(|queued| queued.message.images.len())
-                    .collect::<Vec<_>>(),
-                [1]
-            );
-        });
+        if fails {
+            assert_eq!(queued(&thread, cx), ["second"], "it is the old session");
+            thread.read_with(cx, |thread, _| {
+                assert!(thread.queue().is_paused());
+                assert_eq!(
+                    thread
+                        .queue()
+                        .iter()
+                        .map(|queued| queued.message.images.len())
+                        .collect::<Vec<_>>(),
+                    [1]
+                );
+            });
+        } else {
+            assert!(queued(&thread, cx).is_empty());
+        }
         assert_eq!(sent_texts(&launcher), ["first"]);
     }
+}
+
+#[gpui::test]
+async fn a_cleared_conversation_keeps_the_queued_messages(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "first", cx);
+    send(&thread, "second", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    let first = requests(&launcher, "session/prompt")[0]["id"].clone();
+    launcher
+        .agent()
+        .respond(&first, json!({"stopReason": "cancelled"}));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/new").len(), 2);
+    assert_eq!(queued(&thread, cx), ["second"]);
+    thread.read_with(cx, |thread, _| assert!(thread.queue().is_paused()));
+    assert_eq!(sent_texts(&launcher), ["first"]);
+}
+
+fn agent_that_steers_late() -> (Arc<FakeLauncher>, Arc<Mutex<Option<Value>>>) {
+    let steering = Arc::new(Mutex::new(None));
+    let launcher = agent({
+        let steering = steering.clone();
+        move |message, agent| match method(message) {
+            Some("initialize") => {
+                agent.respond(
+                    &message["id"],
+                    json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+                );
+                true
+            }
+            Some("_session/steering") => {
+                *steering.lock() = Some(message["id"].clone());
+                true
+            }
+            _ => false,
+        }
+    });
+    (launcher, steering)
+}
+
+fn queue_messages(thread: &Entity<AgentThread>, texts: &[&str], cx: &mut TestAppContext) {
+    thread.update(cx, |thread, cx| {
+        let mut queue = MessageQueue::default();
+        for text in texts {
+            queue.push(text.to_string().into());
+        }
+        thread.inherit_queue(queue, cx);
+    });
+}
+
+#[gpui::test]
+async fn stop_outlives_a_message_the_turn_turned_down(cx: &mut TestAppContext) {
+    let (launcher, steering) = agent_that_steers_late();
+    let thread = start(&launcher, cx);
+    send(&thread, "first", cx);
+    queue_messages(&thread, &["second", "third"], cx);
+    let second = queued_ids(&thread, cx)[0];
+    thread.update(cx, |thread, cx| thread.send_queued_message_now(second, cx));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    let first = requests(&launcher, "session/prompt")[0]["id"].clone();
+    launcher
+        .agent()
+        .respond(&first, json!({"stopReason": "cancelled"}));
+    cx.run_until_parked();
+    let steer = steering.lock().take().expect("the message was handed over");
+    launcher
+        .agent()
+        .respond(&steer, json!({"outcome": "promptRequired"}));
+    cx.run_until_parked();
+    assert_eq!(sent_texts(&launcher), ["first"], "Stop holds");
+    assert_eq!(queued(&thread, cx), ["second", "third"]);
+}
+
+#[gpui::test]
+async fn a_message_turned_down_late_does_not_stop_the_next_turn(cx: &mut TestAppContext) {
+    let (launcher, steering) = agent_that_steers_late();
+    let thread = start(&launcher, cx);
+    send(&thread, "first", cx);
+    queue_messages(&thread, &["second", "third"], cx);
+    let third = queued_ids(&thread, cx)[1];
+    thread.update(cx, |thread, cx| thread.send_queued_message_now(third, cx));
+    cx.run_until_parked();
+    end_turn(&launcher, cx);
+    assert_eq!(sent_texts(&launcher), ["first", "second"]);
+    let steer = steering.lock().take().expect("the message was handed over");
+    launcher
+        .agent()
+        .respond(&steer, json!({"outcome": "promptRequired"}));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/cancel").is_empty());
+    assert_eq!(queued(&thread, cx), ["third"]);
+    end_turn(&launcher, cx);
+    assert_eq!(sent_texts(&launcher), ["first", "second", "third"]);
 }
 
 #[gpui::test]

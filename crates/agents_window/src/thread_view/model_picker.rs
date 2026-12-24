@@ -2,6 +2,7 @@
 //! omp's own model picker is: omp can offer hundreds of models.
 
 use std::{
+    collections::HashMap,
     rc::Rc,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -199,47 +200,52 @@ fn grouped_entries(choices: &[OptionChoice]) -> Vec<ModelEntry> {
 
 /// The best matches first; positions only cover the model's name, which is
 /// the part shown highlighted.
-fn matched_entries(choices: &[OptionChoice], matches: Vec<StringMatch>) -> Vec<ModelEntry> {
-    matched_entries_ranked(choices, matches, None)
-}
-
 fn matched_entries_ranked(
     choices: &[OptionChoice],
-    matches: Vec<StringMatch>,
+    mut matches: Vec<StringMatch>,
     preferred_provider: Option<&str>,
 ) -> Vec<ModelEntry> {
-    let entries = matches.into_iter().filter_map(|found| {
-        let name_length = choices.get(found.candidate_id)?.name.len();
-        Some(ModelEntry::Choice {
-            index: found.candidate_id,
-            positions: found
-                .positions
-                .into_iter()
-                .filter(|position| *position < name_length)
-                .collect(),
-        })
-    });
-    let Some(preferred_provider) = preferred_provider else {
-        return entries.collect();
-    };
-    let mut preferred = Vec::new();
-    let mut others = Vec::new();
-    for entry in entries {
-        let is_preferred = match &entry {
-            ModelEntry::Choice { index, .. } => choices
-                .get(*index)
-                .and_then(choice_provider)
-                .is_some_and(|provider| provider == preferred_provider),
-            ModelEntry::Header(_) => false,
-        };
-        if is_preferred {
-            preferred.push(entry);
-        } else {
-            others.push(entry);
+    if let Some(preferred_provider) = preferred_provider {
+        let mut best_scores_by_name = HashMap::new();
+        for found in &matches {
+            if let Some(choice) = choices.get(found.candidate_id) {
+                let best_score = best_scores_by_name
+                    .entry(&choice.name)
+                    .or_insert(found.score);
+                *best_score = found.score.max(*best_score);
+            }
         }
+        let rank = |found: &StringMatch| {
+            let choice = choices.get(found.candidate_id);
+            let score = choice
+                .and_then(|choice| best_scores_by_name.get(&choice.name))
+                .copied()
+                .unwrap_or(found.score);
+            let is_other_provider = choice.and_then(choice_provider) != Some(preferred_provider);
+            (score, is_other_provider)
+        };
+        matches.sort_by(|left, right| {
+            let (left_score, left_is_other_provider) = rank(left);
+            let (right_score, right_is_other_provider) = rank(right);
+            right_score
+                .total_cmp(&left_score)
+                .then(left_is_other_provider.cmp(&right_is_other_provider))
+        });
     }
-    preferred.extend(others);
-    preferred
+    matches
+        .into_iter()
+        .filter_map(|found| {
+            let name_length = choices.get(found.candidate_id)?.name.len();
+            Some(ModelEntry::Choice {
+                index: found.candidate_id,
+                positions: found
+                    .positions
+                    .into_iter()
+                    .filter(|position| *position < name_length)
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 fn first_choice(entries: &[ModelEntry]) -> Option<usize> {
@@ -556,7 +562,7 @@ mod tests {
         assert!(delegate.entries.is_empty());
         assert_eq!(delegate.selected_index, 0);
         assert_eq!(selected_value(&delegate), None);
-        assert_eq!(matched_entries(&[], Vec::new()), Vec::new());
+        assert_eq!(matched_entries_ranked(&[], Vec::new(), None), Vec::new());
     }
 
     #[test]
@@ -620,7 +626,7 @@ mod tests {
     #[test]
     fn matches_highlight_only_the_name() {
         let choices = [choice("anthropic/opus", "Opus", Some("anthropic"))];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![
                 StringMatch {
@@ -636,6 +642,7 @@ mod tests {
                     string: "gone".into(),
                 },
             ],
+            None,
         );
         assert_eq!(
             entries,
@@ -748,7 +755,7 @@ mod tests {
             string: String::new(),
         };
         assert_eq!(
-            matched_entries(&choices, vec![found(1), found(0)]),
+            matched_entries_ranked(&choices, vec![found(1), found(0)], None),
             [
                 ModelEntry::Choice {
                     index: 1,
@@ -760,13 +767,13 @@ mod tests {
                 },
             ]
         );
-        assert!(matched_entries(&choices, Vec::new()).is_empty());
+        assert!(matched_entries_ranked(&choices, Vec::new(), None).is_empty());
     }
 
     #[test]
     fn highlights_of_unicode_names_stop_at_the_names_bytes() {
         let choices = [choice("x/опус", "Опус", None)];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![StringMatch {
                 candidate_id: 0,
@@ -774,6 +781,7 @@ mod tests {
                 positions: vec![0, 2, 7, 9],
                 string: String::new(),
             }],
+            None,
         );
         assert_eq!(
             entries,
@@ -916,7 +924,7 @@ mod tests {
     #[test]
     fn matched_entries_filters_position_at_name_length() {
         let choices = [choice("p/abc", "Abc", None)];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![StringMatch {
                 candidate_id: 0,
@@ -924,6 +932,7 @@ mod tests {
                 positions: vec![0, 2, 3],
                 string: String::new(),
             }],
+            None,
         );
         assert_eq!(
             entries,
@@ -937,7 +946,7 @@ mod tests {
     #[test]
     fn matched_entries_empty_name_has_no_highlight_positions() {
         let choices = [choice("p/empty", "", None)];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![StringMatch {
                 candidate_id: 0,
@@ -945,6 +954,7 @@ mod tests {
                 positions: vec![0, 1],
                 string: String::new(),
             }],
+            None,
         );
         assert_eq!(
             entries,
@@ -958,7 +968,7 @@ mod tests {
     #[test]
     fn matched_entries_keeps_position_order() {
         let choices = [choice("p/abcd", "Abcd", None)];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![StringMatch {
                 candidate_id: 0,
@@ -966,6 +976,7 @@ mod tests {
                 positions: vec![3, 0, 2],
                 string: String::new(),
             }],
+            None,
         );
         assert_eq!(
             entries,
@@ -979,7 +990,7 @@ mod tests {
     #[test]
     fn matched_entries_skips_out_of_range_candidate() {
         let choices = [choice("a", "A", None)];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![StringMatch {
                 candidate_id: 5,
@@ -987,6 +998,7 @@ mod tests {
                 positions: vec![0],
                 string: String::new(),
             }],
+            None,
         );
         assert!(entries.is_empty());
     }
@@ -994,7 +1006,7 @@ mod tests {
     #[test]
     fn matched_entries_mixed_valid_and_invalid_ids() {
         let choices = [choice("a", "A", None), choice("b", "B", None)];
-        let entries = matched_entries(
+        let entries = matched_entries_ranked(
             &choices,
             vec![
                 StringMatch {
@@ -1010,6 +1022,7 @@ mod tests {
                     string: String::new(),
                 },
             ],
+            None,
         );
         assert_eq!(
             entries,
@@ -1034,7 +1047,7 @@ mod tests {
             string: String::new(),
         };
         assert_eq!(
-            matched_entries(&choices, vec![found(2), found(0)]),
+            matched_entries_ranked(&choices, vec![found(2), found(0)], None),
             [
                 ModelEntry::Choice {
                     index: 2,
@@ -1051,7 +1064,7 @@ mod tests {
     #[test]
     fn matched_entries_empty_matches_is_empty() {
         let choices = [choice("a", "A", None)];
-        assert!(matched_entries(&choices, Vec::new()).is_empty());
+        assert!(matched_entries_ranked(&choices, Vec::new(), None).is_empty());
     }
 
     #[test]
@@ -1329,6 +1342,49 @@ mod tests {
                     positions: Vec::new(),
                 },
             ]
+        );
+
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option(
+                "opencode-go/claude-haiku-5-5",
+                vec![
+                    choice(
+                        "anthropic/claude-haiku-5-5",
+                        "Claude Haiku 5.5",
+                        Some("anthropic"),
+                    ),
+                    choice(
+                        "opencode-go/claude-haiku-5-5",
+                        "Claude Haiku 5.5",
+                        Some("opencode-go"),
+                    ),
+                    choice("anthropic/claude-haiku", "Claude Haiku", Some("anthropic")),
+                ],
+            ),
+        );
+        let scored = |candidate_id: usize, score: f64| StringMatch {
+            score,
+            ..found(candidate_id)
+        };
+        assert_eq!(
+            delegate
+                .matched_entries_for_current(vec![scored(2, 3.), scored(0, 2.), scored(1, 1.),]),
+            [
+                ModelEntry::Choice {
+                    index: 2,
+                    positions: Vec::new(),
+                },
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new(),
+                },
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new(),
+                },
+            ],
+            "a better match stays first, and alike names put the current provider first"
         );
     }
 

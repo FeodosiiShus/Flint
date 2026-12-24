@@ -36,6 +36,7 @@ pub(super) struct RunningTurn {
     /// What messages sent during the turn do.
     pub messages: MidTurnMessages,
     pub message: Option<UserMessage>,
+    pub asked_before: Vec<Value>,
     pub waiting: Duration,
     pub waiting_since: Option<Instant>,
     stop: StopRequest,
@@ -65,6 +66,7 @@ impl RunningTurn {
             cost_before: cost.map(|cost| cost.amount),
             messages,
             message: None,
+            asked_before: Vec::new(),
             waiting: Duration::ZERO,
             waiting_since: None,
             stop: StopRequest::None,
@@ -135,6 +137,7 @@ pub(super) struct PreviousSession {
     pub options: Vec<ThreadOption>,
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
+    pub opening_prompt: Option<UserMessage>,
     pub session_is_new: bool,
     /// What it means for this session when the switch succeeds.
     pub change: SessionChange,
@@ -172,6 +175,18 @@ impl AgentThread {
         }
     }
 
+    pub(super) fn open_requests(&self) -> impl Iterator<Item = &Value> {
+        let permissions = self
+            .permissions
+            .iter()
+            .map(|permission| &permission.request_id);
+        let elicitations = self
+            .elicitations
+            .iter()
+            .map(|elicitation| &elicitation.request_id);
+        permissions.chain(elicitations)
+    }
+
     /// Works the status out again after something it follows from changed.
     pub(super) fn settle_status(&mut self, cx: &mut Context<Self>) {
         if matches!(
@@ -180,10 +195,12 @@ impl AgentThread {
         ) {
             return;
         }
-        let waiting = !self.permissions.is_empty() || !self.elicitations.is_empty();
-        let now = Instant::now();
+        let waiting = self.turn.as_ref().is_some_and(|turn| {
+            self.open_requests()
+                .any(|request_id| !turn.asked_before.contains(request_id))
+        });
         if let Some(turn) = self.turn.as_mut() {
-            turn.set_waiting(waiting, now);
+            turn.set_waiting(waiting, Instant::now());
         }
         let status = self.derived_status();
         if self.status != status {
@@ -455,6 +472,10 @@ impl AgentThread {
             self.finish_loading(LoadingEnd::Stopped, cx);
             return;
         }
+        if self.turn.is_none() && self.status == ThreadStatus::Starting {
+            self.stop_signing_in(cx);
+            return;
+        }
         self.stop_turn(cx);
         self.publish(cx);
     }
@@ -532,6 +553,7 @@ impl AgentThread {
         }
         self.loading_id += 1;
         self.turn = None;
+        self.show_held_kiro_text(cx);
         self.sent_messages.clear();
         self.effort_raise = None;
         self.pending_choices.clear();
@@ -630,10 +652,14 @@ impl AgentThread {
                     {
                         self.close_session(id, cx);
                     }
-                    let had_waiting = !previous.queue.is_empty();
-                    self.queue.put_back(previous.queue);
-                    if had_waiting {
-                        self.queue.pause();
+                    // What waited goes along to a cleared conversation, but not into
+                    // another one.
+                    if self.session_is_new && !previous.queue.is_empty() {
+                        let user_goes_on = !self.queue.is_empty();
+                        self.queue.put_back(previous.queue);
+                        if !user_goes_on {
+                            self.queue.pause();
+                        }
                     }
                 }
                 None
@@ -647,6 +673,9 @@ impl AgentThread {
                 session_id: session_id.0.to_string().into(),
                 change,
             });
+        }
+        if succeeded && replayed {
+            self.show_held_kiro_text(cx);
         }
         self.flush_streamed_text(cx);
         self.end_thoughts_for(replayed);
@@ -682,6 +711,7 @@ impl AgentThread {
         self.restore_transcript(previous.transcript);
         self.flush_streamed_text(cx);
         self.queue.put_back(previous.queue);
+        self.opening_prompt = previous.opening_prompt;
         self.session_is_new = previous.session_is_new;
         self.cost = previous.cost;
         self.credits = previous.credits;

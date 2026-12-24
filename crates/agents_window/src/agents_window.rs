@@ -1648,12 +1648,7 @@ impl AgentsWindow {
         if self.sidebar_hidden {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
         }
-        let id = self
-            .sidebar
-            .read(cx)
-            .selected_session()
-            .or(self.active_session);
-        let Some(id) = id else {
+        let Some(id) = self.active_session else {
             return;
         };
         self.sidebar
@@ -3350,20 +3345,12 @@ impl AgentsWindow {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w_0()
                     .gap_1()
                     .child(self.render_toggle_sidebar_button(cx))
                     .child(Self::render_new_session_button(cx)),
             )
             .children(title)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .justify_end()
-                    .children(actions),
-            )
+            .child(h_flex().flex_1().gap_1().justify_end().children(actions))
     }
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3414,10 +3401,11 @@ impl AgentsWindow {
                         .child(Label::new(title).size(LabelSize::Default).truncate()),
                 )
                 .child(
-                    div().relative().flex_none().child(
+                    div().relative().min_w_0().child(
                         Label::new(subtitle)
                             .size(LabelSize::Small)
-                            .color(Color::Muted),
+                            .color(Color::Muted)
+                            .truncate(),
                     ),
                 )
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -3809,13 +3797,13 @@ impl AgentsWindow {
             .worktree_form
             .clone()
             .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
-        let form_problem = self
-            .worktree_form
-            .as_ref()
-            .and_then(|form| form.read(cx).request(cx).err());
         let error = self.error.clone().filter(|error| {
-            let error: &str = error.as_ref();
-            form_problem.as_deref() != Some(error)
+            worktree_form.as_ref().is_none_or(|form| {
+                let form = form.read(cx);
+                let error: &str = error.as_ref();
+                form.shown_branch_problem(cx).as_deref() != Some(error)
+                    && form.shown_location_problem(cx).as_deref() != Some(error)
+            })
         });
         let local_base = self
             .failed_fetch
@@ -3949,6 +3937,7 @@ impl AgentsWindow {
                     .when_some(error, |this, error| {
                         this.child(
                             h_flex()
+                                .debug_selector(|| "start-session-error".into())
                                 .px_1()
                                 .gap_2()
                                 .child(

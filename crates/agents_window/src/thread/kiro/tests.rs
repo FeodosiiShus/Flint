@@ -783,11 +783,46 @@ async fn a_steered_message_kiro_delivered_stays_out_of_the_queue(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn an_unmatched_bracket_in_a_steered_message_hides_nothing_else(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "work", cx);
+    send(&thread, "fix the regex [a-z", cx);
+    let agent = launcher.agent();
+    let session = session_id();
+    for text in [
+        "Before. [STEERING steer-1: fix the regex [a",
+        "-z] After.",
+        " More.",
+    ] {
+        agent.update(
+            &session,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            }),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let answer = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(answer, "Before.  After. More.");
+    });
+}
+
+#[gpui::test]
 async fn kiro_hides_steering_markers_across_streamed_chunks(cx: &mut TestAppContext) {
     let pending_turn = Arc::new(Mutex::new(None));
     let launcher = kiro_agent({
         let pending_turn = pending_turn.clone();
-        move |message, agent| match method(message) {
+        move |message, _| match method(message) {
             Some("session/prompt") => *pending_turn.lock() = Some(message["id"].clone()),
             _ => {}
         }

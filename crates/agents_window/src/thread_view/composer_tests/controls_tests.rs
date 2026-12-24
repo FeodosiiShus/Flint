@@ -1324,6 +1324,24 @@ async fn a_suggestion_is_taken_with_a_click(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_suggestions_stay_where_the_wheel_scrolled_them(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let commands = (0..20)
+        .map(|index| json!({"name": format!("command-{index:02}"), "description": "Run it"}))
+        .collect::<Vec<_>>();
+    let launcher = agent(json!(commands), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/");
+    draw(cx);
+    let first = assert_bounds(cx, "suggestion-0");
+    scroll_wheel(cx, first.center(), 0., -first.size.height.as_f32() * 5.);
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "suggestion-0"), "the list stays scrolled");
+    assert_bounds(cx, "suggestion-8");
+}
+
+#[gpui::test]
 async fn images_are_attached_from_disk(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = Arc::new(FakeLauncher::new(|message, agent| {
