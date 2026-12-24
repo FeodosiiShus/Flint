@@ -14,7 +14,9 @@ description: >-
 
 ## Run
 
-Always go through `script/local-ci-tests`. It sets the toolchain and features that plain cargo gets wrong here.
+Tests run in the pull request's checks: push, then `script/ci-watch checks`. The `ship-change` skill has the whole way to a merge.
+
+Run a test by hand only to debug a failure that CI reported and its log doesn't explain. Run just that test, and always through `script/local-ci-tests`. It sets the toolchain and features that plain cargo gets wrong here.
 
 ```sh
 bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
@@ -40,7 +42,7 @@ For the app crate add `--bin flint` after `-p zed`.
    - _Activity on the wrong thread_: something escapes GPUI's executors, such as `std::thread::spawn` or another async runtime.
    - _Passes alone, fails with others_: look for globals and state that isn't reset.
 4. **Reduce the test** with the seed fixed. Keep its awaits, because removing one can hide the bug.
-5. **Check the fix** with the seed, then with `ITERATIONS=20` or more.
+5. **Check the fix** with the seed, then with `ITERATIONS=20` or more, and push it: only CI decides whether it is fixed.
 
 Don't add or raise `retries` to get a test green. It hides the bug.
 
@@ -86,8 +88,8 @@ Copy from an existing test:
 | Shipped keymaps             | `bind_shipped_jetbrains_keymaps` in `crates/search_everywhere/src/search_everywhere_tests.rs`                                     |
 | Pane actions in the app     | `test_pane_actions` in `crates/zed/src/zed.rs`                                                                                    |
 
-For a bug fix, run the new test before the fix and check that it fails for the reported reason.
+For a bug fix, push the new test before the fix and check in CI that it fails for the reported reason.
 
 ## Before you finish
 
-Run `bash script/local-ci-tests --affected`, which also tests the crates that depend on your change. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.
+Push and wait for the checks, which also test the crates that depend on your change. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.

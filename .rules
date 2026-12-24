@@ -42,32 +42,33 @@ HARD RULE: before modifying any source file, make sure `README.md` starts with t
 - Doc comments on actions are shown to the user.
 - In tests use `cx.background_executor().timer(duration).await`, not `smol::Timer::after(...)`: GPUI's scheduler doesn't track the latter, so `run_until_parked()` stops with "nothing left to run".
 
+# Workflow
+
+Every change goes the same way, on a Mac and in a cloud session. The `ship-change` skill has the commands.
+
+1. Write the tests first, then the code that makes them pass.
+2. Don't run tests on this machine. Compile at most the crate you edit, then push and open a pull request: the tests run in CI.
+3. Wait with `script/ci-watch checks`, which ends at the first failed job. Fix it and push again at once, without waiting for the other jobs. Repeat until everything is green.
+4. Merge as soon as CI is green, without asking. Never merge before that.
+5. If the app changed, publish it: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
+
 # Building and testing
 
-Use `script/local-ci-tests` for tests. It sets workspace feature unification, the pinned toolchains and the `test-support` features that plain cargo leaves out.
-
-| Need                                                                 | Command                                                                                |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| One crate or test, while editing                                     | `bash script/local-ci-tests -p <crate> [<filter>]` (for the app: `-p zed --bin flint`) |
-| Changed crates and everything that depends on them, before finishing | `bash script/local-ci-tests --affected [--base <ref>]` (`--list` only prints them)     |
-| Tests that need macOS, on a Mac, before finishing                    | `bash script/local-ci-tests --macos`                                                   |
-| Formatting and the other checks that build nothing                   | `bash script/check-static`                                                             |
-
-- Without arguments the script runs everything except `zed` and `gpui`. Do that only for workspace-wide changes; `--affected` selects them by itself for root Cargo files, `rust-toolchain.toml` and `.cargo/*`.
-- For any other cargo command (`check -p <crate> --tests`, `nextest run -p <crate>`) use the same prefix. Without it every `-p` builds its own copy of gpui, project and editor and fills the disk:
+- The one reason to run a test here is to debug a failure that CI reported and its log doesn't explain, such as a flaky seed. Run only that test, with `bash script/local-ci-tests -p <crate> <test>` (for the app: `-p zed --bin flint`). It sets the feature unification, toolchains and `test-support` features that plain cargo leaves out. Its result doesn't replace CI.
+- For any other cargo command (`check -p <crate> --tests`) use this prefix. Without it every `-p` builds its own copy of gpui, project and editor and fills the disk:
   ```sh
   CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace RUSTC="$(rustup which rustc)" cargo +nightly-2026-03-21 <command>
   ```
 - Feature unification hides missing feature declarations. After editing features or dependencies in a `Cargo.toml`, also run `cargo check -p <crate> --tests` without the prefix, and `cargo update --workspace --offline` to refresh `Cargo.lock`.
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
-- Leave clippy, dylint and the full suite to CI. CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`.
+- CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
 # Verification
 
-A change is done when the narrowest relevant check has run on the final code and you have seen it pass. Reading the code, a run from before the last edit, or "CI will catch it" don't count. Name each command and its result in your reply; if a check can't run, name the command and what blocks it.
+A change is done when CI is green for the final commit and the pull request is merged. Reading the code or a run from before the last push don't count. Name the checks and their results in your reply; if one can't run, name it and what blocks it.
 
-- Bug fix: write a test that reproduces the bug, see it fail for the reported reason, then fix the bug and keep the test.
+- Bug fix: push a test that reproduces the bug, see it fail in CI for the reported reason, then fix the bug and keep the test.
 - New or changed action, button, menu item, keybinding, panel or dialog: test it by dispatching the real action or simulating real input, and assert what the user would see. The `gpui-test` skill has the patterns.
 - Visual change: look at the rendered surface, in the app or in a pixel test. Compiling is not proof.
 - Never delete, ignore or weaken an assertion to get green. If behavior changes on purpose, update its tests and say so. If a test was red before your change, report it.
