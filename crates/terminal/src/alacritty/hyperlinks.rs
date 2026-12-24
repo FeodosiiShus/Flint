@@ -597,6 +597,8 @@ mod tests {
             ("https://test.com/))", "https://test.com/"),
             ("https://test.com/(((", "https://test.com/"),
             ("https://test.com/(test)(", "https://test.com/(test)"),
+            ("https://test.com/(test)))", "https://test.com/(test)"),
+            ("https://test.com/[test]]]", "https://test.com/[test]"),
             // Cases that should NOT be sanitized (balanced parentheses)
             (
                 "https://en.wikipedia.org/wiki/Example_(disambiguation)",
