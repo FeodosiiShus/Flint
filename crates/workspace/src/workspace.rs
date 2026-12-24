@@ -12795,6 +12795,45 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn test_window_deactivation_autosaves_before_the_delay_passes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
+                        milliseconds: 500.into(),
+                    });
+                })
+            });
+        });
+        let item = add_modified_item(&workspace, 1, cx, TestItem::new);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 0));
+
+        cx.deactivate_window();
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| {
+            assert_eq!(
+                item.save_count, 1,
+                "the application the user switches to reads the last edit from disk"
+            );
+        });
+
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| {
+            assert_eq!(item.save_count, 1, "the file isn't written a second time");
+        });
+    }
+
     fn enable_idle_autosave(seconds: u32, cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
             SettingsStore::update_global(cx, |store, cx| {

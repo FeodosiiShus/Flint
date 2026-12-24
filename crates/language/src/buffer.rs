@@ -114,6 +114,8 @@ pub struct Buffer {
     /// The version vector when this buffer was last loaded from
     /// or saved to disk.
     saved_version: clock::Global,
+    /// The version that an autosave last wrote to disk without formatting it.
+    autosaved_unformatted_version: Option<clock::Global>,
     preview_version: clock::Global,
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
@@ -1152,6 +1154,7 @@ impl Buffer {
             saved_digest: None,
             tree_sitter_data: Arc::new(tree_sitter_data),
             saved_version: buffer.version(),
+            autosaved_unformatted_version: None,
             preview_version: buffer.version(),
             reload_task: None,
             transaction_depth: 0,
@@ -1654,6 +1657,32 @@ impl Buffer {
         self.was_changed();
         cx.emit(BufferEvent::Saved);
         cx.notify();
+    }
+
+    /// Records that an autosave wrote `version` without formatting it.
+    pub fn did_autosave_without_formatting(&mut self, version: clock::Global) {
+        self.autosaved_unformatted_version = Some(version);
+    }
+
+    /// Forgets that an autosave skipped formatting, because the buffer is being formatted or was
+    /// saved explicitly.
+    pub fn clear_autosaved_without_formatting(&mut self) {
+        self.autosaved_unformatted_version = None;
+    }
+
+    /// Whether the text is exactly what an autosave wrote without formatting it. Any later change,
+    /// such as a reload after another program wrote the file, makes this false.
+    pub fn needs_format_after_autosave(&self) -> bool {
+        let Some(version) = &self.autosaved_unformatted_version else {
+            return false;
+        };
+        let changed_on_disk = self
+            .file
+            .as_ref()
+            .and_then(|file| file.disk_state().mtime())
+            .zip(self.saved_mtime)
+            .is_some_and(|(mtime, saved_mtime)| mtime.bad_is_greater_than(saved_mtime));
+        !changed_on_disk && !self.is_dirty() && !self.version.changed_since(version)
     }
 
     /// Reloads the contents of the buffer from disk.

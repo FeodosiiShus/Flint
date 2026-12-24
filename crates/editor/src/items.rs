@@ -960,7 +960,7 @@ impl Item for Editor {
             .map(|handle| handle.read(cx).base_buffer().unwrap_or(handle.clone()))
             .collect::<HashSet<_>>();
 
-        let buffers_to_save = if self.buffer.read(cx).is_singleton() && !options.autosave {
+        let mut buffers_to_save = if self.buffer.read(cx).is_singleton() && !options.autosave {
             buffers
         } else {
             buffers
@@ -970,10 +970,18 @@ impl Item for Editor {
                 // `save_as`. Trying to save it here errors and aborts the whole save.
                 .filter(|buffer| {
                     let buffer = buffer.read(cx);
-                    buffer.is_dirty() && !buffer.read_only() && buffer.file().is_some()
+                    (buffer.is_dirty() || (options.format && buffer.needs_format_after_autosave()))
+                        && !buffer.read_only()
+                        && buffer.file().is_some()
                 })
-                .collect()
+                .collect::<HashSet<_>>()
         };
+        let skips_formatting = options.autosave && !options.format;
+        if !skips_formatting {
+            for buffer in &buffers_to_save {
+                buffer.update(cx, |buffer, _| buffer.clear_autosaved_without_formatting());
+            }
+        }
 
         let format_trigger = if options.force_format {
             FormatTrigger::Manual
@@ -1000,21 +1008,42 @@ impl Item for Editor {
                 }
             }
 
+            if options.autosave && options.format {
+                // Formatting takes time, and an autosave neither writes a file that it left
+                // unchanged nor overwrites one that changed on disk meanwhile.
+                buffers_to_save.retain(|buffer| {
+                    buffer.read_with(cx, |buffer, _| buffer.is_dirty() && !buffer.has_conflict())
+                });
+            }
+
             if !buffers_to_save.is_empty() {
-                let saved = project
-                    .update(cx, |project, cx| {
-                        project.save_buffers(buffers_to_save.clone(), cx)
+                let saved_versions = buffers_to_save
+                    .iter()
+                    .map(|buffer| {
+                        (
+                            buffer.clone(),
+                            buffer.read_with(cx, |buffer, _| buffer.version()),
+                        )
                     })
+                    .collect::<Vec<_>>();
+                let saved = project
+                    .update(cx, |project, cx| project.save_buffers(buffers_to_save, cx))
                     .await;
-                match saved {
+                if let Err(error) = &saved
+                    && options.autosave
+                    && error.error_code() == ErrorCode::FileChangedOnDisk
+                {
                     // The buffer is marked as conflicting now, which stops further autosaves.
-                    Err(error)
-                        if options.autosave
-                            && error.error_code() == ErrorCode::FileChangedOnDisk =>
-                    {
-                        log::info!("autosave skipped: {error:#}");
+                    log::info!("autosave skipped: {error:#}");
+                    return Ok(());
+                }
+                saved?;
+                if skips_formatting {
+                    for (buffer, version) in saved_versions {
+                        buffer.update(cx, |buffer, _| {
+                            buffer.did_autosave_without_formatting(version)
+                        });
                     }
-                    saved => saved?,
                 }
             }
 
@@ -3581,7 +3610,7 @@ mod tests {
         });
     }
 
-    async fn open_edited_file_changed_by_another_program(
+    async fn open_file_saved_after_a_delay(
         cx: &mut gpui::TestAppContext,
     ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
         init_test(cx, |_| {});
@@ -3620,8 +3649,15 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        cx.simulate_input("mine ");
         fs.pause_events();
+        (fs, editor, cx)
+    }
+
+    async fn open_edited_file_changed_by_another_program(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+        let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+        cx.simulate_input("mine ");
         fs.save(
             path!("/dir/file.txt").as_ref(),
             &"written by an agent\n".into(),
@@ -3700,6 +3736,50 @@ mod tests {
             assert!(!editor.is_dirty(cx));
             assert!(!editor.has_conflict(cx));
         });
+    }
+
+    #[gpui::test]
+    async fn test_formatting_after_an_autosave_keeps_an_external_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("mine \n", window, cx)
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "mine \n",
+            "the delayed autosave doesn't format"
+        );
+
+        fs.save(
+            path!("/dir/file.txt").as_ref(),
+            &"written by an agent \n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+        cx.deactivate_window();
+        cx.run_until_parked();
+
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent \n",
+            "the file is neither overwritten nor formatted"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine\n");
+            assert!(
+                editor.has_conflict(cx),
+                "the save that follows formatting was refused"
+            );
+        });
+        assert!(!cx.has_pending_prompt());
     }
 
     #[gpui::test]
