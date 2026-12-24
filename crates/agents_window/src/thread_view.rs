@@ -257,7 +257,6 @@ impl ThreadView {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn pasted_images(&self) -> Vec<image_paste::PastedImage> {
         self.pasted_images.clone()
     }
