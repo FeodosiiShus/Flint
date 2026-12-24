@@ -18,7 +18,7 @@ use markdown::Markdown;
 use multi_buffer::{MultiBuffer, RowInfo};
 use project::{
     Project, ProjectItem as _,
-    git_store::{GitStoreEvent, Repository},
+    git_store::{GitStoreEvent, Repository, RepositoryEvent},
 };
 use smallvec::SmallVec;
 use std::{sync::Arc, time::Duration};
@@ -278,12 +278,29 @@ impl GitBlame {
         let git_store = project.read(cx).git_store().clone();
         let git_store_subscription =
             cx.subscribe(&git_store, move |this, _, event, cx| match event {
-                GitStoreEvent::RepositoryUpdated(_, _, _)
+                // The branch list carries the tags, which the blame shows.
+                GitStoreEvent::RepositoryUpdated(
+                    _,
+                    RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged,
+                    _,
+                )
                 | GitStoreEvent::RepositoryAdded
                 | GitStoreEvent::RepositoryRemoved(_) => {
                     log::debug!("Status of git repositories updated. Regenerating blame data...",);
                     this.generate(cx);
                 }
+                // These come with every change of another file and every part of a log that is
+                // being read. Each blame reads the whole history of the file and cancels the one
+                // before it, so while an agent works none would ever finish.
+                GitStoreEvent::RepositoryUpdated(
+                    _,
+                    RepositoryEvent::StatusesChanged
+                    | RepositoryEvent::StashEntriesChanged
+                    | RepositoryEvent::GitWorktreeListChanged
+                    | RepositoryEvent::PendingOpsChanged { .. }
+                    | RepositoryEvent::GraphEvent(..),
+                    _,
+                ) => {}
                 _ => {}
             });
 
