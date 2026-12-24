@@ -93,12 +93,11 @@ impl SidebarSnapshot {
     /// The projects of the sessions with what to call them: the folder's name, preceded by as
     /// much of its path as tells it from the others.
     pub(crate) fn project_labels(&self) -> Vec<(Arc<Path>, SharedString)> {
-        let mut projects: Vec<Arc<Path>> = Vec::new();
-        for session in &self.sessions {
-            if !projects.contains(&session.project) {
-                projects.push(session.project.clone());
-            }
-        }
+        let projects = self
+            .sessions
+            .chunk_by(|session, next| session.project == next.project)
+            .filter_map(|sessions| Some(sessions.first()?.project.clone()))
+            .collect::<Vec<Arc<Path>>>();
         let details =
             util::disambiguate::compute_disambiguation_details(&projects, |project, detail| {
                 project::path_suffix(project, detail)
@@ -319,12 +318,22 @@ impl AgentsSidebar {
         if self.snapshot == snapshot {
             return;
         }
-        self.joined
-            .retain(|id, _| snapshot.sessions.iter().any(|session| session.id == *id));
+        let ids_of = |snapshot: &SidebarSnapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .map(|session| session.id)
+                .collect::<HashSet<_>>()
+        };
+        if !self.joined.is_empty() {
+            let listed = ids_of(&snapshot);
+            self.joined.retain(|id, _| listed.contains(id));
+        }
         if !self.snapshot.sessions.is_empty() {
+            let known = ids_of(&self.snapshot);
             let mut has_joined = false;
             for session in &snapshot.sessions {
-                if self.summary(session.id).is_none() {
+                if !known.contains(&session.id) {
                     let mut presence = SurfacePresence::new();
                     presence.show();
                     self.joined.insert(session.id, presence);
@@ -398,12 +407,13 @@ impl AgentsSidebar {
         let now = Utc::now();
 
         let mut entries = Vec::new();
-        for (project, label) in self.snapshot.project_labels() {
-            let sessions = self
-                .snapshot
-                .sessions
-                .iter()
-                .filter(|session| session.project == project);
+        let projects = self
+            .snapshot
+            .sessions
+            .chunk_by(|session, next| session.project == next.project);
+        for ((project, label), sessions) in self.snapshot.project_labels().into_iter().zip(projects)
+        {
+            let sessions = sessions.iter();
             let header_match = fuzzy_match_positions(query, &label);
 
             let mut rows = Vec::new();

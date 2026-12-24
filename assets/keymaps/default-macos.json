@@ -54,6 +54,8 @@
       ],
       "cmd-alt-,": "zed::OpenSettingsFile",
       "cmd-i": "agents_window::ToggleAgentsWindow",
+      "cmd-`": "agents_window::NextWindow",
+      "cmd-~": "agents_window::PreviousWindow",
       "cmd-q": "zed::Quit",
       "cmd-h": "zed::Hide",
       "alt-cmd-h": "zed::HideOthers",

@@ -53,7 +53,9 @@ use workspace::{
     notifications::DetachAndPromptErr as _,
 };
 
-pub use zed_actions::agents_window::{OpenAgentsWindow, ToggleAgentsWindow, ToggleSessionSwitcher};
+pub use zed_actions::agents_window::{
+    NextWindow, OpenAgentsWindow, PreviousWindow, ToggleAgentsWindow, ToggleSessionSwitcher,
+};
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use harness::Harness;
@@ -159,6 +161,14 @@ pub fn init(cx: &mut App) {
         let active_window = cx.active_window();
         cx.defer(move |cx| toggle_agents_window(active_window, cx))
     });
+    cx.on_action(|_: &NextWindow, cx| {
+        let active_window = cx.active_window();
+        cx.defer(move |cx| step_window(1, active_window, cx))
+    });
+    cx.on_action(|_: &PreviousWindow, cx| {
+        let active_window = cx.active_window();
+        cx.defer(move |cx| step_window(-1, active_window, cx))
+    });
     // Handled for the whole app, as the menu's command also gets here when nothing in the agents
     // window has focus. Otherwise the window would be closed without asking.
     cx.on_action(|_: &CloseWindow, cx| {
@@ -244,11 +254,15 @@ pub fn confirm_stopping_agents(cx: &mut App) -> Task<bool> {
     }
 }
 
-fn open_agents_window_for(workspace: &Workspace, window: &Window, cx: &mut Context<Workspace>) {
-    let folders = workspace
+fn folders_of(workspace: &Workspace, cx: &App) -> Vec<PathBuf> {
+    workspace
         .visible_worktrees(cx)
         .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
-        .collect();
+        .collect()
+}
+
+fn open_agents_window_for(workspace: &Workspace, window: &Window, cx: &mut Context<Workspace>) {
+    let folders = folders_of(workspace, cx);
     let code_window = window.window_handle();
     cx.defer(move |cx| open_agents_window(folders, Some(code_window), cx));
 }
@@ -267,8 +281,52 @@ fn toggle_agents_window(active_window: Option<AnyWindowHandle>, cx: &mut App) {
     {
         return;
     }
-    let code_window = active_window.filter(|handle| handle.downcast::<MultiWorkspace>().is_some());
-    open_agents_window(Vec::new(), code_window, cx);
+    let code_window = active_window.and_then(|handle| handle.downcast::<MultiWorkspace>());
+    let folders = code_window
+        .and_then(|code_window| {
+            code_window
+                .read_with(cx, |multi_workspace, cx| {
+                    folders_of(multi_workspace.workspace().read(cx), cx)
+                })
+                .log_err()
+        })
+        .unwrap_or_default();
+    open_agents_window(folders, code_window.map(Into::into), cx);
+}
+
+/// Goes to the window `offset` places after the active one. macOS has the same shortcut, but it
+/// passes over hidden windows, so it never gets to the agents window or away from it.
+fn step_window(offset: isize, active_window: Option<AnyWindowHandle>, cx: &mut App) {
+    let agents_window = agents_window_handle(cx).map(AnyWindowHandle::from);
+    let window_stack = cx.window_stack();
+    let mut windows = cx.windows();
+    windows.retain(|window| {
+        Some(*window) != agents_window
+            // Minimized windows are not in the stack, and stay in the Dock.
+            && window_stack
+                .as_ref()
+                .is_none_or(|window_stack| window_stack.contains(window))
+    });
+    let agents_index = windows.len();
+    let current = windows
+        .iter()
+        .position(|window| Some(*window) == active_window)
+        .unwrap_or(agents_index);
+    let count = agents_index as isize + 1;
+    let next = (current as isize + offset).rem_euclid(count) as usize;
+    let Some(next_window) = windows.get(next) else {
+        toggle_agents_window(active_window, cx);
+        return;
+    };
+    let left_agents_window = agents_window.filter(|agents_window| {
+        active_window == Some(*agents_window) && next_window.downcast::<MultiWorkspace>().is_some()
+    });
+    next_window
+        .update(cx, |_, window, cx| match left_agents_window {
+            Some(agents_window) => open_in_editor::show_editor_window(window, agents_window, cx),
+            None => window.activate_window(),
+        })
+        .log_err();
 }
 
 struct GlobalAgentsWindow(WindowHandle<AgentsWindow>);
@@ -366,6 +424,17 @@ pub fn open_agents_window(
                 .log_err();
         }
         Err(error) => log::error!("failed to open the agents window: {error:#}"),
+    }
+}
+
+/// Every change of the activity redraws the title bars of all code windows, so a session with
+/// nothing to clear leaves it alone.
+fn mark_visited(id: AgentActivityId, cx: &mut App) {
+    let has_completed = cx.try_global::<AgentActivity>().is_some_and(|activity| {
+        activity.session_activity(id) == Some(ActivityIndicatorKind::Completed)
+    });
+    if has_completed {
+        cx.update_global::<AgentActivity, _>(|activity, _| activity.visit_session(id));
     }
 }
 
@@ -1537,16 +1606,16 @@ impl AgentsWindow {
                     .filter(|thread| !thread.archived && !live_ids.contains(&thread.id))
                     .map(SessionSummary::stored),
             )
+            .map(|summary| (project_starts.get(&summary.project), summary))
             .collect::<Vec<_>>();
-        summaries.sort_by(|left, right| {
-            project_starts
-                .get(&left.project)
-                .cmp(&project_starts.get(&right.project))
+        summaries.sort_by(|(left_start, left), (right_start, right)| {
+            left_start
+                .cmp(right_start)
                 .then_with(|| left.project.cmp(&right.project))
                 .then_with(|| right.last_interaction.cmp(&left.last_interaction))
                 .then_with(|| left.id.cmp(&right.id))
         });
-        summaries
+        summaries.into_iter().map(|(_, summary)| summary).collect()
     }
 
     fn session_summary(session: &AgentSession, cx: &App) -> SessionSummary {
@@ -1788,9 +1857,7 @@ impl AgentsWindow {
     fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = id {
             if let Some(activity_id) = self.session(id).map(|session| session.activity_id) {
-                cx.update_default_global::<AgentActivity, _>(|activity, _| {
-                    activity.visit_session(activity_id)
-                });
+                mark_visited(activity_id, cx);
             }
             self.recent_sessions.retain(|recent| *recent != id);
             self.recent_sessions.insert(0, id);
@@ -2127,9 +2194,7 @@ impl AgentsWindow {
         else {
             return;
         };
-        cx.update_default_global::<AgentActivity, _>(|activity, _| {
-            activity.visit_session(activity_id)
-        });
+        mark_visited(activity_id, cx);
     }
 
     fn restore_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
