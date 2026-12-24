@@ -1,7 +1,7 @@
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use anyhow::{Ok, Result};
 use client::proto;
-use fancy_regex::{Captures, Regex, RegexBuilder};
+use fancy_regex::{Captures, Regex, RegexBuilder, RegexInput};
 use gpui::Entity;
 use itertools::Itertools as _;
 use language::{Buffer, BufferSnapshot, CharKind};
@@ -239,19 +239,27 @@ impl SearchQuery {
         }
 
         if whole_word {
-            let mut word_pattern = String::new();
-            if let Some(first) = pattern.get(0..1)
-                && WORD_MATCH_TEST.is_match(first).is_ok_and(|x| !x)
-            {
-                word_pattern.push_str("\\b");
+            let is_word = |c: Option<char>| {
+                c.is_some_and(|c| {
+                    WORD_MATCH_TEST
+                        .is_match(c.encode_utf8(&mut [0; 4]))
+                        .is_ok_and(|matched| !matched)
+                })
+            };
+            let leading = is_word(pattern.chars().next());
+            let trailing = is_word(pattern.chars().next_back());
+            if leading || trailing {
+                // Without the group, a boundary would only bind to the outermost alternative.
+                if pattern.contains('|') {
+                    pattern = format!("(?:{pattern})");
+                }
+                if leading {
+                    pattern.insert_str(0, "\\b");
+                }
+                if trailing {
+                    pattern.push_str("\\b");
+                }
             }
-            word_pattern.push_str(&pattern);
-            if let Some(last) = pattern.get(pattern.len() - 1..)
-                && WORD_MATCH_TEST.is_match(last).is_ok_and(|x| !x)
-            {
-                word_pattern.push_str("\\b");
-            }
-            pattern = word_pattern
         }
 
         let regex = RegexBuilder::new(&pattern)
@@ -496,12 +504,9 @@ impl SearchQuery {
             return Default::default();
         }
 
-        let range_offset = subrange.as_ref().map(|r| r.start).unwrap_or(0);
-        let rope = if let Some(range) = subrange {
-            buffer.as_rope().slice(range)
-        } else {
-            buffer.as_rope().clone()
-        };
+        let range = subrange.unwrap_or(0..buffer.len());
+        let range_offset = range.start;
+        let rope = buffer.as_rope().slice(range.clone());
 
         let mut matches = Vec::new();
         match self {
@@ -518,17 +523,18 @@ impl SearchQuery {
 
                     let mat = mat.unwrap();
                     if *whole_word {
-                        let classifier = buffer.char_classifier_at(range_offset + mat.start());
+                        let start = range_offset + mat.start();
+                        let end = range_offset + mat.end();
+                        let classifier = buffer.char_classifier_at(start);
+                        let text = buffer.as_rope();
 
-                        let prev_kind = rope
-                            .reversed_chars_at(mat.start())
+                        let prev_kind = text
+                            .reversed_chars_at(start)
                             .next()
                             .map(|c| classifier.kind(c));
-                        let start_kind =
-                            classifier.kind(rope.chars_at(mat.start()).next().unwrap());
-                        let end_kind =
-                            classifier.kind(rope.reversed_chars_at(mat.end()).next().unwrap());
-                        let next_kind = rope.chars_at(mat.end()).next().map(|c| classifier.kind(c));
+                        let start_kind = classifier.kind(text.chars_at(start).next().unwrap());
+                        let end_kind = classifier.kind(text.reversed_chars_at(end).next().unwrap());
+                        let next_kind = text.chars_at(end).next().map(|c| classifier.kind(c));
                         if (Some(start_kind) == prev_kind && start_kind == CharKind::Word)
                             || (Some(end_kind) == next_kind && end_kind == CharKind::Word)
                         {
@@ -544,9 +550,14 @@ impl SearchQuery {
                 one_match_per_line,
                 ..
             } => {
-                let text = rope.to_string();
+                // The whole buffer is the haystack so that anchors, word boundaries and
+                // lookarounds see the text around the searched range.
+                let text = buffer.as_rope().to_string();
                 let mut seen_lines = BTreeSet::default();
-                for (ix, mat) in regex.find_iter(&text).enumerate() {
+                let input = RegexInput::new(text.as_str())
+                    .range(range.clone())
+                    .from_pos(range.start);
+                for (ix, mat) in regex.find_iter_input(input).enumerate() {
                     if (ix + 1) % YIELD_INTERVAL == 0 {
                         yield_now().await;
                     }
@@ -560,7 +571,7 @@ impl SearchQuery {
                             true
                         };
                         if should_push {
-                            matches.push(mat.start()..mat.end());
+                            matches.push(mat.start() - range_offset..mat.end() - range_offset);
                         }
                     }
                 }

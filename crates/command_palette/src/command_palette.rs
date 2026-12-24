@@ -515,11 +515,12 @@ impl PickerDelegate for CommandPaletteDelegate {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<String> {
+        // Editing a recalled query leaves history mode.
+        self.query_history.validate_cursor(query, cx);
+        let is_navigating = self.query_history.is_navigating();
         match direction {
             Direction::Up => {
-                let should_use_history =
-                    self.selected_ix == 0 || self.query_history.is_navigating();
-                if should_use_history {
+                if self.selected_ix == 0 || is_navigating {
                     if let Some(query) = self
                         .query_history
                         .previous(query, cx)
@@ -530,7 +531,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 }
             }
             Direction::Down => {
-                if self.query_history.is_navigating() {
+                if is_navigating {
                     if let Some(query) = self.query_history.next(query, cx).map(|s| s.to_string()) {
                         return Some(query);
                     } else {
@@ -1693,6 +1694,29 @@ mod tests {
         cx.background_executor.run_until_parked();
         palette.read_with(cx, |palette, cx| {
             assert_eq!(palette.query(cx), "editor: open");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_editing_recalled_query_keeps_it_on_down(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        let palette = open_palette_with_history(&workspace, &["editor"], cx);
+
+        cx.simulate_keystrokes("up");
+        cx.background_executor.run_until_parked();
+        cx.simulate_input(":");
+        cx.background_executor.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.background_executor.run_until_parked();
+
+        palette.read_with(cx, |palette, cx| {
+            assert_eq!(palette.query(cx), "editor:");
+            assert_eq!(palette.delegate.selected_ix, 1);
         });
     }
 
