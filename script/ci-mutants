@@ -57,7 +57,7 @@ SHIPPED_AND_TESTED_ON = ("macos", "linux")
 UNSHIPPED = "code for tests or for other systems"
 NOISE: dict[str, re.Pattern] = {}
 
-MAXIMUM_SHARDS = 6
+MAXIMUM_SHARDS = 3
 SHARD_BUDGET_SECONDS = 480
 
 

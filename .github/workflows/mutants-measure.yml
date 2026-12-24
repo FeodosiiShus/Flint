@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3
       matrix:
         include:
           - { package: agents_window, pull: 59, sha: e59bd4c007c54c2af9dda3bcbe8d71de02dd07b0, limit: 6, configs: ci incremental nodebug mold }
