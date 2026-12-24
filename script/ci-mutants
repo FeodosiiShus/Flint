@@ -2,8 +2,9 @@
 """Mutation testing: change the code of a pull request in small ways and see if a test notices.
 
   script/ci-mutants plan --base REVISION --output DIRECTORY [--previous FILE]
+                         [--maximum-shards COUNT]
       Pick the mutants of the lines that changed since REVISION and split them into shards.
-      The path of the shard matrix goes to the standard output, for GitHub Actions.
+      The shard matrix goes to the standard output, for GitHub Actions.
 
   script/ci-mutants run --plan FILE --shard INDEX --output DIRECTORY
       Test the mutants of one shard in this checkout, which has to be disposable.
@@ -69,11 +70,14 @@ MAXIMUM_DEPENDENTS = 2
 MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME = 4
 
 MAXIMUM_SHARDS = 3
-SHARD_BUDGET_SECONDS = 480
+SHARD_BUDGET_SECONDS = 570
 
 
-def cost_of(compile_seconds: float, test_seconds: float) -> "Cost":
-    return Cost(60 + compile_seconds, 5 + compile_seconds / 8)
+def cost_of(compile_seconds: float) -> "Cost":
+    """Fitted to runs of terminal, git, project and agents_window on GitHub's runners: small crates
+    need 7 seconds for a mutant, the largest a minute. A survivor needs all tests, others half."""
+    all_tests = 3 + 0.6 * compile_seconds
+    return Cost(35 + 0.6 * compile_seconds + all_tests, 2 + compile_seconds / 9 + 0.45 * all_tests)
 
 
 TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
@@ -289,38 +293,52 @@ class Cost:
 
 
 def fill_shards(
-    mutants: list[Mutant], costs: dict[str, Cost]
+    mutants: list[Mutant], costs: dict[str, Cost], maximum_shards: int = MAXIMUM_SHARDS
 ) -> tuple[list[Shard], list[Mutant]]:
-    """Shards that each fit into the time budget, and the mutants that didn't fit into any."""
+    """Shards that each fit into the time budget, and the mutants that didn't fit into any. The
+    crates where a shard gets the most mutants done come first, because building a large crate
+    costs as much time as testing dozens of mutants of a small one."""
+    by_package: defaultdict[str, list[Mutant]] = defaultdict(list)
+    for mutant in in_order_of_interest(mutants):
+        by_package[mutant.package].append(mutant)
+
+    def mutants_per_second(package: str) -> float:
+        cost = costs[package]
+        room = int((SHARD_BUDGET_SECONDS - cost.base_seconds) // cost.mutant_seconds)
+        count = max(0, min(len(by_package[package]), room))
+        return count / (cost.base_seconds + count * cost.mutant_seconds)
+
     shards: list[Shard] = []
     left_out = []
-    for mutant in in_order_of_interest(mutants):
-        cost = costs[mutant.package]
-        fitting = [
-            shard
-            for shard in shards
-            if shard.seconds + shard.added_seconds(mutant.package, cost) <= SHARD_BUDGET_SECONDS
-        ]
-        known = [shard for shard in fitting if mutant.package in shard.packages]
-        if known or fitting:
-            shard = min(known or fitting, key=lambda shard: shard.seconds)
-        elif (
-            len(shards) < MAXIMUM_SHARDS
-            and Shard().added_seconds(mutant.package, cost) <= SHARD_BUDGET_SECONDS
-        ):
-            shard = Shard()
-            shards.append(shard)
-        else:
-            left_out.append(mutant)
-            continue
-        shard.add(mutant.package, mutant.name, cost)
+    for package in sorted(by_package, key=lambda name: (-mutants_per_second(name), name)):
+        cost = costs[package]
+        for mutant in by_package[package]:
+            fitting = [
+                shard
+                for shard in shards
+                if shard.seconds + shard.added_seconds(package, cost) <= SHARD_BUDGET_SECONDS
+            ]
+            known = [shard for shard in fitting if package in shard.packages]
+            if known or fitting:
+                shard = min(known or fitting, key=lambda shard: shard.seconds)
+            elif (
+                len(shards) < maximum_shards
+                and cost.base_seconds + cost.mutant_seconds <= SHARD_BUDGET_SECONDS
+            ):
+                shard = Shard()
+                shards.append(shard)
+            else:
+                left_out.append(mutant)
+                continue
+            shard.add(package, mutant.name, cost)
     return shards, left_out
 
 
 def users_by_function(
     snapshot, package: str, functions: set[str]
 ) -> dict[str, set[str]]:
-    """The crates built on `package` that mention each function by name."""
+    """The crates built on `package` that mention each function by name. A name like `new` is
+    found everywhere and says nothing, so it has no users here."""
     users: dict[str, set[str]] = {function: set() for function in functions}
     names: defaultdict[str, set[str]] = defaultdict(set)
     for function in functions - {""}:
@@ -335,7 +353,10 @@ def users_by_function(
             for mentioned in set(mention.findall(content.decode(errors="replace"))):
                 for function in names[mentioned]:
                     users[function].add(name)
-    return users
+    return {
+        function: found if len(found) <= MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME else set()
+        for function, found in users.items()
+    }
 
 
 def rebuild_seconds(
@@ -514,7 +535,7 @@ class Plan:
     # The crate itself first, then the crates that use it and whose tests run as well.
     tested_packages: dict[str, list[str]]
     known: dict[str, str]
-    left_out: int
+    left_out: dict[str, int]
     noise: dict[str, int]
 
     def write(self, path: Path) -> None:
@@ -553,7 +574,8 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
     counts = Counter(outcomes.values())
     missed = [plan.mutants[name] for name, outcome in outcomes.items() if outcome == "missed"]
     tested = counts["caught"] + counts["missed"] + counts["timeout"]
-    unfinished = len(plan.mutants) - len(outcomes) - plan.left_out
+    left_out = sum(plan.left_out.values())
+    unfinished = len(plan.mutants) - len(outcomes) - left_out
     lines = ["## Mutation testing", ""]
     for problem in problems:
         lines += [f"> [!CAUTION]\n> Not everything was tested: {problem}.", ""]
@@ -583,8 +605,11 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
             lines.append(f"| {place} | `{change}` | {missing} |")
         lines.append("")
     skipped = []
-    if plan.left_out:
-        skipped.append(f"**{plan.left_out}** didn't fit into the time limit, so this is a sample")
+    if left_out:
+        crates = ", ".join(f"{name} {count}" for name, count in sorted(plan.left_out.items()))
+        skipped.append(
+            f"**{left_out}** didn't fit into the time limit, so this is a sample: {crates}"
+        )
     if unfinished:
         skipped.append(f"**{unfinished}** were planned but not reached")
     if counts["unviable"]:
@@ -612,14 +637,9 @@ def with_users(
     }
     tested = dependents_to_test(users, costs)
 
-    def untested_users(function: str) -> tuple[str, ...]:
-        # A name like `new` is found everywhere and says nothing.
-        if len(users[function]) > MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME:
-            return ()
-        return tuple(sorted(users[function] - set(tested)))
-
     marked = [
-        replace(mutant, untested_users=untested_users(mutant.function)) for mutant in mutants
+        replace(mutant, untested_users=tuple(sorted(users[mutant.function] - set(tested))))
+        for mutant in mutants
     ]
     return marked, [package, *tested]
 
@@ -631,19 +651,7 @@ def estimated_compile_seconds(snapshot) -> dict[str, float]:
     }
 
 
-def mutation_costs(
-    snapshot, tested_packages: dict[str, list[str]], timings: dict[str, float]
-) -> dict[str, Cost]:
-    costs = {}
-    for package, tested in tested_packages.items():
-        own = ci_plan.package_costs(snapshot, tested, timings)
-        costs[package] = cost_of(
-            sum(cost.compile_seconds for cost in own), sum(cost.test_seconds for cost in own)
-        )
-    return costs
-
-
-def plan(base: str, previous: Path | None, timings: Path | None, output: Path) -> None:
+def plan(base: str, previous: Path | None, maximum_shards: int, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(suffix=".diff") as diff:
         diff.write(ci_plan.command_output("git", "diff", base, "HEAD", "--", "*.rs"))
@@ -669,8 +677,11 @@ def plan(base: str, previous: Path | None, timings: Path | None, output: Path) -
     }
     known = known_outcomes(mutants, keys, load_results(previous))
     pending = [mutant for mutant in mutants if mutant.name not in known]
-    costs = mutation_costs(snapshot, tested_packages, ci_plan.load_timings(timings))
-    shards, left_out = fill_shards(pending, costs)
+    costs = {
+        package: cost_of(sum(compile_seconds[name] for name in names))
+        for package, names in tested_packages.items()
+    }
+    shards, left_out = fill_shards(pending, costs, maximum_shards)
 
     report(f"mutants of the changed lines: {len(found)}")
     for reason, count in noise.items():
@@ -687,7 +698,7 @@ def plan(base: str, previous: Path | None, timings: Path | None, output: Path) -
         shards=[shard.packages for shard in shards],
         tested_packages=tested_packages,
         known=known,
-        left_out=len(left_out),
+        left_out=dict(Counter(mutant.package for mutant in left_out)),
         noise=dict(noise),
     ).write(output / "plan.json")
     matrix = [
@@ -788,7 +799,7 @@ def local(package: str, base: str, file: str | None, limit: int) -> None:
         shards=[],
         tested_packages={},
         known={},
-        left_out=len(mutants) - len(chosen),
+        left_out={package: len(mutants) - len(chosen)} if len(chosen) < len(mutants) else {},
         noise=dict(noise),
     )
     print(summary(result, outcomes, [problem] if problem else [], str(REPOSITORY_ROOT)))
@@ -806,7 +817,7 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--base", required=True)
     plan_parser.add_argument("--previous", type=Path)
-    plan_parser.add_argument("--timings", type=Path)
+    plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
     plan_parser.add_argument("--output", type=Path, required=True)
     run_parser = commands.add_parser("run")
     run_parser.add_argument("--plan", type=Path, required=True)
@@ -829,7 +840,7 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> None:
     arguments = parse_arguments()
     if arguments.command == "plan":
-        plan(arguments.base, arguments.previous, arguments.timings, arguments.output)
+        plan(arguments.base, arguments.previous, arguments.maximum_shards, arguments.output)
     elif arguments.command == "run":
         run(arguments.plan, arguments.shard, arguments.output, arguments.seconds)
     elif arguments.command == "report":

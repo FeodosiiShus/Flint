@@ -107,6 +107,28 @@ class ShardTest(unittest.TestCase):
             self.assertLessEqual(shard.seconds, self.budget)
             self.assertAlmostEqual(shard.seconds, 60 + 20 * len(shard.packages["engine"]))
 
+    def test_cheap_crates_come_before_expensive_ones(self):
+        mutants = [
+            mutant(str(number), line=number, package=package)
+            for package in ("engine", "panel")
+            for number in range(40)
+        ]
+        costs = {"engine": Cost(300, 60), "panel": Cost(30, 6)}
+        shards, left_out = ci_mutants.fill_shards(mutants, costs, 1)
+        self.assertEqual(len(shards[0].packages["panel"]), 40)
+        self.assertEqual({entry.package for entry in left_out}, {"engine"})
+
+    def test_a_busy_repository_gets_fewer_shards(self):
+        mutants = [mutant(str(number), line=number) for number in range(500)]
+        shards, left_out = ci_mutants.fill_shards(mutants, {"engine": Cost(60, 20)}, 1)
+        self.assertEqual(len(shards), 1)
+        self.assertEqual(len(left_out), 500 - len(shards[0].packages["engine"]))
+
+    def test_the_tests_of_cheap_users_run_as_well(self):
+        users = {"start": {"panel", "app"}, "stop": {"panel", "tool"}, "turn": {"gauge"}}
+        costs = {"panel": (5, 5), "app": (1000, 5), "tool": (5, 5), "gauge": (5, 200)}
+        self.assertEqual(ci_mutants.dependents_to_test(users, costs), ["panel", "tool"])
+
     def test_a_sample_covers_every_function_before_it_repeats_one(self):
         mutants = [
             mutant(f"{function} {number}", function=function, genre=genre)
@@ -124,6 +146,16 @@ class ShardTest(unittest.TestCase):
         self.assertEqual((shards, len(left_out)), ([], 1))
 
 
+class NoiseTest(unittest.TestCase):
+    def test_replacements_that_never_compile_are_left_out(self):
+        future = mutant("replace f -> BoxFuture<'_, ()> with BoxFuture::new(())")
+        real = mutant("replace g -> BoxFuture<'_, ()> with ()")
+        sources = {future.file: b"fn f() {}\n"}
+        kept, reasons = ci_mutants.without_noise([future, real], sources)
+        self.assertEqual(kept, [real])
+        self.assertEqual(sum(reasons.values()), 1)
+
+
 class ResultTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -137,7 +169,7 @@ class ResultTest(unittest.TestCase):
             shards=[{"engine": [entry.name for entry in self.mutants]}],
             tested_packages={"engine": ["engine"]},
             known={},
-            left_out=0,
+            left_out={},
             noise={},
         )
 
@@ -165,6 +197,11 @@ class ResultTest(unittest.TestCase):
         text = self.report({"outcomes": {survived: "missed"}, "problems": ["it broke"]})
         self.assertIn("it broke", text)
         self.assertIn("**1** were planned but not reached", text)
+
+    def test_a_sample_names_the_crates_it_leaves_out(self):
+        self.plan.left_out["panel"] = 5
+        text = self.report({"outcomes": {}, "problems": []})
+        self.assertIn("**5** didn't fit into the time limit, so this is a sample: panel 5", text)
 
     def test_a_shard_without_a_result_is_said(self):
         self.assertIn("shard 1 ended without a result", self.report(None))

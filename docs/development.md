@@ -62,6 +62,7 @@ exec bash script/check-static
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
+| [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
@@ -98,6 +99,33 @@ Tests also fail on CI when something still holds a GPUI entity after the app has
 ```sh
 GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <test name>
 ```
+
+### Find weak tests
+
+"Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests. If they still pass, nothing checks that line, and the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
+
+It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change.
+
+The report is in the summary of the run, under "Mutants report":
+
+- Each row has the place, the change that survived, and the kind of check that is missing. Add a test that fails with that change.
+- Some survivors make no real difference, for example in code that only draws or logs. Ignore those.
+- "Also used in …" means that crates which use the function, and might test it, were too expensive to run.
+- The list at the end says what was not tested. The run takes about 15 minutes, on three machines or on one while other pull requests are being checked, so a large change only gets a sample. Small crates go first, and of a large one, such as `editor`, often only a few changes are tried or none.
+
+After another push, results of crates that are still the same are kept and the time goes to changes that were not tried yet.
+
+[`script/ci-mutants`](../script/ci-mutants) chooses the changes. It leaves out code that is only for tests or for one operating system, because the tests run on Linux and the app on macOS.
+
+To try one crate by hand, install `cargo-nextest` and `cargo-mutants` and commit or `git add` new files first:
+
+```sh
+cargo install --locked cargo-nextest cargo-mutants
+script/ci-mutants local <crate>
+script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
+```
+
+The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
 
 ## Publish a build
 
