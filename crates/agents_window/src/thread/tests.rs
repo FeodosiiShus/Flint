@@ -817,6 +817,56 @@ async fn edits_sent_as_excerpts_add_up_instead_of_being_compared(cx: &mut TestAp
 }
 
 #[test]
+fn excerpts_combined_one_by_one_come_to_the_same_as_all_at_once() {
+    let edits = [
+        (Some("one\n"), "1\n"),
+        (Some("two\n"), "2\n2b\n"),
+        (Some("2b\n"), "two b\n"),
+        (Some("not there\n"), "x\n"),
+        (Some("0\n1\n"), "zero\n1\n"),
+        (Some("two b\n"), ""),
+        (None, "new\n"),
+        (Some("new\nmore\n"), "newer\n"),
+        (Some("x\n"), "y\ny\n"),
+        (Some("y\n"), "z\n"),
+    ]
+    .map(|(old_text, new_text)| {
+        ComputedDiff::new(FileDiff {
+            path: "/code/app/main.rs".into(),
+            old_text: old_text.map(str::to_owned),
+            new_text: new_text.to_owned(),
+        })
+    });
+    let edits = edits.iter().collect::<Vec<_>>();
+    for known in 1..=edits.len() {
+        let source = ChangedFileSource {
+            edits: edits[..known]
+                .iter()
+                .map(|edit| edit.file.clone())
+                .collect(),
+            writes: known,
+            waits_for_edits: false,
+            excerpts: combined_excerpts(&edits[..known], None)
+                .into_iter()
+                .map(|(edit, file)| SourceExcerpt {
+                    edit,
+                    combined: file.map(|file| ComputedDiff::new(Arc::unwrap_or_clone(file))),
+                })
+                .collect(),
+        };
+        for all in known..=edits.len() {
+            let whole = combined_excerpts(&edits[..all], None);
+            assert!(whole.iter().any(|(_, file)| file.is_some()) || all < 3);
+            assert_eq!(
+                combined_excerpts(&edits[..all], Some(&source)),
+                whole,
+                "{all} edits, going on after {known}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_fence_around_a_whole_output_is_left_out() {
     assert_eq!(without_code_fence("```\none\ntwo\n```"), "one\ntwo");
     assert_eq!(without_code_fence("```rust\nfn a() {}\n```\n"), "fn a() {}");
