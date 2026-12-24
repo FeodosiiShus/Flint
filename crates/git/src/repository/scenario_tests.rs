@@ -2669,6 +2669,96 @@ async fn diff_stats_separate_staged_from_unstaged_changes(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn diff_stats_work_without_head_and_with_user_diff_configuration(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.path("unborn");
+    fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-b", "main"]);
+    configure_test_repository(
+        &main.join(".git"),
+        "Test Committer",
+        "committer@example.com",
+    );
+    for (key, value) in [
+        ("diff.external", "false"),
+        ("color.diff", "always"),
+        ("color.ui", "always"),
+        ("core.quotePath", "true"),
+        ("diff.noprefix", "true"),
+    ] {
+        git(&main, &["config", key, value]);
+    }
+    write(&main, "staged.txt", "one\ntwo\n");
+    git(&main, &["add", "staged.txt"]);
+    write(&main, "staged_then_modified.txt", "staged\n");
+    git(&main, &["add", "staged_then_modified.txt"]);
+    write(&main, "staged_then_modified.txt", "worktree\nmore\n");
+    let repository = open(&main, cx);
+
+    let head_to_worktree = repository
+        .diff_stat(DiffStatType::HeadToWorktree, &[])
+        .await
+        .unwrap();
+    let head_to_index = repository
+        .diff_stat(DiffStatType::HeadToIndex, &[])
+        .await
+        .unwrap();
+    let index_to_worktree = repository
+        .diff_stat(DiffStatType::IndexToWorktree, &[])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        head_to_worktree.entries.to_vec(),
+        vec![
+            (
+                repo_path("staged.txt"),
+                DiffStat {
+                    added: 2,
+                    deleted: 0
+                }
+            ),
+            (
+                repo_path("staged_then_modified.txt"),
+                DiffStat {
+                    added: 2,
+                    deleted: 0
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        head_to_index.entries.to_vec(),
+        vec![
+            (
+                repo_path("staged.txt"),
+                DiffStat {
+                    added: 2,
+                    deleted: 0
+                }
+            ),
+            (
+                repo_path("staged_then_modified.txt"),
+                DiffStat {
+                    added: 1,
+                    deleted: 0
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        index_to_worktree.entries.to_vec(),
+        vec![(
+            repo_path("staged_then_modified.txt"),
+            DiffStat {
+                added: 2,
+                deleted: 1
+            }
+        )]
+    );
+}
+
+#[gpui::test]
 async fn a_merge_base_diff_shows_only_what_the_branch_changed(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
     let main = sandbox.repository();

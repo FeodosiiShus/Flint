@@ -173,7 +173,8 @@ pub struct DiffHunk {
 struct InternalDiffHunk {
     buffer_range: Range<Anchor>,
     diff_base_byte_range: Range<usize>,
-    diff_base_point_range: Range<Point>,
+    added_rows: u32,
+    removed_rows: u32,
     base_word_diffs: Vec<Range<usize>>,
     buffer_word_diffs: Vec<Range<Anchor>>,
 }
@@ -223,18 +224,12 @@ pub struct DiffHunkSummary {
 impl sum_tree::Item for InternalDiffHunk {
     type Summary = DiffHunkSummary;
 
-    fn summary(&self, buffer: &text::BufferSnapshot) -> Self::Summary {
-        let buffer_start = self.buffer_range.start.to_point(buffer);
-        let buffer_end = self.buffer_range.end.to_point(buffer);
+    fn summary(&self, _buffer: &text::BufferSnapshot) -> Self::Summary {
         DiffHunkSummary {
             buffer_range: self.buffer_range.clone(),
             diff_base_byte_range: self.diff_base_byte_range.clone(),
-            added_rows: buffer_end.row.saturating_sub(buffer_start.row),
-            removed_rows: self
-                .diff_base_point_range
-                .end
-                .row
-                .saturating_sub(self.diff_base_point_range.start.row),
+            added_rows: self.added_rows,
+            removed_rows: self.removed_rows,
         }
     }
 }
@@ -993,7 +988,7 @@ impl BufferDiffSnapshot {
                 log::debug!("unstaging hunk {:?}", buffer_offset_range);
                 Arc::from(
                     head_text
-                        .chunks_in_range(diff_base_byte_range.clone())
+                        .chunks_in_range(diff_base_byte_range)
                         .collect::<String>(),
                 )
             };
@@ -1239,8 +1234,8 @@ fn compute_hunks(
                 InternalDiffHunk {
                     buffer_range: buffer.anchor_before(0)..buffer.anchor_before(0),
                     diff_base_byte_range: 0..diff_base.len() - 1,
-                    diff_base_point_range: Point::new(0, 0)
-                        ..diff_base_rope.offset_to_point(diff_base.len() - 1),
+                    added_rows: 0,
+                    removed_rows: lines(&diff_base[..diff_base.len() - 1]).count() as u32,
                     base_word_diffs: Vec::default(),
                     buffer_word_diffs: Vec::default(),
                 },
@@ -1266,11 +1261,13 @@ fn compute_hunks(
             tree.push(hunk, buffer);
         }
     } else {
+        let max_point = buffer.max_point();
         tree.push(
             InternalDiffHunk {
                 buffer_range: Anchor::min_max_range_for_buffer(buffer.remote_id()),
                 diff_base_byte_range: 0..0,
-                diff_base_point_range: Point::new(0, 0)..Point::new(0, 0),
+                added_rows: max_point.row + u32::from(max_point.column > 0),
+                removed_rows: 0,
                 base_word_diffs: Vec::default(),
                 buffer_word_diffs: Vec::default(),
             },
@@ -1371,13 +1368,9 @@ impl HunkSink<'_> {
 
         self.hunks.push(InternalDiffHunk {
             buffer_range,
-            diff_base_byte_range: diff_base_byte_range.clone(),
-            diff_base_point_range: self
-                .diff_base_rope
-                .offset_to_point(diff_base_byte_range.start)
-                ..self
-                    .diff_base_rope
-                    .offset_to_point(diff_base_byte_range.end),
+            diff_base_byte_range,
+            added_rows: buffer_line_count as u32,
+            removed_rows: base_line_count as u32,
             base_word_diffs,
             buffer_word_diffs,
         });

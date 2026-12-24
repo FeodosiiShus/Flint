@@ -6832,7 +6832,7 @@ impl LspStore {
                             worktree_path,
                             language.name(),
                             language.manifest(),
-                            delegate.clone(),
+                            delegate,
                             cx,
                         )
                         .collect::<Vec<_>>();
@@ -9907,8 +9907,6 @@ impl LspStore {
         let line_ending = next_snapshot.line_ending();
 
         for language_server in language_servers {
-            let language_server = language_server.clone();
-
             // A buffer registered with only some of its servers is not open in the others, which
             // must not keep the edit from the servers that did open it.
             let Some(buffer_snapshots) = self

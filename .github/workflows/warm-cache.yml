@@ -92,6 +92,29 @@ jobs:
         if: steps.setup.outputs.cache-hit != 'true'
         run: cargo check --locked --package zed --package cli
 
+  linux-performance:
+    name: linux-performance
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile the benchmarks
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: cargo bench --no-run --locked --package performance_checks --features bench-support --profile release-fast
+
   linux-dylint:
     name: linux-dylint
     runs-on: ubuntu-latest
