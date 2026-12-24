@@ -3634,7 +3634,7 @@ async fn test_search_finishes_while_files_keep_changing(cx: &mut gpui::TestAppCo
     picker.update(cx, |picker, _| {
         assert_eq!(
             collect_search_matches(picker).search_paths_only().first(),
-            Some(&rel_path("generated_1.rs").into()),
+            Some(&rel_path("src/generated_1.rs").into()),
             "the typed query must be searched for while files are created"
         );
     });
