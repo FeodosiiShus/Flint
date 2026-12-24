@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 use crate::shell::ShellKind;
 
+pub const VARIABLES_SET_BY_EACH_SHELL: [&str; 2] = ["SHLVL", "FPATH"];
+
 fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<String, String>> {
     for (position, _) in output.match_indices('{') {
         let candidate = &output[position..];
@@ -151,6 +153,9 @@ async fn capture_unix(
 
     command.arg(&command_string);
 
+    for variable in VARIABLES_SET_BY_EACH_SHELL {
+        command.env_remove(variable);
+    }
     super::set_pre_exec_to_start_new_session(&mut command);
 
     let (env_output, process_output) = spawn_and_read_fd(command, fd_num).await?;

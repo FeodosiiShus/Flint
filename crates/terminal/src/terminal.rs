@@ -40,7 +40,7 @@ use util::{
 
 use std::{
     borrow::Cow,
-    cmp::{self, min},
+    cmp,
     fmt::{self, Display, Formatter},
     ops::{BitOr, BitOrAssign, Deref, Range as StdRange},
     path::{Path, PathBuf},
@@ -1117,7 +1117,9 @@ impl TerminalBuilder {
 
             // Remove SHLVL so the spawned shell initializes it to 1, matching
             // the behavior of standalone terminal emulators like iTerm2/Kitty/Alacritty.
-            env.remove("SHLVL");
+            for variable in util::shell_env::VARIABLES_SET_BY_EACH_SHELL {
+                env.remove(variable);
+            }
 
             // If the parent environment doesn't have a locale set
             // (As is the case when launched from a .app on MacOS),
@@ -1905,6 +1907,31 @@ impl Terminal {
             &mut self.hyperlink_regex_searches,
             self.path_style,
         )
+    }
+
+    pub fn link_at_position(&mut self, position: GpuiPoint<Pixels>) -> Option<String> {
+        let bounds = self.last_content.terminal_bounds.bounds;
+        if !bounds.contains(&position) {
+            return None;
+        }
+
+        let point = grid_point(
+            position - bounds.origin,
+            self.last_content.terminal_bounds,
+            self.last_content.display_offset,
+        );
+        let has_osc8_hyperlink = self
+            .last_content
+            .cells
+            .iter()
+            .find(|cell| cell.point == point)
+            .is_some_and(|cell| cell.hyperlink().is_some());
+        let hyperlink = self.find_hyperlink_at_point(point)?;
+        if hyperlink.is_url || has_osc8_hyperlink {
+            Some(hyperlink.text)
+        } else {
+            None
+        }
     }
 
     fn update_selected_word(
@@ -2849,21 +2876,12 @@ impl Terminal {
                     self.copy(Some(true));
                 }
 
-                //Hyperlinks
-                if self.selection_phase == SelectionPhase::Ended && released_inside {
-                    let mouse_cell_index =
-                        content_index_for_mouse(position, &self.last_content.terminal_bounds);
-                    if let Some(link) = self
-                        .last_content
-                        .cells
-                        .get(mouse_cell_index)
-                        .and_then(|cell| cell.hyperlink())
-                    {
-                        cx.open_url(link.uri());
-                    } else if e.modifiers.secondary() {
-                        self.events
-                            .push_back(InternalEvent::FindHyperlink(position, true));
-                    }
+                if self.selection_phase == SelectionPhase::Ended
+                    && released_inside
+                    && e.modifiers.secondary()
+                {
+                    self.events
+                        .push_back(InternalEvent::FindHyperlink(position, true));
                 }
             }
         }
@@ -3738,14 +3756,6 @@ fn normalize_script_command_name(argument: &str) -> Option<String> {
         .and_then(normalize_path_command_name)
 }
 
-fn content_index_for_mouse(pos: GpuiPoint<Pixels>, terminal_bounds: &TerminalBounds) -> usize {
-    let col = (pos.x / terminal_bounds.cell_width()).round() as usize;
-    let clamped_col = min(col, terminal_bounds.num_columns().saturating_sub(1));
-    let row = (pos.y / terminal_bounds.line_height()).round() as usize;
-    let clamped_row = min(row, terminal_bounds.num_lines().saturating_sub(1));
-    clamped_row * terminal_bounds.num_columns() + clamped_col
-}
-
 /// Converts an 8 bit ANSI color to its GPUI equivalent.
 /// Accepts `usize` for compatibility with the `alacritty::Colors` interface,
 /// Other than that use case, should only be called with values in the `[0,255]` range
@@ -3841,17 +3851,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{
-        Cell, Content, IndexedCell, TerminalBounds, TerminalBuilder, content_index_for_mouse,
-        rgb_for_index,
-    };
+    use crate::{Content, TerminalBounds, TerminalBuilder, rgb_for_index};
     use collections::HashMap;
     use gpui::{
         ClipboardItem, Entity, Pixels, ScrollDelta, TestAppContext, VisualContext,
         VisualTestContext, bounds, point, size,
     };
     use parking_lot::Mutex;
-    use rand::{Rng, distr, rngs::StdRng};
     use util::{shell::Shell, shell_builder::ShellBuilder};
 
     #[test]
@@ -4671,7 +4677,6 @@ mod tests {
     /// Regression test for the agent terminal failing with `Not a tty (os error
     /// 25)` in headless/eval sandboxes: a `no_pty` terminal must run
     /// without a PTY, capture stdout, and report its exit status.
-    #[cfg(not(target_os = "windows"))]
     #[gpui::test]
     async fn test_no_pty_terminal_captures_output(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -5096,6 +5101,54 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn test_shell_does_not_inherit_the_variables_it_sets_itself(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let env = HashMap::from_iter([
+            ("FPATH".to_string(), "/inherited/functions".to_string()),
+            ("FLINT_TEST_VARIABLE".to_string(), "kept".to_string()),
+        ]);
+        let builder = cx
+            .update(|cx| {
+                TerminalBuilder::new(
+                    None,
+                    TerminalMode::interactive(),
+                    Shell::WithArguments {
+                        program: "/bin/sh".to_string(),
+                        args: vec![
+                            "-c".to_string(),
+                            "echo \"fpath=[$FPATH] other=[$FLINT_TEST_VARIABLE]\"; sleep 5"
+                                .to_string(),
+                        ],
+                        title_override: None,
+                    },
+                    env,
+                    SettingsCursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    vec![],
+                    Duration::ZERO,
+                    false,
+                    0,
+                    cx,
+                    vec![],
+                    PathStyle::local(),
+                )
+            })
+            .await
+            .unwrap();
+        let terminal = cx.new(|cx| builder.subscribe(cx));
+
+        assert_content_eventually(&terminal, "other=[kept]", cx).await;
+        let content = terminal.update(cx, |terminal, _| terminal.get_content());
+        assert!(
+            !content.contains("/inherited/functions"),
+            "the shell got the FPATH of another shell: {content}"
+        );
+    }
+
     #[gpui::test(iterations = 10)]
     async fn test_terminal_eof(cx: &mut TestAppContext) {
         init_test(cx);
@@ -5163,7 +5216,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "windows"))]
     #[gpui::test(iterations = 10)]
     async fn test_terminal_closes_after_nonzero_exit(cx: &mut TestAppContext) {
         init_test(cx);
@@ -5306,87 +5358,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_mouse_to_cell_test(mut rng: StdRng) {
-        const ITERATIONS: usize = 10;
-        const PRECISION: usize = 1000;
-
-        for _ in 0..ITERATIONS {
-            let viewport_cells = rng.random_range(15..20);
-            let cell_size =
-                rng.random_range(5 * PRECISION..20 * PRECISION) as f32 / PRECISION as f32;
-
-            let size = crate::TerminalBounds {
-                cell_width: Pixels::from(cell_size),
-                line_height: Pixels::from(cell_size),
-                bounds: bounds(
-                    GpuiPoint::default(),
-                    size(
-                        Pixels::from(cell_size * (viewport_cells as f32)),
-                        Pixels::from(cell_size * (viewport_cells as f32)),
-                    ),
-                ),
-            };
-
-            let cells = get_cells(size, &mut rng);
-            let content = convert_cells_to_content(size, &cells);
-
-            for row in 0..(viewport_cells - 1) {
-                let row = row as usize;
-                for col in 0..(viewport_cells - 1) {
-                    let col = col as usize;
-
-                    let row_offset = rng.random_range(0..PRECISION) as f32 / PRECISION as f32;
-                    let col_offset = rng.random_range(0..PRECISION) as f32 / PRECISION as f32;
-
-                    let mouse_pos = point(
-                        Pixels::from(col as f32 * cell_size + col_offset),
-                        Pixels::from(row as f32 * cell_size + row_offset),
-                    );
-
-                    let content_index =
-                        content_index_for_mouse(mouse_pos, &content.terminal_bounds);
-                    let mouse_cell = content.cells[content_index].character();
-                    let real_cell = cells[row][col];
-
-                    assert_eq!(mouse_cell, real_cell);
-                }
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn test_mouse_to_cell_clamp(mut rng: StdRng) {
-        let size = crate::TerminalBounds {
-            cell_width: Pixels::from(10.),
-            line_height: Pixels::from(10.),
-            bounds: bounds(
-                GpuiPoint::default(),
-                size(Pixels::from(100.), Pixels::from(100.)),
-            ),
-        };
-
-        let cells = get_cells(size, &mut rng);
-        let content = convert_cells_to_content(size, &cells);
-
-        assert_eq!(
-            content.cells[content_index_for_mouse(
-                point(Pixels::from(-10.), Pixels::from(-10.)),
-                &content.terminal_bounds,
-            )]
-            .character(),
-            cells[0][0]
-        );
-        assert_eq!(
-            content.cells[content_index_for_mouse(
-                point(Pixels::from(1000.), Pixels::from(1000.)),
-                &content.terminal_bounds,
-            )]
-            .character(),
-            cells[9][9]
-        );
-    }
-
-    #[gpui::test]
     async fn test_set_size_coalesces_pixel_only_changes(cx: &mut TestAppContext) {
         let builder = cx.update(|cx| {
             TerminalBuilder::new_display_only(
@@ -5428,42 +5399,6 @@ mod tests {
             terminal.events.back(),
             Some(InternalEvent::Resize(_))
         ));
-    }
-
-    fn get_cells(size: TerminalBounds, rng: &mut StdRng) -> Vec<Vec<char>> {
-        let mut cells = Vec::new();
-
-        for _ in 0..size.num_lines() {
-            let mut row_vec = Vec::new();
-            for _ in 0..size.num_columns() {
-                let cell_char = rng.sample(distr::Alphanumeric) as char;
-                row_vec.push(cell_char)
-            }
-            cells.push(row_vec)
-        }
-
-        cells
-    }
-
-    fn convert_cells_to_content(terminal_bounds: TerminalBounds, cells: &[Vec<char>]) -> Content {
-        let mut ic = Vec::new();
-
-        for (index, row) in cells.iter().enumerate() {
-            for (cell_index, cell_char) in row.iter().enumerate() {
-                let mut cell = Cell::default();
-                cell.set_character(*cell_char);
-                ic.push(IndexedCell {
-                    point: Point::new(index as i32, cell_index),
-                    cell,
-                });
-            }
-        }
-
-        Content {
-            cells: ic,
-            terminal_bounds,
-            ..Default::default()
-        }
     }
 
     #[gpui::test]
@@ -6286,6 +6221,110 @@ mod tests {
                     any_event_matches!(terminal, InternalEvent::ProcessHyperlink(_, true)),
                     "Should have ProcessHyperlink event when dragging within hyperlink bounds"
                 );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_plain_click_on_osc8_hyperlink_does_not_open(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, cx| {
+                let click_position = point(px(2.5), px(2.5));
+                left_mouse_down_at(terminal, click_position, cx);
+                left_mouse_up_at(terminal, click_position, cx);
+
+                assert!(
+                    !any_event_matches!(terminal, InternalEvent::ProcessHyperlink(_, true)),
+                    "a plain click must not process an OSC 8 hyperlink"
+                );
+                assert!(
+                    !any_event_matches!(terminal, InternalEvent::FindHyperlink(_, true)),
+                    "a plain click must not search for a hyperlink to open"
+                );
+            });
+
+            cx.run_until_parked();
+            assert_eq!(cx.opened_url(), None);
+        }
+
+        #[gpui::test]
+        async fn test_ctrl_click_on_osc8_hyperlink_processes_url(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, cx| {
+                let click_position = point(px(2.5), px(2.5));
+                ctrl_mouse_down_at(terminal, click_position, cx);
+                ctrl_mouse_up_at(terminal, click_position, cx);
+
+                let hyperlink = terminal
+                    .events
+                    .iter()
+                    .find_map(|event| match event {
+                        InternalEvent::ProcessHyperlink(hyperlink, true) => Some(hyperlink),
+                        _ => None,
+                    })
+                    .expect("ctrl+click on an OSC 8 hyperlink should process it");
+                assert_eq!(hyperlink.text.as_str(), "https://example.com/pull/12");
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_osc8_url(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(
+                    terminal.link_at_position(point(px(2.5), px(2.5))),
+                    Some("https://example.com/pull/12".to_string())
+                );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_plain_url(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(cx, b"Visit https://zed.dev/ for more\r\n");
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(
+                    terminal.link_at_position(point(px(80.0), px(10.0))),
+                    Some("https://zed.dev/".to_string())
+                );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_osc8_file_path(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;file:///tmp/a%20b.rs\x1b\\a.rs\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(
+                    terminal.link_at_position(point(px(2.5), px(2.5))),
+                    Some("/tmp/a b.rs".to_string())
+                );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_none_for_plain_word_and_outside_bounds(
+            cx: &mut TestAppContext,
+        ) {
+            let terminal = init_terminal_test(cx, b"plain word\r\n");
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(terminal.link_at_position(point(px(15.0), px(2.5))), None);
+                assert_eq!(terminal.link_at_position(point(px(-10.0), px(2.5))), None);
             });
         }
 

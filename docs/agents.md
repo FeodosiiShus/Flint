@@ -53,6 +53,8 @@ There is no setting that turns this off.
 
 These work inside a session, not on the page where you start one.
 
+To copy the address of a link in an answer, right-click it and choose Copy Link.
+
 ## Keys
 
 | Key               | Action                                |
@@ -69,7 +71,7 @@ These work inside a session, not on the page where you start one.
 
 ## Agents in the terminal
 
-You can also run an agent in a normal terminal tab. `⌘T` opens a terminal in the editor area. When Flint recognizes the agent running there, the tab shows its icon and the session title.
+You can also run an agent in a tab of the [built-in terminal](tool-windows.md#terminal). When Flint recognizes the agent running there, the tab shows its icon and the session title.
 
 While the agent works, moving dots appear on its terminal tab and on the tab of its project, even when another project is open. A warning sign means the agent is waiting for your answer. A check mark means it finished while you were elsewhere, and goes away when you open the terminal or the project.
 

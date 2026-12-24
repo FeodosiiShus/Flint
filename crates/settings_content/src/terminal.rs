@@ -179,6 +179,10 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub button: Option<bool>,
+    /// The terminal that opens for new terminals. Ghostty is used only when it is installed.
+    ///
+    /// Default: ghostty
+    pub default_app: Option<TerminalApp>,
     pub dock: Option<TerminalDockPosition>,
     /// Whether the terminal panel should open on startup.
     ///
@@ -243,9 +247,9 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
     options: {
         font_size, font_family, font_fallbacks, line_height, font_features, font_weight,
         cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
-        keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
-        default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
-        scrollbar, minimum_contrast, show_count_badge, bell,
+        keep_selection_on_copy, open_links_in_mouse_mode, button, default_app, dock, starts_open,
+        flexible, default_width, default_height, max_scroll_history_lines, scroll_multiplier,
+        toolbar, scrollbar, minimum_contrast, show_count_badge, bell,
     },
     defaults: {},
 });
@@ -484,6 +488,29 @@ pub enum TerminalBell {
     System,
     /// Do not play any sound.
     Off,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalApp {
+    /// Open new terminals in Ghostty.
+    #[default]
+    Ghostty,
+    /// Open new terminals in the built-in terminal.
+    BuiltIn,
 }
 
 #[derive(

@@ -32,6 +32,7 @@ use ui::{
     ContextMenu, DropdownMenu, DropdownStyle, GLASS_LINE_HEIGHT, GLASS_RADIUS_LARGE,
     GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE,
     HighlightedLabel, IslandMetrics, ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*,
+    right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -742,12 +743,44 @@ impl ThreadView {
                 let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
                 style.base_text_style.font_size = GLASS_TEXT_SIZE.into();
                 style.base_text_style.line_height = relative(GLASS_LINE_HEIGHT);
+                let markdown_element = MarkdownElement::new(markdown.clone(), style);
+                let menu_markdown = markdown.clone();
                 div()
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
                     .py_1()
-                    .child(MarkdownElement::new(markdown.clone(), style))
+                    .child(
+                        right_click_menu(("thread-answer-menu", index))
+                            .trigger(move |_, _, _| markdown_element)
+                            .maybe_menu(move |window, cx| {
+                                let markdown = menu_markdown.read(cx);
+                                let context_menu_link = markdown.context_menu_link().cloned();
+                                let selected_text = markdown.context_menu_selected_text().cloned();
+                                if context_menu_link.is_none() && selected_text.is_none() {
+                                    return None;
+                                }
+                                Some(ContextMenu::build(window, cx, move |menu, _, _cx| {
+                                    menu.when_some(selected_text, |menu, text| {
+                                        menu.entry("Copy", None, move |_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                text.to_string(),
+                                            ));
+                                        })
+                                    })
+                                    .when_some(
+                                        context_menu_link,
+                                        |menu, url| {
+                                            menu.entry("Copy Link", None, move |_, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    url.to_string(),
+                                                ));
+                                            })
+                                        },
+                                    )
+                                }))
+                            }),
+                    )
                     .into_any_element()
             }
             ThreadEntry::Thought {

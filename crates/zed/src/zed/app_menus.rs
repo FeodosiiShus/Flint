@@ -37,7 +37,7 @@ pub fn app_menus() -> Vec<Menu> {
         }),
         MenuItem::separator(),
         MenuItem::action("Project Panel", project_panel::ToggleFocus),
-        MenuItem::action("Terminal Panel", terminal_panel::Toggle),
+        MenuItem::action("Terminal Panel", terminal_panel::ToggleFocus),
     ];
 
     view_items.extend([

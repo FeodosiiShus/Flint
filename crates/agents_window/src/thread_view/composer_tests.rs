@@ -1449,6 +1449,37 @@ async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut T
 }
 
 #[gpui::test]
+async fn answer_link_offers_copy_link_without_opening_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "[the docs](https://example.com/docs)"}}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+
+    let markdown = assert_bounds(cx, "inner");
+    let link = gpui::point(markdown.left() + px(8.), markdown.top() + px(11.));
+    cx.simulate_mouse_down(link, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(link, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+
+    let item = assert_bounds(cx, "MENU_ITEM-Copy Link");
+    cx.simulate_click(item.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("https://example.com/docs".to_string())
+    );
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[gpui::test]
 async fn plan_card_tracks_unfinished_running_and_completed_lists(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

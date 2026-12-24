@@ -17,10 +17,10 @@ use editor::{
     ui_scrollbar_settings_from_raw,
 };
 use gpui::{
-    Action, AnyElement, App, BorrowAppContext as _, ClipboardEntry, DismissEvent, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Render, ScrollWheelEvent, Styled,
-    Subscription, Task, TaskExt, WeakEntity, anchored, deferred, div,
+    Action, AnyElement, App, BorrowAppContext as _, ClipboardEntry, ClipboardItem, DismissEvent,
+    Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent,
+    Keystroke, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Render, ScrollWheelEvent,
+    Styled, Subscription, Task, TaskExt, WeakEntity, anchored, deferred, div,
 };
 use menu;
 use persistence::TerminalDb;
@@ -209,6 +209,11 @@ impl TerminalView {
     ) {
         let local = action.local;
         let working_directory = default_working_directory(workspace, cx);
+        if !TerminalPanel::built_in_terminal_is_focused(workspace, window, cx)
+            && TerminalPanel::open_in_ghostty(workspace, working_directory.clone(), window, cx)
+        {
+            return;
+        }
         TerminalPanel::add_center_terminal(workspace, window, cx, move |project, cx| {
             if local {
                 project.create_local_terminal(cx)
@@ -557,6 +562,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let link_position = GpuiPoint::new(position.x, position.y + self.scroll_top);
+        let link = self
+            .terminal
+            .update(cx, |terminal, _| terminal.link_at_position(link_position));
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .action("New Terminal", Box::new(NewTerminal::default()))
@@ -566,6 +575,11 @@ impl TerminalView {
                 )
                 .separator()
                 .action("Copy", Box::new(Copy))
+                .when_some(link, |menu, link| {
+                    menu.entry("Copy Link", None, move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
+                    })
+                })
                 .when(!self.read_only, |menu| {
                     menu.action("Paste", Box::new(Paste))
                         .action("Paste Text", Box::new(PasteText))
@@ -3886,6 +3900,82 @@ mod tests {
         let (bounds, draw_size) = draw_standalone_terminal(b"\x1b[?1049h$ ", cx).await;
         assert!(bounds.origin.y > px(0.));
         assert_eq!(bounds.bottom(), draw_size.height);
+    }
+
+    #[gpui::test]
+    async fn context_menu_copy_link_copies_osc8_link_without_opening_it(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, _terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+
+        terminal.update(&mut cx, |terminal, cx| {
+            terminal.write_output(
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\ plain",
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+
+        let bounds = terminal.read_with(&cx, |terminal, _| terminal.last_content.terminal_bounds);
+        let link_position =
+            bounds.bounds.origin + gpui::point(bounds.cell_width * 0.5, bounds.line_height * 0.5);
+        cx.simulate_mouse_down(
+            link_position,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            link_position,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let item = cx
+            .debug_bounds("MENU_ITEM-Copy Link")
+            .expect("the context menu offers Copy Link on an OSC 8 link");
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".to_string()));
+        });
+        cx.simulate_click(item.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            Some("https://example.com/pull/12".to_string()),
+        );
+        assert_eq!(cx.opened_url(), None);
+
+        let plain_position =
+            bounds.bounds.origin + gpui::point(bounds.cell_width * 7.5, bounds.line_height * 0.5);
+        cx.simulate_mouse_down(
+            plain_position,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            plain_position,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Copy Link").is_none(),
+            "the context menu must not offer Copy Link on a plain word"
+        );
     }
 
     #[gpui::test]

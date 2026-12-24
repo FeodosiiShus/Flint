@@ -6806,7 +6806,7 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn behavior_settings_section() -> [SettingsPageItem; 6] {
+    fn behavior_settings_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -6897,6 +6897,24 @@ fn terminal_page() -> SettingsPage {
                     pick: |settings_content| settings_content.terminal.as_ref()?.bell.as_ref(),
                     write: |settings_content, value, _| {
                         settings_content.terminal.get_or_insert_default().bell = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Default Terminal",
+                description: "Which terminal opens for new terminals. Ghostty is used only when it is installed.",
+                field: Box::new(SettingField {
+                    json_path: Some("terminal.default_app"),
+                    pick: |settings_content| {
+                        settings_content.terminal.as_ref()?.default_app.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .terminal
+                            .get_or_insert_default()
+                            .default_app = value;
                     },
                 }),
                 metadata: None,

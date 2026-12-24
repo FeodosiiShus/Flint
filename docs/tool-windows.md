@@ -64,6 +64,22 @@ To hide a tool window, click — in its header or its button in the bar. To show
 }
 ```
 
+### Terminal
+
+If [Ghostty](https://ghostty.org) is in an Applications folder, Flint uses it as the terminal: `⌘T`, `⌥F12` and Open in Terminal open the project's folder there. Flint looks for Ghostty when it starts.
+
+The built-in terminal opens from the Terminal button in the bar. While you are in it, `⌘T` adds another tab next to the current one. Without Ghostty, `⌥F12` opens it as a tool window and `⌘T` opens it in the editor area. To always use the built-in terminal, choose it in Settings → Terminal → Default Terminal, or:
+
+```json
+{
+  "terminal": { "default_app": "built_in" }
+}
+```
+
+"Open External Terminal" in the `+` menu of the built-in terminal and in the command palette opens Ghostty, or the macOS Terminal app if Ghostty isn't installed.
+
+In the built-in terminal, `⌘`-click opens a link; a plain click never does. To copy a link's address, right-click it and choose Copy Link. In a program that uses the mouse itself, hold `⇧` while you right-click.
+
 ### Search
 
 `⇧⌘F` opens the Search tool window on its Text tab. It has the same tabs as Search Everywhere, but stays open while you go through the results. "Find in Folder…" in the Project tool window limits the search to one folder.

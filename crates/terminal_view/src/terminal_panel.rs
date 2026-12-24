@@ -15,14 +15,17 @@ use gpui::{
 };
 use project::{Fs, Project};
 
-use settings::{Settings, TerminalDockPosition};
+use settings::{Settings, TerminalApp, TerminalDockPosition};
 use task::RevealStrategy;
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
     ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, PopoverMenu,
     SplitButton, Toggleable, Tooltip, prelude::*,
 };
-use util::{ResultExt, TryFutureExt, defer};
+use util::{
+    ResultExt, TryFutureExt, defer,
+    external_terminal::{ghostty_app, open_folder_with, open_in_external_terminal},
+};
 use workspace::{
     ActivateNextPane, ActivatePane, ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight,
     ActivatePaneUp, ActivatePreviousPane, DraggedTab, ItemId, MoveItemToPane,
@@ -31,7 +34,9 @@ use workspace::{
     SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom, Workspace,
     dock::{DockPosition, Panel, PanelEvent, PanelHandle},
     item::SerializableItem,
-    move_active_item, pane,
+    move_active_item,
+    notifications::NotifyTaskExt,
+    pane,
 };
 
 use anyhow::{Result, anyhow};
@@ -44,15 +49,38 @@ actions!(
         /// Toggles the terminal panel.
         Toggle,
         /// Toggles focus on the terminal panel.
-        ToggleFocus
+        ToggleFocus,
+        /// Opens the project folder in Ghostty, or in Terminal when Ghostty isn't installed.
+        OpenExternalTerminal
     ]
 );
+
+pub(crate) struct GhosttyLauncher(Arc<dyn Fn(PathBuf, &mut App) -> Task<Result<()>>>);
+
+impl gpui::Global for GhosttyLauncher {}
+
+pub fn use_ghostty_when_installed(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let ghostty = cx.background_spawn(async { ghostty_app() }).await;
+        let Some(ghostty) = ghostty else {
+            return;
+        };
+        cx.update(|cx| {
+            cx.set_global(GhosttyLauncher(Arc::new(move |directory, cx| {
+                let ghostty = ghostty.clone();
+                cx.background_spawn(async move { open_folder_with(&ghostty, &directory).await })
+            })));
+        });
+    })
+    .detach();
+}
 
 pub fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, _window, _: &mut Context<Workspace>| {
             workspace.register_action(TerminalPanel::new_terminal);
             workspace.register_action(TerminalPanel::open_terminal);
+            workspace.register_action(TerminalPanel::open_external_terminal);
             workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
                 if is_enabled_in_workspace(workspace, cx) {
                     workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
@@ -60,6 +88,12 @@ pub fn init(cx: &mut App) {
             });
             workspace.register_action(|workspace, _: &Toggle, window, cx| {
                 if is_enabled_in_workspace(workspace, cx) {
+                    if !terminal_panel_is_visible(workspace, cx) {
+                        let directory = default_working_directory(workspace, cx);
+                        if TerminalPanel::open_in_ghostty(workspace, directory, window, cx) {
+                            return;
+                        }
+                    }
                     if !workspace.toggle_panel_focus::<TerminalPanel>(window, cx) {
                         workspace.close_panel::<TerminalPanel>(window, cx);
                     }
@@ -141,10 +175,15 @@ impl TerminalPanel {
                             .menu(move |window, cx| {
                                 let focus_handle = focus_handle.clone();
                                 let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone()).action(
-                                        "New Terminal",
-                                        workspace::NewTerminal::default().boxed_clone(),
-                                    )
+                                    menu.context(focus_handle.clone())
+                                        .action(
+                                            "New Terminal",
+                                            workspace::NewTerminal::default().boxed_clone(),
+                                        )
+                                        .action(
+                                            "Open External Terminal",
+                                            OpenExternalTerminal.boxed_clone(),
+                                        )
                                 });
 
                                 Some(menu)
@@ -575,12 +614,56 @@ impl TerminalPanel {
         })
     }
 
+    pub(crate) fn open_in_ghostty(
+        workspace: &Workspace,
+        directory: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        match TerminalSettings::get_global(cx).default_app {
+            TerminalApp::Ghostty => {}
+            TerminalApp::BuiltIn => return false,
+        }
+        let Some(launcher) = cx.try_global::<GhosttyLauncher>() else {
+            return false;
+        };
+        let launcher = launcher.0.clone();
+        let Some(directory) = directory else {
+            return false;
+        };
+        let task = launcher(directory, cx);
+        task.detach_and_notify_err(workspace.weak_handle(), window, cx);
+        true
+    }
+
+    pub(crate) fn built_in_terminal_is_focused(
+        workspace: &Workspace,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let center_pane = workspace.active_pane();
+        let center_pane_has_terminal = center_pane.focus_handle(cx).contains_focused(window, cx)
+            && center_pane
+                .read(cx)
+                .active_item()
+                .is_some_and(|item| item.downcast::<TerminalView>().is_some());
+        center_pane_has_terminal
+            || workspace
+                .panel::<TerminalPanel>(cx)
+                .is_some_and(|panel| panel.read(cx).focus_handle.contains_focused(window, cx))
+    }
+
     pub fn open_terminal(
         workspace: &mut Workspace,
         action: &workspace::OpenTerminal,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        let directory = Some(action.working_directory.clone());
+        if Self::open_in_ghostty(workspace, directory, window, cx) {
+            return;
+        }
+
         let Some(terminal_panel) = workspace.panel::<Self>(cx) else {
             return;
         };
@@ -598,10 +681,38 @@ impl TerminalPanel {
             .detach_and_log_err(cx);
     }
 
+    fn open_external_terminal(
+        workspace: &mut Workspace,
+        _: &OpenExternalTerminal,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(directory) = default_working_directory(workspace, cx) else {
+            return;
+        };
+        cx.background_spawn(async move { open_in_external_terminal(&directory).await })
+            .detach_and_notify_err(workspace.weak_handle(), window, cx);
+    }
+
     /// Create a new Terminal in the current working directory or the user's home directory
     fn new_terminal(
         workspace: &mut Workspace,
         action: &workspace::NewTerminal,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        if !Self::built_in_terminal_is_focused(workspace, window, cx) {
+            let directory = default_working_directory(workspace, cx);
+            if Self::open_in_ghostty(workspace, directory, window, cx) {
+                return;
+            }
+        }
+        Self::new_built_in_terminal(workspace, action.local, window, cx);
+    }
+
+    fn new_built_in_terminal(
+        workspace: &mut Workspace,
+        local: bool,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
@@ -614,7 +725,6 @@ impl TerminalPanel {
 
         if center_pane_has_focus && active_center_item_is_terminal {
             let working_directory = default_working_directory(workspace, cx);
-            let local = action.local;
             Self::add_center_terminal(workspace, window, cx, move |project, cx| {
                 if local {
                     project.create_local_terminal(cx)
@@ -633,7 +743,7 @@ impl TerminalPanel {
         terminal_panel
             .update(cx, |this, cx| {
                 this.add_terminal_shell(
-                    action.local,
+                    local,
                     default_working_directory(workspace, cx),
                     RevealStrategy::Always,
                     window,
@@ -933,6 +1043,17 @@ impl TerminalPanel {
 
 fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
     workspace.project().read(cx).supports_terminal(cx)
+}
+
+fn terminal_panel_is_visible(workspace: &Workspace, cx: &App) -> bool {
+    let Some(panel) = workspace.panel::<TerminalPanel>(cx) else {
+        return false;
+    };
+    workspace.all_docks().into_iter().any(|dock| {
+        dock.read(cx)
+            .visible_panel()
+            .is_some_and(|visible| visible.panel_id() == panel.entity_id())
+    })
 }
 
 pub fn new_terminal_pane(
@@ -1424,7 +1545,7 @@ impl Panel for TerminalPanel {
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {
-        Box::new(Toggle)
+        Box::new(ToggleFocus)
     }
 
     fn pane(&self) -> Option<Entity<Pane>> {
@@ -1444,14 +1565,14 @@ impl Panel for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZero;
+    use std::{num::NonZero, path::Path, sync::Mutex};
 
     use super::*;
     use crate::persistence::{SerializedPane, SerializedPaneGroup};
     use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
     use pretty_assertions::assert_eq;
     use project::FakeFs;
-    use settings::SettingsStore;
+    use settings::{SettingsStore, WorkingDirectory};
     use workspace::{MultiWorkspace, WorkspaceId};
 
     #[gpui::test]
@@ -3133,6 +3254,223 @@ mod tests {
         assert_eq!(
             clipboard_text(&mut cx).as_deref(),
             Some("https://zed.dev/ world")
+        );
+    }
+
+    fn set_working_directory(cx: &mut TestAppContext, directory: &Path) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let directory = directory.to_string_lossy().into_owned();
+                    settings
+                        .terminal
+                        .get_or_insert_default()
+                        .project
+                        .working_directory = Some(WorkingDirectory::Always { directory });
+                });
+            });
+        });
+    }
+
+    fn set_default_terminal(cx: &mut TestAppContext, default_app: TerminalApp) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.terminal.get_or_insert_default().default_app = Some(default_app);
+                });
+            });
+        });
+    }
+
+    fn install_recording_launcher(cx: &mut TestAppContext) -> Arc<Mutex<Vec<PathBuf>>> {
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        let recorded = launched.clone();
+        cx.update(|cx| {
+            cx.set_global(GhosttyLauncher(Arc::new(move |directory, _| {
+                recorded.lock().unwrap().push(directory);
+                Task::ready(anyhow::Ok(()))
+            })));
+        });
+        launched
+    }
+
+    fn install_failing_launcher(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(GhosttyLauncher(Arc::new(|_, _| {
+                Task::ready(Err::<(), _>(anyhow::anyhow!("Ghostty could not be opened")))
+            })));
+        });
+    }
+
+    fn dispatch_action<A: gpui::Action>(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<MultiWorkspace>,
+        action: A,
+    ) {
+        cx.dispatch_action(window.into(), action);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_ghostty_opens_new_terminals_by_default(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let folder = std::env::temp_dir();
+        let other_folder = folder.join("other");
+        set_working_directory(cx, &folder);
+        let launched = install_recording_launcher(cx);
+
+        dispatch_action(cx, window_handle, Toggle);
+        dispatch_action(cx, window_handle, workspace::NewTerminal::default());
+        dispatch_action(cx, window_handle, workspace::NewCenterTerminal::default());
+        dispatch_action(
+            cx,
+            window_handle,
+            workspace::OpenTerminal {
+                working_directory: other_folder.clone(),
+                local: false,
+            },
+        );
+
+        let recorded = launched.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                folder.clone(),
+                folder.clone(),
+                folder.clone(),
+                other_folder.clone()
+            ]
+        );
+        window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert!(
+                    !terminal_panel_is_visible(workspace, cx),
+                    "the terminal panel stays closed"
+                );
+            })
+            .expect("Failed to read workspace");
+        assert_eq!(
+            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len()),
+            0,
+            "the terminal panel stays empty"
+        );
+        assert_eq!(
+            window_handle
+                .read_with(cx, |multi_workspace, cx| {
+                    multi_workspace
+                        .workspace()
+                        .read(cx)
+                        .active_pane()
+                        .read(cx)
+                        .items_len()
+                })
+                .expect("Failed to read center pane items"),
+            0,
+            "the center pane stays empty"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_built_in_default_terminal_ignores_ghostty(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, _terminal_panel) = init_workspace_with_panel(cx).await;
+        let folder = std::env::temp_dir();
+        set_working_directory(cx, &folder);
+        set_default_terminal(cx, TerminalApp::BuiltIn);
+        let launched = install_recording_launcher(cx);
+
+        dispatch_action(cx, window_handle, Toggle);
+
+        assert!(launched.lock().unwrap().is_empty());
+        window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert!(
+                    terminal_panel_is_visible(workspace, cx),
+                    "the built-in terminal panel opens"
+                );
+            })
+            .expect("Failed to read workspace");
+    }
+
+    #[gpui::test]
+    async fn test_new_terminal_keeps_built_in_when_terminal_panel_is_focused(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let folder = std::env::temp_dir();
+        set_working_directory(cx, &folder);
+        let launched = install_recording_launcher(cx);
+        dispatch_action(cx, window_handle, ToggleFocus);
+        let focus_handle = terminal_panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
+        window_handle
+            .update(cx, |_, window, cx| window.focus(&focus_handle, cx))
+            .expect("Failed to focus the terminal panel");
+        cx.run_until_parked();
+        let panel_items_before =
+            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+
+        dispatch_action(cx, window_handle, workspace::NewTerminal::default());
+
+        assert!(launched.lock().unwrap().is_empty());
+        assert_eq!(
+            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len()),
+            panel_items_before + 1,
+            "a built-in terminal is added to the panel"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_toggle_focus_opens_built_in_terminal_panel(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, _terminal_panel) = init_workspace_with_panel(cx).await;
+        let launched = install_recording_launcher(cx);
+
+        dispatch_action(cx, window_handle, ToggleFocus);
+
+        assert!(launched.lock().unwrap().is_empty());
+        window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert!(
+                    terminal_panel_is_visible(workspace, cx),
+                    "ToggleFocus opens the terminal panel"
+                );
+            })
+            .expect("Failed to read workspace");
+    }
+
+    #[gpui::test]
+    async fn test_ghostty_launch_failure_shows_notification(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, _terminal_panel) = init_workspace_with_panel(cx).await;
+        let folder = std::env::temp_dir();
+        set_working_directory(cx, &folder);
+        install_failing_launcher(cx);
+
+        dispatch_action(cx, window_handle, Toggle);
+
+        let notification_ids = window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).notification_ids()
+            })
+            .expect("Failed to read workspace notifications");
+        assert_eq!(
+            notification_ids,
+            vec![workspace::notifications::NotificationId::unique::<String>()]
         );
     }
 
