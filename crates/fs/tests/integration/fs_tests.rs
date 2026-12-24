@@ -1,3 +1,5 @@
+mod fake_fs_contract_tests;
+mod fake_git_contract_tests;
 mod fake_git_repo_tests;
 
 use std::{

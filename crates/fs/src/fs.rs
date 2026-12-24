@@ -1864,6 +1864,23 @@ impl FakeFsState {
             .0)
     }
 
+    /// Where the content goes when `path` is opened for writing: behind the links it leads
+    /// through, even if there is nothing at their end yet.
+    fn write_target(&mut self, path: &Path) -> Result<PathBuf> {
+        const MAXIMUM_LINKS: usize = 40;
+        let mut path = normalize_path(path);
+        for _ in 0..MAXIMUM_LINKS {
+            let Some((FakeFsEntry::Symlink { target }, canonical_path)) =
+                self.try_entry(&path, false)
+            else {
+                return Ok(path);
+            };
+            let folder = canonical_path.parent().context("a link has a folder")?;
+            path = normalize_path(&folder.join(target));
+        }
+        anyhow::bail!("too many levels of symbolic links: {path:?}")
+    }
+
     fn write_path<Fn, T>(&mut self, path: &Path, callback: Fn) -> Result<T>
     where
         Fn: FnOnce(btree_map::Entry<String, FakeFsEntry>) -> Result<T>,
@@ -2176,6 +2193,14 @@ impl FakeFs {
                             if recreate_inode {
                                 *inode = new_inode;
                             }
+                        } else if recreate_inode && e.get().is_symlink() {
+                            e.insert(FakeFsEntry::File {
+                                inode: new_inode,
+                                mtime: new_mtime,
+                                len: new_len,
+                                content: new_content,
+                                git_dir_path: None,
+                            });
                         } else {
                             anyhow::bail!("not a file")
                         }
@@ -3281,6 +3306,9 @@ impl FakeFs {
         let base_name = path.file_name().context("cannot remove the root")?;
 
         let mut state = self.state.lock();
+        if options.ignore_if_not_exists && state.try_entry(parent_path, true).is_none() {
+            return Ok(None);
+        }
         let parent_entry = state.entry(parent_path)?;
         let entry = parent_entry
             .dir_entries(parent_path)?
@@ -3295,7 +3323,8 @@ impl FakeFs {
                 None
             }
             btree_map::Entry::Occupied(mut entry) => {
-                {
+                // `remove_dir_all` removes a link to a folder and leaves the folder alone.
+                if !(options.recursive && entry.get().is_symlink()) {
                     let children = entry.get_mut().dir_entries(&path)?;
                     if !options.recursive && !children.is_empty() {
                         anyhow::bail!("{path:?} is not empty");
@@ -3321,6 +3350,9 @@ impl FakeFs {
         let parent_path = path.parent().context("cannot remove the root")?;
         let base_name = path.file_name().unwrap();
         let mut state = self.state.lock();
+        if options.ignore_if_not_exists && state.try_entry(parent_path, true).is_none() {
+            return Ok(None);
+        }
         let parent_entry = state.entry(parent_path)?;
         let entry = parent_entry
             .dir_entries(parent_path)?
@@ -3452,7 +3484,11 @@ impl Fs for FakeFs {
                     }
                 });
                 Ok(())
-            })?
+            })?;
+            anyhow::ensure!(
+                matches!(state.entry(&cur_path)?, FakeFsEntry::Dir { .. }),
+                "not a directory: {cur_path:?}"
+            );
         }
 
         self.state.lock().emit_event(created_dirs);
@@ -3472,8 +3508,17 @@ impl Fs for FakeFs {
             git_dir_path: None,
         };
         let mut kind = Some(PathEventKind::Created);
+        let target = if options.overwrite || options.ignore_if_exists {
+            state.write_target(path)?
+        } else {
+            normalize_path(path)
+        };
+        let path = target.as_path();
         state.write_path(path, |entry| {
             match entry {
+                btree_map::Entry::Occupied(e) if matches!(e.get(), FakeFsEntry::Dir { .. }) => {
+                    anyhow::bail!("is a directory: {path:?}")
+                }
                 btree_map::Entry::Occupied(mut e) => {
                     if options.overwrite {
                         kind = Some(PathEventKind::Changed);
@@ -3495,18 +3540,15 @@ impl Fs for FakeFs {
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
         let mut state = self.state.lock();
         let file = FakeFsEntry::Symlink { target };
-        state
-            .write_path(path.as_ref(), move |e| match e {
-                btree_map::Entry::Vacant(e) => {
-                    e.insert(file);
-                    Ok(())
-                }
-                btree_map::Entry::Occupied(mut e) => {
-                    *e.get_mut() = file;
-                    Ok(())
-                }
-            })
-            .unwrap();
+        state.write_path(path.as_ref(), move |e| match e {
+            btree_map::Entry::Vacant(e) => {
+                e.insert(file);
+                Ok(())
+            }
+            btree_map::Entry::Occupied(_) => {
+                anyhow::bail!("path already exists: {path:?}")
+            }
+        })?;
         state.emit_event([(path, Some(PathEventKind::Created))]);
 
         Ok(())
@@ -3519,6 +3561,7 @@ impl Fs for FakeFs {
     ) -> Result<()> {
         let mut bytes = Vec::new();
         content.read_to_end(&mut bytes).await?;
+        let path = self.state.lock().write_target(path)?;
         self.write_file_internal(path, bytes, true)?;
         Ok(())
     }
@@ -3555,57 +3598,67 @@ impl Fs for FakeFs {
         }
 
         let mut state = self.state.lock();
-        let moved_entry = state.write_path(&old_path, |e| {
-            if let btree_map::Entry::Occupied(e) = e {
-                Ok(e.get().clone())
-            } else {
-                anyhow::bail!("path does not exist: {old_path:?}")
+        let (moved_entry, old_canonical_path) = state
+            .try_entry(&old_path, false)
+            .map(|(entry, path)| (entry.clone(), path))
+            .with_context(|| format!("path does not exist: {old_path:?}"))?;
+        let new_parent = new_path.parent().context("cannot overwrite the root")?;
+        let new_name = new_path.file_name().context("cannot overwrite the root")?;
+        state.entry(new_parent)?.dir_entries(new_parent)?;
+        let new_canonical_path = state
+            .canonicalize(new_parent, true)
+            .with_context(|| format!("path does not exist: {new_parent:?}"))?
+            .join(new_name);
+        let replaced_entry = state
+            .try_entry(&new_path, false)
+            .map(|(entry, _)| entry.clone());
+
+        if let Some(replaced_entry) = replaced_entry {
+            if !options.overwrite {
+                // `RealFs` reports success without moving anything here,
+                // leaving the source in place. Removing it instead would
+                // destroy a file the caller still expects to find.
+                anyhow::ensure!(
+                    options.ignore_if_exists,
+                    "path already exists: {new_path:?}"
+                );
+                return Ok(());
             }
-        })?;
-
-        // POSIX `rename` succeeds without doing anything when both names resolve
-        // to the same file. Falling through would assign the entry onto itself
-        // and then remove it, destroying the file. The lookup above has already
-        // reported a missing source, so only an existing one reaches here.
-        if old_path == new_path {
-            return Ok(());
-        }
-
-        let mut moved = true;
-        state.write_path(&new_path, |e| {
-            match e {
-                btree_map::Entry::Occupied(mut e) => {
-                    if options.overwrite {
-                        *e.get_mut() = moved_entry;
-                    } else if options.ignore_if_exists {
-                        // `RealFs` reports success without moving anything here,
-                        // leaving the source in place. Removing it instead would
-                        // destroy a file the caller still expects to find.
-                        moved = false;
-                    } else {
-                        anyhow::bail!("path already exists: {new_path:?}");
-                    }
+            // POSIX `rename` succeeds without doing anything when both names resolve
+            // to the same file.
+            if old_canonical_path == new_canonical_path {
+                return Ok(());
+            }
+            match (&moved_entry, &replaced_entry) {
+                (FakeFsEntry::Dir { .. }, FakeFsEntry::Dir { entries, .. }) => {
+                    anyhow::ensure!(entries.is_empty(), "{new_path:?} is not empty")
                 }
-                btree_map::Entry::Vacant(e) => {
-                    e.insert(moved_entry);
+                (FakeFsEntry::Dir { .. }, _) => anyhow::bail!("not a directory: {new_path:?}"),
+                (_, FakeFsEntry::Dir { .. }) => anyhow::bail!("is a directory: {new_path:?}"),
+                _ => {}
+            }
+        }
+        anyhow::ensure!(
+            !new_canonical_path.starts_with(&old_canonical_path),
+            "cannot move {old_path:?} into itself"
+        );
+
+        // The source goes first, because the target can be a link that leads to it.
+        state.write_path(&old_canonical_path, |entry| {
+            if let btree_map::Entry::Occupied(entry) = entry {
+                entry.remove();
+            }
+            Ok(())
+        })?;
+        state.write_path(&new_canonical_path, |entry| {
+            match entry {
+                btree_map::Entry::Occupied(mut entry) => *entry.get_mut() = moved_entry,
+                btree_map::Entry::Vacant(entry) => {
+                    entry.insert(moved_entry);
                 }
             }
             Ok(())
         })?;
-
-        if !moved {
-            return Ok(());
-        }
-
-        state
-            .write_path(&old_path, |e| {
-                if let btree_map::Entry::Occupied(e) = e {
-                    Ok(e.remove())
-                } else {
-                    unreachable!()
-                }
-            })
-            .unwrap();
 
         state.emit_event([
             (old_path, Some(PathEventKind::Removed)),
@@ -3618,8 +3671,12 @@ impl Fs for FakeFs {
         self.simulate_random_delay().await;
 
         let source = normalize_path(source);
-        let target = normalize_path(target);
         let mut state = self.state.lock();
+        if !options.overwrite && state.try_entry(target, true).is_some() {
+            anyhow::ensure!(options.ignore_if_exists, "{target:?} already exists");
+            return Ok(());
+        }
+        let target = state.write_target(target)?;
         let mtime = state.get_and_increment_mtime();
         let new_inode = state.get_and_increment_inode();
         let source_entry = state.entry(&source)?;
@@ -3727,9 +3784,6 @@ impl Fs for FakeFs {
     async fn atomic_write(&self, path: PathBuf, data: String) -> Result<()> {
         self.simulate_random_delay().await;
         let path = normalize_path(path.as_path());
-        if let Some(path) = path.parent() {
-            self.create_dir(path).await?;
-        }
         self.write_file_internal(path, data.into_bytes(), true)?;
         Ok(())
     }
@@ -3741,6 +3795,7 @@ impl Fs for FakeFs {
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
+        let path = self.state.lock().write_target(&path)?;
         self.write_file_internal(path, content.into_bytes(), false)?;
         Ok(())
     }
@@ -3751,6 +3806,7 @@ impl Fs for FakeFs {
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
+        let path = self.state.lock().write_target(&path)?;
         self.write_file_internal(path, content.to_vec(), false)?;
         Ok(())
     }
@@ -3793,7 +3849,17 @@ impl Fs for FakeFs {
                 if let Some(e) = state.try_entry(&path, true).map(|e| e.0) {
                     entry = e;
                 } else {
-                    return Ok(None);
+                    // Like `RealFs`, a link that leads nowhere is described by itself.
+                    return Ok(Some(Metadata {
+                        inode: 0,
+                        mtime: MTime(UNIX_EPOCH),
+                        len: 0,
+                        is_dir: false,
+                        is_symlink,
+                        is_fifo: false,
+                        is_executable: false,
+                        is_writable: true,
+                    }));
                 }
             }
 
