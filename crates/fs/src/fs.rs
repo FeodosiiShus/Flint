@@ -836,6 +836,21 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
     }))
 }
 
+/// Whether two existing paths lead to one file, also through links or, where the case of names
+/// doesn't matter, with another spelling.
+async fn is_same_file(first: &Path, second: &Path) -> Result<bool> {
+    let first_metadata = smol::fs::metadata(first).await?;
+    let Ok(second_metadata) = smol::fs::metadata(second).await else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    let is_same = first_metadata.dev() == second_metadata.dev()
+        && first_metadata.ino() == second_metadata.ino();
+    #[cfg(not(unix))]
+    let is_same = smol::fs::canonicalize(first).await? == smol::fs::canonicalize(second).await?;
+    Ok(first_metadata.is_file() && second_metadata.is_file() && is_same)
+}
+
 #[async_trait::async_trait]
 impl Fs for RealFs {
     async fn create_dir(&self, path: &Path) -> Result<()> {
@@ -911,6 +926,11 @@ impl Fs for RealFs {
             } else {
                 anyhow::bail!("{target:?} already exists");
             }
+        }
+
+        // Copying opens the target first, which would empty the source as well.
+        if is_same_file(source, target).await? {
+            return Ok(());
         }
 
         smol::fs::copy(source, target).await?;
@@ -4002,6 +4022,23 @@ impl Fs for FakeFs {
     }
 }
 
+/// `path` without links among its folders and spelled as the disk has it, so that two ways to
+/// name a place are equal. A link at the end stays: replacing it leaves its target alone.
+async fn location_on_disk(fs: &dyn Fs, path: &Path) -> PathBuf {
+    if fs.read_link(path).await.is_err()
+        && let Ok(location) = fs.canonicalize(path).await
+    {
+        return location;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => match fs.canonicalize(folder).await {
+            Ok(folder) => folder.join(name),
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
 pub async fn copy_recursive<'a>(
     fs: &'a dyn Fs,
     source: &'a Path,
@@ -4009,10 +4046,14 @@ pub async fn copy_recursive<'a>(
     options: CopyOptions,
 ) -> Result<()> {
     // Overwriting starts by removing the target, which would take the source with it.
-    anyhow::ensure!(
-        !(options.overwrite && source.starts_with(target)),
-        "cannot replace {target:?} with {source:?}, which is inside it"
-    );
+    if options.overwrite {
+        let source_location = location_on_disk(fs, source).await;
+        let target_location = location_on_disk(fs, target).await;
+        anyhow::ensure!(
+            !source_location.starts_with(target_location),
+            "cannot replace {target:?} with {source:?}, which is the same or inside it"
+        );
+    }
     // Links inside the source are copied as links: following them would duplicate their
     // targets, fail on dangling ones and recurse forever on cycles.
     let mut items = Vec::new();
