@@ -178,7 +178,7 @@ jobs:
         run: python3 script/ci-failure-summary.py
 
   memory:
-    name: Editor memory
+    name: Memory
     needs: plan
     if: needs.plan.outputs.performance != '[]'
     runs-on: ubuntu-latest
@@ -196,7 +196,7 @@ jobs:
         with:
           cache-key: linux-performance
 
-      - name: Check that closing editors frees their memory
+      - name: Check that closing editors and agent sessions frees their memory
         run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
 
   benchmarks:

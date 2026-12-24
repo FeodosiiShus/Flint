@@ -59,10 +59,10 @@ Tests that need macOS are listed in the `macos` profile of [`.config/nextest.tom
 
 ### Performance and memory
 
-Pull requests open, edit and scroll large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
+Pull requests open, edit and scroll large files and large diffs, and stream, edit, type, scroll and switch sessions in the Agents window, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
 - the interface thread needs over 10% more processor instructions for one of them than on the base branch ("Performance", one job for each scenario);
-- opening and closing an editor again and again keeps more and more memory ("Editor memory").
+- opening and closing an editor or an agent session again and again keeps more and more memory ("Memory").
 
 Both versions of a scenario run on the same machine, because the number of instructions also depends on the processor.
 

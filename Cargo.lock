@@ -8348,22 +8348,32 @@ dependencies = [
 name = "performance_checks"
 version = "0.1.0"
 dependencies = [
+ "agents_window",
  "assets",
  "bench_metrics",
  "buffer_diff",
+ "client",
+ "db",
  "editor",
+ "fs",
  "gpui",
  "gpui_platform",
  "grammars",
  "gungraun",
+ "http_client",
  "language",
  "multi_buffer",
+ "node_runtime",
+ "paths",
  "release_channel",
  "semver",
+ "session",
  "settings",
+ "tempfile",
  "theme",
  "theme_settings",
  "tree-sitter-rust",
+ "workspace",
 ]
 
 [[package]]
