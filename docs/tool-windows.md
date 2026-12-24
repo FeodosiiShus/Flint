@@ -90,6 +90,7 @@ To replace text, or to search with a regular expression or file filters, use `pa
 
 - A folder name in the exclude filter, such as `node_modules`, leaves out every folder with that name, however deep it is.
 - With a regular expression, `$1` or `${name}` in the replacement stands for a group of the pattern: `$1rem` turns `10px` into `10rem` for the pattern `(\d+)px`. A reference to a group that the pattern doesn't have stays as you typed it. `$$` is always a dollar sign.
+- Replacing skips matches whose text changed after the search, for example because an agent edited the file, and tells you how many it skipped. Search again to include the new text.
 
 ### Project Diagnostics
 

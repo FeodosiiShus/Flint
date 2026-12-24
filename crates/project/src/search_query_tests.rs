@@ -1062,12 +1062,18 @@ fn escaped_regex_replacement_does_not_require_context() {
 }
 
 #[test]
-fn text_replacement_for_returns_replacement_for_any_hit() {
-    let query = text("foo", false, true, false).with_replacement("X".to_string());
-    assert_eq!(
-        query.replacement_for("hello world", 6..11).as_deref(),
-        Some("X")
-    );
+fn replacement_for_skips_text_that_is_not_a_match() {
+    for query in [
+        text("foo", false, true, false),
+        escaped("foo", false, true),
+        regex("foo", false, true, false, false),
+    ] {
+        let query = query.with_replacement("X".to_string());
+        assert_eq!(query.replacement_for("a foo", 2..5).as_deref(), Some("X"));
+        assert_eq!(query.replacement_for("hello world", 6..11), None);
+        assert_eq!(query.replacement_for("a food", 2..6), None);
+        assert_eq!(query.replacement_for("a foo", 2..2), None);
+    }
 }
 
 #[test]

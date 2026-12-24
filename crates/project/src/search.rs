@@ -7,7 +7,6 @@ use itertools::Itertools as _;
 use language::{Buffer, BufferSnapshot, CharKind};
 use smol::future::yield_now;
 use std::{
-    borrow::Cow,
     collections::BTreeSet,
     io::{self, Read},
     iter,
@@ -16,6 +15,7 @@ use std::{
 };
 use text::Anchor;
 use util::{
+    ResultExt as _,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
@@ -422,40 +422,49 @@ impl SearchQuery {
             }
         }
     }
-    /// Expands `hit` against its line so lookaround assertions retain context.
-    pub fn replacement_for<'a>(&self, line: &'a str, hit: Range<usize>) -> Option<Cow<'a, str>> {
+    /// Returns what replaces `hit` in `text`, or `None` if `hit` is not a match.
+    ///
+    /// When [`Self::replacement_requires_context`] is true, `text` has to be the whole buffer,
+    /// because the pattern can depend on what surrounds the match.
+    pub fn replacement_for(&self, text: &str, hit: Range<usize>) -> Option<String> {
+        let hit_text = text.get(hit.clone())?;
         match self {
-            SearchQuery::Text { replacement, .. }
-            | SearchQuery::Regex {
+            SearchQuery::Text {
+                search,
                 replacement,
-                escaped: true,
                 ..
-            } => replacement.clone().map(Cow::from),
+            } => {
+                let found = search.find(hit_text)?;
+                if found.range() == (0..hit_text.len()) {
+                    replacement.clone()
+                } else {
+                    None
+                }
+            }
 
             SearchQuery::Regex {
                 regex,
                 replacement: Some(replacement),
-                escaped: false,
+                escaped,
                 ..
             } => {
-                let captures = regex
-                    .captures_from_pos(line, hit.start)
-                    .ok()
-                    .flatten()
-                    .filter(|captures| captures.get(0).is_some_and(|m| m.range() == hit));
-                let Some(captures) = captures else {
-                    // The pattern is not guaranteed to match the whole line, for instance when
-                    // searching within a selection that starts or ends mid-line, so fall back to
-                    // matching the hit on its own.
-                    return Some(regex.replace(line.get(hit)?, |captures: &Captures<str>| {
-                        expand_replacement(replacement, regex, captures)
-                    }));
-                };
-                Some(Cow::Owned(expand_replacement(
-                    replacement,
-                    regex,
-                    &captures,
-                )))
+                let input = RegexInput::new(text);
+                // A search within a selection ends its last match at the end of the selection,
+                // where the pattern alone would go on.
+                let captures = [input.clone(), input.range(hit.clone())]
+                    .into_iter()
+                    .find_map(|input| {
+                        regex
+                            .captures_input(input.from_pos(hit.start).anchored(true))
+                            .log_err()
+                            .flatten()
+                            .filter(|captures| captures.get(0).is_some_and(|m| m.range() == hit))
+                    })?;
+                if *escaped {
+                    Some(replacement.clone())
+                } else {
+                    Some(expand_replacement(replacement, regex, &captures))
+                }
             }
 
             SearchQuery::Regex {
