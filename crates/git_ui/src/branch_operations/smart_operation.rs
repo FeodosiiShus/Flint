@@ -163,13 +163,8 @@ pub fn stash_local_changes(
     cx: &mut App,
 ) -> Task<Result<Option<Oid>>> {
     let repository = context.repository.clone();
-    let has_tracked_changes = repository
-        .read(cx)
-        .cached_status()
-        .any(|entry| !entry.status.is_untracked());
-    if !has_tracked_changes {
-        return Task::ready(Ok(None));
-    }
+    let has_tracked_changes =
+        repository.update(cx, |repository, _| repository.has_tracked_changes());
     let mut older_stashes: Vec<Oid> = repository
         .read(cx)
         .cached_stash()
@@ -177,12 +172,15 @@ pub fn stash_local_changes(
         .iter()
         .map(|entry| entry.oid)
         .collect();
-    let (newest_before, stash) = repository.update(cx, |repository, cx| {
-        let newest_before = repository.show(NEWEST_STASH_REVISION.to_string());
-        let stash = repository.stash_all_except_untracked(Some(message.clone()), cx);
-        (newest_before, stash)
-    });
     cx.spawn(async move |cx| {
+        if !has_tracked_changes.await?? {
+            return anyhow::Ok(None);
+        }
+        let (newest_before, stash) = repository.update(cx, |repository, cx| {
+            let newest_before = repository.show(NEWEST_STASH_REVISION.to_string());
+            let stash = repository.stash_all_except_untracked(Some(message.clone()), cx);
+            (newest_before, stash)
+        });
         let newest_before = shown_stash(newest_before.await.map_err(anyhow::Error::from).flatten());
         older_stashes.extend(newest_before.map(|stash| stash.oid));
         stash.await?;
