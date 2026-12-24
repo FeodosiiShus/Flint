@@ -941,3 +941,38 @@ fn kiro_tool_view_command_output_keeps_full_text() {
     assert!(text.starts_with("line 0\n"));
     assert!(text.ends_with("\nline 499"));
 }
+
+#[test]
+fn failed_changes_do_not_claim_to_have_happened() {
+    let view_label = |title: &str, raw_input: Value| {
+        let mut tool = blank_tool(ToolKind::Edit, ToolCallStatus::Failed);
+        tool.title = title.to_string().into();
+        tool.raw_input = Some(raw_input);
+        kiro_tool_view(&tool).expect("a view").label
+    };
+    assert_eq!(
+        view_label(
+            "Replace in File",
+            json!({"path": "/code/app/sum.py", "oldStr": "a", "newStr": "b"})
+        )
+        .as_ref(),
+        "Editing sum.py"
+    );
+    assert_eq!(
+        view_label(
+            "Write File",
+            json!({"path": "/code/app/new.txt", "text": "red"})
+        )
+        .as_ref(),
+        "Writing new.txt"
+    );
+
+    let mut unnamed = blank_tool(ToolKind::Edit, ToolCallStatus::Failed);
+    unnamed.title = "Edit file".into();
+    assert_eq!(kiro_fallback_label(&unnamed).as_ref(), "Editing file");
+
+    let mut denied = blank_tool(ToolKind::Execute, ToolCallStatus::Failed);
+    denied.title = "run command".into();
+    denied.failure = Some(crate::thread::ToolFailure::Denied);
+    assert_eq!(kiro_fallback_label(&denied).as_ref(), "Running command");
+}

@@ -35,8 +35,8 @@ pub use agent_activity::*;
 pub use autosave::AutosaveTrigger;
 use autosave::IdleAutosave;
 pub use background_image::{
-    ClearBackgroundImage, SelectBackgroundImage, SelectEmptyFrameBackgroundImage,
-    release_background_images_of, show_background_images_of,
+    ClearBackgroundImage, PICTURE_STRENGTH_UNDER_TEXT, SelectBackgroundImage,
+    SelectEmptyFrameBackgroundImage, release_background_images_of, show_background_images_of,
 };
 pub use background_tasks::BackgroundTaskProgress;
 use background_tasks::BackgroundTasks;

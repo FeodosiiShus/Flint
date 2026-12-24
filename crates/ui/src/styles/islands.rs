@@ -1,4 +1,4 @@
-use gpui::{Bounds, Corners, Hsla, canvas};
+use gpui::{Bounds, BoxShadow, Corners, Hsla, canvas};
 use theme::UiDensity;
 
 use super::background_image::paint_layer_picture;
@@ -6,7 +6,7 @@ use crate::prelude::*;
 use crate::{
     BackgroundImageArea, BackgroundImageLayers, BackgroundImageTarget, COMPONENT_CORNER_RADII,
     GLASS_RADIUS_MEDIUM, GLASS_TINT, ToolbarWidgetColors, background_image_layer,
-    frame_image_opacity, window_background_image_area,
+    frame_image_opacity, glass_card_shadow, glass_highlight, window_background_image_area,
 };
 
 pub const INACTIVE_FRAME_CONTENT_OPACITY: f32 = 0.56;
@@ -70,8 +70,87 @@ pub fn frame_glass_layer(fill: Hsla, corner_radius: Pixels) -> impl IntoElement 
     .size_full()
 }
 
+const GLASS_CARD_LIFT: f32 = 0.6;
+
+pub fn glass_card(corner_radius: Pixels, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    let fill = colors.elevated_surface_background;
+    let card = div().relative().rounded(corner_radius).border_1();
+    if !bar_is_glass(cx) {
+        return card.bg(fill).border_color(colors.border_variant);
+    }
+    let control = ToolbarWidgetColors::glass(cx.theme().appearance().is_light());
+    let inner_radius = corner_radius - px(1.);
+    card.border_color(control.hairline)
+        .shadow(glass_card_shadow())
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    window.with_kept_glass_fills(|window| {
+                        paint_island_glass(bounds, fill, inner_radius, window, cx)
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(inner_radius)
+                .bg(control.rest.opacity(GLASS_CARD_LIFT))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), glass_highlight()).inset(),
+                ]),
+        )
+}
+
 fn paint_frame_glass(
     bounds: Bounds<Pixels>,
+    tint: Hsla,
+    corner_radius: Pixels,
+    window: &mut Window,
+    cx: &App,
+) {
+    let background = cx.theme().colors().background;
+    paint_glass(
+        bounds,
+        background,
+        frame_image_opacity,
+        tint,
+        corner_radius,
+        window,
+        cx,
+    );
+}
+
+fn paint_island_glass(
+    bounds: Bounds<Pixels>,
+    tint: Hsla,
+    corner_radius: Pixels,
+    window: &mut Window,
+    cx: &App,
+) {
+    let background = cx.theme().colors().editor_background;
+    paint_glass(
+        bounds,
+        background,
+        |opacity| opacity,
+        tint,
+        corner_radius,
+        window,
+        cx,
+    );
+}
+
+fn paint_glass(
+    bounds: Bounds<Pixels>,
+    background: Hsla,
+    picture_opacity: impl Fn(f32) -> f32,
     tint: Hsla,
     corner_radius: Pixels,
     window: &mut Window,
@@ -82,8 +161,7 @@ fn paint_frame_glass(
         window.paint_quad(gpui::fill(bounds, tint.alpha(1.)).corner_radii(corner_radii));
         return;
     }
-    let background = cx.theme().colors().background.alpha(1.);
-    window.paint_quad(gpui::fill(bounds, background).corner_radii(corner_radii));
+    window.paint_quad(gpui::fill(bounds, background.alpha(1.)).corner_radii(corner_radii));
     let window_id = window.window_handle().window_id();
     if let Some(layer) =
         BackgroundImageLayers::layer(window_id, BackgroundImageTarget::EditorAndTools, cx)
@@ -92,7 +170,7 @@ fn paint_frame_glass(
         paint_layer_picture(
             layer,
             &layer.blurred,
-            frame_image_opacity(layer.opacity),
+            picture_opacity(layer.opacity),
             bounds,
             area,
             corner_radii,
@@ -100,6 +178,22 @@ fn paint_frame_glass(
         );
     }
     window.paint_quad(gpui::fill(bounds, tint.opacity(GLASS_TINT)).corner_radii(corner_radii));
+}
+
+pub fn frame_capsule(cx: &App) -> Div {
+    let fill = cx.theme().colors().elevated_surface_background;
+    div()
+        .relative()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .child(frame_glass_layer(fill, GLASS_RADIUS_MEDIUM))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(GLASS_RADIUS_MEDIUM)
+                .border_1()
+                .border_color(ToolbarWidgetColors::on_frame(cx).border),
+        )
 }
 
 pub fn frame_control_layer(

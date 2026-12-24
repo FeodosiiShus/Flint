@@ -1461,22 +1461,17 @@ pub(crate) fn search_field(
     cx: &App,
 ) -> Div {
     let is_focused = editor.focus_handle(cx).is_focused(window);
-    let fills = row_fills(cx);
-    h_flex()
+    ui::glass_card(GLASS_RADIUS_MEDIUM, cx)
+        .h_flex()
         .flex_none()
         .h_7()
         .mx_2()
         .mb_1()
         .px_2()
         .gap_1p5()
-        .rounded(GLASS_RADIUS_MEDIUM)
-        .border_1()
-        .border_color(if is_focused {
-            cx.theme().colors().border_focused
-        } else {
-            fills.hairline
+        .when(is_focused, |this| {
+            this.border_color(cx.theme().colors().border_focused)
         })
-        .bg(fills.rest)
         .child(
             Icon::new(IconName::MagnifyingGlass)
                 .size(IconSize::Small)

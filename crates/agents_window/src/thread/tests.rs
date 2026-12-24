@@ -765,6 +765,115 @@ fn omp_session() -> Value {
 }
 
 #[gpui::test]
+async fn edits_sent_as_excerpts_add_up_instead_of_being_compared(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let path = "/code/app/long.txt";
+    for (tool, old_text, new_text) in [
+        ("edit-1", "line 5\n", "five\n"),
+        ("edit-2", "line 50\n", "fifty\n"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", path, Some(old_text), new_text),
+        );
+        cx.run_until_parked();
+    }
+    for (tool, status, path) in [
+        ("edit-3", "pending", path),
+        ("plan", "completed", "/home/me/.claude/plans/fix.md"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, status, path, Some("old\n"), "new\nnew\n"),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.changed_file_count(),
+            1,
+            "Claude's own plan is no change of the project"
+        );
+        let changed = &thread.changed_diffs()[0];
+        assert_eq!(changed.state, DiffState::Ready);
+        assert_eq!(
+            (changed.added, changed.removed),
+            (2, 2),
+            "an edit that waits for an answer has changed nothing yet"
+        );
+        let texts = changed
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Added(text) => Some(format!("+{text}")),
+                DiffLine::Removed(text) => Some(format!("-{text}")),
+                DiffLine::Hunk(_) | DiffLine::Context(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["-line 5", "+five", "-line 50", "+fifty"]);
+    });
+}
+
+#[test]
+fn a_fence_around_a_whole_output_is_left_out() {
+    assert_eq!(without_code_fence("```\none\ntwo\n```"), "one\ntwo");
+    assert_eq!(without_code_fence("```rust\nfn a() {}\n```\n"), "fn a() {}");
+    assert_eq!(without_code_fence("```\n```"), "");
+    for text in [
+        "plain",
+        "```",
+        "a\n```\nb\n```",
+        "```\na\n```\nb\n```\nc\n```",
+    ] {
+        assert_eq!(without_code_fence(text), text);
+    }
+}
+
+#[gpui::test]
+async fn files_omp_writes_count_as_changed(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        for (id, path, resolved) in [
+            ("one", "notes.md", "/code/app/notes.md"),
+            ("two", "local://plan.md", "/home/.omp/plan.md"),
+        ] {
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "write",
+                    "title": "Write", "kind": "edit", "status": "pending",
+                    "rawInput": {"path": path, "content": "one\ntwo\n"}}),
+            );
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                    "status": "completed",
+                    "rawOutput": {"content": [{"type": "text", "text": "Successfully wrote"}],
+                        "details": {"resolvedPath": resolved}}}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_harness(Harness::Omp, &launcher, Some("write notes"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let changed = thread
+            .changed_files()
+            .iter()
+            .map(|file| (file.path.clone(), file.new_text.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            [(
+                PathBuf::from("/code/app/notes.md"),
+                "one\ntwo\n".to_string()
+            )],
+            "omp's own notes are no files of the project"
+        );
+    });
+}
+
+#[gpui::test]
 async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
     let launcher = omp_agent(|message, agent| {
         agent.update(
@@ -2137,7 +2246,7 @@ async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert_eq!(
             command_names(thread),
-            ["review", "$frontend-design", "new", "diff"]
+            ["review", "$frontend-design", "clear", "new", "diff"]
         );
         assert_eq!(thread.commands[0].hint, None, "a blank hint is no hint");
         assert_eq!(thread.commands[0].invocation(), "/review");
@@ -2149,7 +2258,11 @@ async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(command_names(thread), ["new", "diff"], "Flint's own stay")
+        assert_eq!(
+            command_names(thread),
+            ["clear", "new", "diff"],
+            "Flint's own stay"
+        )
     });
 }
 

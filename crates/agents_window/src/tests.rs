@@ -1225,6 +1225,45 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn a_reopened_window_names_the_remembered_model(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = start_page_models_agent();
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        cx.simulate_input("sonnet");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            stored(&model_label_key(Harness::KiroCli), &mut cx).as_deref(),
+            Some("Sonnet")
+        );
+
+        let (restarted, mut restarted_cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher,
+            &mut cx,
+        );
+        restarted_cx.run_until_parked();
+        restarted.read_with(&restarted_cx, |this, _| {
+            assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
+            assert_eq!(this.start_model_label(Harness::KiroCli, None), "Sonnet");
+        });
+    }
+
+    #[gpui::test]
     async fn sidebar_rows_are_titled_by_the_conversation(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let launcher = echo_agent();
@@ -5772,7 +5811,8 @@ pub(crate) mod shell {
         );
 
         window.press("cmd-w");
-        assert!(window.cx.has_pending_prompt());
+        let (question, _) = window.cx.pending_prompt().expect("closing asks first");
+        assert_eq!(question, "Stop “two”?");
         window.cx.simulate_prompt_answer("Cancel");
         window.cx.run_until_parked();
         assert_eq!(window.active(), Some(second), "Cancel keeps the session");
@@ -5780,6 +5820,58 @@ pub(crate) mod shell {
         window.cx.simulate_prompt_answer("Stop Agent");
         window.cx.run_until_parked();
         assert_eq!(window.active(), Some(first));
+    }
+
+    fn has_focus_ring(window: &mut TestWindow, selector: &str) -> bool {
+        use theme::ActiveTheme as _;
+
+        let bounds = window.expect_bounds(selector);
+        let (quads, scale_factor, focus_color) = window.cx.update(|window, cx| {
+            (
+                window.painted_quads(),
+                window.scale_factor(),
+                cx.theme().colors().border_focused,
+            )
+        });
+        let center = bounds.center();
+        let x = center.x.as_f32() * scale_factor;
+        let y = center.y.as_f32() * scale_factor;
+        let widest_ring = (bounds.size.width.as_f32() + 4.) * scale_factor + 1.;
+        quads.iter().any(|quad| {
+            let left = quad.bounds.origin.x.as_f32();
+            let top = quad.bounds.origin.y.as_f32();
+            let width = quad.bounds.size.width.as_f32();
+            let height = quad.bounds.size.height.as_f32();
+            quad.border_color == focus_color
+                && width <= widest_ring
+                && left <= x
+                && x <= left + width
+                && top <= y
+                && y <= top + height
+        })
+    }
+
+    #[gpui::test]
+    async fn start_page_buttons_show_a_ring_for_keyboard_focus_only(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        window.view.update_in(&mut window.cx, |this, window, cx| {
+            window.focus(&this.prompt_editor.focus_handle(cx), cx);
+        });
+        window.draw();
+
+        for _ in 0..=Harness::ALL.len() {
+            window.press("tab");
+        }
+        assert!(has_focus_ring(&mut window, "start-agent-session"));
+        assert!(!has_focus_ring(&mut window, "start-page-model-picker"));
+
+        window.press("tab");
+        assert!(has_focus_ring(&mut window, "start-page-model-picker"));
+        assert!(!has_focus_ring(&mut window, "start-agent-session"));
+
+        window.click("start-page-model-picker");
+        assert!(!has_focus_ring(&mut window, "start-page-model-picker"));
     }
 
     #[gpui::test]

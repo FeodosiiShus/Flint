@@ -320,13 +320,18 @@ fn consent_meta_uses_triggering_resource_when_resource_missing() {
 }
 
 #[test]
-fn consent_meta_prefers_resource_over_triggering_resource() {
+fn consent_meta_answers_for_the_part_of_a_command_kiro_asks_about() {
     let meta = json!({"kiro": {"consent": {
-        "resource": "primary",
-        "triggeringResource": "secondary",
+        "resource": "cd src && python3 sum.py",
+        "triggeringResource": "python3 sum.py",
     }}});
     let consent = Consent::from_request_meta(meta.as_object()).unwrap();
-    assert_eq!(consent.resource.as_deref(), Some("primary"));
+    assert_eq!(consent.resource.as_deref(), Some("python3 sum.py"));
+    let answer = consent.response_meta(
+        schema::PermissionOptionKind::AllowAlways,
+        ConsentScope::Session,
+    );
+    assert_eq!(answer["kiro"]["consent"]["resource"], "python3 sum.py");
 }
 
 #[test]

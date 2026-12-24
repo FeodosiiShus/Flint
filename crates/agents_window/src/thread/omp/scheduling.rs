@@ -1089,8 +1089,7 @@ impl AgentThread {
     }
 
     /// A message for after the agent yields, as Ctrl+Enter sends it in the
-    /// terminal: omp holds it as a follow-up, other agents get it once the
-    /// turn ends.
+    /// terminal.
     pub fn send_follow_up(&mut self, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -1101,15 +1100,8 @@ impl AgentThread {
             return;
         }
         let message = self.message_with_images(text);
-        if self.harness == crate::harness::Harness::Omp
-            && self.supports_steering
-            && self.turn_takes_messages()
-        {
-            self.show_user_message(&message, cx);
-            self.steer(message, "followUp", cx);
-        } else {
-            self.queue.push(message);
-        }
+        self.queue.push(message);
+        self.publish(cx);
         cx.notify();
     }
 }

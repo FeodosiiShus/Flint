@@ -13,7 +13,7 @@ use super::{
     format::{line_counts, tool_icon},
     links,
     permission_prompts::{PermissionPrompts, is_in_transcript},
-    timeline::{EntryKey, Timeline, tool_detail},
+    timeline::{CardPart, EntryKey, Timeline, tool_detail},
     tool_body::{ToolLook, ToolSummary, render_sections},
 };
 use crate::thread::ToolEntry;
@@ -64,6 +64,9 @@ impl Timeline {
         let summary = &prepared.summary;
         let header =
             self.render_tool_header(index, tool, summary, (is_card, needs_answer), opened, cx);
+        let plan = (tool.kind == ToolKind::SwitchMode)
+            .then(|| self.card_text(key, CardPart::Plan, cx))
+            .flatten();
         // The subagents' cards say more than the call's own body.
         let body = prepared
             .sections
@@ -88,13 +91,22 @@ impl Timeline {
                                 .border_color(colors.border_variant)
                         }
                     })
-                    .children(render_sections(
-                        &format!("tool-{}", tool.id),
-                        sections,
-                        &thread.directory,
-                        window,
-                        cx,
-                    ))
+                    .map(|this| match plan {
+                        Some(plan) => this.child(
+                            div()
+                                .debug_selector(move || format!("thread-plan-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .child(plan),
+                        ),
+                        None => this.children(render_sections(
+                            &format!("tool-{}", tool.id),
+                            sections,
+                            &thread.directory,
+                            window,
+                            cx,
+                        )),
+                    })
             });
         let subagent_cards = (!prepared.subagents.is_empty()).then(|| {
             v_flex()
@@ -111,23 +123,21 @@ impl Timeline {
                 )
         });
         let failed = tool.status == ToolCallStatus::Failed;
-        v_flex()
+        let card = if is_card {
+            ui::glass_card(GLASS_RADIUS_LARGE, cx)
+                .my_1()
+                .overflow_hidden()
+                .when(failed, |this| this.border_dashed())
+                .when(needs_answer, |this| {
+                    this.border_color(cx.theme().status().warning_border)
+                })
+        } else {
+            div()
+        };
+        card.v_flex()
             .debug_selector(move || format!("thread-tool-{index}"))
             .w_full()
             .min_w_0()
-            .when(is_card, |this| {
-                this.my_1()
-                    .overflow_hidden()
-                    .rounded(GLASS_RADIUS_LARGE)
-                    .border_1()
-                    .when(failed, |this| this.border_dashed())
-                    .border_color(if needs_answer {
-                        cx.theme().status().warning_border
-                    } else {
-                        colors.border_variant.opacity(0.8)
-                    })
-                    .bg(colors.editor_background.opacity(0.35))
-            })
             .child(header)
             .children(body)
             .children(subagent_cards)
@@ -171,9 +181,7 @@ impl Timeline {
             .gap_2()
             .map(|this| {
                 if is_card {
-                    this.px_2()
-                        .py_1p5()
-                        .bg(colors.element_background.opacity(0.35))
+                    this.px_2p5().py_1p5().rounded(GLASS_RADIUS_LARGE - px(1.))
                 } else {
                     this.rounded(GLASS_RADIUS_SMALL)
                 }

@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, ThreadOption, ToolCallStatus, ToolEntry,
+    AgentThread, FileDiff, OptionCategory, ThreadOption, ToolCallStatus, ToolEntry,
     activity::{Loading, LoadingEnd},
     sessions::shell_quote,
 };
@@ -84,6 +84,21 @@ pub struct Answer {
 pub struct Source {
     pub title: SharedString,
     pub url: SharedString,
+}
+
+pub(super) fn written_file(tool: &ToolEntry) -> Option<FileDiff> {
+    if tool.tool_name.as_deref() != Some("write") {
+        return None;
+    }
+    let input = tool.raw_input.as_ref();
+    let is_project_file = !string_at(input, "path")?.contains("://");
+    let details = tool.raw_output.as_ref()?.get("details");
+    let path = string_at(details, "resolvedPath").filter(|_| is_project_file)?;
+    Some(FileDiff {
+        path: PathBuf::from(path),
+        old_text: None,
+        new_text: string_at(input, "content")?.to_string(),
+    })
 }
 
 fn string_at<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {

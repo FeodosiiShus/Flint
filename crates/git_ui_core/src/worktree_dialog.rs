@@ -1800,7 +1800,7 @@ impl NewWorktreeForm {
                 .w_full()
                 .items_start()
                 .gap_2()
-                .child(field_label(list_label))
+                .child(h_flex().flex_none().h_9().child(field_label(list_label)))
                 .child(self.render_branch_list(cx))
                 .into_any_element(),
         );
@@ -1871,6 +1871,7 @@ impl NewWorktreeForm {
             RefsState::Loaded(_) => None,
         };
         v_flex()
+            .debug_selector(|| "worktree-branch-list".into())
             .flex_1()
             .min_w_0()
             .h(rems(BRANCH_LIST_HEIGHT))
@@ -1996,6 +1997,7 @@ fn other_ref(git_ref: &str) -> BranchEntry {
 
 fn field_label(label: &'static str) -> impl IntoElement {
     div()
+        .debug_selector(move || format!("new-worktree-label-{label}"))
         .flex_none()
         .w(rems(LABEL_COLUMN_WIDTH))
         .pt_0p5()
@@ -6077,6 +6079,30 @@ mod tests {
             let delegate = &picker.delegate;
             assert!(delegate.visible_entries()[delegate.selected_index()].is_remote());
         });
+    }
+
+    #[gpui::test]
+    async fn the_branch_list_label_is_level_with_the_search_line(cx: &mut TestAppContext) {
+        let (backend, _form, cx) = manual_form(&["/work/app"], cx);
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches("/work/app", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+
+        let label = cx
+            .debug_bounds("new-worktree-label-Based on")
+            .expect("the label is painted");
+        let list = cx
+            .debug_bounds("worktree-branch-list")
+            .expect("the list is painted");
+        let search_line = cx.update(|window, _| gpui::rems(2.25).to_pixels(window.rem_size()));
+        let search_text_middle = list.top() + gpui::px(1.) + search_line / 2.;
+        let label_text_middle = label.center().y + gpui::px(1.);
+        assert!(
+            (label_text_middle - search_text_middle).abs() <= gpui::px(1.),
+            "{label:?} is not level with the search of {list:?}"
+        );
     }
 
     #[gpui::test]

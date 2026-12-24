@@ -161,11 +161,11 @@ pub(crate) fn subagent_stats(subagent: &Subagent) -> String {
     }
     if subagent.tokens > 0 {
         parts.push(format!("{} tok", format_tokens(subagent.tokens)));
-        if let Some(duration) = subagent.duration {
-            let seconds = duration.as_secs_f64();
-            if seconds > 0. {
-                parts.push(format_rate(subagent.tokens as f64 / seconds));
-            }
+    }
+    if let Some((output_tokens, duration)) = subagent.output_tokens.zip(subagent.duration) {
+        let seconds = duration.as_secs_f64();
+        if output_tokens > 0 && seconds > 0. {
+            parts.push(format_rate(output_tokens as f64 / seconds));
         }
     }
     if let Some(context) = &subagent.context {

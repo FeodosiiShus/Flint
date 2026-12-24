@@ -133,6 +133,7 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
 pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
     let body_size = body.size(cx);
+    style.soft_break_as_hard_break = true;
     style.base_text_style = body.text_style(cx.theme().colors().text, cx);
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);

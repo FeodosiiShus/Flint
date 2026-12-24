@@ -54,6 +54,12 @@ enum SessionOrigin {
     Stored,
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ChosenOption {
+    pub option: SharedString,
+    pub value: SharedString,
+}
+
 /// A choice made in one session, to make again in the next.
 struct KeptChoice {
     option_id: SharedString,
@@ -303,7 +309,7 @@ const FLINT_COMMANDS: &[(&str, &str, FlintCommand, &[Harness])] = &[
         "clear",
         "Clear conversation history and start fresh",
         FlintCommand::NewConversation,
-        &[Harness::ClaudeCode],
+        &[Harness::ClaudeCode, Harness::Codex],
     ),
     (
         "new",
@@ -687,7 +693,21 @@ impl AgentThread {
         let set_up = this.update(cx, |this, cx| match opened {
             Ok(opened) => {
                 this.adopt_session(opened);
-                Some(this.set_up_session(Vec::new(), true, cx))
+                let restored = std::mem::take(&mut this.options_to_restore)
+                    .into_iter()
+                    .filter_map(|chosen| {
+                        let option = this
+                            .options
+                            .iter()
+                            .find(|option| option.id == chosen.option)?;
+                        Some(KeptChoice {
+                            option_id: chosen.option,
+                            category: option.category,
+                            value: chosen.value,
+                        })
+                    })
+                    .collect();
+                Some(this.set_up_session(restored, true, cx))
             }
             Err(error) => {
                 this.session_id = None;
@@ -726,7 +746,8 @@ impl AgentThread {
             choice.category == OptionCategory::Mode
                 || choice.option_id == super::kiro::AUTOPILOT_OPTION
         });
-        let sets_approval = is_first || !kept.is_empty() && !keeps_approval;
+        let is_restored = is_first && self.restored_session.is_some();
+        let sets_approval = !is_restored && (is_first || !kept.is_empty() && !keeps_approval);
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         let session_id = self.session_id.clone();
         cx.spawn(async move |this, cx| {
@@ -798,6 +819,20 @@ impl AgentThread {
                 .ok();
             }
         })
+    }
+
+    pub fn chosen_options(&self) -> Vec<ChosenOption> {
+        self.choices_to_keep(SessionOrigin::Stored)
+            .into_iter()
+            .map(|choice| ChosenOption {
+                option: choice.option_id,
+                value: choice.value,
+            })
+            .collect()
+    }
+
+    pub fn restore_options(&mut self, options: Vec<ChosenOption>) {
+        self.options_to_restore = options;
     }
 
     /// What of the user's choices a session opened from this one takes

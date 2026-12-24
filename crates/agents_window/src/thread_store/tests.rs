@@ -1,6 +1,7 @@
 use gpui::TestAppContext;
 
 use super::*;
+use crate::thread::sessions::ChosenOption;
 
 fn thread(session_id: &str) -> ThreadMetadata {
     let now = Utc::now();
@@ -17,6 +18,7 @@ fn thread(session_id: &str) -> ThreadMetadata {
         created_at: now,
         interacted_at: now,
         archived: false,
+        choices: Vec::new(),
     }
 }
 
@@ -89,6 +91,10 @@ async fn every_change_is_kept(cx: &mut TestAppContext) {
     let store = open(cx);
     let first = thread("a");
     let second = thread("b");
+    let manual = ChosenOption {
+        option: "mode".into(),
+        value: "default".into(),
+    };
     store.update(cx, |store, cx| {
         store.save(first.clone(), cx);
         store.save(second.clone(), cx);
@@ -97,6 +103,7 @@ async fn every_change_is_kept(cx: &mut TestAppContext) {
         store.set_title_override(first.id, Some("Renamed by me".into()), cx);
         store.set_session_id(first.id, "a2".into(), cx);
         store.set_archived(first.id, true, cx);
+        store.set_choices(first.id, vec![manual.clone()], cx);
         store.delete(second.id, cx);
     });
     let store = restart(cx);
@@ -105,6 +112,7 @@ async fn every_change_is_kept(cx: &mut TestAppContext) {
         title_override: Some("Renamed by me".into()),
         session_id: "a2".into(),
         archived: true,
+        choices: vec![manual],
         ..first
     };
     assert_eq!(listed(&store, cx), std::slice::from_ref(&expected));

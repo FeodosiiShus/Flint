@@ -2242,15 +2242,16 @@ mod design_pixels {
             )
         });
         let picture = picture.map(|picture| picture.map(f32::from));
+        let picture_opacity = PICTURE_OPACITY * workspace::PICTURE_STRENGTH_UNDER_TEXT;
         let frame = picture.map_or(background, |picture| {
             mix(
                 background,
                 picture,
-                ui::frame_image_opacity(PICTURE_OPACITY),
+                ui::frame_image_opacity(picture_opacity),
             )
         });
         let island = picture.map_or(editor_background, |picture| {
-            mix(editor_background, picture, PICTURE_OPACITY)
+            mix(editor_background, picture, picture_opacity)
         });
         let title_row = agents_bounds(agents, "agents-title-row");
         let sidebar = agents_bounds(agents, "agents-window-sidebar");

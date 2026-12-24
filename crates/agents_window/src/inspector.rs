@@ -162,8 +162,8 @@ pub struct Inspector {
     /// The diffs drawn so far, ready to draw again.
     prepared_diffs: HashMap<PathBuf, Rc<PreparedDiff>>,
     tree_scroll: UniformListScrollHandle,
-    /// The user asked for the tree in a panel too narrow to always show it.
-    tree_requested: bool,
+    /// Whether the user last asked to show the tree or to hide it.
+    tree_shown_by_choice: Option<bool>,
     /// The lines of the tree, until something they are made of changes.
     tree_rows: Option<Rc<[TreeRow]>>,
     diff_scrolls: HashMap<PathBuf, ScrollHandle>,
@@ -222,7 +222,7 @@ impl Inspector {
             text_metrics: None,
             prepared_diffs: HashMap::default(),
             tree_scroll: UniformListScrollHandle::new(),
-            tree_requested: false,
+            tree_shown_by_choice: None,
             tree_rows: None,
             diff_scrolls: HashMap::default(),
             #[cfg(test)]
@@ -274,27 +274,23 @@ impl Inspector {
         prepared
     }
 
-    /// Whether the folder's files show beside what the panel shows, whatever its width.
-    pub(crate) fn is_tree_requested(&self) -> bool {
-        self.tree_requested
-    }
-
     pub(crate) fn request_tree(
         &mut self,
         requested: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tree_requested = requested;
+        self.tree_shown_by_choice = Some(requested);
         if !self.shows_tree(window) {
             self.keep_focus_of(&self.filter_editor.focus_handle(cx), window, cx);
         }
         cx.notify();
     }
 
-    fn shows_tree(&self, window: &Window) -> bool {
-        self.tree_requested
-            || panel_width(window.viewport_size().width) >= px(TREE_VISIBLE_MIN_WIDTH)
+    pub(crate) fn shows_tree(&self, window: &Window) -> bool {
+        self.tree_shown_by_choice.unwrap_or_else(|| {
+            panel_width(window.viewport_size().width) >= px(TREE_VISIBLE_MIN_WIDTH)
+        })
     }
 
     /// Takes the focus from a part of the panel that goes, so that the keys keep working.

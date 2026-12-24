@@ -208,45 +208,62 @@ fn only_names_the_file(output: &str, diff: &ComputedDiff) -> bool {
 }
 
 fn repeats_new_content(output: &str, diff: &ComputedDiff) -> bool {
-    let expected = diff.file.new_text.replace("\r\n", "\n").trim().to_string();
+    let new_text = diff.file.new_text.replace("\r\n", "\n");
+    let expected = new_text.trim();
     if expected.is_empty() {
         return false;
     }
     let output = output.replace("\r\n", "\n");
-    output.trim() == expected.as_str() || content_without_line_numbers(&output) == expected
+    output.trim() == expected
+        || content_without_line_numbers(&output) == expected
+        || shows_only_numbered_lines_of(&output, &new_text)
+}
+
+fn shows_only_numbered_lines_of(output: &str, new_text: &str) -> bool {
+    let new_lines = new_text.lines().collect::<Vec<_>>();
+    let mut shown = lines_below_header(output.trim_matches('\n')).peekable();
+    shown.peek().is_some()
+        && shown.all(|line| {
+            split_line_number(line).is_some_and(|(number, content)| {
+                number.checked_sub(1).and_then(|index| new_lines.get(index)) == Some(&content)
+            })
+        })
+}
+
+fn lines_below_header(output: &str) -> impl Iterator<Item = &str> {
+    let has_header = output.lines().next().is_some_and(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with('[') && trimmed.ends_with(']')
+    });
+    output.lines().skip(usize::from(has_header))
 }
 
 fn content_without_line_numbers(output: &str) -> String {
-    let mut lines = output.lines().peekable();
-    if lines.peek().is_some_and(|line| {
-        let trimmed = line.trim();
-        trimmed.starts_with('[') && trimmed.ends_with(']')
-    }) {
-        lines.next();
-    }
-    lines
-        .map(strip_line_number)
+    lines_below_header(output)
+        .map(|line| split_line_number(line).map_or(line, |(_, content)| content))
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
         .to_string()
 }
 
-fn strip_line_number(line: &str) -> &str {
-    let trimmed = line.trim_start();
-    if let Some((prefix, rest)) = trimmed.split_once(':')
-        && !prefix.is_empty()
-        && prefix.chars().all(|character| character.is_ascii_digit())
+fn split_line_number(line: &str) -> Option<(usize, &str)> {
+    let line = line.trim_start();
+    if let Some((prefix, content)) = line.split_once(':')
+        && let Some(number) = line_number(prefix)
     {
-        return rest.strip_prefix(' ').unwrap_or(rest);
+        return Some((number, content));
     }
-    if let Some((prefix, rest)) = trimmed.split_once('|') {
-        let prefix = prefix.trim();
-        if !prefix.is_empty() && prefix.chars().all(|character| character.is_ascii_digit()) {
-            return rest.strip_prefix(' ').unwrap_or(rest);
-        }
+    let (prefix, content) = line.split_once('|')?;
+    let number = line_number(prefix.trim())?;
+    Some((number, content.strip_prefix(' ').unwrap_or(content)))
+}
+
+fn line_number(text: &str) -> Option<usize> {
+    if !text.chars().all(|character| character.is_ascii_digit()) {
+        return None;
     }
-    line
+    text.parse().ok()
 }
 
 fn output_section(tool: &ToolEntry) -> Option<ToolSection> {
@@ -413,6 +430,18 @@ pub(super) struct PreparedTool {
 pub(super) struct PreparedSubagent {
     pub(super) subagent: Subagent,
     pub(super) output: Option<PreparedOutput>,
+    pub(super) task_preview: SharedString,
+}
+
+fn task_preview(task: &str) -> SharedString {
+    let mut lines = task.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.clone().next();
+    lines
+        .find(|line| !line.starts_with('#'))
+        .or(first)
+        .unwrap_or_default()
+        .to_string()
+        .into()
 }
 
 /// The tool a prepared call belongs to: one of the session's own, or of a child session.
@@ -441,6 +470,7 @@ impl CachedTool {
                     .take()
                     .filter(|output| !output.trim().is_empty())
                     .map(|output| PreparedOutput::new(output.into(), MAX_SHOWN_LINES)),
+                task_preview: task_preview(&subagent.task),
                 subagent,
             })
             .collect();

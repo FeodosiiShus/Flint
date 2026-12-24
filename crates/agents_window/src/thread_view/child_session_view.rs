@@ -13,15 +13,12 @@ use super::{
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, render_output},
     format::format_duration,
     named,
-    timeline::{EntryKey, Timeline, activity_line, tool_detail},
+    timeline::{CardPart, EntryKey, Timeline, activity_line, tool_detail},
     tool_body::{ToolLook, render_sections},
 };
-use crate::{
-    text_style::{AgentText, StyledAgentText as _},
-    thread::{
-        ToolEntry,
-        child_sessions::{ChildEntry, ChildSession, ChildState},
-    },
+use crate::thread::{
+    ToolEntry,
+    child_sessions::{ChildEntry, ChildSession, ChildState},
 };
 
 /// How many of its latest tool uses a working subagent shows, as Claude Code
@@ -222,44 +219,48 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> AnyElement {
         let thread = self.thread.read(cx);
-        let colors = cx.theme().colors();
         let now = cx.background_executor().now();
+        let card = EntryKey::ChildSession(child.id.clone());
+        let said = |part| {
+            let text = self.card_text(card.clone(), part, cx)?;
+            let selector = format!("thread-child-said-{index}-{}-{part:?}", child.id);
+            Some(
+                div()
+                    .debug_selector(move || selector)
+                    .w_full()
+                    .min_w_0()
+                    .child(text)
+                    .into_any_element(),
+            )
+        };
         let rows = child
             .entries
             .iter()
             .enumerate()
-            .map(|(row, entry)| match entry {
-                ChildEntry::Message(text) => Label::new(text.clone())
-                    .size(LabelSize::Default)
-                    .into_any_element(),
-                ChildEntry::Thought(text) => div()
-                    .w_full()
-                    .min_w_0()
-                    .agent_text(AgentText::Secondary, cx)
-                    .text_color(colors.text_muted)
-                    .whitespace_normal()
-                    .italic()
-                    .child(text.clone())
-                    .into_any_element(),
-                ChildEntry::Received(text) => h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        Icon::new(IconName::ArrowRight)
-                            .size(IconSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .child(
-                        Label::new(text.clone())
-                            .flex_1()
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .into_any_element(),
+            .filter_map(|(row, entry)| match entry {
+                ChildEntry::Message(_) => said(CardPart::Message(row)),
+                ChildEntry::Thought(_) => said(CardPart::Thought(row)),
+                ChildEntry::Received(text) => Some(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            Icon::new(IconName::ArrowRight)
+                                .size(IconSize::Small)
+                                .color(Color::Placeholder),
+                        )
+                        .child(
+                            Label::new(text.clone())
+                                .flex_1()
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element(),
+                ),
                 ChildEntry::Tool(tool) => {
-                    self.render_child_tool(index, &child.id, row, tool, true, window, cx)
+                    Some(self.render_child_tool(index, &child.id, row, tool, true, window, cx))
                 }
                 ChildEntry::Child(id) => {
                     let label = thread
@@ -276,18 +277,20 @@ impl Timeline {
                             )
                         })
                         .unwrap_or_else(|| id.to_string());
-                    activity_line(
-                        SharedString::from(format!("subagent-{}-{row}", child.id)),
-                        Icon::new(IconName::UserGroup)
-                            .size(IconSize::Small)
-                            .color(Color::Muted)
-                            .into_any_element(),
-                        label.into(),
-                        None,
-                        None,
-                        |_, _, _| {},
+                    Some(
+                        activity_line(
+                            SharedString::from(format!("subagent-{}-{row}", child.id)),
+                            Icon::new(IconName::UserGroup)
+                                .size(IconSize::Small)
+                                .color(Color::Muted)
+                                .into_any_element(),
+                            label.into(),
+                            None,
+                            None,
+                            |_, _, _| {},
+                        )
+                        .into_any_element(),
                     )
-                    .into_any_element()
                 }
             });
         let task_selector = format!("thread-child-task-{index}-{}", child.id);

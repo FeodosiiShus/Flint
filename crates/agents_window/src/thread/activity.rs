@@ -15,7 +15,8 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
-    TranscriptState, UNTITLED,
+    ToolCallStatus, TranscriptState, UNTITLED,
+    claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     message_queue::{MessageQueue, UserMessage},
     text_of,
@@ -27,8 +28,18 @@ use crate::{acp, harness::Harness};
 pub(super) const STOP_PATIENCE: Duration = Duration::from_secs(10);
 
 const STOPPED: &str = "Stopped";
+const STOPPED_NOTICE: &str = "Stopped.";
+const COMPACTED_NOTICE: &str = "Compacted the conversation.";
 
-/// A prompt the agent works on.
+const UNPROMPTED_QUIET: Duration = Duration::from_secs(3);
+
+struct UnpromptedWork {
+    tools: Vec<schema::ToolCallId>,
+    last_heard: Instant,
+    _quiet_watch: Task<()>,
+}
+
+/// A prompt the agent works on, or work it took up without one.
 pub(super) struct RunningTurn {
     pub started: Instant,
     /// What the session had cost when the turn started.
@@ -40,6 +51,7 @@ pub(super) struct RunningTurn {
     pub waiting: Duration,
     pub waiting_since: Option<Instant>,
     stop: StopRequest,
+    unprompted: Option<UnpromptedWork>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +82,12 @@ impl RunningTurn {
             waiting: Duration::ZERO,
             waiting_since: None,
             stop: StopRequest::None,
+            unprompted: None,
         }
+    }
+
+    fn gives_way_to_prompt(&self) -> bool {
+        self.unprompted.is_some() && !self.is_stopping()
     }
 
     pub(super) fn is_stopping(&self) -> bool {
@@ -233,13 +250,14 @@ impl AgentThread {
     pub(super) fn can_start_turn(&self) -> bool {
         let is_open = match self.status {
             ThreadStatus::Idle | ThreadStatus::NeedsApproval => true,
-            ThreadStatus::Starting
-            | ThreadStatus::Working { .. }
-            | ThreadStatus::Failed(_)
-            | ThreadStatus::Closed(_) => false,
+            ThreadStatus::Working { .. } => self.turn.is_some(),
+            ThreadStatus::Starting | ThreadStatus::Failed(_) | ThreadStatus::Closed(_) => false,
         };
         is_open
-            && self.turn.is_none()
+            && self
+                .turn
+                .as_ref()
+                .is_none_or(RunningTurn::gives_way_to_prompt)
             && self.loading.is_none()
             && self.session_id.is_some()
             && !self.is_agent_gone()
@@ -255,10 +273,18 @@ impl AgentThread {
                 .is_none_or(|turn| turn.messages == MidTurnMessages::Join)
     }
 
-    /// Whether `message` can join the running turn. Kiro takes only text then.
+    /// Whether `message` can join the running turn. Kiro takes only text then, and no agent
+    /// runs a command it gets that way.
     pub(super) fn turn_can_take(&self, message: &UserMessage) -> bool {
         self.turn_takes_messages()
+            && !self.is_command(&message.text)
             && (self.supports_steering || self.kiro.is_some() && message.images.is_empty())
+    }
+
+    fn is_command(&self, text: &str) -> bool {
+        text.strip_prefix('/')
+            .and_then(|text| text.split_whitespace().next())
+            .is_some_and(|name| self.commands.iter().any(|command| command.name == name))
     }
 
     /// Whether a message typed now is the one a new session starts with, which
@@ -270,6 +296,25 @@ impl AgentThread {
                 .entries
                 .iter()
                 .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+    }
+
+    fn name_after_first_message(&mut self, cx: &mut Context<Self>) {
+        if self.has_agent_title || self.title != UNTITLED {
+            return;
+        }
+        let first_message = self.entries.iter().find_map(|entry| match entry {
+            ThreadEntry::User { text } => Some(text.as_ref()),
+            ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => None,
+        });
+        if first_message.is_some() {
+            self.title = crate::harness::session_title(first_message);
+            cx.emit(ThreadEvent::TitleChanged);
+        }
     }
 
     pub(super) fn show_user_message(&mut self, message: &UserMessage, cx: &mut Context<Self>) {
@@ -310,6 +355,114 @@ impl AgentThread {
         });
     }
 
+    pub(super) fn note_unprompted_work(
+        &mut self,
+        update: &schema::SessionUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        if self.harness != Harness::ClaudeCode || self.loading.is_some() {
+            return;
+        }
+        let Some(sign) = claude::work_sign(update) else {
+            return;
+        };
+        let begins = matches!(sign, WorkSign::Says | WorkSign::RunsTool(_));
+        if begins && self.turn.is_none() && self.can_start_turn() {
+            self.begin_unprompted_work(cx);
+        }
+        let Some(work) = self.turn.as_mut().and_then(|turn| turn.unprompted.as_mut()) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        match sign {
+            WorkSign::Says | WorkSign::Plans => work.last_heard = now,
+            WorkSign::RunsTool(id) => {
+                work.last_heard = now;
+                if !work.tools.contains(id) {
+                    work.tools.push(id.clone());
+                }
+            }
+            WorkSign::ReportsTool(id) => {
+                if work.tools.contains(id) {
+                    work.last_heard = now;
+                }
+            }
+            WorkSign::Ends => self.finish_unprompted_work(cx),
+        }
+    }
+
+    fn begin_unprompted_work(&mut self, cx: &mut Context<Self>) {
+        let quiet_watch = cx.spawn(async move |this, cx| {
+            let mut wait = UNPROMPTED_QUIET;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let Ok(Some(next)) = this.update(cx, |this, cx| this.end_quiet_work(cx)) else {
+                    break;
+                };
+                wait = next;
+            }
+        });
+        let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
+        turn.asked_before = self.open_requests().cloned().collect();
+        turn.unprompted = Some(UnpromptedWork {
+            tools: Vec::new(),
+            last_heard: cx.background_executor().now(),
+            _quiet_watch: quiet_watch,
+        });
+        self.turn = Some(turn);
+        self.last_turn_failed = false;
+        self.streamed_output_chars = 0;
+        self.settle_status(cx);
+    }
+
+    fn end_quiet_work(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let turn = self.turn.as_ref()?;
+        let work = turn.unprompted.as_ref()?;
+        let quiet = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(work.last_heard);
+        if let Some(left) = UNPROMPTED_QUIET
+            .checked_sub(quiet)
+            .filter(|left| !left.is_zero())
+        {
+            return Some(left);
+        }
+        let runs_tool = work.tools.iter().any(|id| {
+            self.tool(&id.0).is_some_and(|tool| {
+                matches!(
+                    tool.status,
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                )
+            })
+        });
+        let asks = self
+            .open_requests()
+            .any(|request_id| !turn.asked_before.contains(request_id));
+        if runs_tool || asks {
+            return Some(UNPROMPTED_QUIET);
+        }
+        self.finish_unprompted_work(cx);
+        self.publish(cx);
+        None
+    }
+
+    fn finish_unprompted_work(&mut self, cx: &mut Context<Self>) {
+        let Some(turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
+            return;
+        };
+        self.flush_streamed_text(cx);
+        self.end_thoughts();
+        if turn.is_stopping() {
+            let children = self.children.cancel_running(cx.background_executor().now());
+            self.note_child_updates(children);
+            self.push_notice(STOPPED_NOTICE, false);
+        }
+        self.settle_status(cx);
+        cx.emit(ThreadEvent::TurnFinished);
+        self.run_waiting_work(cx);
+    }
+
     /// Shows a user message the agent reports: replayed, sent from
     /// elsewhere, or an echo of one that shows already.
     pub(super) fn apply_user_message(&mut self, chunk: schema::ContentChunk) {
@@ -334,21 +487,56 @@ impl AgentThread {
             self.note_kiro_user_message(chunk.meta.as_ref(), echoed.flatten());
             return;
         }
+        let is_background_report =
+            self.harness == Harness::Omp && self.loading.is_none() && !self.omp.in_terminal;
+        if is_background_report {
+            if let Some(text) = text_of(&chunk.content) {
+                self.push_notice(text.trim().to_string(), false);
+            }
+            return;
+        }
         if let Some(text) = text_of(&chunk.content) {
-            let last = self.entries.len().checked_sub(1);
-            let continues = self
-                .reported_message
-                .as_ref()
-                .is_some_and(|(entry, reported)| Some(*entry) == last && *reported == id);
-            if continues && let Some(ThreadEntry::User { text: existing }) = self.entries.last_mut()
-            {
-                *existing = format!("{existing}{text}").into();
+            if self.harness == Harness::ClaudeCode && self.loading.is_some() {
+                self.apply_replayed_claude_message(&text, id);
             } else {
-                self.reported_message = Some((self.entries.len(), id));
-                self.push_user_entry(text);
+                self.add_reported_message(&text, id);
             }
         }
         self.note_kiro_user_message(chunk.meta.as_ref(), None);
+    }
+
+    fn apply_replayed_claude_message(&mut self, text: &str, id: Option<String>) {
+        let typed_before = if let Some(ThreadEntry::User { text }) = self.entries.last()
+            && self.continues_reported_message(&id)
+        {
+            text.as_ref()
+        } else {
+            ""
+        };
+        match claude::replayed_text(text, &self.directory, typed_before) {
+            ReplayedText::Typed(typed) if typed.is_empty() => {}
+            ReplayedText::Typed(typed) => self.add_reported_message(&typed, id),
+            ReplayedText::Interrupted => self.push_notice(STOPPED_NOTICE, false),
+            ReplayedText::CompactionSummary => self.push_notice(COMPACTED_NOTICE, false),
+        }
+    }
+
+    fn continues_reported_message(&self, id: &Option<String>) -> bool {
+        let last = self.entries.len().checked_sub(1);
+        self.reported_message
+            .as_ref()
+            .is_some_and(|(entry, reported)| Some(*entry) == last && reported == id)
+    }
+
+    fn add_reported_message(&mut self, text: &str, id: Option<String>) {
+        if self.continues_reported_message(&id)
+            && let Some(ThreadEntry::User { text: existing }) = self.entries.last_mut()
+        {
+            *existing = format!("{existing}{text}").into();
+        } else {
+            self.reported_message = Some((self.entries.len(), id));
+            self.push_user_entry(text.to_string());
+        }
     }
 
     /// Marks what still runs as cancelled: nothing will report its end. A
@@ -509,6 +697,9 @@ impl AgentThread {
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
         if let Some(turn) = &mut self.turn {
+            if let Some(work) = &mut turn.unprompted {
+                work.last_heard = cx.background_executor().now();
+            }
             turn.stop = StopRequest::Asked {
                 _patience: cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(STOP_PATIENCE).await;
@@ -678,11 +869,14 @@ impl AgentThread {
             self.show_held_kiro_text(cx);
         }
         self.flush_streamed_text(cx);
+        if succeeded && replayed {
+            self.name_after_first_message(cx);
+        }
         self.end_thoughts_for(replayed);
         match &end {
             LoadingEnd::Opened => {}
             LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),
-            LoadingEnd::Stopped => self.push_notice("Stopped.", false),
+            LoadingEnd::Stopped => self.push_notice(STOPPED_NOTICE, false),
         }
         // Told only below: a thread that goes right on with a waiting message
         // was never idle for anyone.

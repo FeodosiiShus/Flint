@@ -38,16 +38,16 @@ Flint stores the list of sessions, not the conversations, which belong to the ag
 
 ## Approvals
 
-When a session starts, Flint switches the agent from its asking mode to one that works without questions:
+When a new session starts, Flint switches the agent from its asking mode to one that works without questions, or asks only about risky actions:
 
 | Agent       | Mode                                                                  |
 | ----------- | --------------------------------------------------------------------- |
 | Claude Code | `bypassPermissions`, or `auto` or `acceptEdits` if that isn't offered |
-| Codex       | `agent`, or `agent-full-access` if that isn't offered                 |
+| Codex       | Auto review, or Full access if that isn't offered                     |
 | Kiro CLI    | Autopilot on                                                          |
 | omp         | Started with `--approval-mode=yolo`                                   |
 
-A mode that is not one of the asking modes, such as Claude Code's `plan`, is left alone. To change the mode, use the drop-down under the message field, or `⇧Tab`. When an agent does ask, its question appears as a card in the conversation.
+A mode that is not one of the asking modes, such as Claude Code's `plan`, is left alone. To change the mode, use the drop-down under the message field, or `⇧Tab`. A session you open again keeps the mode you chose for it. When an agent does ask, its question appears as a card in the conversation.
 
 There is no setting that turns this off.
 
@@ -55,7 +55,7 @@ There is no setting that turns this off.
 
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
 - Paste an image to attach it, if the agent accepts images.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. If you stop the agent, waiting messages stay there until you send them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
 
 These work inside a session, not on the page where you start one.
 

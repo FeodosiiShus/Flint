@@ -464,10 +464,16 @@ fn background_image_notification_id(target: BackgroundImageTarget) -> Notificati
     }
 }
 
+pub const PICTURE_STRENGTH_UNDER_TEXT: f32 = 0.7;
+
 pub fn show_background_images_of(source: WindowId, window: &mut Window, cx: &mut App) {
-    let images = BackgroundImageLayers::window(source, cx)
+    let mut images = BackgroundImageLayers::window(source, cx)
         .cloned()
         .unwrap_or_default();
+    if let Some(picture) = &mut images.editor_and_tools {
+        picture.image = picture.blurred.clone();
+        picture.opacity *= PICTURE_STRENGTH_UNDER_TEXT;
+    }
     replace_background_images(images, window, cx);
 }
 

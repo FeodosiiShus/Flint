@@ -308,7 +308,7 @@ async fn codex_skills_complete_with_a_dollar(cx: &mut TestAppContext) {
     );
     let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
     cx.simulate_input("/");
-    assert_eq!(suggested(&view, cx), ["/review", "/new", "/diff"]);
+    assert_eq!(suggested(&view, cx), ["/review", "/clear", "/new", "/diff"]);
     clear(&view, cx);
     cx.simulate_input("$fr");
     assert_eq!(suggested(&view, cx), ["$frontend-design"]);
@@ -1743,7 +1743,7 @@ async fn omp_tool_actions_and_subagent_cards_show_details_and_rates(cx: &mut Tes
                 .iter()
                 .any(|tool| tool.contains("bash"))
         );
-        assert!(subagent_stats(scanner).contains("1.1K tok/s"));
+        assert!(!subagent_stats(scanner).contains("tok/s"));
     } else {
         assert!(false, "Scanner subagent should be parsed");
     }

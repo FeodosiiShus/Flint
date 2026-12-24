@@ -1448,6 +1448,199 @@ async fn a_message_typed_after_stop_waits_for_the_turn_to_end(cx: &mut TestAppCo
     );
 }
 
+fn report(launcher: &FakeLauncher, update: Value) {
+    launcher.agent().update("session-1", update);
+}
+
+fn say(launcher: &FakeLauncher, text: &str) {
+    report(
+        launcher,
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}}),
+    );
+}
+
+fn count_finished_turns(
+    thread: &Entity<AgentThread>,
+    cx: &mut TestAppContext,
+) -> Arc<Mutex<usize>> {
+    let finished = Arc::new(Mutex::new(0));
+    cx.update(|cx| {
+        cx.subscribe(thread, {
+            let finished = finished.clone();
+            move |_, event, _| {
+                if matches!(event, ThreadEvent::TurnFinished) {
+                    *finished.lock() += 1;
+                }
+            }
+        })
+        .detach()
+    });
+    finished
+}
+
+fn pass(seconds: u64, cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+fn is_working(thread: &Entity<AgentThread>, cx: &mut TestAppContext) -> bool {
+    thread.read_with(cx, |thread, _| {
+        matches!(thread.status, ThreadStatus::Working { .. })
+    })
+}
+
+#[gpui::test]
+async fn work_without_a_prompt_lasts_until_its_tools_end_and_it_is_quiet(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    let statuses = record_statuses(&thread, cx);
+    let finished = count_finished_turns(&thread, cx);
+    report(
+        &launcher,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "title": "sleep 12",
+            "kind": "execute", "status": "in_progress"}),
+    );
+    cx.run_until_parked();
+    pass(10, cx);
+    assert!(is_working(&thread, cx), "its command still runs");
+
+    report(
+        &launcher,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "status": "completed"}),
+    );
+    say(&launcher, "Done.");
+    cx.run_until_parked();
+    pass(2, cx);
+    assert!(is_working(&thread, cx));
+    pass(1, cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(notices(thread).is_empty());
+    });
+    pass(10, cx);
+    assert_eq!(*statuses.lock(), ["working", "idle"]);
+    assert_eq!(*finished.lock(), 1);
+}
+
+#[gpui::test]
+async fn the_result_of_work_without_a_prompt_ends_it_at_once(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    let finished = count_finished_turns(&thread, cx);
+    say(&launcher, "The command ended.");
+    report(
+        &launcher,
+        json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+    );
+    cx.run_until_parked();
+    assert!(is_working(&thread, cx), "a usage report alone ends nothing");
+
+    report(
+        &launcher,
+        json!({"sessionUpdate": "usage_update", "used": 12, "size": 100,
+            "_meta": {"_claude/origin": {"kind": "task-notification"}}}),
+    );
+    cx.run_until_parked();
+    assert!(!is_working(&thread, cx));
+    assert_eq!(*finished.lock(), 1);
+    pass(10, cx);
+    assert_eq!(*finished.lock(), 1);
+}
+
+#[gpui::test]
+async fn stop_cancels_work_without_a_prompt(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    let finished = count_finished_turns(&thread, cx);
+    report(
+        &launcher,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "title": "sleep 100",
+            "kind": "execute", "status": "in_progress"}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.tool("bash").unwrap().status, ToolCallStatus::Failed);
+    });
+
+    pass(3, cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(notices(thread), ["Stopped."]);
+    });
+    assert_eq!(*finished.lock(), 1);
+}
+
+#[gpui::test]
+async fn a_message_sent_during_work_without_a_prompt_goes_out_once(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    let finished = count_finished_turns(&thread, cx);
+    say(&launcher, "The command ended.");
+    cx.run_until_parked();
+    send(&thread, "next", cx);
+    assert_eq!(prompts(&launcher), [("session-1".into(), "next".into())]);
+
+    pass(10, cx);
+    assert!(is_working(&thread, cx), "the prompt is still open");
+    answer_prompt(&launcher, 0, "end_turn");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(messages(thread), ["The command ended.", "> next"]);
+    });
+    assert_eq!(prompts(&launcher).len(), 1);
+    assert_eq!(*finished.lock(), 1);
+}
+
+#[gpui::test]
+async fn a_message_typed_while_work_without_a_prompt_stops_waits_for_its_end(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    say(&launcher, "The command ended.");
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    send(&thread, "next", cx);
+    assert!(prompts(&launcher).is_empty());
+
+    pass(3, cx);
+    assert_eq!(prompts(&launcher), [("session-1".into(), "next".into())]);
+}
+
+#[gpui::test]
+async fn only_claude_codes_words_and_tools_start_work_without_a_prompt(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    for update in [
+        json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+        json!({"sessionUpdate": "session_info_update", "title": "Named"}),
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+        json!({"sessionUpdate": "config_option_update", "configOptions": default_options()}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "old", "status": "completed"}),
+        json!({"sessionUpdate": "plan", "entries": []}),
+    ] {
+        report(&launcher, update);
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+
+    let launcher = agent(|_, _| false);
+    let codex = start_with(Harness::Codex, None, None, &launcher, cx);
+    cx.run_until_parked();
+    say(&launcher, "A late word.");
+    cx.run_until_parked();
+    codex.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
 #[gpui::test]
 async fn kiros_new_session_keeps_autopilot_off(cx: &mut TestAppContext) {
     let options =

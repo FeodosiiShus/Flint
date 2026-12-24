@@ -10,13 +10,11 @@ use crate::thread::ToolEntry;
 pub(super) fn kiro_fallback_label(tool: &ToolEntry) -> SharedString {
     let label = tool_label(tool);
     let lower = label.to_lowercase();
-    let done = !matches!(
-        tool.status,
-        ToolCallStatus::Pending | ToolCallStatus::InProgress
-    );
+    let done = tool.status == ToolCallStatus::Completed;
+    let ran = done || tool.status == ToolCallStatus::Failed && tool.failure.is_none();
     match lower.as_str() {
         "ran run command" | "run command" => {
-            if done {
+            if ran {
                 "Ran command".into()
             } else {
                 "Running command".into()
@@ -292,10 +290,7 @@ fn kiro_line_count_summary(count: usize) -> SharedString {
 pub(crate) fn kiro_tool_view(tool: &ToolEntry) -> Option<KiroToolView> {
     let input = kiro_parsed(tool.raw_input.as_ref())?;
     let object = input.as_object()?;
-    let done = !matches!(
-        tool.status,
-        ToolCallStatus::Pending | ToolCallStatus::InProgress
-    );
+    let done = tool.status == ToolCallStatus::Completed;
     if let Some(command) = object
         .get("command")
         .and_then(Value::as_str)

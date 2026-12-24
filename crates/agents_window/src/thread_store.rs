@@ -26,7 +26,10 @@ use gpui::{
 };
 use util::ResultExt as _;
 
-use crate::{harness::Harness, thread::UNTITLED};
+use crate::{
+    harness::Harness,
+    thread::{UNTITLED, sessions::ChosenOption},
+};
 
 /// How many changes one write to the database takes at most.
 const WRITE_BATCH_SIZE: usize = 256;
@@ -77,6 +80,7 @@ pub(crate) struct ThreadMetadata {
     /// When the user last started or answered the agent.
     pub interacted_at: DateTime<Utc>,
     pub archived: bool,
+    pub choices: Vec<ChosenOption>,
 }
 
 impl ThreadMetadata {
@@ -104,6 +108,7 @@ struct StoredThread {
     created_at: String,
     interacted_at: String,
     archived: bool,
+    choices: Option<String>,
 }
 
 impl Column for StoredThread {
@@ -120,6 +125,7 @@ impl Column for StoredThread {
         let (created_at, next) = Column::column(statement, next)?;
         let (interacted_at, next) = Column::column(statement, next)?;
         let (archived, next) = Column::column(statement, next)?;
+        let (choices, next) = Column::column(statement, next)?;
         Ok((
             Self {
                 id,
@@ -134,6 +140,7 @@ impl Column for StoredThread {
                 created_at,
                 interacted_at,
                 archived,
+                choices,
             },
             next,
         ))
@@ -163,6 +170,12 @@ impl TryFrom<StoredThread> for ThreadMetadata {
             branch: stored.branch.map(Into::into),
             is_linked_worktree: stored.is_linked_worktree,
             archived: stored.archived,
+            choices: stored
+                .choices
+                .map(|choices| serde_json::from_str(&choices))
+                .transpose()
+                .context("reading the session's options")?
+                .unwrap_or_default(),
         })
     }
 }
@@ -171,22 +184,27 @@ struct ThreadDatabase(ThreadSafeConnection);
 
 impl Domain for ThreadDatabase {
     const NAME: &str = "AgentsWindowThreads";
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE IF NOT EXISTS agents_window_threads(
-            thread_id BLOB PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            harness TEXT NOT NULL,
-            title TEXT,
-            title_override TEXT,
-            project BLOB NOT NULL,
-            directory BLOB NOT NULL,
-            branch TEXT,
-            is_linked_worktree INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            interacted_at TEXT NOT NULL,
-            archived INTEGER NOT NULL DEFAULT 0
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE IF NOT EXISTS agents_window_threads(
+                thread_id BLOB PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                harness TEXT NOT NULL,
+                title TEXT,
+                title_override TEXT,
+                project BLOB NOT NULL,
+                directory BLOB NOT NULL,
+                branch TEXT,
+                is_linked_worktree INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                interacted_at TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            ) STRICT;
+        ),
+        sql!(
+            ALTER TABLE agents_window_threads ADD COLUMN choices TEXT;
+        ),
+    ];
 }
 
 db::static_connection!(ThreadDatabase, []);
@@ -195,7 +213,7 @@ impl ThreadDatabase {
     fn list(&self) -> Result<Vec<ThreadMetadata>> {
         let stored = self.select::<StoredThread>(
             "SELECT thread_id, session_id, harness, title, title_override, project, directory, \
-                branch, is_linked_worktree, created_at, interacted_at, archived \
+                branch, is_linked_worktree, created_at, interacted_at, archived, choices \
              FROM agents_window_threads",
         )?()?;
         Ok(stored
@@ -228,8 +246,8 @@ fn save(connection: &Connection, thread: &ThreadMetadata) -> Result<()> {
         connection,
         "INSERT INTO agents_window_threads(thread_id, session_id, harness, title, \
             title_override, project, directory, branch, is_linked_worktree, created_at, \
-            interacted_at, archived) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+            interacted_at, archived, choices) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT(thread_id) DO UPDATE SET \
             session_id = excluded.session_id, \
             harness = excluded.harness, \
@@ -241,8 +259,10 @@ fn save(connection: &Connection, thread: &ThreadMetadata) -> Result<()> {
             is_linked_worktree = excluded.is_linked_worktree, \
             created_at = excluded.created_at, \
             interacted_at = excluded.interacted_at, \
-            archived = excluded.archived",
+            archived = excluded.archived, \
+            choices = excluded.choices",
     )?;
+    let choices = serde_json::to_string(&thread.choices)?;
     let next = statement.bind(&thread.id, 1)?;
     let next = statement.bind(&thread.session_id.as_ref(), next)?;
     let next = statement.bind(&thread.harness.program(), next)?;
@@ -254,7 +274,8 @@ fn save(connection: &Connection, thread: &ThreadMetadata) -> Result<()> {
     let next = statement.bind(&thread.is_linked_worktree, next)?;
     let next = statement.bind(&thread.created_at.to_rfc3339(), next)?;
     let next = statement.bind(&thread.interacted_at.to_rfc3339(), next)?;
-    statement.bind(&thread.archived, next)?;
+    let next = statement.bind(&thread.archived, next)?;
+    statement.bind(&choices, next)?;
     statement.exec()
 }
 
@@ -400,6 +421,15 @@ impl ThreadStore {
             edit(&mut thread);
             self.save(thread, cx);
         }
+    }
+
+    pub(crate) fn set_choices(
+        &mut self,
+        id: ThreadId,
+        choices: Vec<ChosenOption>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(id, cx, |thread| thread.choices = choices);
     }
 
     pub(crate) fn set_title(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {

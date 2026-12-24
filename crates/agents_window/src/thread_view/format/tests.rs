@@ -84,6 +84,7 @@ fn subagent_stats_say_what_it_spent() {
         recent_tools: Vec::new(),
         tool_count: 12,
         tokens: 18_000,
+        output_tokens: Some(900),
         context: Some(crate::thread::ContextUsage {
             used: 82_000,
             size: 200_000,
@@ -98,7 +99,7 @@ fn subagent_stats_say_what_it_spent() {
     };
     assert_eq!(
         subagent_stats(&subagent),
-        "12 tools · 18K tok · 400 tok/s · 41% ctx · $0.03 · 45s"
+        "12 tools · 18K tok · 20.0 tok/s · 41% ctx · $0.03 · 45s"
     );
     assert_eq!(subagent_model_line(&subagent), None, "no model, no line");
 
@@ -243,6 +244,7 @@ fn quiet_subagent() -> Subagent {
         recent_tools: Vec::new(),
         tool_count: 0,
         tokens: 0,
+        output_tokens: None,
         context: None,
         cost: None,
         duration: None,
@@ -913,19 +915,31 @@ fn subagent_stats_tokens_without_duration() {
 }
 
 #[test]
-fn subagent_stats_tokens_and_duration_add_rate() {
+fn subagent_stats_output_tokens_and_duration_add_rate() {
+    let subagent = Subagent {
+        tokens: 2_000,
+        output_tokens: Some(400),
+        duration: Some(Duration::from_secs(4)),
+        ..quiet_subagent()
+    };
+    assert_eq!(subagent_stats(&subagent), "2K tok · 100 tok/s · 4s");
+}
+
+#[test]
+fn subagent_stats_show_no_speed_without_output_tokens() {
     let subagent = Subagent {
         tokens: 2_000,
         duration: Some(Duration::from_secs(4)),
         ..quiet_subagent()
     };
-    assert_eq!(subagent_stats(&subagent), "2K tok · 500 tok/s · 4s");
+    assert_eq!(subagent_stats(&subagent), "2K tok · 4s");
 }
 
 #[test]
 fn subagent_stats_zero_duration_skips_rate() {
     let subagent = Subagent {
         tokens: 2_000,
+        output_tokens: Some(2_000),
         duration: Some(Duration::ZERO),
         ..quiet_subagent()
     };
@@ -976,6 +990,7 @@ fn subagent_stats_all_parts_join_with_dots() {
     let subagent = Subagent {
         tool_count: 2,
         tokens: 1_000,
+        output_tokens: Some(1_000),
         context: Some(crate::thread::ContextUsage {
             used: 10,
             size: 100,

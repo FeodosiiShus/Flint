@@ -265,6 +265,11 @@ impl Button {
         self.base = self.base.corner_radius(radius);
         self
     }
+
+    pub fn focus_ring(mut self) -> Self {
+        self.base = self.base.focus_ring();
+        self
+    }
 }
 
 impl Toggleable for Button {

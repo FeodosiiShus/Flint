@@ -533,6 +533,59 @@ async fn past_sessions_are_listed_and_replayed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_reopened_claude_conversation_shows_only_what_the_user_typed(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        let session = message["params"]["sessionId"].as_str().unwrap();
+        let user = |id: &str, text: &str| {
+            agent.update(
+                session,
+                json!({"sessionUpdate": "user_message_chunk", "messageId": id,
+                    "content": {"type": "text", "text": text}}),
+            );
+        };
+        user("u1", "Fix @src/sum.py");
+        user("u1", "[@sum.py](file:///code/app/src/sum.py)");
+        user(
+            "u1",
+            "\n<context ref=\"file:///code/app/src/sum.py\">\ndef sum(): pass\n</context>",
+        );
+        user("u2", "[Request interrupted by user for tool use]");
+        user(
+            "u3",
+            "This session is being continued from a previous conversation that ran out of \
+             context. The summary below covers the earlier portion of the conversation.",
+        );
+        user("u4", "Compare ");
+        user("u4", "[@lib.rs](file:///code/app/src/lib.rs)");
+        user("u5", "[Request interrupted by user]");
+        agent.respond(&message["id"], json!({}));
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+
+    let session = PastSession {
+        id: "old-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    thread.update(cx, |thread, cx| thread.resume_session(session, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            root_entries(thread),
+            [
+                "user: Fix @src/sum.py",
+                "notice: Stopped. (error: false)",
+                "notice: Compacted the conversation. (error: false)",
+                "user: Compare @src/lib.rs",
+                "notice: Stopped. (error: false)",
+            ]
+        );
+    });
+}
+
+#[gpui::test]
 async fn a_session_that_fails_to_load_leaves_the_current_one(cx: &mut TestAppContext) {
     let launcher = listing_agent(|message, agent| {
         agent.fail(&message["id"], "Session not found");
@@ -759,7 +812,7 @@ async fn flint_lists_the_session_commands_the_adapters_leave_out(cx: &mut TestAp
     let launcher = replaying_agent(adapter(CODEX_SESSION), turn(""), |_, _| false);
     let codex = start(Harness::Codex, &launcher, None, cx);
     cx.run_until_parked();
-    assert_eq!(names(&codex, cx), ["new", "resume"]);
+    assert_eq!(names(&codex, cx), ["clear", "new", "resume"]);
     codex.read_with(cx, |thread, _| {
         assert_eq!(
             thread.flint_command(" /new "),
@@ -1184,9 +1237,13 @@ async fn claude_opens_the_files_its_terminal_screens_edit(cx: &mut TestAppContex
             thread.flint_command("/diff"),
             Some(FlintCommand::ShowChanges)
         );
-        for claude_only in ["/clear", "/agents", "/permissions", "/hooks"] {
+        for claude_only in ["/agents", "/permissions", "/hooks"] {
             assert_eq!(thread.flint_command(claude_only), None, "{claude_only}");
         }
+        assert_eq!(
+            thread.flint_command("/clear"),
+            Some(FlintCommand::NewConversation)
+        );
     });
 }
 

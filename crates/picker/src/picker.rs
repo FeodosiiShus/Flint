@@ -1391,7 +1391,17 @@ impl<D: PickerDelegate> Picker<D> {
 
     fn scroll_to_item_index(&mut self, ix: usize) {
         match &mut self.element_container {
-            ElementContainer::List(state) => state.scroll_to_reveal_item(ix),
+            ElementContainer::List(state) => {
+                let first_shown = state.logical_scroll_top().item_ix;
+                if (first_shown..=ix).all(|row| state.bounds_for_item(row).is_some()) {
+                    state.scroll_to_reveal_item(ix);
+                } else {
+                    state.scroll_to(ListOffset {
+                        item_ix: ix.saturating_sub(ITEMS_SHOWN_ABOVE_SELECTION),
+                        offset_in_item: Pixels::ZERO,
+                    });
+                }
+            }
             ElementContainer::UniformList(scroll_handle) => {
                 scroll_handle.scroll_to_item(ix, ScrollStrategy::Nearest)
             }
@@ -2146,6 +2156,38 @@ mod tests {
         plain_picker.update(cx, |picker, _cx| {
             assert!(!picker.select_instead_of_open);
             assert_eq!(picker.delegate.selected_item_count(), 0);
+        });
+    }
+
+    #[gpui::test]
+    async fn selecting_a_row_not_yet_drawn_brings_it_into_view(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::list(TestDelegate::new(vec![true; 200]), window, cx)
+        });
+        cx.run_until_parked();
+
+        picker.update_in(cx, |picker, window, cx| {
+            picker.select_last(&menu::SelectLast, window, cx);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        picker.read_with(cx, |picker, _| {
+            let ElementContainer::List(state) = &picker.element_container else {
+                panic!("a list picker");
+            };
+            let viewport = state.viewport_bounds();
+            let row = state
+                .bounds_for_item(199)
+                .expect("the selected row is drawn");
+            assert!(
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+                "{row:?} in {viewport:?}"
+            );
         });
     }
 

@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use agent_client_protocol_schema::v1::ToolKind;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, FollowMode,
     FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, Rems,
@@ -28,7 +29,7 @@ use super::{
     links, named,
     permission_prompts::PermissionPrompts,
     pulse::Pulses,
-    tool_body::{PreparedSubagent, ToolCache},
+    tool_body::{PreparedSubagent, ToolCache, ToolLook},
     turn::prompt_before,
 };
 use crate::{
@@ -37,6 +38,7 @@ use crate::{
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
         AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
+        child_sessions::ChildEntry,
         keywords::{self, KeywordLetter},
     },
 };
@@ -75,6 +77,17 @@ pub(crate) enum EntryKey {
     ChildSession(SharedString),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum CardPart {
+    Plan,
+    Task,
+    Reply,
+    Message(usize),
+    Thought(usize),
+}
+
+type CardKey = (EntryKey, CardPart);
+
 /// Markdown a row shows, which has to be measured again once its text was parsed.
 struct ParsedText {
     row: usize,
@@ -95,6 +108,7 @@ pub(crate) struct Timeline {
     disclosed: HashMap<EntryKey, bool>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
+    card_texts: HashMap<CardKey, Entity<Markdown>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
@@ -147,6 +161,7 @@ impl Timeline {
             thoughts_started: HashMap::default(),
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
+            card_texts: HashMap::default(),
             permission_prompts,
             tools: ToolCache::default(),
             pulses,
@@ -256,6 +271,7 @@ impl Timeline {
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
+        self.card_texts.retain(|(card, _), _| is_present(card));
         self.tools
             .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
     }
@@ -290,27 +306,177 @@ impl Timeline {
                     }
                 }
             }
+            Some(ThreadEntry::Tool(_) | ThreadEntry::Subagent(_)) => {
+                return self.sync_card_texts(row, cx);
+            }
             Some(
                 ThreadEntry::User { .. }
                 | ThreadEntry::Thought { .. }
-                | ThreadEntry::Tool(_)
                 | ThreadEntry::Notice { .. }
-                | ThreadEntry::TurnEnd(_)
-                | ThreadEntry::Subagent(_),
+                | ThreadEntry::TurnEnd(_),
             )
             | None => return,
         };
+        self.watch_parsed(row, &markdown, cx);
+    }
+
+    fn watch_parsed(&mut self, row: usize, markdown: &Entity<Markdown>, cx: &mut Context<Self>) {
         self.parsed_texts
             .entry(markdown.entity_id())
             .or_insert_with(|| ParsedText {
                 row,
-                _subscription: cx.observe(&markdown, |this, markdown, cx| {
+                _subscription: cx.observe(markdown, |this, markdown, cx| {
                     if let Some(parsed) = this.parsed_texts.get(&markdown.entity_id()) {
                         this.list.remeasure_items(parsed.row..parsed.row + 1);
                     }
                     cx.notify();
                 }),
             });
+    }
+
+    fn sync_card_texts(&mut self, row: usize, cx: &mut Context<Self>) {
+        for (key, changed) in self.card_texts_of(row, cx) {
+            let markdown = match (self.card_texts.get(&key), changed) {
+                (Some(markdown), Some(text)) => {
+                    let markdown = markdown.clone();
+                    markdown.update(cx, |markdown, cx| markdown.replace(text, cx));
+                    markdown
+                }
+                (Some(markdown), None) => markdown.clone(),
+                (None, Some(text)) => {
+                    let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
+                    self.card_texts.insert(key, markdown.clone());
+                    markdown
+                }
+                (None, None) => continue,
+            };
+            self.watch_parsed(row, &markdown, cx);
+        }
+    }
+
+    fn card_texts_of(&self, row: usize, cx: &App) -> Vec<(CardKey, Option<SharedString>)> {
+        let thread = self.thread.read(cx);
+        let changed = |key: &CardKey, text: &str| {
+            self.card_texts
+                .get(key)
+                .is_none_or(|markdown| markdown.read(cx).source().as_ref() != text)
+        };
+        let shared = |key: CardKey, text: &SharedString| {
+            let source = changed(&key, text).then(|| text.clone());
+            (key, source)
+        };
+        let mut texts = Vec::new();
+        match thread.entries.get(row) {
+            Some(ThreadEntry::Tool(tool)) => {
+                if tool.kind == ToolKind::SwitchMode
+                    && let Some(plan) = &tool.output
+                    && !plan.trim().is_empty()
+                {
+                    texts.push(shared(
+                        (EntryKey::Tool(tool.id.clone()), CardPart::Plan),
+                        plan,
+                    ));
+                }
+                let has_open_subagent = self.disclosed.iter().any(|(key, open)| {
+                    *open && matches!(key, EntryKey::Subagent { tool: of, .. } if *of == tool.id)
+                });
+                if !has_open_subagent {
+                    return texts;
+                }
+                let prepared = self
+                    .tools
+                    .prepare(None, ToolLook::of(thread.harness), tool, false);
+                for PreparedSubagent {
+                    subagent, output, ..
+                } in prepared.subagents.iter()
+                {
+                    let card = EntryKey::Subagent {
+                        tool: tool.id.clone(),
+                        subagent: subagent.id.clone(),
+                    };
+                    if !self.is_expanded(&card, false) {
+                        continue;
+                    }
+                    if !subagent.task.trim().is_empty() {
+                        texts.push(shared((card.clone(), CardPart::Task), &subagent.task));
+                    }
+                    if let Some(output) = output {
+                        texts.push(shared((card, CardPart::Reply), &output.full));
+                    }
+                }
+            }
+            Some(ThreadEntry::Subagent(session_id)) => {
+                let card = EntryKey::ChildSession(session_id.clone());
+                if let Some(child) = thread
+                    .children
+                    .get(session_id)
+                    .filter(|_| self.is_expanded(&card, false))
+                {
+                    for (place, entry) in child.entries.iter().enumerate() {
+                        let (part, text) = match entry {
+                            ChildEntry::Message(text) => (CardPart::Message(place), text),
+                            ChildEntry::Thought(text) => (CardPart::Thought(place), text),
+                            ChildEntry::Tool(_)
+                            | ChildEntry::Child(_)
+                            | ChildEntry::Received(_) => continue,
+                        };
+                        let key = (card.clone(), part);
+                        let source = changed(&key, text).then(|| SharedString::from(text.clone()));
+                        texts.push((key, source));
+                    }
+                }
+            }
+            Some(
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_),
+            )
+            | None => {}
+        }
+        texts
+    }
+
+    fn agent_markdown(
+        &self,
+        markdown: &Entity<Markdown>,
+        style: &MarkdownStyle,
+        cx: &App,
+    ) -> MarkdownElement {
+        let directory = self.thread.read(cx).directory.clone();
+        MarkdownElement::new(markdown.clone(), style.clone())
+            .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+    }
+
+    pub(super) fn card_text(&self, card: EntryKey, part: CardPart, cx: &App) -> Option<AnyElement> {
+        let markdown = self.card_texts.get(&(card, part))?;
+        let (style, is_copyable) = match part {
+            CardPart::Plan | CardPart::Reply | CardPart::Message(_) => (&self.markdown_style, true),
+            CardPart::Task | CardPart::Thought(_) => (&self.thought_style, false),
+        };
+        let text = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .child(self.agent_markdown(markdown, style, cx));
+        if !is_copyable {
+            return Some(text.into_any_element());
+        }
+        let copied = markdown.downgrade();
+        Some(
+            copyable(
+                format!("card-text-{}", markdown.entity_id()),
+                text,
+                move |cx| {
+                    copied
+                        .read_with(cx, |markdown, _| markdown.source().to_string())
+                        .unwrap_or_default()
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
     }
 
     /// Goes to the end of the transcript and stays there as it grows.
@@ -530,17 +696,13 @@ impl Timeline {
         match entry {
             ThreadEntry::User { text } => {
                 let letters = keywords::keyword_letters(self.thread.read(cx).harness, text);
-                div()
+                ui::glass_card(GLASS_RADIUS_LARGE, cx)
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
                     .mt_3()
                     .px_3()
                     .py_2()
-                    .rounded(GLASS_RADIUS_LARGE)
-                    .border_1()
-                    .border_color(colors.border_variant.opacity(0.7))
-                    .bg(colors.element_background.opacity(0.6))
                     .agent_text(AgentText::Body, cx)
                     .text_color(colors.text)
                     .child(
@@ -566,9 +728,7 @@ impl Timeline {
                     .into_any_element()
             }
             ThreadEntry::Assistant { markdown, .. } => {
-                let directory = self.thread.read(cx).directory.clone();
-                let answer = MarkdownElement::new(markdown.clone(), self.markdown_style.clone())
-                    .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx));
+                let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
                 let copied = markdown.downgrade();
                 copyable(
                     format!("answer-{}", markdown.entity_id()),
@@ -619,14 +779,17 @@ impl Timeline {
                     }),
                 )
                 .child(
-                    Label::new(text.clone())
+                    div()
                         .flex_1()
-                        .size(LabelSize::Small)
-                        .color(if *is_error {
-                            Color::Error
-                        } else {
-                            Color::Muted
-                        }),
+                        .min_w_0()
+                        .debug_selector(|| format!("notice-text-{index}"))
+                        .child(Label::new(text.clone()).size(LabelSize::Small).color(
+                            if *is_error {
+                                Color::Error
+                            } else {
+                                Color::Muted
+                            },
+                        )),
                 )
                 .when(*is_error, |this| {
                     this.child(
@@ -768,8 +931,11 @@ impl Timeline {
         prepared: &PreparedSubagent,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let PreparedSubagent { subagent, output } = prepared;
-        let colors = cx.theme().colors();
+        let PreparedSubagent {
+            subagent,
+            output,
+            task_preview,
+        } = prepared;
         let key = EntryKey::Subagent {
             tool: tool.clone(),
             subagent: subagent.id.clone(),
@@ -817,8 +983,10 @@ impl Timeline {
         let role_badge = (!subagent.agent.trim().is_empty()
             && !primary_name.eq_ignore_ascii_case(&subagent.agent))
         .then(|| subagent.agent.clone());
-        let task = subagent.task.clone();
+        let has_task = !subagent.task.trim().is_empty();
+        let shown_preview = (has_task && !expanded).then(|| task_preview.clone());
         let task_selector = format!("thread-subagent-task-{index}-{}", subagent.id);
+        let preview_selector = format!("thread-subagent-preview-{index}-{}", subagent.id);
         let output_selector = format!("thread-subagent-output-{index}-{}", subagent.id);
         let activity = subagent.activity.clone();
         let body = expanded.then(|| {
@@ -828,24 +996,23 @@ impl Timeline {
                 .gap_2()
                 .w_full()
                 .min_w_0()
-                .when(!task.trim().is_empty(), |this| {
-                    this.child(
-                        v_flex()
-                            .gap_0p5()
-                            .min_w_0()
-                            .debug_selector(move || task_selector)
-                            .child(
-                                Label::new("Task")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder),
-                            )
-                            .child(
-                                Label::new(subagent.task.clone())
-                                    .size(LabelSize::Default)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                })
+                .when_some(
+                    self.card_text(key.clone(), CardPart::Task, cx),
+                    |this, task| {
+                        this.child(
+                            v_flex()
+                                .gap_0p5()
+                                .min_w_0()
+                                .debug_selector(move || task_selector)
+                                .child(
+                                    Label::new("Task")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder),
+                                )
+                                .child(task),
+                        )
+                    },
+                )
                 .when_some(
                     activity
                         .clone()
@@ -872,14 +1039,17 @@ impl Timeline {
                         render_subagent_tool_rows(index, &subagent.id, &subagent.recent_tools),
                     ))
                 })
-                .when_some(output.as_ref(), |this, output| {
-                    this.child(
-                        div()
-                            .min_w_0()
-                            .debug_selector(move || output_selector)
-                            .child(render_output(output_id.clone(), output, cx)),
-                    )
-                })
+                .when_some(
+                    self.card_text(key.clone(), CardPart::Reply, cx),
+                    |this, reply| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || output_selector)
+                                .child(reply),
+                        )
+                    },
+                )
         });
         let collapsed_recent =
             (!expanded && running && !subagent.recent_tools.is_empty()).then(|| {
@@ -905,19 +1075,15 @@ impl Timeline {
         let stats_selector = format!("thread-subagent-stats-{index}-{}", subagent.id);
         let header_selector = format!("thread-subagent-header-{index}-{}", subagent.id);
         let card_selector = format!("thread-subagent-{index}-{}", subagent.id);
-        let has_task = !task.trim().is_empty();
         let has_stats = !stats.is_empty();
-        v_flex()
+        ui::glass_card(GLASS_RADIUS_MEDIUM, cx)
+            .v_flex()
             .w_full()
             .min_w_0()
             .overflow_hidden()
             .debug_selector(move || card_selector)
             .px_2()
             .py_1p5()
-            .rounded(GLASS_RADIUS_MEDIUM)
-            .border_1()
-            .border_color(colors.border_variant.opacity(0.5))
-            .bg(colors.element_background.opacity(0.35))
             .child(
                 v_flex()
                     .id(element_id)
@@ -992,7 +1158,7 @@ impl Timeline {
                                 .color(Color::Placeholder),
                             ),
                     )
-                    .when(has_task || has_stats, |this| {
+                    .when(shown_preview.is_some() || has_stats, |this| {
                         this.child(
                             h_flex()
                                 .w_full()
@@ -1001,14 +1167,17 @@ impl Timeline {
                                 .justify_between()
                                 .gap_1()
                                 .items_center()
-                                .when(has_task, |this| {
+                                .when_some(shown_preview, |this, preview| {
                                     this.child(
-                                        div().min_w_0().child(
-                                            Label::new(task.clone())
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted)
-                                                .truncate(),
-                                        ),
+                                        div()
+                                            .min_w_0()
+                                            .debug_selector(move || preview_selector)
+                                            .child(
+                                                Label::new(preview)
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted)
+                                                    .truncate(),
+                                            ),
                                     )
                                 })
                                 .when(has_stats, |this| {
@@ -1219,18 +1388,15 @@ fn render_empty(harness: Harness) -> AnyElement {
 
 /// Why the agent failed, with a way to start it again and to copy the message for a bug report.
 fn render_failure(reason: SharedString, cx: &App) -> AnyElement {
-    let colors = cx.theme().colors();
     let status = cx.theme().status();
-    v_flex()
+    ui::glass_card(GLASS_RADIUS_LARGE, cx)
+        .v_flex()
         .debug_selector(|| "thread-failure".into())
         .w_full()
         .my_2()
         .p_3()
         .gap_2()
-        .rounded(GLASS_RADIUS_LARGE)
-        .border_1()
         .border_color(status.error_border)
-        .bg(colors.editor_background)
         .child(
             h_flex()
                 .items_start()
@@ -1375,8 +1541,6 @@ fn end_of_thought(text: &str) -> &str {
 fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = markdown_style(AgentText::Secondary, window, cx);
     style.base_text_style.color = cx.theme().colors().text_muted;
-    // Agents think in lines, not in paragraphs.
-    style.soft_break_as_hard_break = true;
     style
 }
 

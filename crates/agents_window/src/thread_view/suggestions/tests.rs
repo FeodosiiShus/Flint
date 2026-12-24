@@ -424,3 +424,14 @@ fn suggestion_text_file_unicode_path() {
     };
     assert_eq!(suggestion_text(&file), "@src/файл.rs ");
 }
+
+#[gpui::test]
+fn matches_on_the_selected_row_are_not_drawn_in_the_accent(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        workspace::AppState::test(cx);
+        let highlight = selected_match_highlight(cx);
+        assert_eq!(highlight.color, Some(cx.theme().colors().text));
+        assert_ne!(highlight.color, Some(cx.theme().colors().text_accent));
+        assert_eq!(highlight.font_weight, Some(FontWeight::BOLD));
+    });
+}

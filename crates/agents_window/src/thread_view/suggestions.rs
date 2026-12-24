@@ -11,10 +11,10 @@ use std::{
 
 use editor::MultiBufferOffset;
 use gpui::{
-    AnyElement, App, Context, Focusable as _, Pixels, ScrollStrategy, SharedString, Task, Window,
-    px, uniform_list,
+    AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle, Pixels, ScrollStrategy,
+    SharedString, Task, Window, px, uniform_list,
 };
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowMetrics, PopupRowStyle, prelude::*};
 use workspace::AppState;
 
 use super::composer::ComposerArea;
@@ -292,6 +292,18 @@ impl ComposerArea {
         true
     }
 
+    pub(super) fn is_selected_suggestion_typed(&self, cx: &App) -> bool {
+        let Some(suggestions) = &self.suggestions else {
+            return false;
+        };
+        match suggestions.items.get(suggestions.selected) {
+            Some(Suggestion::Command(command)) => {
+                command.invocation() == self.composer.read(cx).text(cx)
+            }
+            Some(Suggestion::File { .. } | Suggestion::Model { .. }) | None => false,
+        }
+    }
+
     pub(super) fn accept_selected_suggestion(
         &mut self,
         window: &mut Window,
@@ -374,6 +386,7 @@ impl ComposerArea {
                     .collect::<Vec<_>>()
             }),
         )
+        .debug_selector(|| "composer-suggestion-list".into())
         .track_scroll(&self.suggestion_scroll)
         .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
         .min_h_0();
@@ -436,7 +449,16 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
 
 /// How high every row of the list is.
 fn suggestion_height(cx: &App) -> Pixels {
-    AgentText::Secondary.row_height(cx) + SUGGESTION_PADDING
+    (AgentText::Secondary.row_height(cx) + SUGGESTION_PADDING)
+        .max(PopupRowMetrics::for_style(PopupRowStyle::default()).row_height())
+}
+
+fn selected_match_highlight(cx: &App) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(cx.theme().colors().text),
+        font_weight: Some(FontWeight::BOLD),
+        ..HighlightStyle::default()
+    }
 }
 
 fn render_suggestion(
@@ -457,12 +479,13 @@ fn render_suggestion(
             Some(command.description.clone()).filter(|description| !description.is_empty()),
             command.hint.clone(),
         ),
-        Suggestion::File { path, positions } => (
-            IconName::File,
-            HighlightedLabel::new(path.clone(), positions.clone()).into_any_element(),
-            None,
-            None,
-        ),
+        Suggestion::File { path, positions } => {
+            let mut label = HighlightedLabel::new(path.clone(), positions.clone());
+            if selected {
+                label = label.highlight_style(selected_match_highlight(cx));
+            }
+            (IconName::File, label.into_any_element(), None, None)
+        }
         Suggestion::Model { value, name } => (
             IconName::Sparkle,
             Label::new(format!("^{value}")).into_any_element(),
@@ -472,12 +495,12 @@ fn render_suggestion(
     };
     let row = ListItem::new(("composer-suggestion", index))
         .inset(true)
-        .spacing(ListItemSpacing::Sparse)
+        .spacing(ListItemSpacing::Dense)
         .toggle_state(selected)
         .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         .child(
             h_flex()
-                .h(suggestion_height(cx) - px(4.))
+                .h(suggestion_height(cx))
                 .w_full()
                 .min_w_0()
                 .gap_2()

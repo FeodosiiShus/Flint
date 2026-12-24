@@ -296,6 +296,7 @@ pub struct Subagent {
     pub recent_tools: Vec<SharedString>,
     pub tool_count: u64,
     pub tokens: u64,
+    pub output_tokens: Option<u64>,
     pub context: Option<ContextUsage>,
     pub cost: Option<f64>,
     pub duration: Option<Duration>,
@@ -352,6 +353,22 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
             None => name,
         })
     };
+    let last_output = |progress: &Value| {
+        let has_ended = matches!(
+            progress.get("status").and_then(Value::as_str),
+            Some("completed" | "failed" | "aborted")
+        );
+        let newest_first = progress
+            .get("recentOutput")
+            .and_then(Value::as_array)
+            .filter(|lines| has_ended && !lines.is_empty())?;
+        let lines = newest_first
+            .iter()
+            .rev()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        Some(lines.join("\n"))
+    };
     let mut subagents: Vec<Subagent> = details
         .get("progress")
         .and_then(Value::as_array)
@@ -380,6 +397,7 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
                 .collect(),
             tool_count: number(progress, "toolCount").unwrap_or_default(),
             tokens: number(progress, "tokens").unwrap_or_default(),
+            output_tokens: None,
             context: context(progress),
             cost: progress.get("cost").and_then(Value::as_f64).or_else(|| {
                 progress
@@ -394,7 +412,7 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
                 .get("resolvedModelIsFallback")
                 .and_then(Value::as_bool)
                 == Some(true),
-            output: None,
+            output: last_output(progress),
         })
         .collect();
     for result in details
@@ -429,6 +447,7 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
                     recent_tools: Vec::new(),
                     tool_count: 0,
                     tokens: 0,
+                    output_tokens: None,
                     context: None,
                     cost: None,
                     duration: None,
@@ -445,7 +464,8 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
             continue;
         };
         subagent.status = status;
-        subagent.output = output;
+        subagent.output = output.or_else(|| subagent.output.take());
+        subagent.output_tokens = result.pointer("/usage/output").and_then(Value::as_u64);
         if let Some(assignment) = text(result, "assignment") {
             subagent.task = assignment;
         } else if subagent.task.is_empty() {
@@ -621,6 +641,42 @@ impl ComputedDiff {
             self.removed = previous.removed;
         }
         self
+    }
+
+    fn joined(edits: &[&Self]) -> Self {
+        let texts = |text: fn(&FileDiff) -> &str| {
+            edits
+                .iter()
+                .map(|edit| text(&edit.file))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let is_new = edits
+            .first()
+            .is_none_or(|edit| edit.file.old_text.is_none());
+        let is_pending = edits.iter().any(|edit| edit.state == DiffState::Pending);
+        Self {
+            file: Arc::new(FileDiff {
+                path: edits
+                    .first()
+                    .map(|edit| edit.file.path.clone())
+                    .unwrap_or_default(),
+                old_text: (!is_new)
+                    .then(|| texts(|file| file.old_text.as_deref().unwrap_or_default())),
+                new_text: texts(|file| &file.new_text),
+            }),
+            lines: edits
+                .iter()
+                .flat_map(|edit| edit.lines.iter().cloned())
+                .collect(),
+            added: edits.iter().map(|edit| edit.added).sum(),
+            removed: edits.iter().map(|edit| edit.removed).sum(),
+            state: if is_pending {
+                DiffState::Pending
+            } else {
+                DiffState::Ready
+            },
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -987,9 +1043,9 @@ pub(in crate::thread) struct TranscriptState {
 
 /// The first and the latest diff of a changed file, which its own goes across.
 struct ChangedFileSource {
-    first: Arc<FileDiff>,
-    latest: Arc<FileDiff>,
+    edits: Vec<Arc<FileDiff>>,
     writes: usize,
+    waits_for_edits: bool,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1079,6 +1135,7 @@ pub struct AgentThread {
     startup_model: Option<SharedString>,
     /// The stored session the thread starts with instead of a new one.
     restored_session: Option<PastSession>,
+    options_to_restore: Vec<sessions::ChosenOption>,
     session_is_new: bool,
     show_running_session: Option<ShowRunningSession>,
     pub accepts_images: bool,
@@ -1258,6 +1315,7 @@ impl AgentThread {
             client_version,
             startup_model: model,
             restored_session,
+            options_to_restore: Vec::new(),
             session_is_new: !has_restored_session,
             show_running_session: None,
             accepts_images: false,
@@ -1472,7 +1530,7 @@ impl AgentThread {
     fn join_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.show_user_message(&message, cx);
         if self.supports_steering {
-            self.steer(message, "promptRequired", cx);
+            self.steer(message, cx);
         } else {
             self.kiro_steer(message, cx);
         }
@@ -1482,7 +1540,7 @@ impl AgentThread {
         self.show_user_message(&message, cx);
         self.send_now_joining = true;
         if self.supports_steering {
-            self.steer(message, "promptRequired", cx);
+            self.steer(message, cx);
         } else {
             self.kiro_steer(message, cx);
         }
@@ -1495,7 +1553,7 @@ impl AgentThread {
     /// Hands a message, which the last entry shows, to the running turn. When
     /// the turn has already ended, or the agent turns the message down, it
     /// waits for a turn of its own.
-    fn steer(&mut self, message: UserMessage, idle_behavior: &'static str, cx: &mut Context<Self>) {
+    fn steer(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         let joining = self.note_joining_message();
         let (Some(connection), Some(session_id)) = (
             self.connection.as_ref().map(Rc::downgrade),
@@ -1507,11 +1565,6 @@ impl AgentThread {
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         let prompt = self.prompt_blocks(&message, cx);
-        let steering = if idle_behavior == "followUp" {
-            serde_json::json!({"idleBehavior": "promptRequired", "queue": "followUp"})
-        } else {
-            serde_json::json!({"idleBehavior": idle_behavior})
-        };
         // Detached, so it holds the connection only while sending: an agent
         // that never answers must not stay running after its thread is gone.
         cx.spawn(async move |this, cx| {
@@ -1524,7 +1577,7 @@ impl AgentThread {
                 serde_json::json!({
                     "sessionId": session_id.0.as_ref(),
                     "prompt": prompt,
-                    "_meta": {"steering": steering},
+                    "_meta": {"steering": {"idleBehavior": "promptRequired"}},
                 }),
             );
             drop(connection);
@@ -2326,6 +2379,7 @@ impl AgentThread {
                 if self.children.contains(session) {
                     self.apply_child_update(session, notification.update, cx);
                 } else if self.is_shown(session) {
+                    self.note_unprompted_work(&notification.update, cx);
                     self.apply_update(notification.update, cx);
                 } else {
                     log::debug!("skipping an update of session {session}, which is not shown");
@@ -2333,12 +2387,13 @@ impl AgentThread {
             }
             AgentEvent::Permission {
                 request_id,
-                request,
+                mut request,
             } => {
                 if self.is_stopping() {
                     self.cancel_permission(request_id);
                     return;
                 }
+                self.prepare_kiro_permission(&mut request);
                 let tool_call_id: SharedString =
                     request.tool_call.tool_call_id.0.to_string().into();
                 let child_session = Some(request.session_id.0.to_string())
@@ -2654,7 +2709,12 @@ impl AgentThread {
     }
 
     fn merge_commands(&mut self) {
-        let mut commands = self.agent_commands.clone();
+        let mut commands = self
+            .agent_commands
+            .iter()
+            .filter(|command| !command.name.starts_with(omp::extension::COMMAND_PREFIX))
+            .cloned()
+            .collect::<Vec<_>>();
         for command in &self.extension_commands {
             if !commands
                 .iter()
@@ -2900,7 +2960,7 @@ impl AgentThread {
             _ => None,
         });
         let child_tools = self.children.iter().flat_map(|child| child.tools());
-        let mut files: Vec<(&ComputedDiff, &ComputedDiff, usize)> = Vec::new();
+        let mut files: Vec<(Vec<&ComputedDiff>, usize)> = Vec::new();
         let mut indices: HashMap<&Path, usize> = HashMap::new();
         let mut pending: Vec<Arc<FileDiff>> = Vec::new();
         for tool in own_tools.chain(child_tools) {
@@ -2908,7 +2968,12 @@ impl AgentThread {
                 if diff.state == DiffState::Pending {
                     pending.push(diff.file.clone());
                 }
-                if tool.status == ToolCallStatus::Failed {
+                let is_applied = match tool.status {
+                    ToolCallStatus::Pending | ToolCallStatus::Failed => false,
+                    ToolCallStatus::InProgress | ToolCallStatus::Completed => true,
+                    _ => false,
+                };
+                if !is_applied || is_claude_plan(diff.path()) {
                     continue;
                 }
                 let writes = usize::from(tool.status == ToolCallStatus::Completed);
@@ -2916,13 +2981,13 @@ impl AgentThread {
                     .get(diff.path())
                     .and_then(|index| files.get_mut(*index))
                 {
-                    Some((_, latest, known_writes)) => {
-                        *latest = diff;
+                    Some((edits, known_writes)) => {
+                        edits.push(diff);
                         *known_writes += writes;
                     }
                     None => {
                         indices.insert(diff.path(), files.len());
-                        files.push((diff, diff, writes));
+                        files.push((vec![diff], writes));
                     }
                 }
             }
@@ -2935,19 +3000,29 @@ impl AgentThread {
             .collect::<HashMap<_, _>>();
         let (changed_files, sources): (Vec<_>, Vec<_>) = files
             .into_iter()
-            .map(|(first, latest, writes)| {
-                let source = ChangedFileSource {
-                    first: first.file.clone(),
-                    latest: latest.file.clone(),
+            .filter_map(|(edits, writes)| {
+                let (first, latest) = (*edits.first()?, *edits.last()?);
+                let mut source = ChangedFileSource {
+                    edits: edits.iter().map(|edit| edit.file.clone()).collect(),
                     writes,
+                    waits_for_edits: false,
                 };
                 if Arc::ptr_eq(&first.file, &latest.file) {
-                    return (first.clone(), source);
+                    return Some((first.clone(), source));
+                }
+                if !are_whole_files(&edits) {
+                    let joined = ComputedDiff::joined(&edits);
+                    source.waits_for_edits = joined.state == DiffState::Pending;
+                    return Some((joined, source));
                 }
                 let known = known.get(first.path());
                 let unchanged = known.filter(|(_, known)| {
-                    Arc::ptr_eq(&known.first, &source.first)
-                        && Arc::ptr_eq(&known.latest, &source.latest)
+                    known.edits.len() == source.edits.len()
+                        && known
+                            .edits
+                            .iter()
+                            .zip(&source.edits)
+                            .all(|(known, edit)| Arc::ptr_eq(known, edit))
                 });
                 let diff = match unchanged {
                     Some((diff, _)) => ComputedDiff::clone(diff),
@@ -2961,7 +3036,7 @@ impl AgentThread {
                 if diff.state == DiffState::Pending {
                     pending.push(diff.file.clone());
                 }
-                (diff, source)
+                Some((diff, source))
             })
             .unzip();
         let has_new_writes = !self
@@ -3006,6 +3081,13 @@ impl AgentThread {
                 this.update(cx, |this, cx| {
                     this.diff_jobs.retain(|job| job.id != id);
                     this.apply_computed_diffs(computed);
+                    if this
+                        .changed_file_sources
+                        .iter()
+                        .any(|source| source.waits_for_edits)
+                    {
+                        this.refresh_changed_files(cx);
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -3177,6 +3259,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         tool.replace_streamed_output(&output);
     }
     apply_tool_output_meta(&mut tool, tool_call.meta.as_ref());
+    add_written_file(&mut tool);
     tool
 }
 
@@ -3238,6 +3321,16 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
         tool.tool_name = Some(name);
     }
     apply_tool_output_meta(tool, update.meta.as_ref());
+    add_written_file(tool);
+}
+
+fn add_written_file(tool: &mut ToolEntry) {
+    if !tool.diffs.is_empty() || tool.status != ToolCallStatus::Completed {
+        return;
+    }
+    if let Some(file) = omp::written_file(tool) {
+        tool.diffs = vec![ComputedDiff::deferred(file)];
+    }
 }
 
 fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
@@ -3304,6 +3397,36 @@ fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<Compu
         .collect()
 }
 
+fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
+    edits.windows(2).all(|pair| {
+        let [earlier, later] = pair else {
+            return false;
+        };
+        later.file.old_text.as_deref() == Some(earlier.file.new_text.as_str())
+            || earlier.file == later.file
+    })
+}
+
+fn is_claude_plan(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|folder| folder.ends_with(".claude/plans"))
+}
+
+fn without_code_fence(text: &str) -> &str {
+    let is_fence = |line: &str| line.starts_with("```");
+    let trimmed = text.trim();
+    let is_one_block = trimmed.lines().filter(|line| is_fence(line)).count() == 2
+        && trimmed.lines().next().is_some_and(is_fence)
+        && trimmed.lines().last().is_some_and(|line| line == "```");
+    if !is_one_block {
+        return text;
+    }
+    trimmed
+        .split_once('\n')
+        .and_then(|(_, rest)| rest.rsplit_once('\n').or(Some(("", rest))))
+        .map_or(text, |(content, _)| content)
+}
+
 fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
     let text = content
         .iter()
@@ -3311,6 +3434,7 @@ fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
             ToolCallContent::Content(content) => text_of(&content.content),
             _ => None,
         })
+        .map(|text| without_code_fence(&text).to_string())
         .collect::<Vec<_>>()
         .join("\n");
     (!text.trim().is_empty()).then(|| text.into())

@@ -8222,12 +8222,7 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
     thread.update(cx, |thread, cx| thread.send("/queue later".into(), cx));
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["work"]);
-    let steering = requests(&launcher, "_session/steering");
-    assert_eq!(steering.len(), 1);
-    assert_eq!(
-        steering[0]["_meta"],
-        json!({"steering": {"idleBehavior": "promptRequired", "queue": "followUp"}})
-    );
+    assert!(requests(&launcher, "_session/steering").is_empty());
     thread.read_with(cx, |thread, _| {
         assert!(thread.status.is_running());
         assert_eq!(super::super::tests::queued_texts(thread), ["later"]);
@@ -8244,6 +8239,33 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
     assert_eq!(prompt_texts(&launcher), ["work", "later"]);
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn omp_reports_on_background_jobs_are_not_the_users_words(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text",
+            "text": "Background job sleep-4 finished after 15.0s: sleep 15"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let written = thread
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, ThreadEntry::User { .. }))
+            .count();
+        assert_eq!(written, 1);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Background job sleep-4 finished after 15.0s: sleep 15"
+        )));
     });
 }
 

@@ -32,11 +32,11 @@ use git_ui_core::worktree_dialog::{
 };
 use gpui::{
     Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
-    BorrowAppContext as _, ClickEvent, Context, Corners, DragMoveEvent, Empty, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent,
-    PathPromptOptions, Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription,
-    Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle,
-    WindowId, WindowOptions, actions, deferred, point, px, size,
+    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent, PathPromptOptions,
+    Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
+    WindowOptions, actions, deferred, point, px, size,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -135,6 +135,7 @@ const DEFAULT_MODEL_LABEL: &str = "Default";
 const DEFAULT_MODEL_VALUE: &str = "";
 const LAST_HARNESS_KEY: &str = "agents_window_last_harness";
 const LAST_MODEL_KEY_PREFIX: &str = "agents_window_last_model_";
+const LAST_MODEL_LABEL_KEY_PREFIX: &str = "agents_window_last_model_label_";
 const SIDEBAR_WIDTH_KEY: &str = "agents_window_sidebar_width";
 const SIDEBAR_HIDDEN_KEY: &str = "agents_window_sidebar_hidden";
 
@@ -514,10 +515,15 @@ fn services_for_new_window(cx: &App) -> AgentsServices {
 struct RememberedChoices {
     harness: Option<Harness>,
     models: HashMap<Harness, SharedString>,
+    model_labels: HashMap<Harness, SharedString>,
 }
 
 fn model_key(harness: Harness) -> String {
     format!("{LAST_MODEL_KEY_PREFIX}{}", harness.program())
+}
+
+fn model_label_key(harness: Harness) -> String {
+    format!("{LAST_MODEL_LABEL_KEY_PREFIX}{}", harness.program())
 }
 
 fn load_remembered_choices(cx: &App) -> RememberedChoices {
@@ -527,14 +533,20 @@ fn load_remembered_choices(cx: &App) -> RememberedChoices {
         .log_err()
         .flatten()
         .and_then(|program| Harness::from_program(&program));
-    let models = Harness::ALL
-        .into_iter()
-        .filter_map(|harness| {
-            let model = store.read_kvp(&model_key(harness)).log_err().flatten()?;
-            (!model.is_empty()).then(|| (harness, SharedString::from(model)))
-        })
-        .collect();
-    RememberedChoices { harness, models }
+    let read_per_harness = |key: fn(Harness) -> String| -> HashMap<Harness, SharedString> {
+        Harness::ALL
+            .into_iter()
+            .filter_map(|harness| {
+                let value = store.read_kvp(&key(harness)).log_err().flatten()?;
+                (!value.is_empty()).then(|| (harness, SharedString::from(value)))
+            })
+            .collect()
+    };
+    RememberedChoices {
+        harness,
+        models: read_per_harness(model_key),
+        model_labels: read_per_harness(model_label_key),
+    }
 }
 
 /// How the user left the sidebar, kept across restarts.
@@ -606,12 +618,12 @@ pub struct AgentsWindow {
     /// Start was pressed before the harnesses were known, so it runs once they are.
     start_when_detected: bool,
     selected_harness: Harness,
-    harness_focus_handles: Vec<FocusHandle>,
     /// The keyword colour layers painted in the task box for the selected harness.
     prompt_keyword_stops: Vec<usize>,
     /// The model last picked inside a session of each harness, applied when
     /// the next session of that harness starts.
     remembered_models: HashMap<Harness, SharedString>,
+    remembered_model_labels: HashMap<Harness, SharedString>,
     model_catalogs: HashMap<Harness, ThreadOption>,
     model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
     probed_model_harnesses: HashSet<Harness>,
@@ -708,7 +720,11 @@ impl AgentsWindow {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
+                    this.visit_watched_session(window, cx);
                 }
+            }),
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.visit_watched_session(window, cx)
             }),
             // Without a focus neither the keys nor the buttons of this window would do anything.
             cx.on_focus_lost(window, |this, window, cx| {
@@ -730,17 +746,6 @@ impl AgentsWindow {
         });
         let remembered = load_remembered_choices(cx);
         let remembered_sidebar = load_remembered_sidebar(cx);
-        let harness_focus_handles = Harness::ALL
-            .iter()
-            .map(|_| cx.focus_handle().tab_stop(true))
-            .collect::<Vec<_>>();
-        for handle in &harness_focus_handles {
-            cx.on_focus_in(handle, window, |_, _, cx| cx.notify())
-                .detach();
-            cx.on_focus_out(handle, window, |_, _, _, cx| cx.notify())
-                .detach();
-        }
-
         let mut this = Self {
             app_state,
             services,
@@ -770,9 +775,9 @@ impl AgentsWindow {
             harnesses_detected: false,
             start_when_detected: false,
             selected_harness: remembered.harness.unwrap_or(Harness::ALL[0]),
-            harness_focus_handles,
             prompt_keyword_stops: Vec::new(),
             remembered_models: remembered.models,
+            remembered_model_labels: remembered.model_labels,
             model_catalogs: HashMap::new(),
             model_menu: PopoverMenuHandle::default(),
             probed_model_harnesses: HashSet::new(),
@@ -1177,11 +1182,37 @@ impl AgentsWindow {
     }
 
     fn remember_model(&mut self, harness: Harness, model: SharedString, cx: &mut Context<Self>) {
-        if self.remembered_models.get(&harness) == Some(&model) {
+        if self.remembered_models.get(&harness) != Some(&model) {
+            remember(model_key(harness), model.to_string(), cx);
+            self.remembered_models.insert(harness, model);
+            self.forget_model_label(harness, cx);
+        }
+        self.remember_model_label(harness, cx);
+    }
+
+    fn remember_model_label(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        let Some(model) = self.remembered_models.get(&harness) else {
+            return;
+        };
+        let Some(catalog) = self
+            .model_catalogs
+            .get(&harness)
+            .filter(|catalog| catalog.choices.iter().any(|choice| &choice.value == model))
+        else {
+            return;
+        };
+        let label = model_button_label(&catalog.choices, model).text();
+        if self.remembered_model_labels.get(&harness) == Some(&label) {
             return;
         }
-        remember(model_key(harness), model.to_string(), cx);
-        self.remembered_models.insert(harness, model);
+        remember(model_label_key(harness), label.to_string(), cx);
+        self.remembered_model_labels.insert(harness, label);
+    }
+
+    fn forget_model_label(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        if self.remembered_model_labels.remove(&harness).is_some() {
+            forget(model_label_key(harness), cx);
+        }
     }
 
     fn choose_start_model(
@@ -1194,6 +1225,7 @@ impl AgentsWindow {
         if value.is_empty() {
             if self.remembered_models.remove(&harness).is_some() {
                 forget(model_key(harness), cx);
+                self.forget_model_label(harness, cx);
             }
         } else {
             self.remember_model(harness, value, cx);
@@ -1217,7 +1249,11 @@ impl AgentsWindow {
         {
             choices.push(OptionChoice {
                 value: SharedString::clone(remembered),
-                name: SharedString::clone(remembered),
+                name: SharedString::clone(
+                    self.remembered_model_labels
+                        .get(&harness)
+                        .unwrap_or(remembered),
+                ),
                 description: None,
                 group: None,
             });
@@ -1249,7 +1285,11 @@ impl AgentsWindow {
             if self.probing_model_harness != Some(harness)
                 && let Some(remembered) = self.remembered_models.get(&harness)
             {
-                return SharedString::clone(remembered);
+                return SharedString::clone(
+                    self.remembered_model_labels
+                        .get(&harness)
+                        .unwrap_or(remembered),
+                );
             }
             return DEFAULT_MODEL_LABEL.into();
         };
@@ -1361,6 +1401,7 @@ impl AgentsWindow {
                 }
                 if let Some(model) = model {
                     this.model_catalogs.insert(harness, model);
+                    this.remember_model_label(harness, cx);
                 }
                 if this.model_menu.is_deployed() {
                     let window_handle = this.window_handle;
@@ -1396,6 +1437,7 @@ impl AgentsWindow {
             && self.model_catalogs.get(&harness) != Some(option)
         {
             self.model_catalogs.insert(harness, option.clone());
+            self.remember_model_label(harness, cx);
         }
         let Some(previous) = previous else {
             return;
@@ -1816,6 +1858,9 @@ impl AgentsWindow {
             PastSession::from(&stored),
             cx,
         );
+        thread.update(cx, |thread, _| {
+            thread.restore_options(stored.choices.clone())
+        });
         self.insert_session(
             stored.id,
             SessionHistory::from(&stored),
@@ -2040,7 +2085,7 @@ impl AgentsWindow {
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("{verb} {}?", session.title(cx)),
+            &format!("{verb} “{}”?", session.title(cx)),
             Some(detail),
             &[button, "Cancel"],
             cx,
@@ -2052,6 +2097,22 @@ impl AgentsWindow {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    fn visit_watched_session(&self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() || !window.is_visible() {
+            return;
+        }
+        let Some(activity_id) = self
+            .active_session
+            .and_then(|id| self.session(id))
+            .map(|session| session.activity_id)
+        else {
+            return;
+        };
+        cx.update_default_global::<AgentActivity, _>(|activity, _| {
+            activity.visit_session(activity_id)
+        });
     }
 
     fn restore_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
@@ -2224,6 +2285,7 @@ impl AgentsWindow {
         };
         let session_id = SharedString::from(session_id.to_string());
         let title = Some(thread.title.clone()).filter(|title| title != thread::UNTITLED);
+        let choices = thread.chosen_options();
         let history = session.history.clone();
         let stored = match self.store.read(cx).entry(id) {
             Some(stored) => ThreadMetadata {
@@ -2232,6 +2294,11 @@ impl AgentsWindow {
                 title_override: history.title_override,
                 interacted_at: history.last_interaction,
                 archived: false,
+                choices: if choices.is_empty() {
+                    stored.choices.clone()
+                } else {
+                    choices
+                },
                 ..stored.clone()
             },
             None => ThreadMetadata {
@@ -2247,9 +2314,30 @@ impl AgentsWindow {
                 created_at: history.created_at,
                 interacted_at: history.last_interaction,
                 archived: false,
+                choices,
             },
         };
         self.store.update(cx, |store, cx| store.save(stored, cx));
+    }
+
+    fn save_choices(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let thread = session.thread.read(cx);
+        if thread.status == ThreadStatus::Starting {
+            return;
+        }
+        let choices = thread.chosen_options();
+        let is_new = self
+            .store
+            .read(cx)
+            .entry(id)
+            .is_some_and(|stored| stored.choices != choices);
+        if is_new && !choices.is_empty() {
+            self.store
+                .update(cx, |store, cx| store.set_choices(id, choices, cx));
+        }
     }
 
     /// Notes that the user wrote to the agent or answered it.
@@ -2927,7 +3015,10 @@ impl AgentsWindow {
                         this.follow_session_change(id, session_id, *change, cx);
                         return;
                     }
-                    ThreadEvent::OptionsChanged => this.note_session_model(id, cx),
+                    ThreadEvent::OptionsChanged => {
+                        this.note_session_model(id, cx);
+                        this.save_choices(id, cx);
+                    }
                     ThreadEvent::StatusChanged
                     | ThreadEvent::TitleChanged
                     | ThreadEvent::TurnFinished => {}
@@ -2948,6 +3039,9 @@ impl AgentsWindow {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| {
                         activity.session_turn_finished(activity_id)
                     });
+                }
+                if this.active_session == Some(id) {
+                    this.visit_watched_session(window, cx);
                 }
                 let stopped = matches!(&status, Some(status) if !is_alive(status));
                 // A turn or a stopped agent spends subscription usage, so the
@@ -3098,6 +3192,15 @@ impl AgentsWindow {
         let multiple = unanswered.len() > 1;
         let mut unanswered = if multiple { unanswered } else { Vec::new() };
         let model = session.model.clone();
+        let choices = match thread.chosen_options() {
+            choices if choices.is_empty() => self
+                .store
+                .read(cx)
+                .entry(id)
+                .map(|stored| stored.choices.clone())
+                .unwrap_or_default(),
+            choices => choices,
+        };
         // A stored conversation is never given up for a new session, even by an agent that does
         // not say that it can load it.
         let stored = thread.stored_session().or_else(|| {
@@ -3126,7 +3229,11 @@ impl AgentsWindow {
         let thread = match (message, stored) {
             // A message the agent never answered is sent again, to a new session.
             (Some(message), _) => self.resend(options, message, cx),
-            (None, Some(stored)) => self.restore_thread(options, stored, cx),
+            (None, Some(stored)) => {
+                let thread = self.restore_thread(options, stored, cx);
+                thread.update(cx, |thread, _| thread.restore_options(choices));
+                thread
+            }
             (None, None) => self.start_thread(options, None, cx),
         };
         if multiple {
@@ -3343,14 +3450,19 @@ impl AgentsWindow {
             .gap_2()
             .opacity(ui::frame_content_opacity(window.is_window_active()))
             .child(
-                h_flex()
-                    .flex_1()
-                    .gap_1()
-                    .child(self.render_toggle_sidebar_button(cx))
-                    .child(Self::render_new_session_button(cx)),
+                h_flex().flex_1().child(
+                    title_capsule(cx)
+                        .child(self.render_toggle_sidebar_button(cx))
+                        .child(Self::render_new_session_button(cx)),
+                ),
             )
             .children(title)
-            .child(h_flex().flex_1().gap_1().justify_end().children(actions))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .justify_end()
+                    .children(actions.map(|actions| title_capsule(cx).child(actions))),
+            )
     }
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3492,20 +3604,7 @@ impl AgentsWindow {
         )
     }
 
-    fn harness_focus_handle(&self, harness: Harness) -> &FocusHandle {
-        let index = Harness::ALL
-            .iter()
-            .position(|candidate| *candidate == harness)
-            .unwrap_or(0);
-        &self.harness_focus_handles[index]
-    }
-
-    fn render_harness_button(
-        &self,
-        harness: Harness,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_harness_button(&self, harness: Harness, cx: &mut Context<Self>) -> AnyElement {
         let selected = harness == self.selected_harness;
         let missing = self.harnesses_detected && !self.is_installed(harness);
         let color = if selected {
@@ -3513,9 +3612,6 @@ impl AgentsWindow {
         } else {
             Color::Muted
         };
-        let focus_handle = self.harness_focus_handle(harness).clone();
-        let focused =
-            window.focused(cx).as_ref() == Some(&focus_handle) && window.last_input_was_keyboard();
         let button = Button::new(
             SharedString::from(format!("harness-{}", harness.program())),
             harness.name(),
@@ -3533,6 +3629,8 @@ impl AgentsWindow {
         .toggle_state(selected)
         .selected_style(ButtonStyle::Filled)
         .selected_label_color(Color::Default)
+        .tab_index(0isize)
+        .focus_ring()
         .when(missing, |this| {
             this.tooltip(Tooltip::text(format!(
                 "{} is not installed. Install it with: {}",
@@ -3542,33 +3640,8 @@ impl AgentsWindow {
         })
         .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
         div()
-            .id(SharedString::from(format!(
-                "harness-pill-{}",
-                harness.program()
-            )))
             .debug_selector(move || format!("harness-pill-{}", harness.program()))
-            .relative()
             .when(missing, |this| this.opacity(0.45))
-            .track_focus(&focus_handle)
-            .tab_index(0isize)
-            .when(focused, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top(px(-2.))
-                        .left(px(-2.))
-                        .right(px(-2.))
-                        .bottom(px(-2.))
-                        .rounded(COMPOSER_CONTROL_RADIUS + px(2.))
-                        .border(px(2.))
-                        .border_color(cx.theme().colors().border_focused),
-                )
-            })
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.is_keyboard() {
-                    this.select_harness(harness, cx);
-                }
-            }))
             .child(button)
             .into_any_element()
     }
@@ -3610,6 +3683,7 @@ impl AgentsWindow {
                             .label_size(LabelSize::Small)
                             .truncate(true)
                             .tab_index(0isize)
+                            .focus_ring()
                             .end_icon(
                                 Icon::new(IconName::ChevronDown)
                                     .size(IconSize::XSmall)
@@ -3644,6 +3718,7 @@ impl AgentsWindow {
                 Button::new("agent-folder", label)
                     .style(ButtonStyle::Subtle)
                     .tab_index(0isize)
+                    .focus_ring()
                     .label_size(LabelSize::Small)
                     .start_icon(
                         Icon::new(IconName::Folder)
@@ -3719,6 +3794,7 @@ impl AgentsWindow {
                 Button::new("agent-checkout", label)
                     .style(ButtonStyle::Subtle)
                     .tab_index(0isize)
+                    .focus_ring()
                     .label_size(LabelSize::Small)
                     .start_icon(
                         Icon::new(IconName::GitBranch)
@@ -3781,10 +3857,10 @@ impl AgentsWindow {
             })
     }
 
-    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let harness_buttons = Harness::ALL
             .iter()
-            .map(|harness| self.render_harness_button(*harness, window, cx))
+            .map(|harness| self.render_harness_button(*harness, cx))
             .collect::<Vec<_>>();
         let missing_harness = (self.harnesses_detected
             && !self.is_installed(self.selected_harness))
@@ -3846,6 +3922,7 @@ impl AgentsWindow {
                             .size(ButtonSize::Medium)
                             .disabled(starting)
                             .tab_index(0isize)
+                            .focus_ring()
                             .key_binding(KeyBinding::for_action_in(
                                 &StartSession,
                                 &self.focus_handle,
@@ -4162,7 +4239,7 @@ async fn resolve_checkout(
 
 impl AgentsWindow {
     /// The active session, or the page that starts one.
-    fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.active_session() {
             // Not cached: a cached view draws all views in it again with it, and this one only
             // places the transcript, the composer and the inspector, which are cached.
@@ -4178,7 +4255,7 @@ impl AgentsWindow {
             let page = self.render_unloaded_session(cx).into_any_element();
             return ui::island(page, cx).into_any_element();
         }
-        let start_page = self.render_composer(window, cx).into_any_element();
+        let start_page = self.render_composer(cx).into_any_element();
         ui::island(start_page, cx).into_any_element()
     }
 }
@@ -4204,15 +4281,13 @@ impl AgentsContent {
 }
 
 impl Render for AgentsContent {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.render_count += 1;
         }
         match self.agents_window.upgrade() {
-            Some(agents_window) => {
-                agents_window.update(cx, |this, cx| this.render_content(window, cx))
-            }
+            Some(agents_window) => agents_window.update(cx, |this, cx| this.render_content(cx)),
             None => Empty.into_any_element(),
         }
     }
@@ -4367,6 +4442,15 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
 
 /// The glass card both composers are drawn on — the new session page's and a session's — and
 /// the other cards that float with them.
+fn title_capsule(cx: &App) -> Div {
+    ui::frame_capsule(cx)
+        .h_flex()
+        .flex_none()
+        .h(ui::utils::title_bar_widget_height(cx))
+        .px_0p5()
+        .gap_0p5()
+}
+
 pub(crate) fn composer_card(cx: &App) -> Div {
     v_flex().w_full().composer_surface(cx)
 }

@@ -367,7 +367,7 @@ impl ThreadView {
     /// again.
     pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
-            let hide = self.review_open && inspector.read(cx).is_tree_requested();
+            let hide = self.review_open && inspector.read(cx).shows_tree(window);
             inspector.update(cx, |inspector, cx| {
                 inspector.request_tree(!hide, window, cx)
             });

@@ -11,6 +11,8 @@ use crate::{
     ToolbarWidgetColors, prelude::*, ui_density,
 };
 
+const FOCUS_RING_WIDTH: Pixels = px(2.);
+
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
 pub trait SelectableButton: Toggleable {
     fn selected_style(self, style: ButtonStyle) -> Self;
@@ -539,6 +541,7 @@ pub struct ButtonLike {
     )>,
     children: SmallVec<[AnyElement; 2]>,
     focus_handle: Option<FocusHandle>,
+    focus_ring: bool,
 }
 
 impl ButtonLike {
@@ -578,7 +581,13 @@ impl ButtonLike {
             layer: None,
             tab_index: None,
             focus_handle: None,
+            focus_ring: false,
         }
+    }
+
+    pub fn focus_ring(mut self) -> Self {
+        self.focus_ring = true;
+        self
     }
 
     pub fn new_rounded_left(id: impl Into<ElementId>) -> Self {
@@ -836,6 +845,24 @@ impl RenderOnce for ButtonLike {
         } else {
             style.enabled(self.layer, cx).background
         };
+        let has_focus_ring = self.focus_ring;
+        let focus_handle = self.focus_handle.or_else(|| {
+            has_focus_ring.then(|| {
+                window
+                    .use_keyed_state((self.id.clone(), "focus-ring"), cx, |_, cx| {
+                        cx.focus_handle()
+                    })
+                    .read(cx)
+                    .clone()
+                    .tab_index(self.tab_index.unwrap_or_default())
+                    .tab_stop(self.tab_index.is_some() && !self.disabled)
+            })
+        });
+        let shows_focus_ring = has_focus_ring
+            && window.last_input_was_keyboard()
+            && focus_handle
+                .as_ref()
+                .is_some_and(|focus_handle| focus_handle.is_focused(window));
 
         self.base
             .h_flex()
@@ -864,7 +891,7 @@ impl RenderOnce for ButtonLike {
                 // move focus outside the view.
                 this.tab_index(tab_index).tab_stop(!self.disabled)
             })
-            .when_some(self.focus_handle, |this, focus_handle| {
+            .when_some(focus_handle, |this, focus_handle| {
                 this.track_focus(&focus_handle)
             })
             .font_ui(cx)
@@ -921,7 +948,9 @@ impl RenderOnce for ButtonLike {
                 this.cursor(self.cursor_style)
                     .hover(focus_color)
                     .map(|this| {
-                        if is_outlined {
+                        if has_focus_ring {
+                            this
+                        } else if is_outlined {
                             this.focus_visible(|s| {
                                 s.border_color(cx.theme().colors().border_focused)
                             })
@@ -985,6 +1014,19 @@ impl RenderOnce for ButtonLike {
                 this
             })
             .children(self.children)
+            .when(shows_focus_ring, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(-FOCUS_RING_WIDTH)
+                        .left(-FOCUS_RING_WIDTH)
+                        .right(-FOCUS_RING_WIDTH)
+                        .bottom(-FOCUS_RING_WIDTH)
+                        .rounded(corner_radius + FOCUS_RING_WIDTH)
+                        .border(FOCUS_RING_WIDTH)
+                        .border_color(cx.theme().colors().border_focused),
+                )
+            })
     }
 }
 

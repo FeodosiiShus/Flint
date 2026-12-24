@@ -536,7 +536,6 @@ async fn a_message_sent_now_ends_the_turn_and_goes_first(cx: &mut TestAppContext
 async fn a_failed_turn_is_reported_as_an_error_not_a_finished_turn(cx: &mut TestAppContext) {
     let turns = Arc::new(Mutex::new(0));
     let launcher = agent({
-        let turns = turns.clone();
         move |message, agent| {
             if method(message) != Some("session/prompt") {
                 return false;
@@ -828,6 +827,39 @@ async fn a_cleared_conversation_keeps_the_queued_messages(cx: &mut TestAppContex
     assert_eq!(queued(&thread, cx), ["second"]);
     thread.read_with(cx, |thread, _| assert!(thread.queue().is_paused()));
     assert_eq!(sent_texts(&launcher), ["first"]);
+}
+
+#[gpui::test]
+async fn a_command_sent_during_a_turn_waits_for_its_end(cx: &mut TestAppContext) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "status", "description": "Show the status"},
+            {"name": "flint-tree", "description": "Flint's own"}]}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            thread
+                .commands
+                .iter()
+                .any(|command| command.name == "status")
+        );
+        assert!(
+            !thread
+                .commands
+                .iter()
+                .any(|command| command.name.starts_with("flint-"))
+        );
+    });
+    send(&thread, "first", cx);
+    send(&thread, "/status all", cx);
+    assert!(requests(&launcher, "_session/steering").is_empty());
+    assert_eq!(queued(&thread, cx), ["/status all"]);
+    end_turn(&launcher, cx);
+    assert_eq!(sent_texts(&launcher), ["first", "/status all"]);
 }
 
 fn agent_that_steers_late() -> (Arc<FakeLauncher>, Arc<Mutex<Option<Value>>>) {

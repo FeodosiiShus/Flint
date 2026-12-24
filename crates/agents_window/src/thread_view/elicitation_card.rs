@@ -4,13 +4,14 @@
 
 use editor::Editor;
 use gpui::{Entity, FocusHandle, Focusable, WeakEntity};
+use markdown::{Markdown, MarkdownElement};
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 
-use super::named;
+use super::{links, named};
 use crate::{
     composer_card,
-    text_style::{AgentText, StyledAgentText as _, text_field},
+    text_style::{AgentText, StyledAgentText as _, markdown_style, text_field},
     thread::{
         AgentThread,
         elicitation::{
@@ -22,6 +23,7 @@ use crate::{
 pub struct ElicitationCard {
     thread: WeakEntity<AgentThread>,
     elicitation: Elicitation,
+    message: Entity<Markdown>,
     pub(super) values: Vec<FieldValue>,
     /// The editor of each text or number field.
     pub(super) text_editors: Vec<Option<Entity<Editor>>>,
@@ -70,9 +72,16 @@ impl ElicitationCard {
                 })
             }));
         }
+        let message = if elicitation.message.is_empty() {
+            SharedString::from("The agent asks")
+        } else {
+            elicitation.message.clone()
+        };
+        let message = cx.new(|cx| Markdown::new(message, None, None, cx));
         Self {
             thread,
             elicitation,
+            message,
             values,
             text_editors,
             other_editors,
@@ -364,8 +373,18 @@ fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
 }
 
 impl Render for ElicitationCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = self.elicitation.message.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let thread = self.thread.clone();
+        let message = MarkdownElement::new(
+            self.message.clone(),
+            markdown_style(AgentText::Body, window, cx),
+        )
+        .on_url_click(move |url, window, cx| {
+            if let Some(thread) = thread.upgrade() {
+                let directory = thread.read(cx).directory.clone();
+                links::open(&url, &directory, window, cx);
+            }
+        });
         let from_subagent = self
             .elicitation
             .session_id
@@ -523,11 +542,13 @@ impl Render for ElicitationCard {
                                         .color(Color::Muted),
                                 )
                             })
-                            .child(Label::new(if message.is_empty() {
-                                SharedString::from("The agent asks")
-                            } else {
-                                message
-                            })),
+                            .child(
+                                div()
+                                    .debug_selector(|| "elicitation-message".into())
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(message),
+                            ),
                     ),
             )
             .child(actions)

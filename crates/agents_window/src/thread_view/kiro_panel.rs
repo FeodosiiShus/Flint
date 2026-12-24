@@ -36,7 +36,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.is_kiro(cx) || text.trim() != "/chat" {
+        if !self.is_kiro(cx) || !matches!(text.trim(), "/chat" | "/resume") {
             return false;
         }
         if self.thread.read(cx).can_resume() {
@@ -470,7 +470,7 @@ impl ComposerArea {
                         ToggleState::Unselected
                     },
                 )
-                .label("Trust all tools for this session (/tools trust-all)")
+                .label("Trust all tools for this session (/tools trust-all, needs Autopilot)")
                 .label_position(SwitchLabelPosition::End)
                 .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
                     let trust = *state == ToggleState::Selected;
@@ -1460,17 +1460,17 @@ mod tests {
     }
 
     #[test]
-    fn kiro_consent_prefers_resource_over_triggering_resource() {
+    fn kiro_consent_answers_for_the_part_kiro_asks_about() {
         let meta = json!({"kiro": {"consent": {
-            "resource": "direct",
-            "triggeringResource": "fallback",
+            "resource": "cd src && ls",
+            "triggeringResource": "ls",
             "persistableConsent": false
         }}})
         .as_object()
         .cloned()
         .unwrap_or_default();
         let consent = Consent::from_request_meta(Some(&meta)).expect("consent");
-        assert_eq!(consent.resource.as_deref(), Some("direct"));
+        assert_eq!(consent.resource.as_deref(), Some("ls"));
         assert!(!consent.persistable);
     }
 

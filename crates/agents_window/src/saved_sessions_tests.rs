@@ -235,6 +235,48 @@ fn double_click(window: &mut TestWindow, selector: &str) {
     }
 }
 
+#[gpui::test]
+async fn a_reopened_session_asks_for_approval_as_it_did(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::ClaudeCode, |_, _| false), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    let mode = |window: &TestWindow| {
+        window.view.read_with(&window.cx, |this, cx| {
+            this.active_session().and_then(|session| {
+                let thread = session.thread.read(cx);
+                Some(thread.option(OptionCategory::Mode)?.current.to_string())
+            })
+        })
+    };
+    window.view.update(&mut window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.clone();
+        thread.update(cx, |thread, cx| {
+            let mode = thread
+                .option(OptionCategory::Mode)
+                .expect("the modes")
+                .id
+                .clone();
+            thread.set_option(&mode, "plan".into(), cx);
+        });
+    });
+    window.cx.run_until_parked();
+    assert_eq!(mode(&window).as_deref(), Some("plan"));
+
+    let mut window = restart(window, agent(Harness::ClaudeCode, |_, _| false));
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    assert_eq!(
+        mode(&window).as_deref(),
+        Some("plan"),
+        "opening a session changes nothing about its approvals"
+    );
+}
+
 async fn a_session_survives_a_restart(harness: Harness, cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, agent(harness, |_, _| false), cx);
@@ -821,7 +863,7 @@ async fn a_double_click_renames_a_session(cx: &mut TestAppContext) {
 async fn session_and_history_rows_have_context_menus(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = agent(Harness::Codex, |_, _| false);
-    let mut window = open(app_state, launcher.clone(), cx);
+    let mut window = open(app_state, launcher, cx);
     let id = add_session(
         &window.view,
         Harness::Codex,

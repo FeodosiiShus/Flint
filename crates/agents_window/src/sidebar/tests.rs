@@ -736,6 +736,67 @@ async fn shift_backspace_archives_the_selected_session(cx: &mut TestAppContext) 
     );
 }
 
+fn activity(window: &TestWindow, id: ThreadId) -> Option<ui::ActivityIndicatorKind> {
+    window.sidebar().read_with(&window.cx, |sidebar, _| {
+        sidebar.summary(id).and_then(|session| session.activity)
+    })
+}
+
+fn bring_window_to_front(window: &mut TestWindow) {
+    window.cx.update(|window, _| window.activate_window());
+    window.draw();
+}
+
+#[gpui::test]
+async fn a_turn_the_user_watches_leaves_no_mark(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    bring_window_to_front(&mut window);
+    let first = window.add("/code/app", "first");
+    let second = window.add("/code/app", "second");
+
+    window.finish_turn(1);
+    assert_eq!(activity(&window, second), None);
+
+    window.finish_turn(0);
+    assert_eq!(
+        activity(&window, first),
+        Some(ui::ActivityIndicatorKind::Completed),
+        "that session is not shown"
+    );
+}
+
+#[gpui::test]
+async fn a_turn_that_ends_unwatched_is_marked_until_the_user_is_back(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    bring_window_to_front(&mut window);
+    let id = window.add("/code/app", "first");
+
+    window.cx.deactivate_window();
+    window.finish_turn(0);
+    assert_eq!(
+        activity(&window, id),
+        Some(ui::ActivityIndicatorKind::Completed)
+    );
+    bring_window_to_front(&mut window);
+    assert_eq!(activity(&window, id), None);
+
+    window.type_text("again");
+    window.press("enter");
+    window
+        .cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    window.finish_turn(0);
+    assert_eq!(
+        activity(&window, id),
+        Some(ui::ActivityIndicatorKind::Completed)
+    );
+    window
+        .cx
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    window.draw();
+    assert_eq!(activity(&window, id), None);
+}
+
 #[gpui::test]
 async fn the_sidebar_hides_and_comes_back(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);

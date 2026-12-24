@@ -19,8 +19,8 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, OptionChoice, SessionChange, SlashCommand, ThreadEntry,
-    ThreadEvent, ThreadOption, ToolFailure,
+    AgentThread, ComputedDiff, OptionCategory, OptionChoice, SessionChange, SlashCommand,
+    ThreadEntry, ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
     activity::{Loading, LoadingEnd, SentMessage},
     message_queue::UserMessage,
 };
@@ -32,6 +32,9 @@ const STEERING_MARKER_START: &str = "[STEERING ";
 const LONGEST_STEERING_MARKER: usize = 4096;
 const OPEN_URL_METHOD: &str = "_kiro/openExternalUrl";
 const FORK_METHOD: &str = "session/fork";
+const WRITE_FILE_TITLE: &str = "Write File";
+const TURN_APPROVAL: &str = "turn_approval";
+const REVIEW_TITLE: &str = "Review changes";
 /// The sign-in Kiro lists when no one is logged in.
 const KIRO_LOGIN: &str = "kiro-login";
 /// The session option that lets Kiro run tools without asking.
@@ -434,7 +437,7 @@ impl Consent {
         let text = |key: &str| text(consent, key);
         Some(Self {
             capability: text("capability"),
-            resource: text("resource").or_else(|| text("triggeringResource")),
+            resource: text("triggeringResource").or_else(|| text("resource")),
             workspace_root: text("workspaceRoot"),
             persistable: consent
                 .get("persistableConsent")
@@ -1490,10 +1493,7 @@ impl AgentThread {
                     notice = Some((message.to_string(), true));
                 }
             }
-            "summarization_started" if !replayed => {
-                kiro.compacting = true;
-                notice = Some(("Compacting the conversation…".into(), false));
-            }
+            "summarization_started" if !replayed => kiro.compacting = true,
             "summarization_completed" if !replayed => {
                 kiro.compacting = false;
                 notice = Some(("Compacted the conversation.".into(), false));
@@ -1708,7 +1708,7 @@ impl AgentThread {
         scope: ConsentScope,
         cx: &mut Context<Self>,
     ) {
-        let meta = self
+        let chosen = self
             .permissions
             .iter()
             .find(|permission| &permission.request_id == request_id)
@@ -1717,14 +1717,103 @@ impl AgentThread {
                     .options
                     .iter()
                     .find(|option| option.option_id == option_id)?;
-                Some(
-                    permission
-                        .consent
-                        .as_ref()?
-                        .response_meta(option.kind, scope),
-                )
+                Some((permission, option.kind))
             });
+        let meta = chosen.and_then(|(permission, kind)| {
+            Some(permission.consent.as_ref()?.response_meta(kind, scope))
+        });
+        if let Some((tool_call_id, kind)) =
+            chosen.map(|(permission, kind)| (permission.tool_call_id.clone(), kind))
+        {
+            self.settle_kiro_review(&tool_call_id, kind);
+        }
         self.answer_permission_with_meta(request_id, Some(option_id), meta, cx);
+    }
+
+    fn settle_kiro_review(&mut self, tool_call_id: &str, answer: schema::PermissionOptionKind) {
+        if !self.tool(tool_call_id).is_some_and(is_kiro_review) {
+            return;
+        }
+        let accepted = matches!(
+            answer,
+            schema::PermissionOptionKind::AllowOnce | schema::PermissionOptionKind::AllowAlways
+        );
+        if let Some(tool) = self.entries.tool_mut(tool_call_id) {
+            tool.status = if accepted {
+                schema::ToolCallStatus::Completed
+            } else {
+                schema::ToolCallStatus::Failed
+            };
+            tool.failure = (!accepted).then_some(ToolFailure::Denied);
+            self.changed_files_are_stale = true;
+        }
+    }
+
+    pub(super) fn prepare_kiro_permission(&self, request: &mut schema::RequestPermissionRequest) {
+        if self.kiro.is_none() {
+            return;
+        }
+        let review = request
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("kiro"))
+            .filter(|kiro| kiro.get("type").and_then(Value::as_str) == Some(TURN_APPROVAL));
+        if let Some(review) = review {
+            self.describe_kiro_review(review, &mut request.tool_call.fields);
+            return;
+        }
+        let previous = self.kiro_tool(&request.tool_call.tool_call_id.0);
+        if let Some(update) = kiro_edit_tool_update(&request.tool_call, previous) {
+            request.tool_call = update;
+        }
+    }
+
+    fn describe_kiro_review(&self, review: &Value, fields: &mut schema::ToolCallUpdateFields) {
+        let mut names: Vec<&str> = Vec::new();
+        let mut tool_call_ids: Vec<&str> = Vec::new();
+        for file in review
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = file
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|path| Path::new(path).file_name())
+                .and_then(|name| name.to_str())
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+            if let Some(id) = file.get("toolCallId").and_then(Value::as_str)
+                && !tool_call_ids.contains(&id)
+            {
+                tool_call_ids.push(id);
+            }
+        }
+        fields.raw_input = Some(review.clone());
+        if !names.is_empty() {
+            fields.title = Some(format!("{REVIEW_TITLE}: {}", names.join(", ")));
+        }
+        let diffs = tool_call_ids
+            .into_iter()
+            .filter_map(|id| self.kiro_tool(id))
+            .flat_map(|tool| tool.diffs.iter())
+            .map(|diff| schema::ToolCallContent::Diff(sent_diff(diff)))
+            .collect::<Vec<_>>();
+        if !diffs.is_empty() {
+            fields.content = Some(diffs);
+        }
+    }
+
+    fn kiro_tool(&self, id: &str) -> Option<&ToolEntry> {
+        self.tool(id).or_else(|| {
+            self.children
+                .iter()
+                .flat_map(|child| child.tools())
+                .find(|tool| tool.id.as_ref() == id)
+        })
     }
 
     pub fn set_trust_all_tools(&mut self, trust: bool, cx: &mut Context<Self>) {
@@ -1733,10 +1822,12 @@ impl AgentThread {
         }
         self.set_kiro_auto_approval(trust, cx);
         self.push_notice(
-            if trust {
-                "All tools are now trusted for this session. Tools will run without approval prompts."
-            } else {
+            if !trust {
                 "Tools ask for approval again."
+            } else if self.kiro_autopilot_off() {
+                "Trusting all tools needs Autopilot. This session is Supervised, so tools still ask for approval until you switch to Autopilot."
+            } else {
+                "All tools are now trusted for this session. Tools will run without approval prompts."
             },
             false,
         );
@@ -1783,7 +1874,35 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) {
         self.ensure_kiro_subagent(subtask_id.clone(), None, None, cx);
+        let update = self.with_kiro_child_diffs(&subtask_id, update);
         self.apply_child_update(&subtask_id, update, cx);
+    }
+
+    fn with_kiro_child_diffs(
+        &self,
+        subtask_id: &str,
+        update: schema::SessionUpdate,
+    ) -> schema::SessionUpdate {
+        let previous = |id: &schema::ToolCallId| {
+            self.children
+                .get(subtask_id)
+                .and_then(|child| child.tools().find(|tool| tool.id.as_ref() == id.0.as_ref()))
+        };
+        match update {
+            schema::SessionUpdate::ToolCall(mut tool_call) => {
+                if let Some(content) =
+                    kiro_call_content(&tool_call, previous(&tool_call.tool_call_id))
+                {
+                    tool_call.content = content;
+                }
+                schema::SessionUpdate::ToolCall(tool_call)
+            }
+            schema::SessionUpdate::ToolCallUpdate(update) => {
+                let restored = kiro_edit_tool_update(&update, previous(&update.tool_call_id));
+                schema::SessionUpdate::ToolCallUpdate(restored.unwrap_or(update))
+            }
+            other => other,
+        }
     }
 
     pub(super) fn apply_kiro_tool_call(
@@ -1803,9 +1922,8 @@ impl AgentThread {
             return true;
         }
         let Some(subtask_id) = tool_subtask_id(tool_call.meta.as_ref()) else {
-            if let Some(content) =
-                kiro_edit_content(tool_call.content.clone(), tool_call.raw_input.as_ref())
-            {
+            let previous = self.tool(&tool_call.tool_call_id.0);
+            if let Some(content) = kiro_call_content(tool_call, previous) {
                 let mut tool_call = tool_call.clone();
                 tool_call.content = content;
                 self.apply_kiro_replayed_tool_call(tool_call);
@@ -1883,7 +2001,7 @@ impl AgentThread {
             return true;
         }
         let Some(subtask_id) = meta_id else {
-            if let Some(update) = kiro_edit_tool_update(update) {
+            if let Some(update) = kiro_edit_tool_update(update, self.tool(&tool_call_id)) {
                 self.apply_kiro_replayed_tool_update(update, cx);
                 return true;
             }
@@ -2200,6 +2318,7 @@ impl AgentThread {
         let Some((name, args)) = parse_command(input) else {
             return false;
         };
+        let name = if name == "resume" { "chat" } else { name };
         if !COMMANDS.iter().any(|(known, _, _)| *known == name) {
             return false;
         }
@@ -2474,7 +2593,6 @@ impl AgentThread {
         if let Some(kiro) = self.kiro.as_mut() {
             kiro.compacting = true;
         }
-        self.push_notice("Compacting the conversation…", false);
         let finish = |this: &mut Self| {
             if let Some(kiro) = this.kiro.as_mut() {
                 kiro.compacting = false;
@@ -3092,39 +3210,108 @@ fn usage_percent(percent: f64) -> String {
     }
 }
 
-fn kiro_edit_diff(raw_input: Option<&Value>) -> Option<schema::Diff> {
+fn is_kiro_review(tool: &ToolEntry) -> bool {
+    tool.raw_input
+        .as_ref()
+        .and_then(|input| input.get("type"))
+        .and_then(Value::as_str)
+        == Some(TURN_APPROVAL)
+}
+
+fn kiro_edit_diff(title: Option<&str>, raw_input: Option<&Value>) -> Option<schema::Diff> {
     let input = raw_input?;
     let path = input
         .get("path")
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())?;
-    let new_text = input.get("newStr").and_then(Value::as_str)?;
-    let old_text = input.get("oldStr").and_then(Value::as_str);
-    Some(
-        schema::Diff::new(path.to_string(), new_text.to_string())
-            .old_text(old_text.map(str::to_string)),
+    if let Some(new_text) = input.get("newStr").and_then(Value::as_str) {
+        let old_text = input.get("oldStr").and_then(Value::as_str);
+        return Some(
+            schema::Diff::new(path.to_string(), new_text.to_string())
+                .old_text(old_text.map(str::to_string)),
+        );
+    }
+    let written = input
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|_| title == Some(WRITE_FILE_TITLE))?;
+    Some(schema::Diff::new(path.to_string(), written.to_string()))
+}
+
+fn is_placeholder_diff(content: &schema::ToolCallContent) -> bool {
+    matches!(
+        content,
+        schema::ToolCallContent::Diff(diff)
+            if diff.path.as_os_str().is_empty()
+                || diff.new_text.is_empty()
+                    && diff.old_text.as_ref().is_none_or(|old| old.is_empty())
     )
 }
 
-fn kiro_edit_content(
-    content: Vec<schema::ToolCallContent>,
-    raw_input: Option<&Value>,
-) -> Option<Vec<schema::ToolCallContent>> {
-    if content
-        .iter()
-        .any(|content| matches!(content, schema::ToolCallContent::Diff(_)))
-    {
-        return None;
-    }
-    let mut content = content;
-    content.push(schema::ToolCallContent::Diff(kiro_edit_diff(raw_input)?));
-    Some(content)
+fn sent_diff(diff: &ComputedDiff) -> schema::Diff {
+    schema::Diff::new(diff.file.path.clone(), diff.file.new_text.clone())
+        .old_text(diff.file.old_text.clone())
 }
 
-fn kiro_edit_tool_update(update: &schema::ToolCallUpdate) -> Option<schema::ToolCallUpdate> {
+fn kiro_edit_content(
+    content: Option<&[schema::ToolCallContent]>,
+    title: Option<&str>,
+    raw_input: Option<&Value>,
+    previous: Option<&ToolEntry>,
+) -> Option<Vec<schema::ToolCallContent>> {
+    let given = content.unwrap_or_default();
+    let has_placeholder = given.iter().any(is_placeholder_diff);
+    let has_diff = given.iter().any(|content| {
+        matches!(content, schema::ToolCallContent::Diff(_)) && !is_placeholder_diff(content)
+    });
+    let title = title.or_else(|| previous.map(|tool| tool.title.as_ref()));
+    let restored = if has_diff {
+        Vec::new()
+    } else if let Some(diff) = kiro_edit_diff(title, raw_input) {
+        vec![diff]
+    } else {
+        match previous.filter(|_| content.is_some()) {
+            Some(tool) if !tool.diffs.is_empty() => tool.diffs.iter().map(sent_diff).collect(),
+            Some(tool) => kiro_edit_diff(title, tool.raw_input.as_ref())
+                .into_iter()
+                .collect(),
+            None => Vec::new(),
+        }
+    };
+    if restored.is_empty() && !has_placeholder {
+        return None;
+    }
+    Some(
+        given
+            .iter()
+            .filter(|content| !is_placeholder_diff(content))
+            .cloned()
+            .chain(restored.into_iter().map(schema::ToolCallContent::Diff))
+            .collect(),
+    )
+}
+
+fn kiro_call_content(
+    tool_call: &schema::ToolCall,
+    previous: Option<&ToolEntry>,
+) -> Option<Vec<schema::ToolCallContent>> {
+    kiro_edit_content(
+        Some(&tool_call.content),
+        Some(&tool_call.title),
+        tool_call.raw_input.as_ref(),
+        previous,
+    )
+}
+
+fn kiro_edit_tool_update(
+    update: &schema::ToolCallUpdate,
+    previous: Option<&ToolEntry>,
+) -> Option<schema::ToolCallUpdate> {
     let content = kiro_edit_content(
-        update.fields.content.clone().unwrap_or_default(),
+        update.fields.content.as_deref(),
+        update.fields.title.as_deref(),
         update.fields.raw_input.as_ref(),
+        previous,
     )?;
     let mut update = update.clone();
     update.fields.content = Some(content);

@@ -2043,3 +2043,303 @@ async fn kiro_live_tool_calls_keep_their_actions(cx: &mut TestAppContext) {
         );
     });
 }
+
+fn edit_call(tool_call_id: &str, title: &str, raw_input: Value, content: Value) -> Value {
+    json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool_call_id,
+        "title": title,
+        "kind": "edit",
+        "status": "pending",
+        "rawInput": raw_input,
+        "content": content,
+    })
+}
+
+fn text_result(tool_call_id: &str, text: &str) -> Value {
+    json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": tool_call_id,
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+    })
+}
+
+fn sum_edit() -> Value {
+    json!({"path": "/code/app/src/sum.py", "oldStr": "a - b\n", "newStr": "a + b\n"})
+}
+
+fn sum_diff() -> (PathBuf, Option<String>, String) {
+    (
+        PathBuf::from("/code/app/src/sum.py"),
+        Some("a - b\n".to_string()),
+        "a + b\n".to_string(),
+    )
+}
+
+fn diff_texts(tool: &crate::thread::ToolEntry) -> Vec<(PathBuf, Option<String>, String)> {
+    tool.diffs
+        .iter()
+        .map(|diff| {
+            (
+                diff.file.path.clone(),
+                diff.file.old_text.clone(),
+                diff.file.new_text.clone(),
+            )
+        })
+        .collect()
+}
+
+fn stop_trusting_tools(thread: &Entity<AgentThread>, cx: &mut TestAppContext) {
+    thread.update(cx, |thread, _| {
+        thread.kiro.as_mut().expect("kiro state").trust_all_tools = false;
+    });
+}
+
+#[gpui::test]
+async fn kiro_placeholder_diffs_give_way_to_the_edit_in_raw_input(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    stop_trusting_tools(&thread, cx);
+    let placeholder = json!([{"type": "diff", "path": "", "oldText": "", "newText": ""}]);
+    launcher.agent().update(
+        &session_id(),
+        edit_call(
+            "edit-call",
+            "Replace in File",
+            sum_edit(),
+            placeholder.clone(),
+        ),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("edit-call").expect("the edit tool");
+        assert_eq!(diff_texts(tool), [sum_diff()]);
+    });
+
+    launcher.agent().ask(
+        "edit-permission",
+        "session/request_permission",
+        json!({
+            "sessionId": session_id(),
+            "toolCall": {"toolCallId": "edit-call", "content": placeholder},
+            "options": [{"optionId": "accept", "name": "Allow", "kind": "allow_once"}],
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread
+            .permission_tool(&thread.permissions[0])
+            .expect("the asked tool");
+        assert_eq!(diff_texts(tool), [sum_diff()]);
+    });
+}
+
+#[gpui::test]
+async fn kiro_restored_edits_and_writes_keep_their_diffs(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        edit_call("edit-call", "Replace in File", sum_edit(), json!([])),
+    );
+    agent.update(&session, text_result("edit-call", "Replaced text"));
+    agent.update(
+        &session,
+        edit_call(
+            "write-call",
+            "Write File",
+            json!({"path": "/code/app/notes.txt", "text": "one"}),
+            json!([]),
+        ),
+    );
+    agent.update(&session, text_result("write-call", "Created the file"));
+    agent.update(
+        &session,
+        edit_call(
+            "append-call",
+            "Append to File",
+            json!({"path": "/code/app/notes.txt", "text": "two"}),
+            json!([]),
+        ),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let edit = thread.tool("edit-call").expect("the edit tool");
+        assert_eq!(diff_texts(edit), [sum_diff()]);
+        let write = thread.tool("write-call").expect("the write tool");
+        assert_eq!(
+            diff_texts(write),
+            [(
+                PathBuf::from("/code/app/notes.txt"),
+                None,
+                "one".to_string()
+            )]
+        );
+        let append = thread.tool("append-call").expect("the append tool");
+        assert!(append.diffs.is_empty(), "appended text is not the file");
+    });
+}
+
+#[gpui::test]
+async fn kiro_restored_subagent_edits_keep_their_diffs(cx: &mut TestAppContext) {
+    const SUBTASK: &str = "6569a746-fa31-4f7f-a294-4103143018b1";
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        subtask_spawn_call(SUBTASK, "spawn-call", "general-task-execution", "Fix it"),
+    );
+    let subtask_meta = json!({"kiro": {"agentSubtaskId": SUBTASK}});
+    let mut call = edit_call("child-edit", "Replace in File", sum_edit(), json!([]));
+    call["_meta"] = subtask_meta.clone();
+    agent.update(&session, call);
+    let mut result = text_result("child-edit", "Replaced text");
+    result["_meta"] = subtask_meta;
+    agent.update(&session, result);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread
+            .children
+            .get(SUBTASK)
+            .expect("the child session")
+            .tools()
+            .find(|tool| tool.id.as_ref() == "child-edit")
+            .expect("the child edit");
+        assert_eq!(diff_texts(tool), [sum_diff()]);
+    });
+}
+
+#[gpui::test]
+async fn kiro_reviews_name_their_files_and_end_with_the_answer(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    stop_trusting_tools(&thread, cx);
+    launcher.agent().update(
+        &session_id(),
+        edit_call("edit-call", "Replace in File", sum_edit(), json!([])),
+    );
+    let ask_review = |request: &str, review: &str| {
+        launcher.agent().ask(
+            request,
+            "session/request_permission",
+            json!({
+                "sessionId": session_id(),
+                "toolCall": {"toolCallId": review, "status": "pending", "title": "Review changes"},
+                "options": [
+                    {"optionId": "accept", "name": "Accept changes", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "Reject changes", "kind": "reject_once"},
+                ],
+                "_meta": {"kiro": {
+                    "type": "turn_approval",
+                    "executionId": "execution-1",
+                    "files": [{"path": "/code/app/src/sum.py", "toolCallId": "edit-call"}],
+                }},
+            }),
+        )
+    };
+    let answer = |option: &str, cx: &mut TestAppContext| {
+        thread.update(cx, |thread, cx| {
+            let request_id = thread.permissions[0].request_id.clone();
+            thread.answer_permission_in_scope(
+                &request_id,
+                schema::PermissionOptionId::new(option.to_string()),
+                ConsentScope::Session,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    };
+
+    ask_review("review-1", "turn_approval_1");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.permissions[0].title.as_ref(),
+            "Review changes: sum.py"
+        );
+        let review = thread
+            .permission_tool(&thread.permissions[0])
+            .expect("the review");
+        assert_eq!(diff_texts(review), [sum_diff()]);
+    });
+    answer("accept", cx);
+    thread.update(cx, |thread, _| thread.cancel_open_tools());
+    thread.read_with(cx, |thread, _| {
+        let review = thread.tool("turn_approval_1").expect("the review");
+        assert_eq!(review.status, schema::ToolCallStatus::Completed);
+    });
+
+    ask_review("review-2", "turn_approval_2");
+    cx.run_until_parked();
+    answer("reject", cx);
+    thread.read_with(cx, |thread, _| {
+        let review = thread.tool("turn_approval_2").expect("the review");
+        assert_eq!(review.status, schema::ToolCallStatus::Failed);
+        assert_eq!(review.failure, Some(crate::thread::ToolFailure::Denied));
+    });
+    assert_eq!(
+        answer_to(&launcher, "review-2").expect("answered")["result"]["outcome"]["optionId"],
+        json!("reject")
+    );
+}
+
+#[gpui::test]
+async fn kiro_says_trust_all_needs_autopilot_in_supervised(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    thread.update(cx, |thread, _| {
+        thread
+            .options
+            .iter_mut()
+            .find(|option| option.id == AUTOPILOT_OPTION)
+            .expect("the Autopilot option")
+            .current = "off".into();
+    });
+    send(&thread, "/tools trust-all", cx);
+    thread.read_with(cx, |thread, _| {
+        let (notice, _) = notices(thread).pop().expect("a notice");
+        assert!(notice.contains("needs Autopilot"), "{notice}");
+        assert!(!notice.contains("will run without approval"), "{notice}");
+    });
+}
+
+#[gpui::test]
+async fn kiro_resume_is_chat(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "/resume", cx);
+    assert_eq!(
+        thread.update(cx, |thread, _| thread.take_requested_kiro_tab()),
+        Some(KiroTab::Rewind)
+    );
+    assert!(requests(&launcher, "session/prompt").is_empty());
+}
+
+#[gpui::test]
+async fn kiro_compaction_shows_only_in_the_status(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "/compact", cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "session_info_update", "_meta": {"kiro": {
+            "kind": "summarization_started",
+        }}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.kiro().expect("kiro state").compacting);
+        let notices = notices(thread);
+        assert!(
+            notices
+                .iter()
+                .all(|(notice, _)| !notice.contains("Compacting")),
+            "{notices:?}"
+        );
+    });
+}

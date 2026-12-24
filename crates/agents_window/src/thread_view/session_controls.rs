@@ -27,6 +27,8 @@ use crate::{
     },
 };
 
+const LOADING_SESSIONS_TEXT: &str = "Loading past conversations…";
+
 actions!(
     agents_window,
     [
@@ -326,7 +328,7 @@ impl PickerDelegate for SessionPickerDelegate {
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(match &self.sessions {
-            None if self.loading.placeholder_visible() => "Loading past conversations…".into(),
+            None if self.loading.placeholder_visible() => LOADING_SESSIONS_TEXT.into(),
             None => return None,
             Some(Err(error)) => error.clone(),
             Some(Ok(_)) => "No matches".into(),
@@ -354,11 +356,10 @@ impl PickerDelegate for SessionPickerDelegate {
                     SharedString::from(format!("Could not list past conversations: {error:#}"))
                 });
                 picker
-                    .update(cx, |picker, cx| {
+                    .update_in(cx, |picker, window, cx| {
                         picker.delegate.sessions = Some(sessions);
                         picker.delegate.loading.set_loading(false, cx);
-                        picker.delegate.filter();
-                        cx.notify();
+                        picker.refresh(window, cx);
                     })
                     .ok();
             });
@@ -366,6 +367,29 @@ impl PickerDelegate for SessionPickerDelegate {
         self.filter();
         cx.notify();
         Task::ready(())
+    }
+
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let (selector, text): (_, SharedString) = match &self.sessions {
+            None if self.loading.placeholder_visible() => {
+                ("session-list-loading", LOADING_SESSIONS_TEXT.into())
+            }
+            Some(Err(error)) => ("session-list-error", error.clone()),
+            None | Some(Ok(_)) => return None,
+        };
+        Some(
+            named(selector, Label::new(text).color(Color::Muted))
+                .px_3()
+                .pb_2()
+                .into_any_element(),
+        )
     }
 
     fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
@@ -422,26 +446,24 @@ impl PickerDelegate for SessionPickerDelegate {
                     )
                 }
             };
-        Some(
-            ListItem::new(index)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(Label::new(title).truncate()))
-                        .children(detail.map(|detail| {
-                            Label::new(detail)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                        })),
-                )
-                .into_any_element(),
-        )
+        let item = ListItem::new(index)
+            .inset(true)
+            .spacing(ListItemSpacing::Sparse)
+            .toggle_state(selected)
+            .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Label::new(title).truncate()))
+                    .children(detail.map(|detail| {
+                        Label::new(detail)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                    })),
+            );
+        Some(named(format!("session-row-{index}"), item).into_any_element())
     }
 }
 

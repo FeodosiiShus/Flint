@@ -12,9 +12,18 @@
 //! effort changes through its `effort` config option between turns, so the
 //! raise is made there, before the turn, and undone after it.
 
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
+
+use agent_client_protocol_schema::v1::{self as schema, SessionUpdate};
 use gpui::{Context, SharedString};
 
-use super::{AgentThread, OptionCategory, OptionSource, ThreadOption, keywords};
+use super::{
+    AgentThread, OptionCategory, OptionSource, ThreadOption, keywords,
+    mentions::{mention_text, mentions},
+};
 use crate::harness::Harness;
 
 /// The effort Claude Code runs an `ultrathink` turn at.
@@ -69,6 +78,130 @@ pub fn ultrathink_level(option: &ThreadOption) -> Option<SharedString> {
 /// run.
 pub fn client_meta() -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([("terminal-auth".to_string(), serde_json::Value::Bool(true))])
+}
+
+const RESULT_ORIGIN_META: &str = "_claude/origin";
+
+#[derive(Debug, PartialEq)]
+pub(super) enum WorkSign<'a> {
+    Says,
+    Plans,
+    RunsTool(&'a schema::ToolCallId),
+    ReportsTool(&'a schema::ToolCallId),
+    Ends,
+}
+
+pub(super) fn work_sign(update: &SessionUpdate) -> Option<WorkSign<'_>> {
+    match update {
+        SessionUpdate::AgentMessageChunk(_) | SessionUpdate::AgentThoughtChunk(_) => {
+            Some(WorkSign::Says)
+        }
+        SessionUpdate::Plan(_) => Some(WorkSign::Plans),
+        SessionUpdate::ToolCall(call) => Some(WorkSign::RunsTool(&call.tool_call_id)),
+        SessionUpdate::ToolCallUpdate(update) => Some(WorkSign::ReportsTool(&update.tool_call_id)),
+        SessionUpdate::UsageUpdate(update) => update
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.contains_key(RESULT_ORIGIN_META))
+            .then_some(WorkSign::Ends),
+        _ => None,
+    }
+}
+
+const INTERRUPTION_MARKS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+const COMPACTION_SUMMARY_OPENING: &str =
+    "This session is being continued from a previous conversation";
+const CONTEXT_OPENING: &str = "<context ref=\"";
+const CONTEXT_CLOSING: &str = "</context>";
+const FILE_LINK_TARGET: &str = "](file://";
+
+#[derive(Debug, PartialEq)]
+pub(super) enum ReplayedText<'a> {
+    Typed(Cow<'a, str>),
+    Interrupted,
+    CompactionSummary,
+}
+
+pub(super) fn replayed_text<'a>(
+    text: &'a str,
+    directory: &Path,
+    typed_before: &str,
+) -> ReplayedText<'a> {
+    let trimmed = text.trim();
+    if INTERRUPTION_MARKS.contains(&trimmed) {
+        ReplayedText::Interrupted
+    } else if trimmed.starts_with(COMPACTION_SUMMARY_OPENING) {
+        ReplayedText::CompactionSummary
+    } else {
+        ReplayedText::Typed(with_mentions(
+            without_context(text),
+            directory,
+            typed_before,
+        ))
+    }
+}
+
+fn without_context(text: &str) -> &str {
+    if !text.trim_end().ends_with(CONTEXT_CLOSING) {
+        return text;
+    }
+    match text
+        .find(CONTEXT_OPENING)
+        .map(|start| text.split_at(start).0)
+    {
+        Some(before) if before.is_empty() || before.ends_with('\n') => {
+            before.trim_end_matches('\n')
+        }
+        _ => text,
+    }
+}
+
+fn with_mentions<'a>(text: &'a str, directory: &Path, typed_before: &str) -> Cow<'a, str> {
+    let mut written = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[@") {
+        let (before, link) = rest.split_at(start);
+        written.push_str(before);
+        match file_link(link) {
+            Some((path, after)) => {
+                if !is_mentioned(typed_before, &path, directory)
+                    && !is_mentioned(&written, &path, directory)
+                {
+                    let shown = path.strip_prefix(directory).unwrap_or(&path);
+                    written.push_str(mention_text(&shown.to_string_lossy()).trim_end());
+                }
+                rest = after;
+            }
+            None => {
+                let (opening, after) = link.split_at("[@".len());
+                written.push_str(opening);
+                rest = after;
+            }
+        }
+    }
+    if rest.len() == text.len() {
+        return Cow::Borrowed(text);
+    }
+    written.push_str(rest);
+    Cow::Owned(written)
+}
+
+fn file_link(text: &str) -> Option<(PathBuf, &str)> {
+    let (name, target) = text.strip_prefix("[@")?.split_once(FILE_LINK_TARGET)?;
+    let closing = format!("/{name})");
+    let (path, after) = target.split_at(target.find(&closing)? + closing.len());
+    let uri = format!("file://{}", path.strip_suffix(')')?);
+    let path = url::Url::parse(&uri).ok()?.to_file_path().ok()?;
+    Some((path, after))
+}
+
+fn is_mentioned(text: &str, path: &Path, directory: &Path) -> bool {
+    mentions(text)
+        .iter()
+        .any(|mention| directory.join(&mention.path) == path || path.ends_with(&mention.path))
 }
 
 /// The option codex-acp offers Codex's collaboration modes as.
@@ -550,5 +683,75 @@ mod tests {
     fn claude_ext_says_rejects_non_ascii_lookalike() {
         assert!(!says_ultrathink("ultrаthink"));
         assert!(says_ultrathink("ultrathink"));
+    }
+
+    fn replayed<'a>(text: &'a str, typed_before: &str) -> ReplayedText<'a> {
+        replayed_text(text, Path::new("/code/app"), typed_before)
+    }
+
+    fn typed(text: &str) -> ReplayedText<'_> {
+        ReplayedText::Typed(text.into())
+    }
+
+    #[test]
+    fn replayed_interruption_marks_are_not_the_users_words() {
+        for text in [
+            "[Request interrupted by user]",
+            "[Request interrupted by user for tool use]",
+            "[Request interrupted by user for tool use]\n",
+        ] {
+            assert_eq!(replayed(text, ""), ReplayedText::Interrupted, "{text:?}");
+        }
+        let quoted = "why [Request interrupted by user]?";
+        assert_eq!(replayed(quoted, ""), typed(quoted));
+    }
+
+    #[test]
+    fn a_replayed_compaction_summary_is_told_apart() {
+        let summary = "This session is being continued from a previous conversation that ran \
+                       out of context. The summary below covers the earlier portion.\n\nSummary:";
+        assert_eq!(replayed(summary, ""), ReplayedText::CompactionSummary);
+    }
+
+    #[test]
+    fn a_replayed_context_block_is_left_out() {
+        let context = "\n<context ref=\"file:///code/app/a.txt\">\n</context>\n</context>";
+        assert_eq!(replayed(context, ""), typed(""));
+        assert_eq!(
+            replayed(&format!("look{context}"), ""),
+            ReplayedText::Typed("look".into())
+        );
+        let quoted = "what does <context ref=\"x\"> mean";
+        assert_eq!(replayed(quoted, ""), typed(quoted));
+    }
+
+    #[test]
+    fn a_replayed_file_link_is_shown_as_the_mention_typed() {
+        let link = "[@sum.py](file:///code/app/src/sum.py)";
+        assert_eq!(replayed(link, "fix @src/sum.py please"), typed(""));
+        assert_eq!(replayed(link, "look at "), typed("@src/sum.py"));
+        assert_eq!(
+            replayed(&format!("fix @src/sum.py{link}"), ""),
+            typed("fix @src/sum.py")
+        );
+        assert_eq!(
+            replayed("[@my%20notes.md](file:///code/app/my%20notes.md)", ""),
+            typed("@\"my notes.md\"")
+        );
+        assert_eq!(
+            replayed("[@hosts](file:///etc/hosts) too", ""),
+            typed("@/etc/hosts too")
+        );
+    }
+
+    #[test]
+    fn a_link_that_is_not_claude_codes_stays() {
+        for text in [
+            "[@octocat](https://github.com/octocat)",
+            "[@other](file:///code/app/src/sum.py)",
+            "see [@ this",
+        ] {
+            assert_eq!(replayed(text, ""), typed(text));
+        }
     }
 }

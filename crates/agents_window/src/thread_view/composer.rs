@@ -22,8 +22,8 @@ use gpui::{
 use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
-    CircularProgress, ContextMenu, LoadingGate, PopoverMenu, PopoverMenuHandle, SurfaceMotion,
-    SurfacePresence, Tooltip, prelude::*,
+    CircularProgress, ContextMenu, GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle,
+    ReadyGate, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -123,6 +123,7 @@ pub(crate) struct ComposerArea {
     /// The harness panel drawn last, which is still drawn while it fades out.
     harness_panel: Option<HarnessPanel>,
     harness_panel_presence: SurfacePresence,
+    pub(super) harness_panel_gate: Option<ReadyGate>,
     pub(super) harness_panel_scroll: ScrollHandle,
     pub(super) harness_panel_loading: LoadingGate,
     pub(super) suggestions_loading: LoadingGate,
@@ -223,6 +224,7 @@ impl ComposerArea {
             omp_tab: None,
             harness_panel: None,
             harness_panel_presence: SurfacePresence::new(),
+            harness_panel_gate: None,
             harness_panel_scroll: ScrollHandle::new(),
             harness_panel_loading: LoadingGate::new(),
             suggestions_loading: LoadingGate::new(),
@@ -341,7 +343,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_open_suggestions(cx) {
+        if self.has_open_suggestions(cx) && !self.is_selected_suggestion_typed(cx) {
             self.accept_selected_suggestion(window, cx);
             return;
         }
@@ -754,7 +756,7 @@ impl ComposerArea {
                 .id("context-usage")
                 .debug_selector(|| "context-usage".into())
                 .flex_none()
-                .p_1()
+                .px_1()
                 .child(
                     CircularProgress::new(percent.min(100.), 100., CONTEXT_RING_SIZE, cx)
                         .stroke_width(px(2.))
@@ -1002,6 +1004,7 @@ impl ComposerArea {
         if open_panel.is_some() {
             if !self.harness_panel_presence.is_mounted() {
                 self.harness_panel_scroll.set_offset(Point::default());
+                self.harness_panel_gate = None;
             }
             self.harness_panel = open_panel;
         }
@@ -1010,17 +1013,22 @@ impl ComposerArea {
         if !self.harness_panel_presence.is_mounted() {
             self.harness_panel = None;
         }
-        self.harness_panel_loading
-            .set_loading(self.is_harness_panel_loading(cx), cx);
+        let is_loading = self.is_harness_panel_loading(cx);
+        self.harness_panel_loading.set_loading(is_loading, cx);
         let panel = match self.harness_panel? {
             HarnessPanel::Kiro(tab) => self.render_kiro_panel(tab, cx),
             HarnessPanel::Omp(tab) => self.render_omp_panel(tab, cx),
         }?;
+        let gate = self
+            .harness_panel_gate
+            .get_or_insert_with(|| ReadyGate::new(cx));
+        gate.reveal_when(!is_loading);
+        let is_revealed = gate.is_revealed();
         Some(self.harness_panel_presence.present(
             "harness-panel",
             SurfaceMotion::INLINE_CARD,
-            true,
-            panel,
+            is_revealed,
+            div().child(panel).hidden_until(is_revealed),
             cx,
         ))
     }

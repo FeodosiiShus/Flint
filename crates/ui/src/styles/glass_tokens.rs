@@ -53,6 +53,14 @@ pub fn glass_floating_shadow() -> Vec<BoxShadow> {
     ]
 }
 
+pub fn glass_card_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.14))
+            .blur_radius(px(8.))
+            .spread_radius(px(-2.)),
+    ]
+}
+
 /// The fills of a control on glass: a translucent fill with a hairline edge. With Reduce
 /// Transparency the surface is opaque, so the control takes the theme's opaque element colours
 /// instead.

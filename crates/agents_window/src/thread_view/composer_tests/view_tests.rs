@@ -282,7 +282,7 @@ async fn reduced_motion_keeps_running_icons_still(cx: &mut TestAppContext) {
 async fn a_streaming_transcript_draws_the_composer_a_few_times_a_second(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
     let agent = launcher.agent();
     let earlier = (0..500)
         .map(|id| read_tool(id, ToolCallStatus::Completed))
