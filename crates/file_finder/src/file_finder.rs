@@ -25,14 +25,14 @@ use project::{
 use settings::{ModalWidthContent, Settings, SettingsStore};
 use std::{
     borrow::Cow,
-    cmp, mem,
+    cmp,
     ops::{Range, RangeInclusive},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{self, AtomicBool},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use ui::{Checkbox, HighlightedLabel, ListItem, ListItemSpacing, Tooltip, prelude::*};
 use util::{
@@ -328,6 +328,11 @@ impl Render for FileFinder {
     }
 }
 
+struct WorktreeRefresh {
+    deadline: Instant,
+    _task: Task<()>,
+}
+
 pub struct FileFinderDelegate {
     file_finder: WeakEntity<FileFinder>,
     workspace: WeakEntity<Workspace>,
@@ -349,7 +354,7 @@ pub struct FileFinderDelegate {
     focus_handle: FocusHandle,
     include_ignored: Option<bool>,
     include_ignored_refresh: Task<()>,
-    debounce_next_refresh: bool,
+    worktree_refresh: Option<WorktreeRefresh>,
 }
 
 /// Use a custom ordering for file finder: the regular one
@@ -871,6 +876,7 @@ pub fn path_candidate_sets(
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 const WORKTREE_UPDATE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+const WORKTREE_UPDATE_REFRESH_MAX_DELAY: Duration = Duration::from_secs(1);
 
 pub enum Event {
     Selected(ProjectPath),
@@ -1014,7 +1020,7 @@ impl FileFinderDelegate {
             focus_handle: cx.focus_handle(),
             include_ignored: include_ignored.or(FileFinderSettings::get_global(cx).include_ignored),
             include_ignored_refresh: Task::ready(()),
-            debounce_next_refresh: false,
+            worktree_refresh: None,
         }
     }
 
@@ -1027,8 +1033,7 @@ impl FileFinderDelegate {
             match event {
                 project::Event::WorktreeUpdatedEntries(_, _) => {
                     file_finder.picker.update(cx, |picker, cx| {
-                        picker.delegate.debounce_next_refresh = true;
-                        picker.refresh(window, cx);
+                        Self::schedule_worktree_refresh(picker, window, cx);
                     })
                 }
                 project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
@@ -1040,6 +1045,36 @@ impl FileFinderDelegate {
             };
         })
         .detach();
+    }
+
+    /// The search that is running or waiting to start is left alone until the refresh is due:
+    /// files can change more often than a search takes, and confirming waits for the search.
+    fn schedule_worktree_refresh(
+        picker: &mut Picker<Self>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        let now = cx.background_executor().now();
+        let deadline = picker
+            .delegate
+            .worktree_refresh
+            .as_ref()
+            .map_or(now + WORKTREE_UPDATE_REFRESH_MAX_DELAY, |refresh| {
+                refresh.deadline
+            });
+        let delay = WORKTREE_UPDATE_REFRESH_DEBOUNCE.min(deadline.saturating_duration_since(now));
+        picker.delegate.worktree_refresh = Some(WorktreeRefresh {
+            deadline,
+            _task: cx.spawn_in(window, async move |picker, cx| {
+                cx.background_executor().timer(delay).await;
+                picker
+                    .update_in(cx, |picker, window, cx| {
+                        picker.delegate.worktree_refresh = None;
+                        picker.refresh(window, cx);
+                    })
+                    .log_err();
+            }),
+        });
     }
 
     fn prepend_selected_matches(&mut self) {
@@ -1809,7 +1844,6 @@ impl PickerDelegate for FileFinderDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
-        let debounce_refresh = mem::take(&mut self.debounce_next_refresh);
         let raw_query = raw_query.trim();
 
         let raw_query = match &raw_query.get(0..2) {
@@ -1882,11 +1916,7 @@ impl PickerDelegate for FileFinderDelegate {
             let was_in_flight = search_in_flight.swap(true, atomic::Ordering::Relaxed);
 
             cx.spawn_in(window, async move |this, cx| {
-                if debounce_refresh {
-                    cx.background_executor()
-                        .timer(WORKTREE_UPDATE_REFRESH_DEBOUNCE)
-                        .await;
-                } else if was_in_flight {
+                if was_in_flight {
                     cx.background_executor().timer(SEARCH_DEBOUNCE).await;
                 }
                 let _ = maybe!(async move {
