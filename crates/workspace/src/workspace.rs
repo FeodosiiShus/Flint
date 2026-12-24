@@ -7675,6 +7675,12 @@ impl Workspace {
             .update(cx, |modal_layer, cx| modal_layer.hide_modal(window, cx))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget_last_picker(&mut self, cx: &mut App) {
+        self.modal_layer
+            .update(cx, |modal_layer, _| modal_layer.forget_last_picker());
+    }
+
     fn reopen_last_picker(
         &mut self,
         _: &ReopenLastPicker,

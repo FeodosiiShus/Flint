@@ -1575,3 +1575,365 @@ async fn history_for_a_revision_stops_at_that_revision(cx: &mut TestAppContext) 
         })
         .await;
 }
+
+fn write_bytes(directory: &Path, name: &str, content: &[u8]) {
+    let path = directory.join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("the parent directory is created");
+    }
+    std::fs::write(path, content).expect("the file is written");
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShownCommitFile {
+    path: String,
+    counts: (u32, u32),
+    hunks: Vec<(u32, u32, u32, u32)>,
+}
+
+impl Scenario {
+    fn shown_commit_files(&mut self) -> Option<Vec<ShownCommitFile>> {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            let item = workspace.active_item(cx)?;
+            item.act_as::<CommitView>(cx)?;
+            let editor = item.act_as::<Editor>(cx)?;
+            let multibuffer = editor.read(cx).buffer().clone();
+            let snapshot = multibuffer.read(cx).snapshot(cx);
+            let mut files = Vec::new();
+            for (buffer_snapshot, path_key) in snapshot.buffers_with_paths() {
+                let buffer_id = buffer_snapshot.remote_id();
+                let diff = snapshot.diff_for_buffer_id(buffer_id);
+                let counts = diff.map(|diff| diff.changed_row_counts()).unwrap_or((0, 0));
+                let hunks = diff
+                    .map(|diff| {
+                        let base = diff.base_text();
+                        diff.hunks(buffer_snapshot)
+                            .filter_map(|hunk| {
+                                let old_start_point =
+                                    base.offset_to_point(hunk.diff_base_byte_range.start);
+                                let old_end_point =
+                                    base.offset_to_point(hunk.diff_base_byte_range.end);
+                                let old_len = old_end_point.row - old_start_point.row
+                                    + u32::from(old_end_point.column > 0);
+                                let new_len = hunk.range.end.row - hunk.range.start.row
+                                    + u32::from(hunk.range.end.column > 0);
+                                (old_len > 0 || new_len > 0).then_some((
+                                    old_start_point.row,
+                                    old_len,
+                                    hunk.range.start.row,
+                                    new_len,
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                files.push(ShownCommitFile {
+                    path: path_key.path.as_unix_str().to_string(),
+                    counts,
+                    hunks,
+                });
+            }
+            files.sort_by(|left, right| left.path.cmp(&right.path));
+            Some(files)
+        })
+    }
+
+    async fn open_revision_diff_view(
+        &mut self,
+        repository: &Path,
+        base: &str,
+        head: &str,
+        path: &str,
+    ) -> Vec<ShownCommitFile> {
+        let repository = self.repository_at(repository);
+        let head = head.parse::<git::Oid>().expect("the head is a valid oid");
+        let path = git::repository::repo_path(path);
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                CommitView::open_revision_diff(
+                    base.to_string(),
+                    head,
+                    path,
+                    repository.downgrade(),
+                    workspace.weak_handle(),
+                    window,
+                    cx,
+                );
+            });
+        let mut files = None;
+        self.wait_for("the revision diff", |scenario| {
+            files = scenario.shown_commit_files();
+            files.as_ref().is_some_and(|files| !files.is_empty())
+        })
+        .await;
+        files.unwrap_or_default()
+    }
+
+    async fn open_commit_view(&mut self, repository: &Path, sha: &str) -> Vec<ShownCommitFile> {
+        let repository = self.repository_at(repository);
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                CommitView::open(
+                    sha.to_string(),
+                    repository.downgrade(),
+                    workspace.weak_handle(),
+                    None,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+        let mut files = None;
+        self.wait_for("the commit view", |scenario| {
+            files = scenario.shown_commit_files();
+            files.as_ref().is_some_and(|files| !files.is_empty())
+        })
+        .await;
+        files.unwrap_or_default()
+    }
+}
+
+fn git_numstat(repository: &Path, revision: &str) -> Vec<(String, (u32, u32))> {
+    let output = git(
+        repository,
+        &["show", "--format=", "--numstat", "--no-renames", revision],
+    );
+    let mut files = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let added = fields.next()?;
+            let removed = fields.next()?;
+            let path = fields.next()?;
+            let count = |field: &str| {
+                if field == "-" {
+                    Some(0)
+                } else {
+                    field.parse().ok()
+                }
+            };
+            Some((path.to_string(), (count(added)?, count(removed)?)))
+        })
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+fn git_hunks(repository: &Path, arguments: &[&str]) -> Vec<(String, Vec<(u32, u32, u32, u32)>)> {
+    let output = git(repository, arguments);
+    let mut files: Vec<(String, Vec<(u32, u32, u32, u32)>)> = Vec::new();
+    let mut path = None;
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            if let Some((_, new_path)) = rest.split_once(" b/") {
+                path = Some(new_path.to_string());
+                files.push((new_path.to_string(), Vec::new()));
+            }
+        } else if let Some(header) = line.strip_prefix("@@ ") {
+            let Some(path) = path.as_ref() else {
+                continue;
+            };
+            let mut parts = header.split(' ');
+            let range = |part: &str, sign: char| -> Option<(u32, u32)> {
+                let rest = part.strip_prefix(sign)?;
+                match rest.split_once(',') {
+                    Some((start, len)) => Some((start.parse().ok()?, len.parse().ok()?)),
+                    None => Some((rest.parse().ok()?, 1)),
+                }
+            };
+            let Some((old_start, old_len)) = parts.next().and_then(|part| range(part, '-')) else {
+                continue;
+            };
+            let Some((new_start, new_len)) = parts.next().and_then(|part| range(part, '+')) else {
+                continue;
+            };
+            let old_row = if old_len == 0 {
+                old_start
+            } else {
+                old_start - 1
+            };
+            let new_row = if new_len == 0 {
+                new_start
+            } else {
+                new_start - 1
+            };
+            if let Some((_, hunks)) = files.iter_mut().find(|(file, _)| file == path) {
+                hunks.push((old_row, old_len, new_row, new_len));
+            }
+        }
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+fn assert_commit_view_matches_git(
+    shown: &[ShownCommitFile],
+    numstat: &[(String, (u32, u32))],
+    hunks: &[(String, Vec<(u32, u32, u32, u32)>)],
+) {
+    let expected_files = numstat
+        .iter()
+        .map(|(path, counts)| ShownCommitFile {
+            path: path.clone(),
+            counts: *counts,
+            hunks: hunks
+                .iter()
+                .find(|(hunk_path, _)| hunk_path == path)
+                .map(|(_, hunks)| hunks.clone())
+                .unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(shown, expected_files.as_slice());
+}
+
+#[gpui::test]
+async fn commit_view_matches_git_for_tricky_changes(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "mod.txt", "a\nb\nc\n");
+    write(&repository, "added.txt", "added\nline\n");
+    write(&repository, "deleted.txt", "gone\nline\n");
+    write(&repository, "eol.txt", "x\n");
+    write(&repository, "eol_added.txt", "y");
+    write(&repository, "crlf.txt", "win\r\nline\r\n");
+    write(&repository, "empty_deleted.txt", "");
+    write(&repository, "deleted_noeol.txt", "no newline");
+    write(&repository, "noeol_mod.txt", "one\ntwo");
+    write(&repository, "mode.sh", "#!/bin/sh\n");
+    write_bytes(&repository, "binary.bin", b"\x00\x01\x02");
+    write(&repository, "unchanged.txt", "same\n");
+    git(&repository, &["add", "-A"]);
+    git(
+        &repository,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,sub",
+        ],
+    );
+    git(&repository, &["commit", "-q", "-m", "base"]);
+
+    write(&repository, "mod.txt", "a\nB\nc\n");
+    write(&repository, "added.txt", "added\nline\ntail\n");
+    std::fs::remove_file(repository.join("deleted.txt")).expect("the file is removed");
+    write(&repository, "eol.txt", "x");
+    write(&repository, "eol_added.txt", "y\n");
+    write(&repository, "crlf.txt", "win\r\nLINE\r\n");
+    write(&repository, "crlf_added.txt", "one\r\ntwo\r\n");
+    std::fs::remove_file(repository.join("empty_deleted.txt")).expect("the file is removed");
+    std::fs::remove_file(repository.join("deleted_noeol.txt")).expect("the file is removed");
+    write(&repository, "empty_added.txt", "");
+    write(&repository, "noeol_added.txt", "no newline");
+    write(&repository, "noeol_mod.txt", "one\nTWO");
+    write_bytes(&repository, "binary.bin", b"\x00\x01\x03");
+    write(&repository, "mode.sh", "#!/bin/sh\n");
+    std::fs::set_permissions(
+        repository.join("mode.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("the mode is set");
+    git(&repository, &["add", "-A"]);
+    git(
+        &repository,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,2222222222222222222222222222222222222222,sub",
+        ],
+    );
+    git(&repository, &["commit", "-q", "-m", "tricky"]);
+    let commit = head(&repository);
+    let parent = git(&repository, &["rev-parse", "HEAD^"]);
+
+    let numstat = git_numstat(&repository, &commit);
+    let hunks = git_hunks(
+        &repository,
+        &["diff", "-U0", "--no-renames", &parent, &commit],
+    );
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let shown = scenario.open_commit_view(&repository, &commit).await;
+    assert_commit_view_matches_git(&shown, &numstat, &hunks);
+}
+
+#[gpui::test]
+async fn revision_diff_matches_git_for_non_utf8_text(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write_bytes(&repository, "latin1.txt", b"caf\xe9\nline\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "base"]);
+    write_bytes(&repository, "latin1.txt", b"caf\xe9\nLINE\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "changed"]);
+    let commit = head(&repository);
+    let parent = git(&repository, &["rev-parse", "HEAD^"]);
+
+    let numstat = git_numstat(&repository, &commit);
+    let hunks = git_hunks(
+        &repository,
+        &["diff", "-U0", "--no-renames", &parent, &commit],
+    );
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let shown = scenario
+        .open_revision_diff_view(&repository, &parent, &commit, "latin1.txt")
+        .await;
+    assert_commit_view_matches_git(&shown, &numstat, &hunks);
+}
+
+#[gpui::test]
+async fn commit_view_matches_git_for_a_root_commit(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "a.txt", "one\ntwo\n");
+    write(&repository, "b.txt", "no newline");
+    write(&repository, "empty.txt", "");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "root"]);
+    let commit = head(&repository);
+
+    let numstat = git_numstat(&repository, &commit);
+    let hunks = git_hunks(
+        &repository,
+        &["show", "--format=", "-U0", "--no-renames", &commit],
+    );
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let shown = scenario.open_commit_view(&repository, &commit).await;
+    assert_commit_view_matches_git(&shown, &numstat, &hunks);
+}
+
+#[gpui::test]
+async fn commit_view_matches_git_for_a_merge_commit(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "common.txt", "one\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "root"]);
+    git(&repository, &["checkout", "-q", "-b", "side"]);
+    write(&repository, "side.txt", "side\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "side"]);
+    git(&repository, &["checkout", "-q", "main"]);
+    write(&repository, "main.txt", "main\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "main"]);
+    git(&repository, &["merge", "-q", "--no-edit", "side"]);
+    let commit = head(&repository);
+    let parent = git(&repository, &["rev-parse", "HEAD^"]);
+
+    let numstat = git_numstat(&repository, &commit);
+    let hunks = git_hunks(
+        &repository,
+        &["diff", "-U0", "--no-renames", &parent, &commit],
+    );
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let shown = scenario.open_commit_view(&repository, &commit).await;
+    assert_commit_view_matches_git(&shown, &numstat, &hunks);
+}

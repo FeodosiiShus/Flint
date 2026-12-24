@@ -49,13 +49,34 @@ exec bash script/check-static
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit and the tests of the affected crates, all on Ubuntu |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests and the app                                                                                             |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
 Pushes to `main` and to branches without a pull request are not checked. [`script/ci-plan`](../script/ci-plan) decides which crates a pull request affects and splits their tests into at most 10 parallel jobs.
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
+
+### Performance and memory
+
+The "Performance and memory" job opens, edits and scrolls large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). It fails when:
+
+- the interface thread needs over 10% more processor instructions for one of them than on the base branch;
+- opening and closing an editor again and again keeps more and more memory.
+
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of every scenario are in the summary of the run. When a change is slower on purpose, say why in the pull request.
+
+Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
+
+```sh
+cargo test -p performance_checks --features bench-support --profile release-fast --test memory
+```
+
+Tests also fail on CI when something still holds a GPUI entity after the app has closed. To see where such a handle was created, run the test with:
+
+```sh
+GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <test name>
+```
 
 ## Publish a build
 

@@ -529,7 +529,45 @@ fn changed(path: &str, old_text: Option<&str>, added: usize, removed: usize) -> 
         diff: Arc::new(diff),
         added,
         removed,
+        state: DiffState::Ready,
     }
+}
+
+#[test]
+fn a_diff_that_finishes_computing_replaces_the_placeholder_counts() {
+    let ready = ComputedDiff::new(FileDiff {
+        path: path("src/x.rs"),
+        old_text: Some("a\n".into()),
+        new_text: "b\nc\n".into(),
+    });
+    assert_eq!((ready.added, ready.removed), (2, 1));
+    let placeholder = ChangedFile {
+        diff: ready.file.clone(),
+        lines: ready.lines.clone(),
+        added: 0,
+        removed: 0,
+        state: DiffState::Pending,
+    };
+    let resolved = changed_file_from(&ready, Some(&placeholder));
+    assert_eq!(
+        (resolved.added, resolved.removed, resolved.state),
+        (2, 1, DiffState::Ready)
+    );
+}
+
+#[test]
+fn a_pending_diff_keeps_the_placeholder_counts_hidden() {
+    let pending = ComputedDiff::deferred(FileDiff {
+        path: path("src/big.rs"),
+        old_text: Some("a".repeat(80 * 1024)),
+        new_text: "b".repeat(80 * 1024),
+    });
+    assert_eq!(pending.state, DiffState::Pending);
+    let change = changed_file_from(&pending, None);
+    assert_eq!(
+        (change.added, change.removed, change.state),
+        (0, 0, DiffState::Pending)
+    );
 }
 
 #[test]
@@ -814,12 +852,7 @@ fn changed_file(relative: &str, old_text: Option<&str>, new_text: &str) -> Chang
         old_text: old_text.map(str::to_string),
         new_text: new_text.to_string(),
     });
-    ChangedFile {
-        diff: computed.file,
-        lines: computed.lines,
-        added: computed.added,
-        removed: computed.removed,
-    }
+    changed_file_from(&computed, None)
 }
 
 fn open_inspector_with_thread(
@@ -1032,15 +1065,18 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 lines: too_large.lines,
                 added: too_large.added,
                 removed: too_large.removed,
+                state: too_large.state,
             },
             ChangedFile {
                 diff: pending.file,
                 lines: pending.lines,
                 added: pending.added,
                 removed: pending.removed,
+                state: pending.state,
             },
         ];
         inspector.ensure_diff_scrolls();
+        assert!(!inspector.counts_ready());
         cx.notify();
     });
     cx.run_until_parked();
