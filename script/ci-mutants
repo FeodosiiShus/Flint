@@ -72,7 +72,7 @@ MAXIMUM_DEPENDENTS = 2
 MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME = 4
 
 MAXIMUM_SHARDS = 3
-SHARD_BUDGET_SECONDS = 2000
+SHARD_BUDGET_SECONDS = 570
 
 
 def cost_of(compile_seconds: float) -> "Cost":
@@ -696,8 +696,7 @@ def estimated_compile_seconds(snapshot) -> dict[str, float]:
 def plan(base: str, previous: Path | None, maximum_shards: int, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(suffix=".diff") as diff:
-        targets = {'crates/terminal/src/alacritty/hyperlinks.rs': {258, 263}, 'crates/agents_window/src/agents_window.rs': {326}, 'crates/encoding_selector/src/encoding_selector.rs': {273, 278, 279}, 'crates/settings_json/src/settings_json.rs': {512, 514, 532, 525}, 'crates/git/src/repository.rs': {736, 737, 738, 739, 740, 741, 742, 743, 744, 745, 746, 735}}
-        diff.write(diff_of_lines({path: Path(path).read_text() for path in targets}, targets).encode())
+        diff.write(ci_plan.command_output("git", "diff", base, "HEAD", "--", "*.rs"))
         diff.flush()
         found = list_mutants(["--workspace", f"--in-diff={diff.name}"])
     snapshot = ci_plan.take_snapshot(REPOSITORY_ROOT)

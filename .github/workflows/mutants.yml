@@ -73,7 +73,7 @@ jobs:
         env:
           MAXIMUM_SHARDS: ${{ steps.load.outputs.maximum-shards }}
         run: |
-          script/ci-mutants plan --base HEAD^1 --maximum-shards 1 \
+          script/ci-mutants plan --base HEAD^1 --maximum-shards "$MAXIMUM_SHARDS" \
             --previous "${RUNNER_TEMP}/mutant-results.json" \
             --output "${RUNNER_TEMP}/mutants-plan" >> "$GITHUB_OUTPUT"
 
@@ -90,7 +90,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.shards != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -125,7 +125,7 @@ jobs:
         run: |
           git config --global user.name "Flint CI"
           git config --global user.email "flint-ci@users.noreply.github.com"
-          script/ci-mutants run --seconds 2100 --shard "$SHARD" \
+          script/ci-mutants run --seconds 660 --shard "$SHARD" \
             --plan "${RUNNER_TEMP}/mutants-plan/plan.json" \
             --output "${RUNNER_TEMP}/mutants"
 
