@@ -129,6 +129,32 @@ script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
 
 The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
 
+### Check the tests of a crate
+
+Green tests can still be wrong: they check something else than their name says, or a situation that never happens. To go through the tests of one crate:
+
+1. Run `script/weak-tests <crate>` (for the app: `script/weak-tests zed --bin flint`). It needs `cargo-mutants`, builds the crate a few times and runs its tests a few times more. It lists tests that
+   - pass whatever function they call is broken;
+   - call no function of the crate that it can break;
+   - are ignored, so nothing runs them;
+   - differ from many others only in their values and can be one table.
+2. Read the tests and ask of each one:
+   - Can the input happen? Keys come from [`parse_keystroke`](../crates/gpui_macos/src/events.rs), and a fake must answer like the real thing.
+   - Does it expect what its name and the documentation say, or just what the code does today?
+   - Would it fail? Look for state that was right before the action, assertions that are never reached, and background work that nobody waits for.
+   - Does the app use the code?
+3. Prove each suspicion before you change the test: break the code that the test is about, and see it pass. Then fix the test and see it fail with the same break.
+
+A test on the list is only a suspicion. Some check that nothing happens or that something compiles, and are fine.
+
+Three checks run with the ordinary tests and need no reading:
+
+- `simulate_keystrokes` refuses keys that a Mac never sends, such as `cmd-shift-]`, which arrives as `cmd-}`. The shipped keymaps are checked in the same way.
+- [`fake_fs_contract_tests.rs`](../crates/fs/tests/integration/fake_fs_contract_tests.rs) does the same things to the fake and to a real file system and compares the results.
+- [`fake_git_contract_tests.rs`](../crates/fs/tests/integration/fake_git_contract_tests.rs) does it with the fake repository and Git. The fake doesn't move files when it stashes or resets, so test those with a real repository.
+
+When you teach a fake something new, add it to these tests.
+
 ## Publish a build
 
 On a Mac with `gh auth login` done and write access to the repository:
