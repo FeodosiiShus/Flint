@@ -146,21 +146,22 @@ async fn run_git_blame(
     let read_stdout = async move {
         let mut parser = GitBlameParser::new();
         let mut reader = BufReader::new(stdout);
-        let mut line_buffer = String::new();
+        let mut line_buffer = Vec::new();
         let mut lines_read = 0;
 
         loop {
             line_buffer.clear();
             let bytes_read = reader
-                .read_line(&mut line_buffer)
+                .read_until(b'\n', &mut line_buffer)
                 .await
                 .context("reading git blame stdout")?;
             if bytes_read == 0 {
                 break;
             }
 
-            let line = line_buffer.trim_end_matches(&['\r', '\n'][..]);
-            parser.push_line(line)?;
+            // Git passes on names in another encoding when the commit does not declare it.
+            let line = String::from_utf8_lossy(&line_buffer);
+            parser.push_line(line.trim_end_matches(&['\r', '\n'][..]))?;
             lines_read += 1;
 
             if lines_read % BLAME_PARSE_YIELD_INTERVAL == 0 {
@@ -172,12 +173,12 @@ async fn run_git_blame(
     };
 
     let read_stderr = async move {
-        let mut stderr_output = String::new();
+        let mut stderr_output = Vec::new();
         BufReader::new(stderr)
-            .read_to_string(&mut stderr_output)
+            .read_to_end(&mut stderr_output)
             .await
             .context("reading git blame stderr")?;
-        Result::<String>::Ok(stderr_output)
+        Result::<String>::Ok(String::from_utf8_lossy(&stderr_output).into_owned())
     };
 
     let wait_for_status = async {

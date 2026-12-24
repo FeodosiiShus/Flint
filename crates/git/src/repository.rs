@@ -3857,7 +3857,8 @@ impl GitRepository for RealGitRepository {
                     ])
                     .output()
                     .await?;
-                let output = std::str::from_utf8(&output.stdout)?;
+                // Git passes on text in another encoding when the commit does not declare it.
+                let output = String::from_utf8_lossy(&output.stdout);
                 let fields = output.split('\0').collect::<Vec<_>>();
                 if fields.len() != 6 {
                     bail!("unexpected git-show output for {commit:?}: {output:?}")
@@ -5645,7 +5646,7 @@ impl GitRepository for RealGitRepository {
                     command.env(LITERAL_PATHSPECS_ENV, "1");
                 }
                 let output = ensure_git_success(command.output().await?)?;
-                let stdout = String::from_utf8(output.stdout)?;
+                let stdout = String::from_utf8_lossy(&output.stdout);
                 Ok(crate::status::parse_numstat(&stdout))
             })
             .boxed()
@@ -6247,6 +6248,8 @@ impl GitRepository for RealGitRepository {
                 is_trusted,
             )
             .with_console(console);
+            // Git prefers a remote tag over a remote branch of the same name.
+            let branch_name = branch_name.map(|name| format!("refs/heads/{name}"));
             let preference = if rebase {
                 PullPreference::Rebase
             } else {
