@@ -6944,7 +6944,7 @@ pub mod tests {
             search_view,
             cx,
             ..
-        } = &mut setup_search_bar_test(json!({ "one.txt": "one", "two.txt": "two" }), cx).await;
+        } = &mut setup_search_bar_test(json!({ "one.txt": "one\n", "two.txt": "two\n" }), cx).await;
 
         set_search_inputs(search_view, "one", "changed", "", cx);
         search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
@@ -6964,7 +6964,7 @@ pub mod tests {
 
         assert_eq!(
             read_files(project, &[path!("/dir/one.txt"), path!("/dir/two.txt")], cx).await,
-            ["changed", "replaced"]
+            ["changed\n", "replaced\n"]
         );
     }
 
