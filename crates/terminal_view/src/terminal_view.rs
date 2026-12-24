@@ -2,12 +2,6 @@ mod persistence;
 #[cfg(test)]
 mod terminal_copy_tests;
 pub mod terminal_element;
-#[cfg(test)]
-mod terminal_harness_mass_tests;
-#[cfg(test)]
-mod terminal_harness_mass_tests_2;
-#[cfg(test)]
-mod terminal_harness_mass_tests_3;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
@@ -4534,6 +4528,9 @@ mod extra_tests {
             "opencode run",
             "copilot --version",
             "aider --model gpt-4o",
+            "claude\t--resume",
+            "codex  exec",
+            "env NAME=1 gemini",
         ];
 
         for command in cases {
@@ -4579,6 +4576,10 @@ mod extra_tests {
             "unknown-agent",
             "claude-code",
             "open-code",
+            "wrapper-claude",
+            ".claude",
+            "claude2",
+            "!codex",
         ];
 
         for command in cases {
