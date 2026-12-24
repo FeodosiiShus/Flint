@@ -18,8 +18,8 @@ use gpui::{
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
-    ScrollableHandle, VisibleOnHover as _, WithScrollbar as _, prelude::*, right_click_menu,
+    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, ScrollableHandle,
+    VisibleOnHover as _, WithScrollbar as _, prelude::*, right_click_menu,
 };
 
 use super::{
@@ -118,6 +118,7 @@ pub(crate) struct Timeline {
     /// The style of the answers, worked out once per drawing of the timeline.
     markdown_style: MarkdownStyle,
     thought_style: MarkdownStyle,
+    task_style: MarkdownStyle,
     text_metrics: Option<TextMetrics>,
     parsed_texts: HashMap<EntityId, ParsedText>,
     /// The status the last row shows.
@@ -168,6 +169,7 @@ impl Timeline {
             bottom_inset,
             markdown_style: MarkdownStyle::default(),
             thought_style: MarkdownStyle::default(),
+            task_style: MarkdownStyle::default(),
             text_metrics: None,
             parsed_texts: HashMap::default(),
             shown_status,
@@ -412,6 +414,11 @@ impl Timeline {
                     .get(session_id)
                     .filter(|_| self.is_expanded(&card, false))
                 {
+                    if let Some(task) = &child.task {
+                        let key = (card.clone(), CardPart::Task);
+                        let source = changed(&key, task).then(|| SharedString::from(task.clone()));
+                        texts.push((key, source));
+                    }
                     for (place, entry) in child.entries.iter().enumerate() {
                         let (part, text) = match entry {
                             ChildEntry::Message(text) => (CardPart::Message(place), text),
@@ -453,7 +460,8 @@ impl Timeline {
         let markdown = self.card_texts.get(&(card, part))?;
         let (style, is_copyable) = match part {
             CardPart::Plan | CardPart::Reply | CardPart::Message(_) => (&self.markdown_style, true),
-            CardPart::Task | CardPart::Thought(_) => (&self.thought_style, false),
+            CardPart::Task => (&self.task_style, false),
+            CardPart::Thought(_) => (&self.thought_style, false),
         };
         let text = div()
             .w_full()
@@ -696,7 +704,7 @@ impl Timeline {
         match entry {
             ThreadEntry::User { text } => {
                 let letters = keywords::keyword_letters(self.thread.read(cx).harness, text);
-                ui::glass_card(GLASS_RADIUS_LARGE, cx)
+                ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
@@ -761,6 +769,7 @@ impl Timeline {
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
             ThreadEntry::Notice { text, is_error } => h_flex()
                 .group(SharedString::from(format!("notice-{index}")))
+                .items_start()
                 .w_full()
                 .min_w_0()
                 .gap_2()
@@ -851,7 +860,7 @@ impl Timeline {
                         .into_any_element()
                 }
                 None => div()
-                    .agent_text(AgentText::Secondary, cx)
+                    .agent_text(AgentText::Body, cx)
                     .text_color(colors.text_muted)
                     .child(
                         if is_preview {
@@ -1076,7 +1085,7 @@ impl Timeline {
         let header_selector = format!("thread-subagent-header-{index}-{}", subagent.id);
         let card_selector = format!("thread-subagent-{index}-{}", subagent.id);
         let has_stats = !stats.is_empty();
-        ui::glass_card(GLASS_RADIUS_MEDIUM, cx)
+        ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
             .v_flex()
             .w_full()
             .min_w_0()
@@ -1276,6 +1285,7 @@ impl Render for Timeline {
         }
         self.markdown_style = markdown_style(AgentText::Body, window, cx);
         self.thought_style = thought_style(window, cx);
+        self.task_style = task_style(window, cx);
         div()
             .id("thread-timeline")
             .debug_selector(|| "thread-timeline".into())
@@ -1389,7 +1399,7 @@ fn render_empty(harness: Harness) -> AnyElement {
 /// Why the agent failed, with a way to start it again and to copy the message for a bug report.
 fn render_failure(reason: SharedString, cx: &App) -> AnyElement {
     let status = cx.theme().status();
-    ui::glass_card(GLASS_RADIUS_LARGE, cx)
+    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
         .v_flex()
         .debug_selector(|| "thread-failure".into())
         .w_full()
@@ -1539,8 +1549,30 @@ fn end_of_thought(text: &str) -> &str {
 
 /// Thoughts read as an aside: smaller and paler than an answer.
 fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let mut style = markdown_style(AgentText::Secondary, window, cx);
+    let mut style = markdown_style(AgentText::Body, window, cx);
     style.base_text_style.color = cx.theme().colors().text_muted;
+    style
+}
+
+fn task_style(window: &Window, cx: &App) -> MarkdownStyle {
+    let mut style = markdown_style(AgentText::Body, window, cx);
+    style.base_text_style.color = cx.theme().colors().text_muted;
+    if let Some(levels) = &mut style.heading_level_styles {
+        for level in [
+            &mut levels.h1,
+            &mut levels.h2,
+            &mut levels.h3,
+            &mut levels.h4,
+            &mut levels.h5,
+            &mut levels.h6,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            level.font_size = Some(AgentText::Body.size(cx).into());
+            level.line_height = Some(AgentText::Body.line_height(cx));
+        }
+    }
     style
 }
 

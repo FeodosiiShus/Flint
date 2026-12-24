@@ -586,6 +586,67 @@ async fn a_reopened_claude_conversation_shows_only_what_the_user_typed(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_reopened_subagent_has_no_duration(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        let session = message["params"]["sessionId"].as_str().unwrap();
+        for state in ["running", "idle"] {
+            agent.update(
+                session,
+                json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                    "state": {"state": state}}),
+            );
+        }
+        agent.respond(&message["id"], json!({}));
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    let session = PastSession {
+        id: "old-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    thread.update(cx, |thread, cx| thread.resume_session(session, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let child = thread.children.get("child-1").expect("the subagent");
+        assert_eq!((child.duration, child.timed), (None, false));
+    });
+}
+
+#[gpui::test]
+async fn a_refused_codex_edit_keeps_its_file_name(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CODEX_SESSION), Vec::new(), |_, _| false);
+    let thread = start(Harness::Codex, &launcher, None, cx);
+    cx.run_until_parked();
+    let report = |update: Value| {
+        launcher.agent().update("session-1", update);
+    };
+    for tool in ["refused", "stopped"] {
+        report(
+            json!({"sessionUpdate": "tool_call", "toolCallId": tool, "title": "Editing files",
+                "kind": "edit", "status": "pending",
+                "locations": [{"path": "/code/app/long.txt"}]}),
+        );
+    }
+    report(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "refused",
+            "title": "Edit files", "status": "pending"}),
+    );
+    report(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "refused", "status": "failed"}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| thread.cancel_open_tools());
+    thread.read_with(cx, |thread, _| {
+        for tool in ["refused", "stopped"] {
+            let title = thread.tool(tool).map(|tool| tool.title.to_string());
+            assert_eq!(title.as_deref(), Some("Edit long.txt"), "{tool}");
+        }
+    });
+}
+
+#[gpui::test]
 async fn a_session_that_fails_to_load_leaves_the_current_one(cx: &mut TestAppContext) {
     let launcher = listing_agent(|message, agent| {
         agent.fail(&message["id"], "Session not found");

@@ -6,7 +6,6 @@
 use std::time::Duration;
 
 use gpui::{AnyElement, Context, SharedString, Window};
-use theme::ActiveTheme as _;
 use ui::{Tooltip, prelude::*};
 
 use super::{
@@ -31,7 +30,11 @@ pub(crate) fn child_summary(child: &ChildSession, elapsed: Duration) -> String {
         1 => "1 tool use".to_string(),
         count => format!("{count} tool uses"),
     };
-    let duration = format_duration(child.duration.unwrap_or(elapsed));
+    let duration = child
+        .duration
+        .or(child.timed.then_some(elapsed))
+        .map(|duration| format!(" · {}", format_duration(duration)))
+        .unwrap_or_default();
     let verb = if child.failed() {
         "Failed"
     } else if child.cancelled() {
@@ -43,7 +46,7 @@ pub(crate) fn child_summary(child: &ChildSession, elapsed: Duration) -> String {
     } else {
         "Done"
     };
-    format!("{verb} ({tools} · {duration})")
+    format!("{verb} ({tools}{duration})")
 }
 
 impl Timeline {
@@ -58,7 +61,6 @@ impl Timeline {
         let Some(child) = thread.children.get(session_id) else {
             return div().into_any_element();
         };
-        let colors = cx.theme().colors();
         let key = EntryKey::ChildSession(child.id.clone());
         let expanded = self.is_expanded(&key, false);
         let running = child.is_running();
@@ -193,7 +195,8 @@ impl Timeline {
             })
         };
         let card_selector = format!("thread-child-{index}-{}", child.id);
-        v_flex()
+        ui::flat_card(ui::GLASS_RADIUS_MEDIUM, cx)
+            .v_flex()
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -202,10 +205,6 @@ impl Timeline {
             .px_3()
             .py_2()
             .gap_1p5()
-            .rounded(ui::GLASS_RADIUS_MEDIUM)
-            .border_1()
-            .border_color(colors.border_variant.opacity(0.5))
-            .bg(colors.element_background.opacity(0.35))
             .child(header)
             .children(body)
             .into_any_element()
@@ -294,6 +293,7 @@ impl Timeline {
                 }
             });
         let task_selector = format!("thread-child-task-{index}-{}", child.id);
+        let task_text_selector = format!("thread-child-task-text-{index}-{}", child.id);
         let report_selector = format!("thread-child-report-{index}-{}", child.id);
         let error_selector = format!("thread-child-transcript-error-{index}-{}", child.id);
         v_flex()
@@ -302,24 +302,29 @@ impl Timeline {
             .pl(px(24.))
             .pb_1()
             .gap_2()
-            .when_some(child.task.clone(), |this, task| {
-                this.child(
-                    v_flex()
-                        .gap_0p5()
-                        .min_w_0()
-                        .debug_selector(move || task_selector)
-                        .child(
-                            Label::new("Task")
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
-                        )
-                        .child(
-                            Label::new(task)
-                                .size(LabelSize::Default)
-                                .color(Color::Muted),
-                        ),
-                )
-            })
+            .when_some(
+                self.card_text(card.clone(), CardPart::Task, cx),
+                |this, task| {
+                    this.child(
+                        v_flex()
+                            .gap_0p5()
+                            .min_w_0()
+                            .debug_selector(move || task_selector)
+                            .child(
+                                Label::new("Task")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(move || task_text_selector)
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(task),
+                            ),
+                    )
+                },
+            )
             .children(rows)
             .when_some(child.answer.clone(), |this, answer| {
                 this.child(
@@ -471,6 +476,7 @@ mod tests {
                 .collect(),
             started: Instant::now(),
             duration: None,
+            timed: true,
         }
     }
 
@@ -523,6 +529,16 @@ mod tests {
         assert_eq!(
             verb(ChildState::Idle, Some("max_tokens")).as_deref(),
             Some("Done")
+        );
+    }
+
+    #[test]
+    fn a_subagent_of_unknown_duration_shows_none() {
+        let mut replayed = child(ChildState::Idle, Some("end_turn"), 1);
+        replayed.timed = false;
+        assert_eq!(
+            child_summary(&replayed, Duration::from_secs(5)),
+            "Done (1 tool use)"
         );
     }
 

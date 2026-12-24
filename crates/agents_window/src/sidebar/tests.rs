@@ -482,6 +482,21 @@ async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn renaming_from_the_composer_leaves_the_history(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "work");
+    window.click("toggle-agents-history");
+    assert!(window.bounds("agents-history").is_some());
+
+    focus_composer(&mut window);
+    window.press("f2");
+    assert_eq!(window.bounds("agents-history"), None);
+    window.type_text("renamed");
+    window.press("enter");
+    assert_eq!(window.rows(), ["app", "  renamed"]);
+}
+
+#[gpui::test]
 async fn renaming_scrolls_to_a_row_far_down_a_folded_project(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     let oldest = window.add("/code/app", "oldest");

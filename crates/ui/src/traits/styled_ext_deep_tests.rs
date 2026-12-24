@@ -11,8 +11,6 @@ const SURFACE_HEIGHT: f32 = 80.;
 #[derive(Clone, Copy)]
 enum Probe {
     Header,
-    Popup,
-    Composer,
 }
 
 struct SurfaceProbe(Probe);
@@ -22,8 +20,6 @@ impl Render for SurfaceProbe {
         let surface = div().w(px(SURFACE_WIDTH)).h(px(SURFACE_HEIGHT));
         match self.0 {
             Probe::Header => surface.bar_surface(cx.theme().colors().panel_background, cx),
-            Probe::Popup => surface.popup_surface(cx),
-            Probe::Composer => surface.composer_surface(cx),
         }
     }
 }
@@ -87,19 +83,4 @@ fn a_floating_header_paints_its_fill_opaque_with_reduce_transparency(cx: &mut Te
         .filter_map(|quad| quad.background.as_solid())
         .collect();
     assert_eq!(fills, [fill]);
-}
-
-#[gpui::test]
-fn the_composer_blurs_further_than_a_popup(cx: &mut TestAppContext) {
-    init(cx);
-    let (_, popup) = paint(cx, Probe::Popup);
-    let (_, composer) = paint(cx, Probe::Composer);
-
-    let ([popup], [composer]) = (popup.as_slice(), composer.as_slice()) else {
-        panic!("each surface blurs once: {popup:?}, {composer:?}");
-    };
-    assert!(
-        composer.blur_radius.0 > popup.blur_radius.0,
-        "the composer keeps the lines scrolling under it unreadable"
-    );
 }

@@ -12,14 +12,14 @@ use crate::{
     BALLOON_THREE_LINE_METRICS, BALLOON_TWO_LINE_METRICS, BackgroundImageAlignment,
     BackgroundImageMode, BalloonLayoutMetrics, ButtonMetrics, ButtonSize, ButtonStyle,
     CLOSE_BUTTON_HOVER_ALPHA, COMPONENT_CORNER_RADII, CloseButtonSize, Color, ComponentCornerRadii,
-    DialogWidth, ElevationIndex, GLASS_BLUR_RADIUS, GLASS_COMPOSER_BLUR_RADIUS,
-    GLASS_HIGHLIGHT_OPACITY, GLASS_LINE_HEIGHT, GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM,
-    GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE, GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE, HeadlineSize,
-    IconName, IconSize, IslandMetrics, PlatformStyle, PopupRowMetrics, PopupRowStyle, SurfaceKind,
-    SurfaceMaterial, TOOLBAR_ICON_SIDE, TextSize, TintColor, ToggleState, ToolbarWidgetColors,
-    background_image_rects, concentric_radius, exact_icon_size, frame_content_opacity,
-    frame_image_opacity, git_hosting_provider_icon, glass_floating_shadow, glass_highlight,
-    icon_button_icon_side, icon_button_icon_size, icon_button_side, rems_from_px,
+    DialogWidth, ElevationIndex, GLASS_BLUR_RADIUS, GLASS_HIGHLIGHT_OPACITY, GLASS_LINE_HEIGHT,
+    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE,
+    GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE, HeadlineSize, IconName, IconSize, IslandMetrics,
+    PlatformStyle, PopupRowMetrics, PopupRowStyle, SurfaceKind, SurfaceMaterial, TOOLBAR_ICON_SIDE,
+    TextSize, TintColor, ToggleState, ToolbarWidgetColors, background_image_rects,
+    concentric_radius, exact_icon_size, frame_content_opacity, frame_image_opacity,
+    git_hosting_provider_icon, glass_highlight, icon_button_icon_side, icon_button_icon_size,
+    icon_button_side, rems_from_px,
 };
 
 fn hex(hex: u32) -> Hsla {
@@ -1816,7 +1816,6 @@ fn glass_tokens_have_expected_metrics() {
     assert_eq!(GLASS_RADIUS_LARGE, px(12.));
     assert_eq!(GLASS_RADIUS_XLARGE, px(16.));
     assert_eq!(GLASS_BLUR_RADIUS, px(20.));
-    assert_eq!(GLASS_COMPOSER_BLUR_RADIUS, px(24.));
     assert_eq!(GLASS_HIGHLIGHT_OPACITY, 0.08);
     assert_eq!(GLASS_TEXT_SIZE, px(15.));
     assert_eq!(GLASS_LINE_HEIGHT, 1.5);
@@ -1827,21 +1826,6 @@ fn glass_highlight_is_white_with_low_opacity() {
     let highlight = glass_highlight();
     assert_eq!(highlight, hsla(0., 0., 1., 0.08));
     assert!(!highlight.is_transparent());
-}
-
-#[test]
-fn glass_floating_shadow_has_two_layers() {
-    let shadows = glass_floating_shadow();
-    assert_eq!(shadows.len(), 2);
-    assert_eq!(shadows[0].offset.y, px(8.));
-    assert_eq!(shadows[0].blur_radius, px(24.));
-    assert_eq!(shadows[0].spread_radius, px(-4.));
-    assert_eq!(shadows[0].color.a, 0.18);
-    assert_eq!(shadows[1].offset.y, px(2.));
-    assert_eq!(shadows[1].blur_radius, px(6.));
-    assert_eq!(shadows[1].spread_radius, px(-2.));
-    assert_eq!(shadows[1].color.a, 0.12);
-    assert!(shadows.iter().all(|shadow| !shadow.inset));
 }
 
 #[test]

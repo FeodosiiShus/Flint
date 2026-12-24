@@ -659,6 +659,42 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut TestAppContext) {
+    use theme::ActiveTheme as _;
+
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (_inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(760.)));
+    let border = gpui::red();
+    cx.update(|_, cx| {
+        let mut theme = cx.theme().as_ref().clone();
+        theme.styles.colors.border = border;
+        theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let quads = cx.update(|window, _| window.painted_quads());
+    let dividers = quads
+        .iter()
+        .filter(|quad| quad.border_color == border)
+        .map(|quad| quad.border_widths)
+        .collect::<Vec<_>>();
+    assert!(
+        dividers
+            .iter()
+            .any(|widths| widths.bottom.as_f32() > 0. && widths.top.as_f32() == 0.),
+        "under the tabs and the header: {dividers:?}"
+    );
+    assert!(
+        dividers
+            .iter()
+            .any(|widths| widths.left.as_f32() > 0. && widths.right.as_f32() == 0.),
+        "beside the tree: {dividers:?}"
+    );
+}
+
+#[gpui::test]
 async fn find_file_button_focuses_filter_without_terminal_button(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;

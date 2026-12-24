@@ -7,7 +7,6 @@ use super::named;
 use crate::thread::omp::{Answer, Source, TodoPhase, TodoStatus};
 
 pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
-    let colors = cx.theme().colors();
     let total = phases.iter().map(|phase| phase.tasks.len()).sum::<usize>();
     let done = phases
         .iter()
@@ -19,8 +18,8 @@ pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
         .min_w_0()
         .gap_3()
         .p_2()
-        .rounded_md()
-        .bg(colors.element_background.opacity(0.35))
+        .rounded(ui::GLASS_RADIUS_MEDIUM)
+        .bg(ui::flat_card_fill(cx))
         .debug_selector(|| "omp-todo".into())
         .child(
             h_flex()

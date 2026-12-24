@@ -14,9 +14,10 @@ use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES};
 use anyhow::{Context as _, Result, anyhow};
 use futures::{
     FutureExt as _,
+    channel::oneshot,
     future::{Either, LocalBoxFuture},
 };
-use gpui::{App, AsyncApp, Context, SharedString, Task, TaskExt as _, WeakEntity};
+use gpui::{App, AsyncApp, Context, SharedString, Subscription, Task, TaskExt as _, WeakEntity};
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
@@ -693,16 +694,19 @@ impl AgentThread {
         let set_up = this.update(cx, |this, cx| match opened {
             Ok(opened) => {
                 this.adopt_session(opened);
+                let options_to_come = this.options_are_to_come();
                 let restored = std::mem::take(&mut this.options_to_restore)
                     .into_iter()
                     .filter_map(|chosen| {
-                        let option = this
+                        let category = this
                             .options
                             .iter()
-                            .find(|option| option.id == chosen.option)?;
+                            .find(|option| option.id == chosen.option)
+                            .map(|option| option.category)
+                            .or_else(|| options_to_come.then_some(OptionCategory::Other))?;
                         Some(KeptChoice {
                             option_id: chosen.option,
-                            category: option.category,
+                            category,
                             value: chosen.value,
                         })
                     })
@@ -750,12 +754,36 @@ impl AgentThread {
         let sets_approval = !is_restored && (is_first || !kept.is_empty() && !keeps_approval);
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         let session_id = self.session_id.clone();
+        let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
+        let options_to_come = self.options_are_to_come();
+        let lacks_kept = options_to_come && kept.iter().any(|choice| !offers(&choice.option_id));
+        let lacks_approval =
+            options_to_come && sets_approval && !offers(super::kiro::AUTOPILOT_OPTION);
+        let holds_for_options =
+            is_first && options_to_come && (startup_model.is_some() || lacks_kept);
+        let arrival =
+            (holds_for_options || lacks_kept || lacks_approval).then(|| Self::options_arrival(cx));
+        let approval_option = arrival
+            .is_some()
+            .then(|| SharedString::from(super::kiro::AUTOPILOT_OPTION));
+        let options_at_start = arrival.is_some().then(|| self.options.clone());
         cx.spawn(async move |this, cx| {
-            let (done, finished) = futures::channel::oneshot::channel();
-            let options_at_timeout = Rc::new(RefCell::new(None::<Vec<ThreadOption>>));
+            let (done, finished) = oneshot::channel();
+            let options_when_released = Rc::new(RefCell::new(options_at_start));
             let set_up_this = this.clone();
-            let shown_options = options_at_timeout.clone();
+            let shown_options = options_when_released.clone();
             let set_up = cx.spawn(async move |cx| {
+                let mut done = Some(done);
+                let is_late = arrival.is_some();
+                if let Some((arrival, _observation)) = arrival {
+                    if !holds_for_options
+                        && let Some(done) = done.take()
+                        && done.send(()).is_err()
+                    {}
+                    if arrival.await.is_err() {
+                        return;
+                    }
+                }
                 let may_choose = |this: &Self, option_id: Option<&SharedString>| {
                     let current = |options: &[ThreadOption]| {
                         options
@@ -766,13 +794,20 @@ impl AgentThread {
                     let shown_options = shown_options.borrow();
                     this.session_id == session_id
                         && shown_options.as_ref().is_none_or(|shown_options| {
-                            option_id.is_some() && current(shown_options) == current(&this.options)
+                            option_id.is_some() && {
+                                let shown = current(shown_options);
+                                is_late && shown.is_none() || shown == current(&this.options)
+                            }
                         })
                 };
                 let result: anyhow::Result<()> = async {
                     if let Some(model) = startup_model {
-                        let change =
-                            set_up_this.update(cx, |this, cx| this.model_request(&model, cx))?;
+                        let change = set_up_this.update(cx, |this, cx| {
+                            if this.session_id != session_id {
+                                return None;
+                            }
+                            this.model_request(&model, cx)
+                        })?;
                         if let Some(change) = change {
                             change.await;
                         }
@@ -790,7 +825,7 @@ impl AgentThread {
                     }
                     if sets_approval {
                         let change = set_up_this.update(cx, |this, cx| {
-                            if !may_choose(this, None) {
+                            if !may_choose(this, approval_option.as_ref()) {
                                 return None;
                             }
                             this.auto_approval_request(cx)
@@ -803,14 +838,18 @@ impl AgentThread {
                 }
                 .await;
                 result.log_err();
-                if done.send(()).is_err() {}
+                if let Some(done) = done.take()
+                    && done.send(()).is_err()
+                {}
             });
             set_up.detach();
             let timer = cx.background_executor().timer(SET_UP_TIME);
             let ended = futures::future::select(finished, timer).await;
             if matches!(ended, Either::Right(_)) {
                 this.update(cx, |this, _| {
-                    *options_at_timeout.borrow_mut() = Some(this.options.clone());
+                    options_when_released
+                        .borrow_mut()
+                        .get_or_insert_with(|| this.options.clone());
                     this.push_notice(
                         "The agent did not confirm the session's options in time.",
                         true,
@@ -819,6 +858,22 @@ impl AgentThread {
                 .ok();
             }
         })
+    }
+
+    fn options_are_to_come(&self) -> bool {
+        self.kiro.is_some() && self.option(OptionCategory::Model).is_none()
+    }
+
+    fn options_arrival(cx: &mut Context<Self>) -> (oneshot::Receiver<()>, Subscription) {
+        let (arrived, arrival) = oneshot::channel();
+        let mut arrived = Some(arrived);
+        let observation = cx.observe_self(move |this, _| {
+            if !this.options_are_to_come()
+                && let Some(arrived) = arrived.take()
+                && arrived.send(()).is_err()
+            {}
+        });
+        (arrival, observation)
     }
 
     pub fn chosen_options(&self) -> Vec<ChosenOption> {

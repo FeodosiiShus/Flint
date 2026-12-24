@@ -173,9 +173,9 @@ impl PermissionPrompts {
                         (IconName::CheckDouble, Color::Success, Some(&AllowAlways))
                     }
                     PermissionOptionKind::RejectOnce => {
-                        (IconName::XCircle, Color::Error, Some(&RejectOnce))
+                        (IconName::Close, Color::Error, Some(&RejectOnce))
                     }
-                    _ => (IconName::XCircle, Color::Error, None),
+                    _ => (IconName::Close, Color::Error, None),
                 };
                 let has_key = index == 0 && !kinds_with_key.contains(&option.kind);
                 kinds_with_key.push(option.kind);

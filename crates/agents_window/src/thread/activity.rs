@@ -337,7 +337,9 @@ impl AgentThread {
         }
         if let Some(prompt) = self.opening_prompt.take() {
             self.run_turn(prompt, cx);
-        } else if let Some(message) = self.queue.pop() {
+        } else if let Some(message) = self.queue.pop()
+            && !self.run_queued_kiro_command(&message, cx)
+        {
             self.start_turn(message, cx);
         }
     }
@@ -487,8 +489,10 @@ impl AgentThread {
             self.note_kiro_user_message(chunk.meta.as_ref(), echoed.flatten());
             return;
         }
-        let is_background_report =
-            self.harness == Harness::Omp && self.loading.is_none() && !self.omp.in_terminal;
+        let is_background_report = self.harness == Harness::Omp
+            && !self.omp.in_terminal
+            && (self.loading.is_none()
+                || text_of(&chunk.content).is_some_and(|text| self.reports_omp_job(&text)));
         if is_background_report {
             if let Some(text) = text_of(&chunk.content) {
                 self.push_notice(text.trim().to_string(), false);
@@ -871,6 +875,8 @@ impl AgentThread {
         self.flush_streamed_text(cx);
         if succeeded && replayed {
             self.name_after_first_message(cx);
+            let children = self.children.forget_times();
+            self.note_child_updates(children);
         }
         self.end_thoughts_for(replayed);
         match &end {

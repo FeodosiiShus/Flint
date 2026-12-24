@@ -1250,7 +1250,7 @@ pub(crate) mod window {
             Some("Sonnet")
         );
 
-        let (restarted, mut restarted_cx) = open(
+        let (restarted, restarted_cx) = open(
             app_state,
             vec![PathBuf::from("/code/app")],
             launcher,
@@ -1629,6 +1629,19 @@ pub(crate) mod window {
         assert!(view.update_in(&mut cx, |this, window, cx| {
             this.probing_model_harness.is_some() && this.model_menu.is_focused(window, cx)
         }));
+        view.update(&mut cx, |this, _| {
+            this.remembered_models
+                .insert(Harness::KiroCli, "opus".into());
+            this.remembered_model_labels
+                .insert(Harness::KiroCli, "Opus".into());
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, None),
+                "Opus",
+                "the button keeps the chosen model while the list loads"
+            );
+            this.remembered_models.remove(&Harness::KiroCli);
+            this.remembered_model_labels.remove(&Harness::KiroCli);
+        });
 
         let agent = launcher.agent();
         let request = agent
@@ -1863,6 +1876,16 @@ pub(crate) mod window {
             );
         });
         close_start_model_picker(&view, &mut cx);
+        open_start_model_picker(&view, &mut cx);
+        assert_eq!(
+            launcher.launched.lock().len(),
+            2,
+            "opening the list again asks again"
+        );
+        assert!(view.read_with(&cx, |this, _| {
+            this.model_catalogs.contains_key(&Harness::KiroCli)
+        }));
+        close_start_model_picker(&view, &mut cx);
         view.update_in(&mut cx, |this, window, cx| {
             this.start_session(&StartSession, window, cx);
         });
@@ -1872,8 +1895,39 @@ pub(crate) mod window {
             assert!(this.active_session().is_some());
             assert_eq!(this.error, None);
         });
-        assert_eq!(launcher.launched.lock().len(), 2);
+        assert_eq!(launcher.launched.lock().len(), 3);
         assert!(chosen_models(&launcher.agent()).is_empty());
+    }
+
+    #[gpui::test]
+    async fn an_agents_own_default_model_is_listed_once(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            agent_with_models(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::ClaudeCode, Some(kiro_command()))];
+            this.select_harness(Harness::ClaudeCode, cx);
+        });
+        cx.run_until_parked();
+        open_start_model_picker(&view, &mut cx);
+        view.read_with(&cx, |this, _| {
+            let catalog = this.model_catalogs.get(&Harness::ClaudeCode);
+            let option = this.start_model_option(Harness::ClaudeCode, catalog);
+            assert_eq!(
+                option
+                    .choices
+                    .iter()
+                    .map(|choice| choice.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["Default", "Opus", "Sonnet"]
+            );
+            assert_eq!(option.current, "default");
+        });
     }
 
     #[gpui::test]
@@ -2161,7 +2215,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn an_idle_session_blurs_only_under_the_header_and_the_composer(cx: &mut TestAppContext) {
+    async fn an_idle_session_blurs_nothing(cx: &mut TestAppContext) {
         let app_state = init(cx);
         cx.update(|cx| AppState::set_global(app_state.clone(), cx));
         let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
@@ -2170,20 +2224,7 @@ pub(crate) mod window {
         cx.simulate_resize(gpui::size(px(1300.), px(760.)));
         cx.run_until_parked();
         draw_agents_window(&mut cx);
-        let header = cx
-            .debug_bounds("agents-session-header")
-            .expect("the session header shows");
-        let composer = cx
-            .debug_bounds("thread-composer")
-            .expect("the composer shows");
-        let backdrops = painted_backdrop_bounds(&mut cx);
-        assert!(!backdrops.is_empty(), "the floating surfaces blur");
-        for backdrop in backdrops {
-            assert!(
-                lies_within(backdrop, header) || lies_within(backdrop, composer),
-                "{backdrop:?} blurs outside the header {header:?} and the composer {composer:?}"
-            );
-        }
+        assert_eq!(painted_backdrop_bounds(&mut cx), []);
     }
 
     #[gpui::test]
@@ -2194,6 +2235,20 @@ pub(crate) mod window {
         add_session(&view, Harness::KiroCli, "verify islands", &mut cx);
         show_review_panel(&view, &mut cx);
         let height = px(760.);
+        cx.simulate_resize(gpui::size(px(900.), height));
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        cx.dispatch_action(ToggleSidebar);
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        draw_agents_window(&mut cx);
+        assert!(
+            cx.debug_bounds("thread-island").is_some(),
+            "without the sidebar both fit"
+        );
+        cx.dispatch_action(ToggleSidebar);
+        cx.run_until_parked();
+
         for scale_factor in [1., 2.] {
             cx.simulate_scale_factor_change(scale_factor);
             for width in [px(900.), px(1300.), px(2200.)] {
@@ -2204,9 +2259,7 @@ pub(crate) mod window {
                 let sidebar = cx
                     .debug_bounds("agents-window-sidebar")
                     .expect("the sidebar is painted");
-                let conversation = cx
-                    .debug_bounds("thread-island")
-                    .expect("the conversation island is painted");
+                let conversation = cx.debug_bounds("thread-island");
                 let inspector = cx
                     .debug_bounds("agents-inspector")
                     .expect("the inspector is painted");
@@ -2219,19 +2272,36 @@ pub(crate) mod window {
                 let case = format!("{width:?} at {scale_factor}x");
 
                 assert!(nearly_equal(sidebar.left(), metrics.column_gap), "{case}");
-                assert!(
-                    nearly_equal(conversation.left(), sidebar.right() + metrics.column_gap),
-                    "{case}: {sidebar:?} {conversation:?}"
-                );
-                assert!(
-                    nearly_equal(inspector.left(), conversation.right() + metrics.column_gap),
-                    "{case}: {conversation:?} {inspector:?}"
-                );
+                let islands = match conversation {
+                    Some(conversation) => {
+                        assert!(width > px(900.), "{case}: both do not fit");
+                        assert!(
+                            nearly_equal(conversation.left(), sidebar.right() + metrics.column_gap),
+                            "{case}: {sidebar:?} {conversation:?}"
+                        );
+                        assert!(
+                            nearly_equal(
+                                inspector.left(),
+                                conversation.right() + metrics.column_gap
+                            ),
+                            "{case}: {conversation:?} {inspector:?}"
+                        );
+                        vec![sidebar, conversation, inspector]
+                    }
+                    None => {
+                        assert_eq!(width, px(900.), "{case}: both fit");
+                        assert!(
+                            nearly_equal(inspector.left(), sidebar.right() + metrics.column_gap),
+                            "{case}: {sidebar:?} {inspector:?}"
+                        );
+                        vec![sidebar, inspector]
+                    }
+                };
                 assert!(
                     nearly_equal(inspector.right(), width - metrics.column_gap),
                     "{case}: {inspector:?}"
                 );
-                for island in [sidebar, conversation, inspector] {
+                for island in islands {
                     assert!(
                         nearly_equal(island.top(), title_row.bottom()),
                         "{case}: {island:?} {title_row:?}"
@@ -2320,6 +2390,15 @@ pub(crate) mod window {
                 draw_agents_window(&mut cx);
                 assert!(cx.debug_bounds("inspector-file-header").is_some());
 
+                let covers = width <= 900.;
+                let review_toggle = cx
+                    .debug_bounds("toggle-review")
+                    .expect("the review button is painted");
+                if covers {
+                    assert!(cx.debug_bounds("ICON-ArrowUp").is_none());
+                    cx.simulate_click(review_toggle.center(), gpui::Modifiers::none());
+                    cx.run_until_parked();
+                }
                 let message = format!("sent at {width} {scale_factor}");
                 session_view.update_in(&mut cx, |view, window, cx| {
                     view.composer().update(cx, |editor, cx| {
@@ -2337,6 +2416,10 @@ pub(crate) mod window {
                     transcript(&view, &mut cx).last(),
                     Some(&format!("agent: echo: {message}"))
                 );
+                if covers {
+                    cx.simulate_click(review_toggle.center(), gpui::Modifiers::none());
+                    cx.run_until_parked();
+                }
             }
         }
     }
@@ -5932,6 +6015,24 @@ pub(crate) mod shell {
         assert_eq!(window.rows(), ["app", "  one"]);
         assert_eq!(window.launcher.agents.lock().len(), 2);
         assert_eq!(active_thread_entries(&window), 1, "the task is sent again");
+    }
+
+    #[gpui::test]
+    async fn a_long_title_leaves_the_folder_and_branch_readable(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        window
+            .cx
+            .simulate_resize(gpui::size(gpui::px(1500.), gpui::px(800.)));
+        let mut widths = Vec::new();
+        for title in [
+            "short",
+            "a session title long enough to fill all the room that the title row gives it and more",
+        ] {
+            window.add_in("/code/app", "/trees/quiet-otter", Some("feature"), title);
+            window.draw();
+            widths.push(window.expect_bounds("agents-session-subtitle").size.width);
+        }
+        assert_eq!(widths[0], widths[1]);
     }
 
     #[gpui::test]

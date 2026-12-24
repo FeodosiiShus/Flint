@@ -271,10 +271,34 @@ impl ToolEntry {
         if is_open {
             self.status = ToolCallStatus::Failed;
             self.failure = Some(ToolFailure::Cancelled);
+            self.name_failed_edit();
         }
         is_open
     }
+
+    fn name_failed_edit(&mut self) {
+        if self.kind != ToolKind::Edit
+            || self.status != ToolCallStatus::Failed
+            || !NAMELESS_EDIT_TITLES.contains(&self.title.as_ref())
+        {
+            return;
+        }
+        let mut names = Vec::new();
+        let paths = self.diffs.iter().map(|diff| &diff.file.path);
+        for path in self.paths.iter().chain(paths) {
+            if let Some(name) = path.file_name().map(|name| name.to_string_lossy())
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            self.title = format!("Edit {}", names.join(", ")).into();
+        }
+    }
 }
+
+const NAMELESS_EDIT_TITLES: [&str; 2] = ["Edit files", "Editing files"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubagentStatus {
@@ -520,17 +544,24 @@ impl FileDiff {
 
     /// The unified diff, one entry per line, with a header before each hunk.
     pub fn lines(&self) -> Vec<DiffLine> {
+        self.lines_after(Some(0))
+    }
+
+    fn lines_after(&self, lines_before: Option<usize>) -> Vec<DiffLine> {
         let old_text = self.old_text.as_deref().unwrap_or("");
         let patch = diffy::create_patch(old_text, &self.new_text);
         let mut lines = Vec::new();
         for hunk in patch.hunks() {
-            lines.push(DiffLine::Hunk(format!(
-                "@@ -{},{} +{},{} @@",
-                hunk.old_range().start(),
-                hunk.old_range().len(),
-                hunk.new_range().start(),
-                hunk.new_range().len()
-            )));
+            lines.push(DiffLine::Hunk(match lines_before {
+                Some(lines_before) => format!(
+                    "@@ -{},{} +{},{} @@",
+                    hunk.old_range().start() + lines_before,
+                    hunk.old_range().len(),
+                    hunk.new_range().start() + lines_before,
+                    hunk.new_range().len()
+                ),
+                None => UNPLACED_HUNK.to_string(),
+            }));
             for line in hunk.lines() {
                 lines.push(match line {
                     diffy::Line::Insert(text) => DiffLine::Added(trim_newline(text)),
@@ -563,6 +594,7 @@ fn count_lines(lines: &[DiffLine]) -> (usize, usize) {
 const SMALL_DIFF_BYTES: usize = 64 * 1024;
 /// Texts above this size are not diffed line by line at all.
 pub(crate) const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const UNPLACED_HUNK: &str = "@@";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffState {
@@ -592,7 +624,11 @@ impl ComputedDiff {
     }
 
     fn computed(file: Arc<FileDiff>) -> Self {
-        let lines: Arc<[DiffLine]> = file.lines().into();
+        Self::placed(file, Some(0))
+    }
+
+    fn placed(file: Arc<FileDiff>, lines_before: Option<usize>) -> Self {
+        let lines: Arc<[DiffLine]> = file.lines_after(lines_before).into();
         let (added, removed) = count_lines(&lines);
         Self {
             file,
@@ -1046,6 +1082,7 @@ struct ChangedFileSource {
     edits: Vec<Arc<FileDiff>>,
     writes: usize,
     waits_for_edits: bool,
+    combined: Vec<ComputedDiff>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1515,6 +1552,10 @@ impl AgentThread {
         self.entries.set_user_images(index, message.images.clone());
     }
 
+    pub fn awaits_answer(&self) -> bool {
+        self.permissions.is_empty() && !self.elicitations.is_empty()
+    }
+
     pub fn last_turn_failed(&self) -> bool {
         self.last_turn_failed
     }
@@ -1710,6 +1751,9 @@ impl AgentThread {
         let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
         turn.message = Some(message.clone());
         turn.asked_before = self.open_requests().cloned().collect();
+        if self.turn.is_none() {
+            self.assistant_message_id = None;
+        }
         self.turn = Some(turn);
         self.streamed_output_chars = 0;
         self.turn_credits = None;
@@ -2519,7 +2563,9 @@ impl AgentThread {
                         if message_id.is_some() && message_id != self.assistant_message_id {
                             self.assistant_message_id = message_id;
                             self.push_assistant_text(&text, cx);
-                        } else {
+                        } else if message_id.is_none()
+                            || !self.continue_interrupted_message(&text, cx)
+                        {
                             self.append_assistant_text(&text, cx);
                         }
                     }
@@ -2843,6 +2889,33 @@ impl AgentThread {
         }
     }
 
+    fn continue_interrupted_message(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let interruptions = self
+            .entries
+            .iter()
+            .rev()
+            .take_while(|entry| matches!(entry, ThreadEntry::User { .. }))
+            .count();
+        if interruptions == 0 {
+            return false;
+        }
+        let Some(ThreadEntry::Assistant {
+            text: existing,
+            markdown,
+        }) = self
+            .entries
+            .len()
+            .checked_sub(interruptions + 1)
+            .and_then(|index| self.entries.entry_mut(index))
+        else {
+            return false;
+        };
+        existing.push_str(text);
+        let markdown = markdown.clone();
+        self.stream_text(markdown, text, cx);
+        true
+    }
+
     fn push_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let language_registry = self.language_registry.clone();
         let source = SharedString::from(text.to_string());
@@ -2969,14 +3042,15 @@ impl AgentThread {
                     pending.push(diff.file.clone());
                 }
                 let is_applied = match tool.status {
-                    ToolCallStatus::Pending | ToolCallStatus::Failed => false,
+                    ToolCallStatus::Pending => false,
+                    ToolCallStatus::Failed => omp::applied_in_part(tool),
                     ToolCallStatus::InProgress | ToolCallStatus::Completed => true,
                     _ => false,
                 };
                 if !is_applied || is_claude_plan(diff.path()) {
                     continue;
                 }
-                let writes = usize::from(tool.status == ToolCallStatus::Completed);
+                let writes = usize::from(tool.status != ToolCallStatus::InProgress);
                 match indices
                     .get(diff.path())
                     .and_then(|index| files.get_mut(*index))
@@ -3006,16 +3080,41 @@ impl AgentThread {
                     edits: edits.iter().map(|edit| edit.file.clone()).collect(),
                     writes,
                     waits_for_edits: false,
+                    combined: Vec::new(),
                 };
                 if Arc::ptr_eq(&first.file, &latest.file) {
                     return Some((first.clone(), source));
                 }
+                let known = known.get(first.path());
                 if !are_whole_files(&edits) {
-                    let joined = ComputedDiff::joined(&edits);
+                    let mut excerpts = Vec::new();
+                    for (sent, combined) in combined_excerpts(&edits) {
+                        let Some(file) = combined else {
+                            excerpts.push(sent.clone());
+                            continue;
+                        };
+                        let excerpt = known
+                            .and_then(|(_, source)| {
+                                source
+                                    .combined
+                                    .iter()
+                                    .find(|previous| *previous.file == file)
+                            })
+                            .cloned()
+                            .unwrap_or_else(|| ComputedDiff::deferred(file));
+                        if excerpt.state == DiffState::Pending {
+                            pending.push(excerpt.file.clone());
+                        }
+                        source.combined.push(excerpt.clone());
+                        excerpts.push(excerpt);
+                    }
+                    let joined = match excerpts.as_slice() {
+                        [only] => only.clone(),
+                        _ => ComputedDiff::joined(&excerpts.iter().collect::<Vec<_>>()),
+                    };
                     source.waits_for_edits = joined.state == DiffState::Pending;
                     return Some((joined, source));
                 }
-                let known = known.get(first.path());
                 let unchanged = known.filter(|(_, known)| {
                     known.edits.len() == source.edits.len()
                         && known
@@ -3064,18 +3163,12 @@ impl AgentThread {
         let jobs = std::iter::once(small)
             .filter(|files| !files.is_empty())
             .chain(large.into_iter().map(|file| vec![file]));
+        let excerpt_source =
+            (self.harness != Harness::Omp).then(|| (self.fs.clone(), self.directory.clone()));
         for files in jobs {
             let id = self.next_diff_job;
             self.next_diff_job += 1;
-            let computed = cx.background_spawn({
-                let files = files.clone();
-                async move {
-                    files
-                        .into_iter()
-                        .map(ComputedDiff::computed)
-                        .collect::<Vec<_>>()
-                }
-            });
+            let computed = cx.background_spawn(placed_diffs(files.clone(), excerpt_source.clone()));
             let task = cx.spawn(async move |this, cx| {
                 let computed = computed.await;
                 this.update(cx, |this, cx| {
@@ -3128,7 +3221,11 @@ impl AgentThread {
         });
         let children = self.children.update_tools(apply_to_tool);
         self.note_child_updates(children);
-        for diff in &mut self.changed_files {
+        let combined = self
+            .changed_file_sources
+            .iter_mut()
+            .flat_map(|source| &mut source.combined);
+        for diff in self.changed_files.iter_mut().chain(combined) {
             apply(diff);
         }
     }
@@ -3260,6 +3357,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
     }
     apply_tool_output_meta(&mut tool, tool_call.meta.as_ref());
     add_written_file(&mut tool);
+    tool.name_failed_edit();
     tool
 }
 
@@ -3322,6 +3420,7 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     apply_tool_output_meta(tool, update.meta.as_ref());
     add_written_file(tool);
+    tool.name_failed_edit();
 }
 
 fn add_written_file(tool: &mut ToolEntry) {
@@ -3405,6 +3504,82 @@ fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
         later.file.old_text.as_deref() == Some(earlier.file.new_text.as_str())
             || earlier.file == later.file
     })
+}
+
+fn combined_excerpts<'a>(edits: &[&'a ComputedDiff]) -> Vec<(&'a ComputedDiff, Option<FileDiff>)> {
+    let mut excerpts: Vec<(&ComputedDiff, Option<FileDiff>)> = Vec::new();
+    for edit in edits {
+        let old_text = edit.file.old_text.as_deref().unwrap_or_default();
+        let mut holders = excerpts.iter().enumerate().filter(|(_, (sent, combined))| {
+            let earlier = combined.as_ref().unwrap_or(&sent.file);
+            !old_text.is_empty() && only_place(&earlier.new_text, old_text).is_some()
+        });
+        let holder = match (holders.next(), holders.next()) {
+            (Some((index, _)), None) => Some(index),
+            _ => None,
+        };
+        match holder.and_then(|index| excerpts.get_mut(index)) {
+            Some((sent, combined)) => {
+                let earlier = combined.as_ref().unwrap_or(&sent.file);
+                *combined = Some(FileDiff {
+                    path: earlier.path.clone(),
+                    old_text: earlier.old_text.clone(),
+                    new_text: earlier.new_text.replacen(old_text, &edit.file.new_text, 1),
+                });
+            }
+            None => excerpts.push((edit, None)),
+        }
+    }
+    excerpts
+}
+
+fn only_place(text: &str, part: &str) -> Option<usize> {
+    let mut places = text.match_indices(part).map(|(place, _)| place);
+    let place = places.next()?;
+    places.next().is_none().then_some(place)
+}
+
+fn lines_before_excerpt(text: &str, old_text: &str, new_text: &str) -> Option<usize> {
+    let written = only_place(text, new_text)
+        .filter(|_| !text.contains(old_text) || new_text.contains(old_text));
+    let place = written.or_else(|| {
+        only_place(text, old_text)
+            .filter(|_| !text.contains(new_text) || old_text.contains(new_text))
+    })?;
+    Some(text.get(..place)?.matches('\n').count())
+}
+
+async fn lines_before_in_file(
+    fs: Option<&dyn Fs>,
+    path: &Path,
+    old_text: &str,
+    new_text: &str,
+) -> Option<usize> {
+    let fs = fs?;
+    let metadata = fs.metadata(path).await.log_err()??;
+    if metadata.is_dir || metadata.len > MAX_DIFF_BYTES as u64 {
+        return None;
+    }
+    let text = fs.load(path).await.log_err()?;
+    lines_before_excerpt(&text, old_text, new_text)
+}
+
+async fn placed_diffs(
+    files: Vec<Arc<FileDiff>>,
+    excerpt_source: Option<(Option<Arc<dyn Fs>>, PathBuf)>,
+) -> Vec<ComputedDiff> {
+    let mut diffs = Vec::with_capacity(files.len());
+    for file in files {
+        let lines_before = match (&excerpt_source, file.old_text.as_deref()) {
+            (Some((fs, directory)), Some(old_text)) if !old_text.is_empty() => {
+                let path = directory.join(&file.path);
+                lines_before_in_file(fs.as_deref(), &path, old_text, &file.new_text).await
+            }
+            _ => Some(0),
+        };
+        diffs.push(ComputedDiff::placed(file, lines_before));
+    }
+    diffs
 }
 
 fn is_claude_plan(path: &Path) -> bool {

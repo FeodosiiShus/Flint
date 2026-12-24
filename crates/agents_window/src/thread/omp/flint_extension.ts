@@ -9,9 +9,12 @@
 //   /flint-navigate {"out": path, "id": entry id, "summarize": bool}
 //   /flint-clear    {"out": path}  (records omp's reset boundary, as its /clear does)
 //   /flint-btw      {"out": path, "question": text}
-import { writeFile } from "node:fs/promises";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 
 const PREVIEW_LENGTH = 160;
+const LARGEST_KEPT_BYTES = 1024 * 1024;
 
 type Block = { type?: string; text?: string; name?: string };
 type Message = { role?: string; content?: string | Block[] };
@@ -22,6 +25,13 @@ type Entry = {
 	timestamp?: string;
 	message?: Message;
 	summary?: string;
+};
+type ToolEvent = {
+	toolName: string;
+	toolCallId: string;
+	input?: { path?: unknown };
+	details?: { resolvedPath?: unknown };
+	isError?: boolean;
 };
 type TreeNode = { entry: Entry; children: TreeNode[]; label?: string };
 
@@ -104,7 +114,50 @@ function tree(ctx: any): object {
 	return { leafId: manager.getLeafId(), entries };
 }
 
+function writtenPath(path: unknown, cwd: string): string | undefined {
+	if (typeof path !== "string" || path.includes("://")) return undefined;
+	return resolve(cwd, path.replace(/^~(?=\/|$)/, homedir()));
+}
+
+async function textOf(path: string): Promise<string | null | undefined> {
+	try {
+		const info = await stat(path);
+		if (!info.isFile() || info.size > LARGEST_KEPT_BYTES) return undefined;
+		const text = await readFile(path, "utf8");
+		return text.includes("\0") ? undefined : text;
+	} catch (error) {
+		return error instanceof Error && "code" in error && error.code === "ENOENT" ? null : undefined;
+	}
+}
+
+async function isSameFile(left: string, right: string): Promise<boolean> {
+	try {
+		return (await realpath(left)) === (await realpath(right));
+	} catch {
+		return false;
+	}
+}
+
 export default function flint(pi: any) {
+	const textsBefore = new Map<string, { path: string; text: string | null }>();
+
+	pi.on("tool_call", async (event: ToolEvent, ctx: any) => {
+		if (event.toolName !== "write") return;
+		const path = writtenPath(event.input?.path, ctx.cwd);
+		if (path === undefined) return;
+		const text = await textOf(path);
+		if (text !== undefined) textsBefore.set(event.toolCallId, { path, text });
+	});
+
+	pi.on("tool_result", async (event: ToolEvent) => {
+		const before = textsBefore.get(event.toolCallId);
+		if (!before) return;
+		textsBefore.delete(event.toolCallId);
+		const written = event.details?.resolvedPath;
+		if (event.isError || typeof written !== "string" || !(await isSameFile(written, before.path))) return;
+		return { details: { ...event.details, flintBefore: before.text } };
+	});
+
 	pi.registerCommand("flint-tree", {
 		description: "Flint: the session tree as JSON",
 		handler: (args: string, ctx: any) => answer(args, async () => tree(ctx)),

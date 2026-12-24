@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, FileDiff, OptionCategory, ThreadOption, ToolCallStatus, ToolEntry,
+    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ToolCallStatus, ToolEntry,
     activity::{Loading, LoadingEnd},
     sessions::shell_quote,
 };
@@ -94,11 +94,53 @@ pub(super) fn written_file(tool: &ToolEntry) -> Option<FileDiff> {
     let is_project_file = !string_at(input, "path")?.contains("://");
     let details = tool.raw_output.as_ref()?.get("details");
     let path = string_at(details, "resolvedPath").filter(|_| is_project_file)?;
+    let old_text = match details?.get("flintBefore")? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
+    };
     Some(FileDiff {
         path: PathBuf::from(path),
-        old_text: None,
+        old_text,
         new_text: string_at(input, "content")?.to_string(),
     })
+}
+
+pub(super) fn applied_in_part(tool: &ToolEntry) -> bool {
+    let details = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("details"));
+    tool.tool_name.as_deref() == Some("edit") && string_at(details, "rejected").is_some()
+}
+
+fn started_job(tool: &ToolEntry, job: &str) -> bool {
+    let Some(started) = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("details")?.get("async"))
+    else {
+        return false;
+    };
+    string_at(Some(started), "jobId") == Some(job)
+        || started
+            .get("jobIds")
+            .and_then(Value::as_array)
+            .is_some_and(|jobs| jobs.iter().any(|started| started.as_str() == Some(job)))
+}
+
+impl AgentThread {
+    pub(super) fn reports_omp_job(&self, text: &str) -> bool {
+        let Some((job, _)) = text
+            .strip_prefix("Background job ")
+            .and_then(|report| report.split_once(' '))
+        else {
+            return false;
+        };
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if started_job(tool, job)))
+    }
 }
 
 fn string_at<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {

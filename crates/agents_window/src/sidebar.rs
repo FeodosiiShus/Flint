@@ -18,9 +18,9 @@ use menu::{
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    ContextMenu, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars,
-    SurfaceMotion, SurfacePresence, ThreadItem, ThreadItemWorktreeInfo, TintColor,
-    ToolbarWidgetColors, Tooltip, WithScrollbar as _, WorktreeKind, prelude::*, right_click_menu,
+    ContextMenu, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars, SurfaceMotion,
+    SurfacePresence, ThreadItem, ThreadItemWorktreeInfo, TintColor, ToolbarWidgetColors, Tooltip,
+    WithScrollbar as _, WorktreeKind, prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -29,6 +29,7 @@ use crate::{
     harness::Harness,
     history::{HistoryEvent, HistoryView},
     session_worktree,
+    text_style::{AgentText, text_field},
     thread_store::{ThreadId, ThreadMetadata, ThreadStore},
 };
 
@@ -1190,7 +1191,7 @@ impl AgentsSidebar {
             )
             // A click in the title places the cursor instead of opening the session.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(editor.clone())
+            .child(text_field(editor, AgentText::Body, cx))
     }
 
     fn render_session_action(
@@ -1241,7 +1242,7 @@ impl AgentsSidebar {
                 this.clear_filter(window, cx);
                 this.focus_filter(window, cx);
             }));
-        search_field(&self.filter_editor, clear, window, cx)
+        search_field(&self.filter_editor, Some(clear), window, cx)
             .debug_selector(|| "agents-sidebar-filter".into())
     }
 
@@ -1456,19 +1457,14 @@ pub(crate) fn splice_changed_items<Id: PartialEq>(
 /// The field above a list that searches it. `clear` shows while something is typed.
 pub(crate) fn search_field(
     editor: &Entity<Editor>,
-    clear: CloseButton,
+    clear: Option<CloseButton>,
     window: &Window,
     cx: &App,
 ) -> Div {
     let is_focused = editor.focus_handle(cx).is_focused(window);
-    ui::glass_card(GLASS_RADIUS_MEDIUM, cx)
-        .h_flex()
-        .flex_none()
-        .h_7()
+    crate::field(cx)
         .mx_2()
         .mb_1()
-        .px_2()
-        .gap_1p5()
         .when(is_focused, |this| {
             this.border_color(cx.theme().colors().border_focused)
         })
@@ -1477,9 +1473,14 @@ pub(crate) fn search_field(
                 .size(IconSize::Small)
                 .color(Color::Muted),
         )
-        .child(div().min_w_0().flex_1().child(editor.clone()))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(text_field(editor, AgentText::Body, cx)),
+        )
         .when(!editor.read(cx).text(cx).trim().is_empty(), |this| {
-            this.child(clear)
+            this.children(clear)
         })
 }
 
@@ -1489,6 +1490,11 @@ pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
     if cx.theme().appearance().is_light() {
         // A light island is as bright as the frame's white glass, which would not show on it.
         ToolbarWidgetColors::current(cx)
+    } else if ui::bar_is_glass(cx) {
+        ToolbarWidgetColors {
+            open: ui::flat_card_fill(cx),
+            ..ToolbarWidgetColors::on_frame(cx)
+        }
     } else {
         ToolbarWidgetColors::on_frame(cx)
     }

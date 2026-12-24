@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, WeakEntity, Window,
     actions,
@@ -271,11 +271,25 @@ impl SessionPickerDelegate {
     }
 }
 
-/// A session's title, or the start of its id when the agent gave none.
+/// A session's title, or else its time, or the start of its id when the agent
+/// gave neither.
 pub(crate) fn session_title(session: &PastSession) -> SharedString {
     session.title.clone().unwrap_or_else(|| {
-        let short = session.id.get(..8).unwrap_or(&session.id);
-        format!("Session {short}").into()
+        let updated_at = session
+            .updated_at
+            .as_deref()
+            .and_then(|updated_at| DateTime::parse_from_rfc3339(updated_at).ok());
+        match updated_at {
+            Some(updated_at) => format!(
+                "Session of {}",
+                updated_at.with_timezone(&Local).format("%b %-d, %H:%M")
+            )
+            .into(),
+            None => {
+                let short = session.id.get(..8).unwrap_or(&session.id);
+                format!("Session {short}").into()
+            }
+        }
     })
 }
 
@@ -950,6 +964,20 @@ mod tests {
         assert_eq!(
             session_title(&past("abcdefghij", None)).as_ref(),
             "Session abcdefgh"
+        );
+    }
+
+    #[test]
+    fn an_untitled_session_is_named_by_its_time() {
+        let mut session = past("abcdefghij", None);
+        session.updated_at = Some("2026-05-10T12:00:00Z".into());
+        let time = chrono::DateTime::parse_from_rfc3339("2026-05-10T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%b %-d, %H:%M");
+        assert_eq!(
+            session_title(&session).as_ref(),
+            format!("Session of {time}")
         );
     }
 

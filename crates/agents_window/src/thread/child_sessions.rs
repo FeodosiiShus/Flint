@@ -64,6 +64,7 @@ pub struct ChildSession {
     pub entries: Vec<ChildEntry>,
     pub started: Instant,
     pub duration: Option<Duration>,
+    pub timed: bool,
 }
 
 impl ChildSession {
@@ -83,6 +84,7 @@ impl ChildSession {
             entries: Vec::new(),
             started: now,
             duration: None,
+            timed: true,
         }
     }
 
@@ -151,7 +153,7 @@ impl ChildSession {
             ChildState::Idle => {
                 self.stop_reason = text("stopReason");
                 self.error = text("error");
-                if was_running {
+                if was_running && self.timed {
                     self.duration = Some(now.saturating_duration_since(self.started));
                 }
                 self.can_cancel = false;
@@ -159,6 +161,7 @@ impl ChildSession {
             ChildState::Running if !was_running => {
                 self.started = now;
                 self.duration = None;
+                self.timed = true;
                 self.stop_reason = None;
                 self.error = None;
             }
@@ -297,7 +300,7 @@ impl ChildSessions {
         if let Some(answer) = answer {
             child.answer = Some(answer);
         }
-        if was_running {
+        if was_running && child.timed {
             child.duration = Some(now.saturating_duration_since(child.started));
         }
         child.can_cancel = false;
@@ -516,11 +519,24 @@ impl ChildSessions {
                 changed.push(child.id.clone());
                 child.state = ChildState::Idle;
                 child.stop_reason = Some("cancelled".into());
-                child.duration = Some(now.saturating_duration_since(child.started));
+                child.duration = child
+                    .timed
+                    .then(|| now.saturating_duration_since(child.started));
                 self.presumed_cancelled.insert(child.id.clone());
             }
         }
         changed
+    }
+
+    pub(super) fn forget_times(&mut self) -> Vec<SharedString> {
+        self.sessions
+            .iter_mut()
+            .map(|child| {
+                child.timed = false;
+                child.duration = None;
+                child.id.clone()
+            })
+            .collect()
     }
 
     /// Ends what still runs when the agent stops: nothing will report it.

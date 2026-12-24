@@ -246,8 +246,8 @@ impl ElicitationCard {
                 this.child(
                     div()
                         .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().colors().editor_background.opacity(0.7))
+                        .rounded(ui::GLASS_RADIUS_MEDIUM)
+                        .bg(ui::flat_card_fill(cx))
                         .agent_text(AgentText::Code, cx)
                         .child(preview),
                 )
@@ -360,16 +360,14 @@ impl Focusable for ElicitationCard {
 }
 
 fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    div()
+    crate::field(cx)
         .w_full()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.border_variant)
-        .bg(colors.editor_background.opacity(0.7))
-        .child(text_field(&editor, AgentText::Secondary, cx))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(text_field(&editor, AgentText::Body, cx)),
+        )
 }
 
 impl Render for ElicitationCard {
@@ -517,8 +515,6 @@ impl Render for ElicitationCard {
             }))
             .gap_2()
             .p_3()
-            .border_1()
-            .border_color(cx.theme().status().info_border)
             .child(
                 h_flex()
                     .gap_2()

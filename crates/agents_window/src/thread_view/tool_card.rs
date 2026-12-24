@@ -6,7 +6,7 @@ use std::path::Path;
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_LARGE, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -124,7 +124,7 @@ impl Timeline {
         });
         let failed = tool.status == ToolCallStatus::Failed;
         let card = if is_card {
-            ui::glass_card(GLASS_RADIUS_LARGE, cx)
+            ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
                 .my_1()
                 .overflow_hidden()
                 .when(failed, |this| this.border_dashed())
@@ -181,7 +181,7 @@ impl Timeline {
             .gap_2()
             .map(|this| {
                 if is_card {
-                    this.px_2p5().py_1p5().rounded(GLASS_RADIUS_LARGE - px(1.))
+                    this.px_2p5().py_1p5().rounded(GLASS_RADIUS_MEDIUM - px(1.))
                 } else {
                     this.rounded(GLASS_RADIUS_SMALL)
                 }

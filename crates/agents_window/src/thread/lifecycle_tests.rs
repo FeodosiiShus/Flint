@@ -294,6 +294,25 @@ async fn a_form_outside_a_turn_returns_to_idle_once_answered(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn an_open_question_waits_for_an_answer_not_an_approval(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    launcher.agent().ask(
+        "form",
+        "elicitation/create",
+        json!({"mode": "form", "sessionId": "session-1", "message": "Which?",
+            "requestedSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "title": "Name"}}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(thread.awaits_answer()));
+
+    ask_permission(&launcher, "also", "session-1");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(!thread.awaits_answer()));
+}
+
+#[gpui::test]
 async fn a_message_sent_beside_a_background_permission_starts_a_turn(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);

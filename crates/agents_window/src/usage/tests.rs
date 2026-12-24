@@ -374,6 +374,58 @@ async fn claude_usage_is_fetched_with_the_stored_token(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn an_expired_claude_sign_in_is_read_again_on_the_timer(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let credentials = |expires_at: i64| {
+        json!({"claudeAiOauth": {"accessToken": "token", "expiresAt": expires_at}}).to_string()
+    };
+    fs.insert_tree(
+        "/home/dev/.claude",
+        json!({".credentials.json": credentials(1_000_000_000_000)}),
+    )
+    .await;
+    let http_client = FakeHttpClient::create(|_| async {
+        Ok(http_client::Response::builder()
+            .status(200)
+            .body(AsyncBody::from(
+                json!({"five_hour": {"utilization": 7, "resets_at": null}}).to_string(),
+            ))
+            .unwrap())
+    });
+    let sources = UsageSources::new(
+        http_client,
+        fs.clone(),
+        FakeCommands::new([]),
+        environment(false),
+    );
+    let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    monitor.update(cx, |monitor, cx| {
+        monitor.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| match monitor.state(Harness::ClaudeCode) {
+        UsageState::Unavailable(reason) => assert!(reason.contains("expired"), "{reason}"),
+        other => panic!("an expired sign-in has no numbers: {other:?}"),
+    });
+
+    fs.insert_file(
+        "/home/dev/.claude/.credentials.json",
+        credentials(4_000_000_000_000).into_bytes(),
+    )
+    .await;
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+
+    monitor.read_with(cx, |monitor, _| {
+        assert!(
+            matches!(monitor.state(Harness::ClaudeCode), UsageState::Ready(_)),
+            "{:?}",
+            monitor.state(Harness::ClaudeCode)
+        );
+    });
+}
+
+#[gpui::test]
 async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(

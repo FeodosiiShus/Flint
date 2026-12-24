@@ -16,11 +16,12 @@ use crate::{
     SendMessage, StopTurn, composer_card,
     inspector::file_icon,
     text_style::{AgentText, text_field},
-    thread::{DiffState, PlanItem, message_queue::QueuedMessageId},
+    thread::{DiffState, PlanItem, ThreadStatus, message_queue::QueuedMessageId},
 };
 
 /// How high the rows of one part get before they scroll.
 const MAX_ROWS_HEIGHT: Rems = rems(11.);
+const QUEUED_TEXT_MIN_WIDTH: Rems = rems(5.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ActivitySection {
@@ -124,7 +125,11 @@ impl ComposerArea {
                 .color(Color::Placeholder),
             )
             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-            .child(Label::new(title).size(LabelSize::Small).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .child(Label::new(title).size(LabelSize::Small).truncate()),
+            )
             .child(detail)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.toggled_sections.remove(&section) {
@@ -142,7 +147,12 @@ impl ComposerArea {
             .plan
             .iter()
             .any(|item| item.status != PlanEntryStatus::Completed);
-        if thread.plan.is_empty() || !(unfinished || thread.status.is_running()) {
+        let is_in_turn = matches!(
+            thread.status,
+            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
+        );
+        let was_completed_now = is_in_turn && thread.plan != self.settled_plan;
+        if thread.plan.is_empty() || !(unfinished || was_completed_now) {
             return None;
         }
         let is_open = self.is_section_open(ActivitySection::Plan);
@@ -226,7 +236,6 @@ impl ComposerArea {
             title: files_changed_label(changed.len()).into(),
             detail: h_flex()
                 .flex_1()
-                .min_w_0()
                 .gap_2()
                 .when_some(counts, |detail, (added, removed)| {
                     detail.child(line_counts(added, removed))
@@ -476,7 +485,7 @@ fn render_queued_edit(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(text_field(editor, AgentText::Secondary, cx)),
+                .child(text_field(editor, AgentText::Body, cx)),
         )
         .child(named(
             "thread-queue-edit-save",
@@ -552,17 +561,24 @@ fn render_queued_row(
                 }),
         )
         .child(
-            div().flex_1().min_w_0().child(
-                Label::new(row.text.clone())
-                    .size(LabelSize::Small)
-                    .single_line()
-                    .truncate(),
-            ),
+            div()
+                .flex_1()
+                .min_w(QUEUED_TEXT_MIN_WIDTH)
+                .debug_selector(move || format!("thread-queue-text-{index}"))
+                .child(
+                    Label::new(row.text.clone())
+                        .size(LabelSize::Small)
+                        .single_line()
+                        .truncate(),
+                ),
         )
         .child(
-            Label::new(row.note)
-                .size(LabelSize::Small)
-                .color(Color::Placeholder),
+            div().min_w_0().child(
+                Label::new(row.note)
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate(),
+            ),
         )
         .children(buttons)
 }

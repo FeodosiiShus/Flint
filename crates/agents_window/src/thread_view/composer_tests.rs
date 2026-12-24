@@ -1603,6 +1603,28 @@ async fn plan_card_tracks_unfinished_running_and_completed_lists(cx: &mut TestAp
     });
     cx.run_until_parked();
     draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-plan"),
+        "it was finished before this turn"
+    );
+
+    for second in [PlanEntryStatus::InProgress, PlanEntryStatus::Completed] {
+        set_plan(
+            &view,
+            cx,
+            vec![
+                PlanItem {
+                    content: "Third".into(),
+                    status: PlanEntryStatus::Completed,
+                },
+                PlanItem {
+                    content: "Fourth".into(),
+                    status: second,
+                },
+            ],
+        );
+    }
+    draw(cx);
     assert_bounds(cx, "thread-plan");
     assert_bounds(cx, "thread-plan-item-1");
 
@@ -1797,6 +1819,26 @@ async fn omp_tool_actions_and_subagent_cards_show_details_and_rates(cx: &mut Tes
     draw(cx);
     assert_bounds(cx, "thread-subagent-task-0-Scanner");
     assert_bounds(cx, "thread-subagent-tool-0-Scanner-0");
+}
+
+#[gpui::test]
+async fn footer_says_that_plan_usage_could_not_be_read(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let usage = view.read_with(cx, |view, cx| view.composer_area.read(cx).usage.clone());
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "footer-usage-problem"),
+        "nothing was asked yet"
+    );
+
+    usage.update(cx, |usage, cx| {
+        usage.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-usage-problem");
 }
 
 #[gpui::test]

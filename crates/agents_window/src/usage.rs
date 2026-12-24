@@ -319,9 +319,10 @@ pub async fn fetch_usage(
                 None => {
                     let credentials = claude_credentials(sources).await?;
                     if credentials.is_expired(now) {
-                        return Err(UsageError::NeedsUser(
-                            "Claude Code's sign-in expired. Run claude once to refresh it.".into(),
-                        ));
+                        return Err(anyhow!(
+                            "Claude Code's sign-in expired. Usage comes back once Claude Code renews it."
+                        )
+                        .into());
                     }
                     *sources.claude_credentials.lock() = Some(credentials.clone());
                     credentials

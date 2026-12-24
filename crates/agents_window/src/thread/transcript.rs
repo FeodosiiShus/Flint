@@ -113,8 +113,12 @@ impl Transcript {
 
     /// The last entry to change, which counts as updated.
     pub fn last_mut(&mut self) -> Option<&mut ThreadEntry> {
-        self.note_update(self.entries.len().checked_sub(1)?);
-        let entry = self.entries.last_mut()?;
+        self.entry_mut(self.entries.len().checked_sub(1)?)
+    }
+
+    pub fn entry_mut(&mut self, index: usize) -> Option<&mut ThreadEntry> {
+        self.note_update(index);
+        let entry = self.entries.get_mut(index)?;
         if let ThreadEntry::Tool(tool) = entry {
             tool.forget_readings();
         }

@@ -5,7 +5,8 @@ use editor::Editor;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString,
-    Style, StyleRefinement, Subscription, WeakEntity, Window, actions, point, px, relative, size,
+    Style, StyleRefinement, Subscription, WeakEntity, Window, actions, canvas, point, px, relative,
+    size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -82,6 +83,7 @@ const SCROLLED_LINES: f32 = 3.;
 const TIMELINE_WIDTH: f32 = 1240.;
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
 const JUMP_TO_LATEST_GAP: Pixels = px(8.);
+const MIN_CONVERSATION_WIDTH: Pixels = px(360.);
 /// How much of the conversation's height the composer and the cards above it may take, so that
 /// some of the transcript always stays readable.
 const COMPOSER_MAX_FRACTION: f32 = 0.7;
@@ -115,6 +117,24 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
         .child(element)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PanelPlacement {
+    Beside(Pixels),
+    OverConversation,
+}
+
+fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlacement {
+    if room <= px(0.) {
+        return PanelPlacement::Beside(preferred);
+    }
+    let beside = room - gap - MIN_CONVERSATION_WIDTH;
+    if beside >= px(inspector::INSPECTOR_MIN_WIDTH) {
+        PanelPlacement::Beside(preferred.min(beside))
+    } else {
+        PanelPlacement::OverConversation
+    }
+}
+
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
 /// parts, which are views of their own, so that each is drawn again only for its own changes.
 pub struct ThreadView {
@@ -130,6 +150,9 @@ pub struct ThreadView {
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     review_presence: SurfacePresence,
+    room: Rc<Cell<Pixels>>,
+    conversation_covered: bool,
+    focus_before_cover: Option<FocusHandle>,
     focus_handle: FocusHandle,
     /// Takes the focus from the composer when the transcript is clicked, so that keys scroll it.
     transcript_focus: FocusHandle,
@@ -167,6 +190,7 @@ impl ThreadView {
                 usage,
                 permission_prompts.clone(),
                 layout.composer_max_height.clone(),
+                layout.composer_width.clone(),
                 window,
                 cx,
             )
@@ -212,6 +236,9 @@ impl ThreadView {
             _inspector_events: None,
             review_open: false,
             review_presence: SurfacePresence::new(),
+            room: Rc::default(),
+            conversation_covered: false,
+            focus_before_cover: None,
             focus_handle: cx.focus_handle(),
             transcript_focus: cx.focus_handle(),
             #[cfg(test)]
@@ -254,13 +281,16 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            self.conversation_covered = false;
+            let previous = self.focus_before_cover.take();
             // The panel takes what it has focused with it.
             if self
                 .inspector
                 .as_ref()
                 .is_some_and(|inspector| inspector.focus_handle(cx).contains_focused(window, cx))
             {
-                window.focus(&self.composer.focus_handle(cx), cx);
+                let previous = previous.unwrap_or_else(|| self.composer.focus_handle(cx));
+                window.focus(&previous, cx);
             }
             cx.notify();
         } else {
@@ -344,10 +374,11 @@ impl ThreadView {
         self._inspector_events = Some(cx.subscribe_in(
             &inspector,
             window,
-            |_, _, event: &InspectorEvent, window, cx| match event {
+            |this, _, event: &InspectorEvent, window, cx| match event {
                 InspectorEvent::OpenInFlint(path) => {
                     open_in_editor::show_in_editor(path.clone(), window, cx);
                 }
+                InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
             },
         ));
         self.inspector = Some(inspector.clone());
@@ -380,6 +411,44 @@ impl ThreadView {
         self.inspector.as_ref().filter(|_| self.review_open)
     }
 
+    fn cover_conversation(&mut self, covered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation_covered = covered;
+        let Some(inspector) = &self.inspector else {
+            return;
+        };
+        let panel_focus = inspector.focus_handle(cx);
+        if covered {
+            if self.transcript_focus.contains_focused(window, cx)
+                || self.composer.focus_handle(cx).is_focused(window)
+            {
+                self.focus_before_cover = window.focused(cx);
+                window.focus(&panel_focus, cx);
+            }
+        } else if let Some(previous) = self.focus_before_cover.take()
+            && panel_focus.contains_focused(window, cx)
+        {
+            window.focus(&previous, cx);
+        }
+    }
+
+    fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let room = self.room.clone();
+        let view = cx.weak_entity();
+        let review_open = self.review_open;
+        canvas(
+            move |bounds, window, cx| {
+                if room.replace(bounds.size.width) != bounds.size.width && review_open {
+                    window.defer(cx, move |_, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     pub fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.read(cx).open_terminal(cx);
@@ -389,7 +458,10 @@ impl ThreadView {
 
 impl Focusable for ThreadView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
+        match &self.inspector {
+            Some(inspector) if self.conversation_covered => inspector.focus_handle(cx),
+            Some(_) | None => self.composer.focus_handle(cx),
+        }
     }
 }
 
@@ -407,8 +479,25 @@ impl Render for ThreadView {
             layout: self.layout.clone(),
             pulses: self.pulses.clone(),
         };
-        let panel_width = inspector::panel_width(window.viewport_size().width);
+        let column_gap = IslandMetrics::current(cx).column_gap;
+        let room = self.room.get();
+        let placement = panel_placement(
+            room,
+            inspector::panel_width(window.viewport_size().width),
+            column_gap,
+        );
         let review_open = self.review_panel().is_some();
+        let covered = review_open && placement == PanelPlacement::OverConversation;
+        self.cover_conversation(covered, window, cx);
+        let panel_width = match placement {
+            PanelPlacement::Beside(width) => width,
+            PanelPlacement::OverConversation => room,
+        };
+        if let Some(inspector) = self.review_panel().cloned() {
+            inspector.update(cx, |inspector, cx| {
+                inspector.place(panel_width, covered, cx)
+            });
+        }
         self.review_presence
             .sync(review_open, SurfaceMotion::side_panel(PanelEdge::Right), cx);
         let review = self
@@ -420,7 +509,9 @@ impl Render for ThreadView {
                     .h_full()
                     .map(|slot| {
                         if review_open {
-                            slot.flex_none().w(panel_width)
+                            slot.flex_none()
+                                .w(panel_width)
+                                .debug_selector(|| "review-slot".into())
                         } else {
                             slot.absolute().top_0().right_0()
                         }
@@ -455,18 +546,21 @@ impl Render for ThreadView {
             .min_h_0()
             .items_stretch()
             .overflow_hidden()
-            .gap(IslandMetrics::current(cx).column_gap)
-            .child(
-                self.with_scroll_actions(div())
-                    .key_context("AgentThread")
-                    .track_focus(&self.transcript_focus)
-                    .debug_selector(|| "thread-island".into())
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .child(ui::island(conversation, cx)),
-            )
+            .gap(column_gap)
+            .child(self.measure_room(cx))
+            .when(!covered, |this| {
+                this.child(
+                    self.with_scroll_actions(div())
+                        .key_context("AgentThread")
+                        .track_focus(&self.transcript_focus)
+                        .debug_selector(|| "thread-island".into())
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .child(ui::island(conversation, cx)),
+                )
+            })
             .children(review)
     }
 }
@@ -476,6 +570,7 @@ impl Render for ThreadView {
 struct ConversationLayout {
     /// How high the composer and its cards may get; the composer's view reads it.
     composer_max_height: Rc<Cell<Pixels>>,
+    composer_width: Rc<Cell<Pixels>>,
     /// How high they are; the transcript ends that far above the bottom.
     composer_height: Rc<Cell<Pixels>>,
     /// What the composer's height was measured for, `None` once it may have changed.
@@ -545,6 +640,7 @@ impl Conversation {
             return (composer_area, false);
         }
         layout.composer_max_height.set(max_height);
+        layout.composer_width.set(available.width);
         let mut composer_area = self.composer_area.clone().into_any_element();
         let height = composer_area
             .layout_as_root(

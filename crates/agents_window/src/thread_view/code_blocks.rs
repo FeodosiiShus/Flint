@@ -12,8 +12,8 @@ use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, VisibleOnHover as _, prelude::*};
 
 use crate::{
-    text_style::{AgentText, CODE_BLOCK_FILL, StyledAgentText as _},
-    thread::DiffLine,
+    text_style::{AgentText, StyledAgentText as _},
+    thread::{DiffLine, UNPLACED_HUNK},
 };
 
 /// Long tool output and diffs are cut here; the rest is in the file itself.
@@ -178,10 +178,12 @@ fn expand_tabs(line: &str) -> Cow<'_, str> {
 pub(crate) fn diff_line_numbers(lines: &[DiffLine]) -> Vec<Option<usize>> {
     let mut old_line = 0;
     let mut new_line = 0;
+    let mut is_placed = true;
     lines
         .iter()
         .map(|line| match line {
             DiffLine::Hunk(header) => {
+                is_placed = header != UNPLACED_HUNK;
                 let (old_start, new_start) = hunk_starts(header).unwrap_or((old_line, new_line));
                 old_line = old_start;
                 new_line = new_start;
@@ -191,17 +193,17 @@ pub(crate) fn diff_line_numbers(lines: &[DiffLine]) -> Vec<Option<usize>> {
                 let number = new_line;
                 old_line += 1;
                 new_line += 1;
-                Some(number)
+                is_placed.then_some(number)
             }
             DiffLine::Added(_) => {
                 let number = new_line;
                 new_line += 1;
-                Some(number)
+                is_placed.then_some(number)
             }
             DiffLine::Removed(_) => {
                 let number = old_line;
                 old_line += 1;
-                Some(number)
+                is_placed.then_some(number)
             }
         })
         .collect()
@@ -226,16 +228,11 @@ pub(crate) fn render_diff_card(
     cx: &App,
 ) -> AnyElement {
     let id: SharedString = id.into();
-    let colors = cx.theme().colors();
-    let card = div()
+    let card = ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
         .w_full()
         .min_w_0()
         .overflow_hidden()
         .debug_selector(|| "diff-card".into())
-        .rounded(GLASS_RADIUS_MEDIUM)
-        .border_1()
-        .border_color(colors.border_variant)
-        .bg(colors.editor_background)
         .child(render_diff(id.clone(), diff, None, window, cx));
     let diff = diff.clone();
     copyable(id, card, move |_| diff.text(), cx).into_any_element()
@@ -464,11 +461,7 @@ fn code_panel(cx: &App) -> Div {
         .p_3()
         .gap_1()
         .rounded(GLASS_RADIUS_MEDIUM)
-        .bg(cx
-            .theme()
-            .colors()
-            .editor_background
-            .opacity(CODE_BLOCK_FILL))
+        .bg(ui::flat_card_fill(cx))
         .agent_text(AgentText::Code, cx)
 }
 

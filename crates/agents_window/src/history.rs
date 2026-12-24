@@ -638,7 +638,7 @@ impl Render for HistoryView {
             .flex_1()
             .min_h_0()
             .child(
-                search_field(&self.filter_editor, clear, window, cx)
+                search_field(&self.filter_editor, Some(clear), window, cx)
                     .debug_selector(|| "agents-history-filter".into()),
             )
             .child(

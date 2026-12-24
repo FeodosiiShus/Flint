@@ -9260,6 +9260,187 @@ async fn a_schedule_follows_a_thread_and_keeps_its_next_id(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn an_omp_overwrite_counts_against_the_text_it_replaced(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        for (id, path, details) in [
+            (
+                "kept",
+                "/code/app/kept.rs",
+                json!({"resolvedPath": "/code/app/kept.rs", "flintBefore": "a\nb\nc\n"}),
+            ),
+            (
+                "unknown",
+                "/code/app/unknown.rs",
+                json!({"resolvedPath": "/code/app/unknown.rs"}),
+            ),
+        ] {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "write",
+                    "title": "Write", "kind": "edit", "status": "pending",
+                    "rawInput": {"path": path, "content": "x\n"}}),
+            );
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                    "status": "completed", "rawOutput": {"details": details}}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("overwrite".into(), cx));
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        let changed = thread
+            .changed_files()
+            .iter()
+            .map(|file| (file.path.clone(), file.old_text.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            [(
+                PathBuf::from("/code/app/kept.rs"),
+                Some("a\nb\nc\n".to_string())
+            )],
+            "a write whose earlier text is unknown claims no new file"
+        );
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!((diff.added, diff.removed), (1, 3));
+    });
+}
+
+#[gpui::test]
+async fn an_omp_edit_that_failed_in_part_counts_what_it_applied(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        for (id, path, details) in [
+            (
+                "part",
+                "/code/app/part.rs",
+                json!({"rejected": "Operation 2 makes no change."}),
+            ),
+            (
+                "none",
+                "/code/app/none.rs",
+                json!({"errorKind": "no-match"}),
+            ),
+        ] {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "edit",
+                    "title": "Edit", "kind": "edit", "status": "pending"}),
+            );
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed",
+                    "content": [{"type": "diff", "path": path, "oldText": "old\n", "newText": "new\n"}],
+                    "rawOutput": {"details": details}}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("edit".into(), cx));
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .changed_files()
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>(),
+            [PathBuf::from("/code/app/part.rs")]
+        );
+        assert_eq!(thread.changed_file_writes().collect::<Vec<_>>(), [1]);
+    });
+}
+
+#[gpui::test]
+async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/load") {
+            return;
+        }
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "sleep", "name": "bash",
+                "title": "sleep 12", "kind": "execute", "status": "completed",
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1"}}}}),
+        );
+        for (id, text) in [
+            (
+                "report",
+                "Background job sleep-1 finished after 12s: sleep 12",
+            ),
+            ("typed", "Background job nine is stuck, why?"),
+        ] {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "user_message_chunk", "messageId": id,
+                    "content": {"type": "text", "text": text}}),
+            );
+        }
+        agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+    });
+    let thread = cx.new(|cx| {
+        AgentThread::restore(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                client_version: "0.0.0".into(),
+            },
+            crate::thread::sessions::PastSession {
+                id: session_id().into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("sleep".into()),
+                updated_at: None,
+            },
+            launcher,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        let messages = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::User { text } => Some(format!("user: {text}")),
+                ThreadEntry::Notice { text, .. } => Some(format!("notice: {text}")),
+                ThreadEntry::Tool(_)
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Subagent(_)
+                | ThreadEntry::TurnEnd(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            [
+                "notice: Background job sleep-1 finished after 12s: sleep 12",
+                "user: Background job nine is stuck, why?",
+            ]
+        );
+    });
+}
+
+#[gpui::test]
 async fn a_scheduled_prompt_waits_while_the_session_is_in_the_terminal(cx: &mut TestAppContext) {
     let launcher = omp_agent(|_, _| {});
     let thread = start_omp(&launcher, cx);

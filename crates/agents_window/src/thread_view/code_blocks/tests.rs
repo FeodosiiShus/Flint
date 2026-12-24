@@ -119,6 +119,22 @@ fn diff_line_numbers_invalid_hunk_keeps_running_counters() {
 }
 
 #[test]
+fn diff_line_numbers_leave_an_unplaced_hunk_without_numbers() {
+    let lines = [
+        DiffLine::Hunk("@@".into()),
+        DiffLine::Context("a".into()),
+        DiffLine::Removed("b".into()),
+        DiffLine::Added("c".into()),
+        DiffLine::Hunk("@@ -7,1 +7,1 @@".into()),
+        DiffLine::Added("d".into()),
+    ];
+    assert_eq!(
+        diff_line_numbers(&lines),
+        [None, None, None, None, None, Some(7)]
+    );
+}
+
+#[test]
 fn diff_line_numbers_lines_before_hunk_start_at_zero() {
     let lines = [DiffLine::Added("a".into())];
     assert_eq!(diff_line_numbers(&lines), [Some(0)]);

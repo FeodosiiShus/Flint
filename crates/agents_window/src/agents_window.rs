@@ -13,6 +13,7 @@ mod usage;
 mod worktree;
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
@@ -43,7 +44,7 @@ use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
     GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, KeyBinding, PanelEdge, PopoverMenu,
-    PopoverMenuHandle, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+    PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
     utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
@@ -126,12 +127,12 @@ const START_PAGE_MAX_WIDTH: Pixels = px(1040.);
 const COMPOSER_CONTROL_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
-const TITLE_CONTROL_GROUP: &str = "agents-title-control";
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const DEFAULT_MODEL_LABEL: &str = "Default";
+const AGENTS_DEFAULT_MODEL: &str = "default";
 const DEFAULT_MODEL_VALUE: &str = "";
 const LAST_HARNESS_KEY: &str = "agents_window_last_harness";
 const LAST_MODEL_KEY_PREFIX: &str = "agents_window_last_model_";
@@ -626,6 +627,7 @@ pub struct AgentsWindow {
     remembered_model_labels: HashMap<Harness, SharedString>,
     model_catalogs: HashMap<Harness, ThreadOption>,
     model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
+    is_model_menu_refreshing: Rc<Cell<bool>>,
     probed_model_harnesses: HashSet<Harness>,
     probing_model_harness: Option<Harness>,
     checkout_mode: CheckoutMode,
@@ -780,6 +782,7 @@ impl AgentsWindow {
             remembered_model_labels: remembered.model_labels,
             model_catalogs: HashMap::new(),
             model_menu: PopoverMenuHandle::default(),
+            is_model_menu_refreshing: Rc::default(),
             probed_model_harnesses: HashSet::new(),
             probing_model_harness: None,
             checkout_mode: CheckoutMode::Local,
@@ -1235,12 +1238,21 @@ impl AgentsWindow {
 
     fn start_model_option(&self, harness: Harness, catalog: Option<&ThreadOption>) -> ThreadOption {
         let remembered = self.remembered_models.get(&harness);
-        let mut choices = vec![OptionChoice {
-            value: DEFAULT_MODEL_VALUE.into(),
-            name: DEFAULT_MODEL_LABEL.into(),
-            description: None,
-            group: None,
-        }];
+        let names_its_default = catalog.is_some_and(|catalog| {
+            catalog
+                .choices
+                .iter()
+                .any(|choice| choice.value == AGENTS_DEFAULT_MODEL)
+        });
+        let mut choices = Vec::new();
+        if !names_its_default {
+            choices.push(OptionChoice {
+                value: DEFAULT_MODEL_VALUE.into(),
+                name: DEFAULT_MODEL_LABEL.into(),
+                description: None,
+                group: None,
+            });
+        }
         if let Some(catalog) = catalog {
             choices.extend(catalog.choices.iter().cloned());
         } else if let Some(remembered) = remembered
@@ -1282,9 +1294,7 @@ impl AgentsWindow {
 
     fn start_model_label(&self, harness: Harness, catalog: Option<&ThreadOption>) -> SharedString {
         let Some(catalog) = catalog else {
-            if self.probing_model_harness != Some(harness)
-                && let Some(remembered) = self.remembered_models.get(&harness)
-            {
+            if let Some(remembered) = self.remembered_models.get(&harness) {
                 return SharedString::clone(
                     self.remembered_model_labels
                         .get(&harness)
@@ -1343,9 +1353,6 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if !self.model_menu.is_deployed() {
-            return;
-        }
         let harness = self.selected_harness;
         let catalog = self.model_catalogs.get(&harness);
         let option = self.start_model_option(harness, catalog);
@@ -1353,7 +1360,20 @@ impl AgentsWindow {
         let is_loading = self.is_loading_models(harness);
         let builder =
             Self::start_model_menu_builder(weak_this, harness, option, current, is_loading);
+        self.is_model_menu_refreshing.set(true);
         self.model_menu.refresh_menu(window, cx, builder);
+        self.is_model_menu_refreshing.set(false);
+    }
+
+    fn refresh_open_model_menu(&self, cx: &mut Context<Self>) {
+        if !self.model_menu.is_deployed() {
+            return;
+        }
+        let weak_this = cx.weak_entity();
+        cx.update_window(self.window_handle, |_, window, cx| {
+            self.refresh_start_model_menu(weak_this, window, cx);
+        })
+        .log_err();
     }
 
     fn cancel_model_probe(&mut self, harness: Harness) {
@@ -1366,9 +1386,7 @@ impl AgentsWindow {
 
     fn ensure_model_catalog(&mut self, cx: &mut Context<Self>) {
         let harness = self.selected_harness;
-        if self.model_catalogs.contains_key(&harness)
-            || self.probing_model_harness == Some(harness)
-            || self.probed_model_harnesses.contains(&harness)
+        if self.model_catalogs.contains_key(&harness) || self.probing_model_harness == Some(harness)
         {
             return;
         }
@@ -1381,8 +1399,11 @@ impl AgentsWindow {
         let launcher = self.services.launcher.clone();
         let client_version = release_channel::AppVersion::global(cx).to_string();
         let executor = cx.background_executor().clone();
-        self.probed_model_harnesses.insert(harness);
+        let is_retry = !self.probed_model_harnesses.insert(harness);
         self.probing_model_harness = Some(harness);
+        if is_retry {
+            self.refresh_open_model_menu(cx);
+        }
         self._probe_models = cx.spawn(async move |this, cx| {
             let model = thread::probe_model_option(
                 harness,
@@ -1403,14 +1424,7 @@ impl AgentsWindow {
                     this.model_catalogs.insert(harness, model);
                     this.remember_model_label(harness, cx);
                 }
-                if this.model_menu.is_deployed() {
-                    let window_handle = this.window_handle;
-                    let weak_this = cx.weak_entity();
-                    cx.update_window(window_handle, |_, window, cx| {
-                        this.refresh_start_model_menu(weak_this, window, cx);
-                    })
-                    .log_err();
-                }
+                this.refresh_open_model_menu(cx);
                 cx.notify();
             })
             .ok();
@@ -1684,15 +1698,18 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar.read(cx).shows_history() {
+        let Some(id) = self.active_session else {
             return;
+        };
+        if self.sidebar.read(cx).shows_history() {
+            if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+                return;
+            }
+            self.toggle_history(&ToggleHistory, window, cx);
         }
         if self.sidebar_hidden {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
         }
-        let Some(id) = self.active_session else {
-            return;
-        };
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.rename_session(id, window, cx));
     }
@@ -3482,12 +3499,12 @@ impl AgentsWindow {
             }
         };
         let full_title = title.clone();
+        let title_fills = ToolbarWidgetColors::on_frame(cx);
         Some(
-            h_flex()
+            ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+                .h_flex()
                 .id("agents-session-title")
                 .debug_selector(|| "agents-session-header".into())
-                .group(TITLE_CONTROL_GROUP)
-                .relative()
                 .flex_initial()
                 .min_w_0()
                 .max_w(SESSION_TITLE_MAX_WIDTH)
@@ -3495,30 +3512,31 @@ impl AgentsWindow {
                 .px_2()
                 .gap_1p5()
                 .cursor_pointer()
-                .child(ui::frame_control_layer(
-                    SharedString::new_static(TITLE_CONTROL_GROUP),
-                    self.session_switcher.is_some(),
-                    cx,
-                ))
+                .hover(|style| style.bg(title_fills.hover))
+                .when(self.session_switcher.is_some(), |this| {
+                    this.bg(title_fills.open)
+                })
                 .child(
                     div()
-                        .relative()
                         .flex_none()
                         .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
                 )
                 .child(
                     div()
-                        .relative()
                         .min_w_0()
                         .child(Label::new(title).size(LabelSize::Default).truncate()),
                 )
                 .child(
-                    div().relative().min_w_0().child(
-                        Label::new(subtitle)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
+                    div()
+                        .debug_selector(|| "agents-session-subtitle".into())
+                        .flex_none()
+                        .max_w(SESSION_TITLE_MAX_WIDTH * 0.4)
+                        .child(
+                            Label::new(subtitle)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
                 )
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -3661,6 +3679,7 @@ impl AgentsWindow {
             self.is_loading_models(harness),
         );
         let open_weak_this = weak_this;
+        let is_refreshing = self.is_model_menu_refreshing.clone();
         div()
             .debug_selector(|| "start-page-model-picker".into())
             .child(
@@ -3668,6 +3687,9 @@ impl AgentsWindow {
                     .with_handle(self.model_menu.clone())
                     .anchor(Anchor::TopLeft)
                     .on_open(Rc::new(move |_window, cx| {
+                        if is_refreshing.get() {
+                            return;
+                        }
                         let weak_this = open_weak_this.clone();
                         cx.defer(move |cx| {
                             weak_this
@@ -4443,7 +4465,7 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
 /// The glass card both composers are drawn on — the new session page's and a session's — and
 /// the other cards that float with them.
 fn title_capsule(cx: &App) -> Div {
-    ui::frame_capsule(cx)
+    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
         .h_flex()
         .flex_none()
         .h(ui::utils::title_bar_widget_height(cx))
@@ -4451,8 +4473,17 @@ fn title_capsule(cx: &App) -> Div {
         .gap_0p5()
 }
 
+pub(crate) fn field(cx: &App) -> Div {
+    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+        .h_flex()
+        .flex_none()
+        .h_7()
+        .px_2()
+        .gap_1p5()
+}
+
 pub(crate) fn composer_card(cx: &App) -> Div {
-    v_flex().w_full().composer_surface(cx)
+    ui::flat_card(ui::GLASS_RADIUS_LARGE, cx).v_flex().w_full()
 }
 
 #[cfg(test)]

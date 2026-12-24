@@ -849,7 +849,7 @@ async fn files_omp_writes_count_as_changed(cx: &mut TestAppContext) {
                 json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
                     "status": "completed",
                     "rawOutput": {"content": [{"type": "text", "text": "Successfully wrote"}],
-                        "details": {"resolvedPath": resolved}}}),
+                        "details": {"resolvedPath": resolved, "flintBefore": null}}}),
             );
         }
         agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
@@ -2052,6 +2052,100 @@ fn tool_diff(thread: &AgentThread, tool: &str) -> ComputedDiff {
         .tool(tool)
         .and_then(|tool| tool.diffs.first().cloned())
         .expect("the tool's diff")
+}
+
+#[gpui::test]
+async fn a_line_edited_twice_is_counted_once(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let edits = [
+        ("edit-1", "a\nline 5\nb\n", "a\nFIVE\nb\n"),
+        ("edit-2", "x\nline 50\ny\n", "x\nFIFTY\ny\n"),
+        ("edit-3", "a\nFIVE\nb\n", "a\nV\nb\n"),
+    ];
+    for (tool, old_text, new_text) in edits {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                tool,
+                "completed",
+                "/code/app/a.ts",
+                Some(old_text),
+                new_text,
+            ),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let [diff] = thread.changed_diffs() else {
+            panic!("one file changed");
+        };
+        assert_eq!((diff.added, diff.removed), (2, 2));
+        assert_eq!(diff.state, DiffState::Ready);
+        let added = diff
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Added(text) => Some(text.as_str()),
+                DiffLine::Hunk(_) | DiffLine::Context(_) | DiffLine::Removed(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(added, ["V", "FIFTY"]);
+    });
+}
+
+fn hunk_headers(thread: &AgentThread, tool: &str) -> Vec<String> {
+    tool_diff(thread, tool)
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            DiffLine::Hunk(header) => Some(header.clone()),
+            DiffLine::Context(_) | DiffLine::Added(_) | DiffLine::Removed(_) => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn an_excerpt_is_numbered_by_its_place_in_the_file(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let text = (1..=40)
+        .map(|number| match number {
+            35 => "LINE 35\n".to_string(),
+            38 | 39 => "same\n".to_string(),
+            _ => format!("line {number}\n"),
+        })
+        .collect::<String>();
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree("/code/app", json!({"long.txt": text})).await;
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let edits = [
+        (
+            "written",
+            Some("line 34\nline 35\nline 36\n"),
+            "line 34\nLINE 35\nline 36\n",
+        ),
+        ("waiting", Some("line 10\nline 11\n"), "line 10\nELEVEN\n"),
+        ("gone", Some("lost\n"), "found\n"),
+        ("twice", Some("was\n"), "same\n"),
+        ("created", None, "new\n"),
+    ];
+    for (tool, old_text, new_text) in edits {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "pending", "/code/app/long.txt", old_text, new_text),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(hunk_headers(thread, "written"), ["@@ -34,3 +34,3 @@"]);
+        assert_eq!(hunk_headers(thread, "waiting"), ["@@ -10,2 +10,2 @@"]);
+        assert_eq!(hunk_headers(thread, "gone"), ["@@"]);
+        assert_eq!(hunk_headers(thread, "twice"), ["@@"]);
+        assert_eq!(hunk_headers(thread, "created"), ["@@ -0,0 +1,1 @@"]);
+    });
 }
 
 #[gpui::test]

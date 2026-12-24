@@ -71,6 +71,7 @@ pub(crate) struct Suggestions {
     pub(crate) query: String,
     pub(crate) items: Vec<Suggestion>,
     pub(crate) selected: usize,
+    moved: bool,
     pub(crate) searching: bool,
 }
 
@@ -98,18 +99,21 @@ impl ComposerArea {
     }
 
     /// Finds what the composer can complete at the cursor: commands while it
-    /// holds only a command name, files after `@`, and for omp models after
-    /// `^`.
+    /// holds only a command name, files after `@`, Codex's skills after `$`,
+    /// and for omp models after `^`.
     pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
         let (text, cursor) = self.composer_text_and_cursor(cx);
         let previous = self.suggestions.take();
         let thread = self.thread.read(cx);
         let found = |kind, range: Range<usize>, query: String, items: Vec<Suggestion>| {
-            let selected = previous
+            let (selected, moved) = previous
                 .as_ref()
                 .filter(|previous| previous.kind == kind && previous.query == query)
-                .map(|previous| previous.selected.min(items.len().saturating_sub(1)))
-                .unwrap_or(0);
+                .map(|previous| {
+                    let last = items.len().saturating_sub(1);
+                    (previous.selected.min(last), previous.moved)
+                })
+                .unwrap_or_default();
             Suggestions {
                 kind,
                 text: text.clone(),
@@ -117,6 +121,7 @@ impl ComposerArea {
                 query,
                 items,
                 selected,
+                moved,
                 searching: false,
             }
         };
@@ -148,6 +153,7 @@ impl ComposerArea {
                         query,
                         items: previous.items.clone(),
                         selected: previous.selected,
+                        moved: previous.moved,
                         searching: previous.searching,
                     })
                 }
@@ -163,6 +169,19 @@ impl ComposerArea {
                     Some(suggestions)
                 }
             }
+        } else if thread.harness == Harness::Codex
+            && let Some((range, query)) = mentions::query_at(&text, cursor, '$')
+        {
+            let token = format!("${query}");
+            let skills = commands_matching(&token, &thread.commands);
+            (!skills.is_empty()).then(|| {
+                found(
+                    SuggestionKind::Commands,
+                    range,
+                    token,
+                    skills.into_iter().map(Suggestion::Command).collect(),
+                )
+            })
         } else if thread.harness == Harness::Omp
             && let Some((range, query)) = mentions::query_at(&text, cursor, '^')
         {
@@ -226,6 +245,7 @@ impl ComposerArea {
                     })
                     .collect();
                 suggestions.selected = 0;
+                suggestions.moved = false;
                 suggestions.searching = false;
                 this.suggestion_scroll
                     .scroll_to_item(0, ScrollStrategy::Top);
@@ -286,21 +306,28 @@ impl ComposerArea {
         };
         suggestions.selected =
             stepped_selection(suggestions.selected, step, suggestions.items.len());
+        suggestions.moved = true;
         self.suggestion_scroll
             .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         cx.notify();
         true
     }
 
-    pub(super) fn is_selected_suggestion_typed(&self, cx: &App) -> bool {
+    pub(super) fn enter_takes_suggestion(&self) -> bool {
         let Some(suggestions) = &self.suggestions else {
             return false;
         };
         match suggestions.items.get(suggestions.selected) {
             Some(Suggestion::Command(command)) => {
-                command.invocation() == self.composer.read(cx).text(cx)
+                let invocation = command.invocation();
+                invocation != suggestions.query
+                    && (suggestions.moved
+                        || invocation
+                            .to_lowercase()
+                            .starts_with(&suggestions.query.to_lowercase()))
             }
-            Some(Suggestion::File { .. } | Suggestion::Model { .. }) | None => false,
+            Some(Suggestion::File { .. } | Suggestion::Model { .. }) => true,
+            None => false,
         }
     }
 
@@ -335,15 +362,17 @@ impl ComposerArea {
         let range = suggestions.range;
         let cursor = MultiBufferOffset(range.start + replacement.len());
         self.composer.update(cx, |editor, cx| {
-            editor.edit(
-                [(
-                    MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
-                    replacement,
-                )],
-                cx,
-            );
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([cursor..cursor])
+            editor.transact(window, cx, |editor, window, cx| {
+                editor.edit(
+                    [(
+                        MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                        replacement,
+                    )],
+                    cx,
+                );
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([cursor..cursor])
+                });
             });
         });
         // The edit opened no new list, and the one just used stays closed.
@@ -449,7 +478,7 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
 
 /// How high every row of the list is.
 fn suggestion_height(cx: &App) -> Pixels {
-    (AgentText::Secondary.row_height(cx) + SUGGESTION_PADDING)
+    (AgentText::Body.row_height(cx) + SUGGESTION_PADDING)
         .max(PopupRowMetrics::for_style(PopupRowStyle::default()).row_height())
 }
 

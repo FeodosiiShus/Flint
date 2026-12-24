@@ -1,5 +1,4 @@
 use super::*;
-use gpui::point;
 
 #[test]
 fn glass_highlight_is_an_eight_percent_white_inset() {
@@ -25,11 +24,6 @@ glass_radius_case!(glass_radius_medium_is_eight, GLASS_RADIUS_MEDIUM, 8.);
 glass_radius_case!(glass_radius_large_is_twelve, GLASS_RADIUS_LARGE, 12.);
 glass_radius_case!(glass_radius_xlarge_is_sixteen, GLASS_RADIUS_XLARGE, 16.);
 glass_radius_case!(glass_bar_blur_is_twenty, GLASS_BLUR_RADIUS, 20.);
-glass_radius_case!(
-    glass_composer_blur_is_twenty_four,
-    GLASS_COMPOSER_BLUR_RADIUS,
-    24.
-);
 glass_radius_case!(glass_text_size_is_fifteen, GLASS_TEXT_SIZE, 15.);
 
 #[test]
@@ -44,11 +38,6 @@ fn glass_radii_are_strictly_ordered() {
     for pair in radii.windows(2) {
         assert!(pair[0] < pair[1]);
     }
-}
-
-#[test]
-fn glass_composer_blurs_four_pixels_more_than_a_bar() {
-    assert_eq!(GLASS_COMPOSER_BLUR_RADIUS - GLASS_BLUR_RADIUS, px(4.));
 }
 
 #[test]
@@ -88,29 +77,6 @@ fn light_glass_controls_keep_the_alpha_ladder() {
 fn light_glass_hairline_is_black_and_dark_glass_hairline_is_white() {
     assert_eq!(ToolbarWidgetColors::glass(true).hairline.l, 0.);
     assert_eq!(ToolbarWidgetColors::glass(false).hairline.l, 1.);
-}
-
-#[test]
-fn hero_glass_floating_shadow_has_two_non_inset_layers() {
-    let shadows = glass_floating_shadow();
-    assert_eq!(shadows.len(), 2);
-    assert!(shadows.iter().all(|shadow| !shadow.inset));
-    assert_eq!(shadows[0].offset, point(px(0.), px(8.)));
-    assert_eq!(shadows[0].blur_radius, px(24.));
-    assert_eq!(shadows[0].spread_radius, px(-4.));
-    assert_eq!(shadows[0].color.a, 0.18);
-    assert_eq!(shadows[1].offset, point(px(0.), px(2.)));
-    assert_eq!(shadows[1].blur_radius, px(6.));
-    assert_eq!(shadows[1].spread_radius, px(-2.));
-    assert_eq!(shadows[1].color.a, 0.12);
-}
-
-#[test]
-fn glass_floating_shadow_contact_layer_is_tighter_than_the_drop() {
-    let shadows = glass_floating_shadow();
-    assert!(shadows[0].offset.y > shadows[1].offset.y);
-    assert!(shadows[0].blur_radius > shadows[1].blur_radius);
-    assert!(shadows[0].color.a > shadows[1].color.a);
 }
 
 #[test]

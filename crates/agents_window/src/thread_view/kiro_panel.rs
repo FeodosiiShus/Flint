@@ -173,10 +173,12 @@ impl ComposerArea {
                 .id("kiro-panel")
                 .popup_surface(cx)
                 .w_full()
+                .min_h_0()
                 .p_2()
                 .gap_2()
                 .child(
                     h_flex()
+                        .flex_none()
                         .gap_0p5()
                         .child(h_flex().flex_1().flex_wrap().gap_0p5().children(tabs))
                         .child(named(
@@ -194,6 +196,7 @@ impl ComposerArea {
                         .id("kiro-panel-body")
                         .debug_selector(|| "kiro-panel-body".into())
                         .h(rems(18.))
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.harness_panel_scroll)
                         .gap_1()

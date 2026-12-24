@@ -12,12 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use agent_client_protocol_schema::v1::PlanEntryStatus;
 use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
+    HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
+    TextRun, UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -48,8 +49,8 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, text_field},
     thread::{
-        AgentThread, OptionCategory, PendingPermission, ThreadEvent, ThreadOption, ThreadStatus,
-        TurnStats, keywords,
+        AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
+        ThreadStatus, TurnStats, keywords,
         kiro::{self, KiroTab},
         mentions::FileIndex,
     },
@@ -64,6 +65,13 @@ const TRANSCRIPT_FADE_HEIGHT: Pixels = px(24.);
 const TRANSCRIPT_FADE_STEPS: usize = 12;
 
 const CONTEXT_RING_SIZE: Pixels = px(16.);
+const SHORT_PLACEHOLDER: &str = "Send follow-up…";
+const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
+const MIN_OPTION_WIDTH: Rems = rems(3.5);
+const TRAILING_CONTROLS: usize = 3;
+const FOOTER_ICON_WIDTH: Rems = rems(1.);
+const FOOTER_SEPARATOR_GAPS: Rems = rems(0.5);
+const FOOTER_BRANCH_WIDTH: Rems = rems(6.);
 /// From here on the agent soon has to forget something.
 const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
 
@@ -104,14 +112,44 @@ enum ComposerCard {
     OmpStatus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FooterRank {
+    Status,
+    Branch,
+    Harness,
+    Schedule,
+    Quota,
+    Cost,
+    Rate,
+    Plan,
+    Credits,
+    Provider,
+    Worktree,
+}
+
+const USAGE_PROBLEM_SELECTOR: &str = "footer-usage-problem";
+
+struct FooterPart {
+    rank: FooterRank,
+    selector: &'static str,
+    icon: Option<IconName>,
+    text: SharedString,
+    color: Color,
+    is_trailing: bool,
+    tooltip: Option<SharedString>,
+}
+
 pub(crate) struct ComposerArea {
     pub(super) thread: Entity<AgentThread>,
     pub(super) composer: Entity<Editor>,
+    width: Rc<Cell<Pixels>>,
+    placeholder_shortened: bool,
+    pub(super) settled_plan: Vec<PlanItem>,
     branch: Option<SharedString>,
     is_linked_worktree: bool,
     /// Subscription numbers of harnesses that report them outside the
     /// session; omp's come from the session itself.
-    usage: Entity<UsageMonitor>,
+    pub(super) usage: Entity<UsageMonitor>,
     /// How much of the conversation's height the composer and the cards above it may take.
     max_height: Rc<Cell<Pixels>>,
     pub(super) cards_scroll: ScrollHandle,
@@ -167,16 +205,11 @@ impl ComposerArea {
         usage: Entity<UsageMonitor>,
         permission_prompts: Entity<PermissionPrompts>,
         max_height: Rc<Cell<Pixels>>,
+        width: Rc<Cell<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = match thread.read(cx).harness {
-            Harness::Omp => "Send follow-up…  / for commands, @ for files, ^ for models",
-            Harness::Codex => "Send follow-up…  / for commands, $ for skills, @ for files",
-            Harness::ClaudeCode | Harness::KiroCli => {
-                "Send follow-up…  / for commands, @ for files"
-            }
-        };
+        let placeholder = placeholder(thread.read(cx).harness);
         let composer = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 10, window, cx);
             editor.set_placeholder_text(placeholder, window, cx);
@@ -185,6 +218,9 @@ impl ComposerArea {
         let subscriptions = vec![
             cx.observe_in(&thread, window, |this, thread, window, cx| {
                 this.take_requested_kiro_tab(cx);
+                if !thread.read(cx).status.is_running() {
+                    this.settle_plan(cx);
+                }
                 this.take_omp_extension_output(&thread, window, cx);
                 this.sync_elicitation_cards(window, cx);
                 // New commands from the agent show in an open list right away.
@@ -213,6 +249,9 @@ impl ComposerArea {
         let mut this = Self {
             thread,
             composer,
+            width,
+            placeholder_shortened: false,
+            settled_plan: Vec::new(),
             branch,
             is_linked_worktree,
             usage,
@@ -252,7 +291,44 @@ impl ComposerArea {
             _subscriptions: subscriptions,
         };
         this.sync_elicitation_cards(window, cx);
+        if !this.thread.read(cx).status.is_running() {
+            this.settle_plan(cx);
+        }
         this
+    }
+
+    fn settle_plan(&mut self, cx: &App) {
+        let plan = &self.thread.read(cx).plan;
+        let is_finished = !plan.is_empty()
+            && plan
+                .iter()
+                .all(|item| item.status == PlanEntryStatus::Completed);
+        if is_finished && *plan != self.settled_plan {
+            self.settled_plan = plan.clone();
+        }
+    }
+
+    fn column_width(&self, window: &Window) -> Option<Pixels> {
+        let width = self.width.get();
+        (width > px(0.))
+            .then(|| width.min(px(TIMELINE_WIDTH)) - rems(2.).to_pixels(window.rem_size()))
+    }
+
+    fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(column) = self.column_width(window) else {
+            return;
+        };
+        let full = placeholder(self.thread.read(cx).harness);
+        let room = column - rems(1.5).to_pixels(window.rem_size());
+        let is_cut = text_width(SharedString::new_static(full), AgentText::Body, window, cx) > room;
+        if is_cut == self.placeholder_shortened {
+            return;
+        }
+        self.placeholder_shortened = is_cut;
+        let shown = if is_cut { SHORT_PLACEHOLDER } else { full };
+        self.composer.update(cx, |editor, cx| {
+            editor.set_placeholder_text(shown, window, cx)
+        });
     }
 
     pub(crate) fn composer(&self) -> &Entity<Editor> {
@@ -307,12 +383,12 @@ impl ComposerArea {
                 }
             }
             ThreadEvent::QueueChanged | ThreadEvent::OptionsChanged => cx.notify(),
+            ThreadEvent::TurnFinished => self.settle_plan(cx),
             // A notification comes with these.
             ThreadEvent::MessageSent
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::TurnFinished
             | ThreadEvent::SpawnSession { .. } => {}
         }
     }
@@ -343,7 +419,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_open_suggestions(cx) && !self.is_selected_suggestion_typed(cx) {
+        if self.has_open_suggestions(cx) && self.enter_takes_suggestion() {
             self.accept_selected_suggestion(window, cx);
             return;
         }
@@ -619,6 +695,7 @@ impl ComposerArea {
         #[cfg(test)]
         let menus_built = self.menus_built.clone();
         div()
+            .min_w_0()
             .debug_selector(move || selector.to_string())
             .child(
                 PopoverMenu::new(id)
@@ -760,6 +837,7 @@ impl ComposerArea {
                 .child(
                     CircularProgress::new(percent.min(100.), 100., CONTEXT_RING_SIZE, cx)
                         .stroke_width(px(2.))
+                        .bg_color(context_ring_track(cx))
                         .progress_color(if is_nearly_full {
                             cx.theme().status().warning
                         } else {
@@ -771,11 +849,57 @@ impl ComposerArea {
         )
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let options = self.render_options(cx);
         let kiro_button = self.render_kiro_button(cx);
         let omp_button = self.render_omp_button(cx);
         let actions = self.render_actions(cx);
+        let controls = self
+            .render_history_button(cx)
+            .into_iter()
+            .chain(kiro_button.map(IntoElement::into_any_element))
+            .chain(omp_button.map(IntoElement::into_any_element))
+            .chain(self.render_attach_button(cx))
+            .collect::<Vec<_>>();
+        let rem_size = window.rem_size();
+        let room = self
+            .column_width(window)
+            .map(|column| column - rems(1.).to_pixels(rem_size));
+        let options_width = MIN_OPTION_WIDTH.to_pixels(rem_size) * options.len() as f32;
+        let controls_width = COMPOSER_CONTROL_WIDTH.to_pixels(rem_size)
+            * (controls.len() + TRAILING_CONTROLS) as f32;
+        let stacks_options =
+            !options.is_empty() && room.is_some_and(|room| controls_width + options_width > room);
+        let wraps_options = room.is_some_and(|room| options_width > room);
+        let options = h_flex()
+            .debug_selector(|| "composer-options".into())
+            .min_w_0()
+            .items_center()
+            .gap_0p5()
+            .children(options);
+        let controls = h_flex().gap_1().min_w_0().items_center().children(controls);
+        let context_usage = self.render_context_usage(cx);
+        let toolbar = if stacks_options {
+            v_flex()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    options
+                        .w_full()
+                        .when(wraps_options, |options| options.flex_wrap()),
+                )
+                .child(
+                    controls
+                        .child(div().flex_1())
+                        .children(context_usage)
+                        .child(actions),
+                )
+        } else {
+            controls
+                .child(options.flex_1())
+                .children(context_usage)
+                .child(actions)
+        };
         composer_card(cx)
             .debug_selector(|| "thread-composer".into())
             .key_context("AgentComposer")
@@ -810,27 +934,7 @@ impl ComposerArea {
                     .px_1()
                     .child(text_field(&self.composer, AgentText::Body, cx)),
             )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .items_center()
-                    .children(self.render_history_button(cx))
-                    .children(kiro_button)
-                    .children(omp_button)
-                    .children(self.render_attach_button(cx))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_0p5()
-                            .children(options),
-                    )
-                    .children(self.render_context_usage(cx))
-                    .child(actions),
-            )
+            .child(toolbar)
             .into_any_element()
     }
 
@@ -855,7 +959,7 @@ impl ComposerArea {
 
     /// Reads like omp's status line: what runs and what is left of the
     /// subscription on the left, what the session holds and spent on the right.
-    fn render_footer(&self, cx: &App) -> AnyElement {
+    fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
         let thread = self.thread.read(cx);
         let status: SharedString = match &thread.status {
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
@@ -864,78 +968,130 @@ impl ComposerArea {
             ThreadStatus::Working { since } => {
                 format!("Working {}", format_duration(since.elapsed())).into()
             }
+            ThreadStatus::NeedsApproval if thread.awaits_answer() => "Waiting for an answer".into(),
             ThreadStatus::NeedsApproval => "Waiting for approval".into(),
             ThreadStatus::Failed(_) => "Failed".into(),
             ThreadStatus::Closed(_) => "Stopped".into(),
         };
         let now = Utc::now();
-        let mut left: Vec<AnyElement> = vec![
-            h_flex()
-                .gap_1()
-                .child(
-                    Icon::new(thread.harness.icon())
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new(thread.harness.name())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
-        ];
+        let mut parts = Vec::new();
+        let usage_problem = if thread.harness != Harness::Omp
+            && let UsageState::Unavailable(reason) = self.usage.read(cx).state(thread.harness)
+        {
+            Some(reason.clone())
+        } else {
+            None
+        };
+        let mut leading = |rank, selector, icon, text: SharedString, color| {
+            parts.push(FooterPart {
+                rank,
+                selector,
+                icon,
+                text,
+                color,
+                is_trailing: false,
+                tooltip: usage_problem
+                    .clone()
+                    .filter(|_| selector == USAGE_PROBLEM_SELECTOR),
+            })
+        };
+        leading(
+            FooterRank::Harness,
+            "footer-harness",
+            Some(thread.harness.icon()),
+            thread.harness.name().into(),
+            Color::Muted,
+        );
         if let Some(quota) = self.quota(cx) {
             if let Some(plan) = quota.plan.clone() {
-                left.push(footer_label(plan, Color::Accent));
+                leading(FooterRank::Plan, "footer-plan", None, plan, Color::Accent);
             }
             for window in &quota.windows {
-                left.push(footer_label(
+                leading(
+                    FooterRank::Quota,
+                    "footer-quota",
+                    None,
                     usage::quota_text(window, now).into(),
                     quota_color(window.used_percent),
-                ));
+                );
             }
             if let Some(credits) = quota.credits {
-                left.push(footer_label(credits, Color::Muted));
+                leading(
+                    FooterRank::Credits,
+                    "footer-quota-credits",
+                    None,
+                    credits,
+                    Color::Muted,
+                );
             }
+        } else if usage_problem.is_some() {
+            leading(
+                FooterRank::Quota,
+                USAGE_PROBLEM_SELECTOR,
+                None,
+                "Usage unavailable".into(),
+                Color::Muted,
+            );
         }
         if thread.harness == Harness::Omp {
             if let Some((provider, _)) = thread.model_route() {
-                left.push(footer_label(provider.to_string().into(), Color::Muted));
+                leading(
+                    FooterRank::Provider,
+                    "footer-provider",
+                    None,
+                    provider.to_string().into(),
+                    Color::Muted,
+                );
             }
-            if let Some(status) = thread.omp.scheduling.loop_status() {
-                left.push(footer_label(status.into(), Color::Accent));
-            }
-            if let Some(status) = thread.omp.scheduling.schedule_status(now) {
-                left.push(footer_label(status.into(), Color::Accent));
+            for status in [
+                thread.omp.scheduling.loop_status(),
+                thread.omp.scheduling.schedule_status(now),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                leading(
+                    FooterRank::Schedule,
+                    "footer-schedule",
+                    None,
+                    status.into(),
+                    Color::Accent,
+                );
             }
         }
 
-        let branch_label: SharedString = self.branch.clone().unwrap_or_else(|| "Local".into());
-        let mut right: Vec<AnyElement> = vec![
-            h_flex()
-                .gap_1()
-                .child(
-                    Icon::new(IconName::GitBranch)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new(branch_label)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
-        ];
+        let mut trailing = |rank, selector, icon, text: SharedString| {
+            parts.push(FooterPart {
+                rank,
+                selector,
+                icon,
+                text,
+                color: Color::Muted,
+                is_trailing: true,
+                tooltip: None,
+            })
+        };
+        trailing(
+            FooterRank::Branch,
+            "footer-branch",
+            Some(IconName::GitBranch),
+            self.branch.clone().unwrap_or_else(|| "Local".into()),
+        );
         if self.is_linked_worktree {
-            right.push(footer_label("Worktree".into(), Color::Muted));
+            trailing(
+                FooterRank::Worktree,
+                "footer-worktree",
+                None,
+                "Worktree".into(),
+            );
         }
         if matches!(thread.status, ThreadStatus::Working { .. }) {
             if let Some(rate) = thread.live_tokens_per_second() {
-                right.push(
-                    div()
-                        .debug_selector(|| "footer-live-rate".into())
-                        .child(footer_label(live_rate_label(rate).into(), Color::Muted))
-                        .into_any_element(),
+                trailing(
+                    FooterRank::Rate,
+                    "footer-live-rate",
+                    None,
+                    live_rate_label(rate).into(),
                 );
             }
         } else if let Some(rate) = thread
@@ -943,39 +1099,89 @@ impl ComposerArea {
             .as_ref()
             .and_then(TurnStats::tokens_per_second)
         {
-            right.push(
-                div()
-                    .debug_selector(|| "footer-turn-rate".into())
-                    .child(footer_label(format_rate(rate).into(), Color::Muted))
-                    .into_any_element(),
+            trailing(
+                FooterRank::Rate,
+                "footer-turn-rate",
+                None,
+                format_rate(rate).into(),
             );
         }
         if let Some(cost) = &thread.cost {
-            right.push(footer_label(
+            trailing(
+                FooterRank::Cost,
+                "footer-cost",
+                None,
                 if cost.currency.eq_ignore_ascii_case("USD") {
                     format_cost(cost.amount).into()
                 } else {
                     format!("{:.2} {}", cost.amount, cost.currency).into()
                 },
-                Color::Muted,
-            ));
+            );
         }
         if let Some(credits) = thread.credits {
-            right.push(footer_label(format_credits(credits).into(), Color::Muted));
+            trailing(
+                FooterRank::Credits,
+                "footer-credits",
+                None,
+                format_credits(credits).into(),
+            );
         }
-        right.push(footer_label(status, Color::Muted));
+        trailing(FooterRank::Status, "footer-status", None, status);
+        parts
+    }
 
+    fn render_footer(&self, window: &Window, cx: &App) -> AnyElement {
+        let mut parts = self.footer_parts(cx);
+        if let Some(column) = self.column_width(window) {
+            let rem_size = window.rem_size();
+            let room = column - rems(1.).to_pixels(rem_size);
+            let separator = FOOTER_SEPARATOR_GAPS.to_pixels(rem_size)
+                + text_width("·".into(), AgentText::Caption, window, cx);
+            let widths = parts
+                .iter()
+                .map(|part| {
+                    let icon = part
+                        .icon
+                        .map_or(px(0.), |_| FOOTER_ICON_WIDTH.to_pixels(rem_size));
+                    let text = text_width(part.text.clone(), AgentText::Caption, window, cx);
+                    let text = if part.rank == FooterRank::Branch {
+                        text.min(FOOTER_BRANCH_WIDTH.to_pixels(rem_size))
+                    } else {
+                        text
+                    };
+                    icon + separator + text
+                })
+                .collect::<Vec<_>>();
+            let mut order = parts.iter().zip(widths).enumerate().collect::<Vec<_>>();
+            order.sort_by_key(|(_, (part, _))| part.rank);
+            let mut used = px(0.);
+            let dropped = order
+                .into_iter()
+                .filter_map(|(index, (part, width))| {
+                    used += width;
+                    (used > room && part.rank > FooterRank::Branch).then_some(index)
+                })
+                .collect::<HashSet<_>>();
+            let mut index = 0;
+            parts.retain(|_| {
+                let is_kept = !dropped.contains(&index);
+                index += 1;
+                is_kept
+            });
+        }
+        let (trailing, leading): (Vec<_>, Vec<_>) =
+            parts.into_iter().partition(|part| part.is_trailing);
         h_flex()
             .id("session-footer")
             .debug_selector(|| "session-footer".into())
             .w_full()
             .min_w_0()
+            .overflow_hidden()
             .px_2()
             .gap_3()
             .justify_between()
-            .flex_wrap()
-            .child(dotted_row(left))
-            .child(dotted_row(right))
+            .child(dotted_row(leading).flex_none())
+            .child(dotted_row(trailing))
             .into_any_element()
     }
 }
@@ -1003,8 +1209,10 @@ impl ComposerArea {
             .or(self.omp_tab.map(HarnessPanel::Omp));
         if open_panel.is_some() {
             if !self.harness_panel_presence.is_mounted() {
-                self.harness_panel_scroll.set_offset(Point::default());
                 self.harness_panel_gate = None;
+            }
+            if self.harness_panel != open_panel {
+                self.harness_panel_scroll.set_offset(Point::default());
             }
             self.harness_panel = open_panel;
         }
@@ -1028,7 +1236,7 @@ impl ComposerArea {
             "harness-panel",
             SurfaceMotion::INLINE_CARD,
             is_revealed,
-            div().child(panel).hidden_until(is_revealed),
+            v_flex().min_h_0().child(panel).hidden_until(is_revealed),
             cx,
         ))
     }
@@ -1108,11 +1316,12 @@ impl Render for ComposerArea {
                     .map(with_key(ComposerCard::OmpStatus)),
             )
             .collect::<Vec<_>>();
-        let mut cards = self.present_cards(cards, cx);
+        let cards = self.present_cards(cards, cx);
+        let mut shown_panel = None;
         let mut leaving_panel = None;
         if let Some(panel) = self.render_harness_panel(cx) {
             if self.harness_panel_presence.is_shown() {
-                cards.push(panel);
+                shown_panel = Some(panel);
             } else {
                 leaving_panel = Some(panel);
             }
@@ -1123,8 +1332,9 @@ impl Render for ComposerArea {
             .is_some_and(|suggestions| suggestions.searching);
         self.suggestions_loading.set_loading(is_searching, cx);
         let suggestions = self.render_suggestions(cx);
-        let composer = self.render_composer(cx);
-        let footer = self.render_footer(cx);
+        self.fit_placeholder(window, cx);
+        let composer = self.render_composer(window, cx);
+        let footer = self.render_footer(window, cx);
         v_flex()
             .w_full()
             .min_w_0()
@@ -1146,7 +1356,7 @@ impl Render for ComposerArea {
                     .pb_2()
                     .gap_2()
                     .debug_selector(|| "thread-composer-column".into())
-                    .when(!cards.is_empty(), |this| {
+                    .when(!cards.is_empty() || shown_panel.is_some(), |this| {
                         // The composer always stays in sight: cards that would push it out
                         // scroll instead.
                         this.child(
@@ -1158,30 +1368,51 @@ impl Render for ComposerArea {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.cards_scroll)
+                                .when(self.harness_panel_presence.is_shown(), |this| {
+                                    this.occlude()
+                                })
                                 .gap_2()
                                 .children(
                                     cards.into_iter().map(|card| {
                                         div().flex_none().w_full().min_w_0().child(card)
                                     }),
-                                ),
+                                )
+                                .children(shown_panel.map(|panel| {
+                                    v_flex().w_full().min_w_0().min_h_0().child(panel)
+                                })),
                         )
                     })
-                    .children(suggestions.map(|suggestions| v_flex().min_h_0().child(suggestions)))
-                    .child(div().relative().flex_none().child(composer).children(
-                        leaving_panel.map(|panel| {
-                            // Closed, it has no room of its own any more: it fades out where
-                            // it stood, over the transcript.
-                            deferred(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .bottom(relative(1.))
-                                    .w_full()
-                                    .pb_2()
-                                    .child(panel),
-                            )
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(composer)
+                            .children(leaving_panel.map(|panel| {
+                                // Closed, it has no room of its own any more: it fades out where
+                                // it stood, over the transcript.
+                                deferred(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .bottom(relative(1.))
+                                        .w_full()
+                                        .pb_2()
+                                        .child(panel),
+                                )
+                            }))
+                            .children(suggestions.map(|suggestions| {
+                                deferred(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .bottom(relative(1.))
+                                        .w_full()
+                                        .pb_2()
+                                        .occlude()
+                                        .child(suggestions),
+                                )
+                            })),
+                    )
                     .child(div().flex_none().child(footer)),
             )
     }
@@ -1277,12 +1508,28 @@ fn option_menu(
     }))
 }
 
-fn footer_label(text: SharedString, color: Color) -> AnyElement {
-    Label::new(text)
-        .size(LabelSize::Small)
-        .color(color)
-        .truncate()
-        .into_any_element()
+fn placeholder(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Omp => "Send follow-up…  / for commands, @ for files, ^ for models",
+        Harness::Codex => "Send follow-up…  / for commands, $ for skills, @ for files",
+        Harness::ClaudeCode | Harness::KiroCli => "Send follow-up…  / for commands, @ for files",
+    }
+}
+
+pub(super) fn context_ring_track(cx: &App) -> Hsla {
+    cx.theme().colors().border
+}
+
+fn text_width(text: SharedString, style: AgentText, window: &Window, cx: &App) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(cx),
+        ..TextRun::default()
+    };
+    window
+        .text_system()
+        .shape_line(text, style.size(cx), &[run], None)
+        .width
 }
 
 /// omp's colours for a subscription window: calm, then a warning past half,
@@ -1297,23 +1544,50 @@ fn quota_color(used_percent: f32) -> Color {
     }
 }
 
-fn dotted_row(items: Vec<AnyElement>) -> impl IntoElement {
-    let count = items.len();
+fn dotted_row(parts: Vec<FooterPart>) -> Div {
+    let count = parts.len();
     h_flex()
         .min_w_0()
         .gap_1()
-        .flex_wrap()
         .children(
-            items
+            parts
                 .into_iter()
                 .enumerate()
-                .flat_map(move |(index, item)| {
+                .flat_map(move |(index, part)| {
                     let separator = (index + 1 < count).then(|| {
                         Label::new("·")
                             .size(LabelSize::Small)
                             .color(Color::Placeholder)
                             .into_any_element()
                     });
+                    let selector = part.selector;
+                    let item =
+                        h_flex()
+                            .debug_selector(move || selector.into())
+                            .gap_1()
+                            .map(|item| {
+                                if part.rank == FooterRank::Branch {
+                                    item.min_w_0()
+                                } else {
+                                    item.flex_none()
+                                }
+                            })
+                            .children(part.icon.map(|icon| {
+                                Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)
+                            }))
+                            .child(
+                                Label::new(part.text)
+                                    .size(LabelSize::Small)
+                                    .color(part.color)
+                                    .truncate(),
+                            );
+                    let item = match part.tooltip {
+                        Some(tooltip) => item
+                            .id(selector)
+                            .tooltip(Tooltip::text(tooltip))
+                            .into_any_element(),
+                        None => item.into_any_element(),
+                    };
                     std::iter::once(item).chain(separator)
                 }),
         )

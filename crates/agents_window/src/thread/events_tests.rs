@@ -154,6 +154,44 @@ fn sent_texts(launcher: &FakeLauncher) -> Vec<String> {
 }
 
 #[gpui::test]
+async fn a_message_sent_mid_sentence_stays_below_it(cx: &mut TestAppContext) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    let part = |id: Option<&str>, text: &str| {
+        let mut part = chunk(text);
+        if let Some(id) = id {
+            part["messageId"] = json!(id);
+        }
+        part
+    };
+    send(&thread, "go", cx);
+    update(&launcher, part(Some("one"), "Which skill "), cx);
+    send(&thread, "also this", cx);
+    update(&launcher, part(Some("one"), "do you mean?"), cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            messages(thread),
+            ["> go", "Which skill do you mean?", "> also this"]
+        );
+    });
+
+    send(&thread, "and that", cx);
+    update(&launcher, part(None, "Both."), cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            messages(thread),
+            [
+                "> go",
+                "Which skill do you mean?",
+                "> also this",
+                "> and that",
+                "Both.",
+            ]
+        );
+    });
+}
+
+#[gpui::test]
 async fn each_entry_is_told_of_on_its_own(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);

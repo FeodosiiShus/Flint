@@ -1739,12 +1739,13 @@ impl AgentThread {
             schema::PermissionOptionKind::AllowOnce | schema::PermissionOptionKind::AllowAlways
         );
         if let Some(tool) = self.entries.tool_mut(tool_call_id) {
-            tool.status = if accepted {
-                schema::ToolCallStatus::Completed
+            if accepted {
+                tool.status = schema::ToolCallStatus::Completed;
+                tool.diffs.clear();
             } else {
-                schema::ToolCallStatus::Failed
-            };
-            tool.failure = (!accepted).then_some(ToolFailure::Denied);
+                tool.status = schema::ToolCallStatus::Failed;
+                tool.failure = Some(ToolFailure::Denied);
+            }
             self.changed_files_are_stale = true;
         }
     }
@@ -2253,7 +2254,7 @@ impl AgentThread {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
     ) {
-        self.kiro_run_or(method, params, cx, then, |_, _| {});
+        self.kiro_run_or(method, params, cx, then, |_, _, _| {});
     }
 
     /// [`Self::kiro_run`], where `failed` gets what the call failed with.
@@ -2263,7 +2264,7 @@ impl AgentThread {
         params: Value,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
-        failed: impl FnOnce(&mut Self, SharedString) + 'static,
+        failed: impl FnOnce(&mut Self, SharedString, &mut Context<Self>) + 'static,
     ) {
         let params = match params {
             Value::Object(params) => params,
@@ -2288,7 +2289,7 @@ impl AgentThread {
                     }
                     Err(error) => format!("{error:#}").into(),
                 };
-                failed(this, error.clone());
+                failed(this, error.clone(), cx);
                 this.push_notice(error, true);
                 cx.notify();
             })
@@ -2320,6 +2321,13 @@ impl AgentThread {
         };
         let name = if name == "resume" { "chat" } else { name };
         if !COMMANDS.iter().any(|(known, _, _)| *known == name) {
+            return false;
+        }
+        if waits_for_the_turn(input)
+            && self.commands.iter().any(|command| command.name == name)
+            && self.is_in_turn()
+            && !self.can_start_turn()
+        {
             return false;
         }
         let args = args.to_string();
@@ -2489,6 +2497,26 @@ impl AgentThread {
         true
     }
 
+    pub(super) fn run_queued_kiro_command(
+        &mut self,
+        message: &UserMessage,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !waits_for_the_turn(&message.text) {
+            return false;
+        }
+        let attached = std::mem::replace(&mut self.pending_images, message.images.clone());
+        let ran = self.run_kiro_command(&message.text, cx);
+        let unused = std::mem::replace(&mut self.pending_images, attached);
+        if ran && !unused.is_empty() {
+            self.push_notice(
+                "Images do not go with this command, so it left them out.",
+                false,
+            );
+        }
+        ran
+    }
+
     /// Starts a turn with `message` even though it was typed as a command.
     fn send_to_agent(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         if self.can_start_turn() {
@@ -2593,17 +2621,18 @@ impl AgentThread {
         if let Some(kiro) = self.kiro.as_mut() {
             kiro.compacting = true;
         }
-        let finish = |this: &mut Self| {
+        let finish = |this: &mut Self, cx: &mut Context<Self>| {
             if let Some(kiro) = this.kiro.as_mut() {
                 kiro.compacting = false;
             }
+            this.run_waiting_work(cx);
         };
         self.kiro_run_or(
             "_kiro/session/compact",
             params,
             cx,
-            move |this, _, _| finish(this),
-            move |this, _| finish(this),
+            move |this, _, cx| finish(this, cx),
+            move |this, _, cx| finish(this, cx),
         );
     }
 
@@ -2764,7 +2793,7 @@ impl AgentThread {
                     kiro.knowledge = Some(Ok(parse_knowledge(&response)));
                 }
             },
-            |this, error| {
+            |this, error, _| {
                 if let Some(kiro) = this.kiro.as_mut() {
                     kiro.knowledge.get_or_insert(Err(error));
                 }
@@ -2797,7 +2826,7 @@ impl AgentThread {
         self.fork_kiro_session(
             json!({"messageId": message_id.as_ref(), "createdReason": "rewind"}),
             self.title.clone(),
-            SessionChange::Replaced,
+            SessionChange::Switched,
             "Rewind failed",
             cx,
         );
@@ -3207,6 +3236,14 @@ fn usage_percent(percent: f64) -> String {
         format!("{percent:.0}%")
     } else {
         format!("{percent}%")
+    }
+}
+
+fn waits_for_the_turn(text: &str) -> bool {
+    match parse_command(text) {
+        Some(("compact" | "clear", _)) => true,
+        Some(("plan", args)) => !args.is_empty(),
+        _ => false,
     }
 }
 

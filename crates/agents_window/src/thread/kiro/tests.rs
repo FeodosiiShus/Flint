@@ -15,7 +15,8 @@ use crate::{
     },
     harness::Harness,
     thread::{
-        AgentThread, PendingPermission, StartOptions, ThreadEntry, ThreadStatus,
+        AgentThread, PendingPermission, SessionChange, StartOptions, ThreadEntry, ThreadEvent,
+        ThreadStatus,
         child_sessions::{ChildEntry, ChildState},
     },
 };
@@ -936,9 +937,25 @@ async fn rewinding_forks_the_session_at_the_turn(cx: &mut TestAppContext) {
     let thread = start(&launcher, cx);
     send(&thread, "first", cx);
     thread.read_with(cx, |thread, _| assert!(thread.can_rewind_kiro(0)));
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&thread, {
+            let changes = changes.clone();
+            move |_, event: &ThreadEvent, _| {
+                if let ThreadEvent::SessionChanged { change, .. } = event {
+                    changes.lock().push(*change);
+                }
+            }
+        })
+    });
     thread.update(cx, |thread, cx| thread.rewind_kiro(0, cx));
     cx.run_until_parked();
 
+    assert_eq!(
+        *changes.lock(),
+        [SessionChange::Switched],
+        "Kiro keeps the original conversation, so the window keeps it too"
+    );
     let forks = requests(&launcher, "session/fork");
     assert_eq!(
         forks,
@@ -2341,5 +2358,312 @@ async fn kiro_compaction_shows_only_in_the_status(cx: &mut TestAppContext) {
                 .all(|(notice, _)| !notice.contains("Compacting")),
             "{notices:?}"
         );
+    });
+}
+
+const LATE_MODEL: &str = "claude-haiku-4.5";
+
+fn options_with_a_model() -> Value {
+    let mut options = fixture(fixtures::SESSION_NEW)["configOptions"].clone();
+    options.as_array_mut().expect("config options").push(json!({
+        "type": "select", "id": "model", "name": "Model", "category": "model",
+        "currentValue": "auto",
+        "options": [{"value": "auto", "name": "Auto"}, {"value": LATE_MODEL, "name": "Haiku"}],
+    }));
+    options
+}
+
+fn set_value(options: &mut Value, id: &Value, value: &Value) {
+    if let Some(option) = options
+        .as_array_mut()
+        .and_then(|options| options.iter_mut().find(|option| option["id"] == *id))
+    {
+        option["currentValue"] = value.clone();
+    }
+}
+
+fn late_options_agent(options: Arc<Mutex<Value>>) -> Arc<FakeLauncher> {
+    kiro_agent(move |message, agent| match method(message) {
+        Some("session/load") => agent.respond(&message["id"], json!({})),
+        Some("session/set_config_option") => {
+            let mut options = options.lock();
+            set_value(
+                &mut options,
+                &message["params"]["configId"],
+                &message["params"]["value"],
+            );
+            agent.respond(&message["id"], json!({"configOptions": options.clone()}));
+        }
+        Some("session/prompt") => agent.respond(&message["id"], json!({"stopReason": "end_turn"})),
+        _ => {}
+    })
+}
+
+fn send_options(launcher: &FakeLauncher, options: &Mutex<Value>, cx: &mut TestAppContext) {
+    let options = options.lock().clone();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "config_option_update", "configOptions": options}),
+    );
+    cx.run_until_parked();
+}
+
+fn options_set(launcher: &FakeLauncher) -> Vec<(Value, Value)> {
+    requests(launcher, "session/set_config_option")
+        .into_iter()
+        .map(|params| (params["configId"].clone(), params["value"].clone()))
+        .collect()
+}
+
+fn start_options(model: Option<&str>) -> StartOptions {
+    StartOptions {
+        harness: Harness::KiroCli,
+        command: AgentCommand {
+            program: PathBuf::from("kiro-cli"),
+            arguments: vec!["acp".into(), "--agent-engine=v3".into()],
+            environment: Vec::new(),
+        },
+        directory: PathBuf::from("/code/app"),
+        model: model.map(|model| model.to_string().into()),
+        client_version: "0.0.0".into(),
+    }
+}
+
+#[gpui::test]
+async fn kiro_chooses_the_start_model_once_its_options_arrive(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = late_options_agent(options.clone());
+    let _thread = cx.new(|cx| {
+        AgentThread::start(
+            start_options(Some(LATE_MODEL)),
+            Some("hello".into()),
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(options_set(&launcher).is_empty());
+    assert!(requests(&launcher, "session/prompt").is_empty());
+
+    send_options(&launcher, &options, cx);
+    assert_eq!(
+        options_set(&launcher),
+        [(json!("model"), json!(LATE_MODEL))]
+    );
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+
+    set_value(&mut options.lock(), &json!("model"), &json!("auto"));
+    send_options(&launcher, &options, cx);
+    assert_eq!(options_set(&launcher).len(), 1, "the model is chosen once");
+}
+
+#[gpui::test]
+async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = late_options_agent(options.clone());
+    let thread = cx.new(|cx| {
+        AgentThread::start(
+            start_options(Some(LATE_MODEL)),
+            None,
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(21));
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.set_option(AUTOPILOT_OPTION, "off".into(), cx)
+    });
+    cx.run_until_parked();
+
+    send_options(&launcher, &options, cx);
+    assert_eq!(
+        options_set(&launcher),
+        [
+            (json!("autopilot"), json!("off")),
+            (json!("model"), json!(LATE_MODEL)),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn kiro_restores_supervised_once_its_options_arrive(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = late_options_agent(options.clone());
+    let _thread = cx.new(|cx| {
+        let mut thread = AgentThread::restore(
+            start_options(None),
+            crate::thread::sessions::PastSession {
+                id: session_id().into(),
+                cwd: PathBuf::from("/code/app"),
+                title: None,
+                updated_at: None,
+            },
+            launcher.clone(),
+            None,
+            cx,
+        );
+        thread.restore_options(vec![crate::thread::sessions::ChosenOption {
+            option: AUTOPILOT_OPTION.into(),
+            value: "off".into(),
+        }]);
+        thread
+    });
+    cx.run_until_parked();
+    assert!(options_set(&launcher).is_empty());
+
+    send_options(&launcher, &options, cx);
+    assert_eq!(options_set(&launcher), [(json!("autopilot"), json!("off"))]);
+}
+
+#[gpui::test]
+async fn kiros_accepted_review_is_no_edit_of_its_own(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    stop_trusting_tools(&thread, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        edit_call("old-edit", "Replace in File", sum_edit(), json!([])),
+    );
+    agent.update(&session, text_result("old-edit", "Replaced text"));
+    let later = json!({"path": "/code/app/src/sum.py", "oldStr": "c\n", "newStr": "d\n"});
+    agent.update(
+        &session,
+        edit_call("new-edit", "Replace in File", later, json!([])),
+    );
+    agent.update(&session, text_result("new-edit", "Replaced text"));
+    agent.ask(
+        "review",
+        "session/request_permission",
+        json!({
+            "sessionId": session,
+            "toolCall": {"toolCallId": "turn_approval_1", "status": "pending", "title": "Review changes"},
+            "options": [{"optionId": "accept", "name": "Accept changes", "kind": "allow_once"}],
+            "_meta": {"kiro": {
+                "type": "turn_approval",
+                "files": [{"path": "/code/app/src/sum.py", "toolCallId": "new-edit"}],
+            }},
+        }),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        let request_id = thread.permissions[0].request_id.clone();
+        thread.answer_permission_in_scope(
+            &request_id,
+            schema::PermissionOptionId::new("accept"),
+            ConsentScope::Session,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let changed = thread.changed_diffs();
+        assert_eq!(changed.len(), 1);
+        assert_eq!((changed[0].added, changed[0].removed), (2, 2));
+    });
+}
+
+type HeldTurn = Arc<Mutex<Option<Value>>>;
+
+fn busy_agent() -> (Arc<FakeLauncher>, HeldTurn) {
+    let turn = HeldTurn::default();
+    let launcher = kiro_agent({
+        let turn = turn.clone();
+        move |message, agent| match method(message) {
+            Some("session/prompt") => {
+                let mut turn = turn.lock();
+                if turn.is_none() {
+                    *turn = Some(message["id"].clone());
+                } else {
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                }
+            }
+            Some("session/set_config_option") => {
+                let mut options = fixture(fixtures::SESSION_NEW)["configOptions"].clone();
+                set_value(
+                    &mut options,
+                    &message["params"]["configId"],
+                    &message["params"]["value"],
+                );
+                agent.respond(&message["id"], json!({"configOptions": options}));
+            }
+            Some("_kiro/session/compact") => {
+                agent.respond(&message["id"], json!({"success": true}))
+            }
+            _ => {}
+        }
+    });
+    (launcher, turn)
+}
+
+fn end_turn(launcher: &FakeLauncher, turn: &HeldTurn, cx: &mut TestAppContext) {
+    let id = turn.lock().clone().expect("a running turn");
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+}
+
+fn queued(thread: &Entity<AgentThread>, cx: &mut TestAppContext) -> Vec<String> {
+    thread.read_with(cx, |thread, _| {
+        thread
+            .queue()
+            .iter()
+            .map(|queued| queued.message.text.to_string())
+            .collect()
+    })
+}
+
+fn prompt_texts(launcher: &FakeLauncher) -> Vec<String> {
+    requests(launcher, "session/prompt")
+        .iter()
+        .map(|params| {
+            params["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn kiros_compact_and_plan_wait_for_the_running_turn(cx: &mut TestAppContext) {
+    let (launcher, turn) = busy_agent();
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    send(&thread, "/compact", cx);
+    send(&thread, "/plan say ok only", cx);
+    assert!(requests(&launcher, "_kiro/session/compact").is_empty());
+    assert!(requests(&launcher, "session/set_config_option").is_empty());
+    assert_eq!(queued(&thread, cx), ["/compact", "/plan say ok only"]);
+
+    end_turn(&launcher, &turn, cx);
+    assert_eq!(requests(&launcher, "_kiro/session/compact").len(), 1);
+    assert_eq!(options_set(&launcher), [(json!("mode"), json!("plan"))]);
+    assert_eq!(prompt_texts(&launcher), ["go", "say ok only"]);
+    assert!(queued(&thread, cx).is_empty());
+}
+
+#[gpui::test]
+async fn kiros_clear_waits_for_the_running_turn(cx: &mut TestAppContext) {
+    let (launcher, turn) = busy_agent();
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    send(&thread, "/clear", cx);
+    assert_eq!(requests(&launcher, "session/new").len(), 1);
+    assert_eq!(queued(&thread, cx), ["/clear"]);
+
+    end_turn(&launcher, &turn, cx);
+    assert_eq!(requests(&launcher, "session/new").len(), 2);
+    assert_eq!(prompt_texts(&launcher), ["go"]);
+    assert!(queued(&thread, cx).is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert!(notices(thread).iter().all(|(_, is_error)| !is_error));
     });
 }

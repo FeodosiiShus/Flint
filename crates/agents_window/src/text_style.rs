@@ -16,14 +16,11 @@ use ui::{GLASS_RADIUS_MEDIUM, TextSize};
 const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
-pub(crate) const CODE_BLOCK_FILL: f32 = 0.7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentText {
-    /// Messages, answers and the composer, in the interface font at its own size.
+    /// Everything people read and write; the size of `LabelSize::Default`, as in the rest of Flint.
     Body,
-    /// Thoughts and single-line fields; the size of `LabelSize::Default`.
-    Secondary,
     /// Notes beside other text; the size of `LabelSize::Small`.
     Caption,
     /// Code, diffs and output, in the buffer font at its own size.
@@ -34,8 +31,7 @@ impl AgentText {
     pub(crate) fn size(self, cx: &App) -> Pixels {
         let settings = ThemeSettings::get_global(cx);
         match self {
-            Self::Body => settings.ui_font_size(cx),
-            Self::Secondary => TextSize::Default.pixels(cx),
+            Self::Body => TextSize::Default.pixels(cx),
             Self::Caption => TextSize::Small.pixels(cx),
             Self::Code => settings.buffer_font_size(cx),
         }
@@ -52,7 +48,7 @@ impl AgentText {
 
     fn line_height_ratio(self, cx: &App) -> f32 {
         match self {
-            Self::Body | Self::Secondary => BODY_LINE_HEIGHT,
+            Self::Body => BODY_LINE_HEIGHT,
             Self::Caption => NOTE_LINE_HEIGHT,
             Self::Code => ThemeSettings::get_global(cx).buffer_line_height.value(),
         }
@@ -61,7 +57,7 @@ impl AgentText {
     pub(crate) fn font(self, cx: &App) -> Font {
         let settings = ThemeSettings::get_global(cx);
         match self {
-            Self::Body | Self::Secondary | Self::Caption => settings.ui_font.clone(),
+            Self::Body | Self::Caption => settings.ui_font.clone(),
             Self::Code => settings.buffer_font.clone(),
         }
     }
@@ -138,13 +134,8 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);
     style.code_block.text = AgentText::Code.refinement(cx);
-    style.code_block.background = Some(
-        cx.theme()
-            .colors()
-            .editor_background
-            .opacity(CODE_BLOCK_FILL)
-            .into(),
-    );
+    style.code_block.background = Some(ui::flat_card_fill(cx).into());
+    style.code_block.border_color = Some(gpui::transparent_black());
     style.code_block.corner_radii = CornersRefinement {
         top_left: Some(GLASS_RADIUS_MEDIUM.into()),
         top_right: Some(GLASS_RADIUS_MEDIUM.into()),
@@ -214,16 +205,17 @@ mod tests {
                 set_fonts(cx, ui, buffer);
                 let ui_font = ui.0;
                 let buffer_font = buffer.0;
-                for text in [AgentText::Body, AgentText::Secondary, AgentText::Caption] {
+                for text in [AgentText::Body, AgentText::Caption] {
                     assert_eq!(text.font(cx).family.as_ref(), ui_font, "{text:?}");
                 }
                 assert_eq!(AgentText::Code.font(cx).family.as_ref(), buffer_font);
-                assert_eq!(AgentText::Body.size(cx), px(ui.1));
+                let body = AgentText::Body.size(cx);
+                assert_eq!(body, TextSize::Default.pixels(cx), "as every label");
                 assert_eq!(AgentText::Code.size(cx), px(buffer.1));
 
                 let markdown = markdown_style(AgentText::Body, window, cx);
                 assert_eq!(markdown.base_text_style.font_family.as_ref(), ui_font);
-                assert_eq!(markdown.base_text_style.font_size, px(ui.1).into());
+                assert_eq!(markdown.base_text_style.font_size, body.into());
                 assert_eq!(
                     markdown.code_block.text.font_family.as_deref(),
                     Some(buffer_font)
@@ -245,10 +237,9 @@ mod tests {
                 let AbsoluteLength::Pixels(heading) = heading else {
                     panic!("headings follow the body size, not the window's rem: {heading:?}");
                 };
-                assert!(heading > px(ui.1));
+                assert!(heading > body);
                 [
                     AgentText::Body.size(cx),
-                    AgentText::Secondary.size(cx),
                     AgentText::Caption.size(cx),
                     heading,
                     AgentText::Code.size(cx),

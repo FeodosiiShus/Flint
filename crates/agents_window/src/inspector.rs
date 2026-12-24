@@ -25,7 +25,9 @@ use ui::{
 use util::ResultExt as _;
 
 use crate::{
-    text_style::{AgentText, text_field},
+    ToggleReview,
+    sidebar::search_field,
+    text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff},
     thread_view::{
         PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
@@ -37,7 +39,7 @@ use crate::{
 mod tests;
 
 pub const INSPECTOR_WIDTH: f32 = 640.;
-const INSPECTOR_MIN_WIDTH: f32 = 360.;
+pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 const TREE_WIDTH: f32 = 180.;
 /// How much of a narrow panel the tree takes once it was asked for.
@@ -64,6 +66,7 @@ pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
 
 pub enum InspectorEvent {
     OpenInFlint(PathBuf),
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +167,8 @@ pub struct Inspector {
     tree_scroll: UniformListScrollHandle,
     /// Whether the user last asked to show the tree or to hide it.
     tree_shown_by_choice: Option<bool>,
+    placed_width: Option<Pixels>,
+    covers_conversation: bool,
     /// The lines of the tree, until something they are made of changes.
     tree_rows: Option<Rc<[TreeRow]>>,
     diff_scrolls: HashMap<PathBuf, ScrollHandle>,
@@ -223,6 +228,8 @@ impl Inspector {
             prepared_diffs: HashMap::default(),
             tree_scroll: UniformListScrollHandle::new(),
             tree_shown_by_choice: None,
+            placed_width: None,
+            covers_conversation: false,
             tree_rows: None,
             diff_scrolls: HashMap::default(),
             #[cfg(test)]
@@ -288,9 +295,27 @@ impl Inspector {
     }
 
     pub(crate) fn shows_tree(&self, window: &Window) -> bool {
-        self.tree_shown_by_choice.unwrap_or_else(|| {
-            panel_width(window.viewport_size().width) >= px(TREE_VISIBLE_MIN_WIDTH)
-        })
+        self.tree_shown_by_choice
+            .unwrap_or_else(|| self.width(window) >= px(TREE_VISIBLE_MIN_WIDTH))
+    }
+
+    pub(crate) fn place(
+        &mut self,
+        width: Pixels,
+        covers_conversation: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.placed_width == Some(width) && self.covers_conversation == covers_conversation {
+            return;
+        }
+        self.placed_width = Some(width);
+        self.covers_conversation = covers_conversation;
+        cx.notify();
+    }
+
+    fn width(&self, window: &Window) -> Pixels {
+        self.placed_width
+            .unwrap_or_else(|| panel_width(window.viewport_size().width))
     }
 
     /// Takes the focus from a part of the panel that goes, so that the keys keep working.
@@ -677,7 +702,7 @@ impl Inspector {
             .py_1p5()
             .gap_1()
             .border_b_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(colors.border)
             .child(
                 h_flex()
                     .id("inspector-tabs")
@@ -703,6 +728,15 @@ impl Inspector {
                             ),
                     ),
             )
+            .when(self.covers_conversation, |this| {
+                this.child(named(
+                    "inspector-close",
+                    CloseButton::new("inspector-close", CloseButtonSize::Header)
+                        .aria_label("Close Panel")
+                        .tooltip(Tooltip::for_action_title("Close Panel", &ToggleReview))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
+                ))
+            })
             .into_any_element()
     }
 
@@ -732,16 +766,13 @@ impl Inspector {
         let card_selector = format!("inspector-change-card-{index}");
         let header_selector = format!("inspector-change-{index}");
         let diff_selector = format!("inspector-change-diff-{index}");
-        let card = v_flex()
+        let card = ui::flat_card(ui::GLASS_RADIUS_MEDIUM, cx)
+            .v_flex()
             .debug_selector(move || card_selector)
             .w_full()
             .min_w_0()
             .flex_none()
-            .rounded_lg()
             .overflow_hidden()
-            .border_1()
-            .border_color(colors.border_variant.opacity(0.6))
-            .bg(colors.editor_background.opacity(0.35))
             .child(
                 h_flex()
                     .id(("inspector-change", index))
@@ -841,7 +872,7 @@ impl Inspector {
             .py_2()
             .gap_2()
             .border_b_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(colors.border)
             .child(
                 Icon::new(IconName::FileDiff)
                     .size(IconSize::Small)
@@ -914,7 +945,7 @@ impl Inspector {
             .py_2()
             .gap_2()
             .border_b_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(colors.border)
             .child(file_icon(&tab.path, cx))
             .child(
                 Label::new(relative_path(&tab.path, &self.directory))
@@ -977,7 +1008,12 @@ impl Inspector {
             .into_any_element()
     }
 
-    fn render_tree(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tree(
+        &mut self,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let rows = match &self.tree_rows {
             Some(rows) => rows.clone(),
             None => {
@@ -993,25 +1029,7 @@ impl Inspector {
             }
         };
         let colors = cx.theme().colors();
-        let filter = h_flex()
-            .m_1p5()
-            .px_2()
-            .py_1()
-            .gap_1p5()
-            .rounded_lg()
-            .border_1()
-            .border_color(colors.border_variant.opacity(0.6))
-            .bg(colors.element_background.opacity(0.35))
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .child(div().flex_1().min_w_0().child(text_field(
-                &self.filter_editor,
-                AgentText::Secondary,
-                cx,
-            )));
+        let filter = search_field(&self.filter_editor, None, window, cx).mt_1p5();
 
         v_flex()
             .w(width)
@@ -1021,7 +1039,7 @@ impl Inspector {
             .flex_none()
             .overflow_hidden()
             .border_l_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(colors.border)
             .child(
                 div()
                     .flex_none()
@@ -1250,7 +1268,7 @@ impl Render for Inspector {
             self.changes_list.remeasure();
         }
         self.loading.set_loading(self.is_loading(), cx);
-        let width = panel_width(window.viewport_size().width);
+        let width = self.width(window);
         let show_tree = self.shows_tree(window);
         let content = match self
             .active_file
@@ -1262,7 +1280,7 @@ impl Render for Inspector {
         };
         let tab_strip = self.render_tab_strip(cx);
         let tree_width = px(TREE_WIDTH).min(width * TREE_MAX_FRACTION);
-        let tree = show_tree.then(|| self.render_tree(tree_width, cx));
+        let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
         let panel = v_flex()
             .size_full()
             .min_w_0()
@@ -1351,14 +1369,12 @@ fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div
         .pr_1()
         .gap_1()
         .rounded(GLASS_RADIUS_SMALL)
-        .border_1()
         .cursor_pointer()
         .map(|this| {
             if is_active {
-                this.bg(fills.open).border_color(fills.hairline)
+                this.bg(fills.open)
             } else {
-                this.border_color(gpui::transparent_black())
-                    .hover(move |style| style.bg(fills.hover))
+                this.hover(move |style| style.bg(fills.hover))
             }
         })
 }

@@ -284,10 +284,12 @@ impl ComposerArea {
                 .id("omp-panel")
                 .popup_surface(cx)
                 .w_full()
+                .min_h_0()
                 .p_2()
                 .gap_2()
                 .child(
                     h_flex()
+                        .flex_none()
                         .gap_0p5()
                         .child(h_flex().flex_1().gap_0p5().children(tabs))
                         .child(named(
@@ -321,7 +323,9 @@ impl ComposerArea {
                 .child(
                     v_flex()
                         .id("omp-panel-body")
+                        .debug_selector(|| "omp-panel-body".into())
                         .max_h(rems(20.))
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.harness_panel_scroll)
                         .gap_1()
