@@ -12,12 +12,14 @@ readonly git_version="v2.56.0"
 readonly git_version_sha="7ce66f8"
 readonly git_archive_sha256="ab756ab9a15241f14b6c0a0386c704a998bb710a837ab35dc55d4747a90f2ca0"
 readonly entitlements_path="crates/zed/resources/zed.entitlements"
+readonly release_certificate_sha1="C0CA55DFDA2AE250F47144748DF97C9E9D4E5FBC"
 
 profile_args=(--release)
 zed_feature_args=()
 target_dir="release"
 open_result=false
 local_install=false
+require_release_signature=false
 
 help_info() {
   echo "
@@ -28,11 +30,12 @@ Options:
   -d    Compile in debug mode
   -o    Open dir with the resulting DMG or launch the app itself in local mode.
   -i    Install the resulting app into /Applications.
+  -s    Fail when the release certificate is missing instead of signing ad hoc.
   -h    Display this help and exit.
   "
 }
 
-while getopts 'doih' flag; do
+while getopts 'doihs' flag; do
   case "${flag}" in
     o) open_result=true ;;
     d)
@@ -42,6 +45,7 @@ while getopts 'doih' flag; do
       target_dir="debug"
       ;;
     i) local_install=true ;;
+    s) require_release_signature=true ;;
     h)
       help_info
       exit 0
@@ -58,6 +62,16 @@ shift $((OPTIND - 1))
 if [[ $# -gt 0 && -n "$1" && "$1" != "${target_triple}" ]]; then
   echo "Unsupported architecture $1; only ${target_triple} is supported" >&2
   exit 1
+fi
+
+signing_identity="-"
+if [[ "$(security find-identity -p codesigning)" == *"${release_certificate_sha1}"* ]]; then
+  signing_identity="${release_certificate_sha1}"
+elif [[ "${require_release_signature}" == true ]]; then
+  echo "The release certificate ${release_certificate_sha1} is not in a keychain. See \"The signing certificate\" in docs/development.md" >&2
+  exit 1
+else
+  echo "The release certificate is missing, signing ad hoc: macOS will forget the permissions given to Flint"
 fi
 
 channel="$(<crates/zed/RELEASE_CHANNEL)"
@@ -119,8 +133,8 @@ mkdir -p "${app_path}/Contents/Frameworks"
 echo "Downloading git binary"
 download_git "${app_path}/Contents/MacOS/git"
 
-echo "Ad-hoc signing ${app_path}"
-codesign --force --deep --entitlements "${entitlements_path}" --sign - "${app_path}" -v
+echo "Signing ${app_path}"
+codesign --force --deep --entitlements "${entitlements_path}" --sign "${signing_identity}" "${app_path}" -v
 
 bundle_name="$(basename "${app_path}")"
 
