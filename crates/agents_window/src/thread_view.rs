@@ -42,7 +42,7 @@ use crate::{
     harness::Harness,
     inspector::{Inspector, InspectorEvent},
     thread::{
-        AgentThread, ComputedDiff, DiffLine, OptionCategory, SlashCommand, Subagent,
+        AgentThread, ComputedDiff, DiffLine, DiffState, OptionCategory, SlashCommand, Subagent,
         SubagentStatus, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus, ToolEntry, TurnStats,
         UserMessage,
         keywords::{self, KeywordLetter},
@@ -895,7 +895,6 @@ impl ThreadView {
         );
         let failed = tool.status == ToolCallStatus::Failed;
         let harness = self.thread.read(cx).harness;
-        let (added, removed) = total_counts(&tool.diffs);
         let omp_view = (harness == Harness::Omp)
             .then(|| crate::thread::omp::tool_view(tool))
             .flatten();
@@ -908,20 +907,23 @@ impl ThreadView {
         let kiro_details = kiro_view
             .as_ref()
             .is_some_and(|view| kiro_tool_has_details(view, tool));
-        let counts = (!tool.diffs.is_empty())
-            .then(|| line_counts(added, removed))
-            .or_else(|| {
-                let summary = omp_view
-                    .as_ref()
-                    .and_then(|view| view.summary.clone())
-                    .or_else(|| kiro_view.as_ref().and_then(|view| view.summary.clone()))?;
-                Some(
-                    Label::new(summary)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .into_any_element(),
-                )
-            });
+        let counts = if tool.diffs.is_empty() {
+            None
+        } else {
+            total_counts_if_ready(&tool.diffs).map(|(added, removed)| line_counts(added, removed))
+        }
+        .or_else(|| {
+            let summary = omp_view
+                .as_ref()
+                .and_then(|view| view.summary.clone())
+                .or_else(|| kiro_view.as_ref().and_then(|view| view.summary.clone()))?;
+            Some(
+                Label::new(summary)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element(),
+            )
+        });
         let expandable =
             !tool.diffs.is_empty() || tool.output.is_some() || omp_body.is_some() || kiro_details;
         let label = omp_view
@@ -1500,7 +1502,7 @@ impl ThreadView {
             return None;
         }
         let colors = cx.theme().colors();
-        let (added, removed) = total_counts(changed);
+        let counts = total_counts_if_ready(changed);
         Some(
             h_flex()
                 .id("changes-summary")
@@ -1520,7 +1522,9 @@ impl ThreadView {
                         .color(Color::Muted),
                 )
                 .child(Label::new(files_changed_label(changed.len())))
-                .child(line_counts(added, removed))
+                .when_some(counts, |this, (added, removed)| {
+                    this.child(line_counts(added, removed))
+                })
                 .child(div().flex_1())
                 .child(Label::new("Review").color(Color::Accent))
                 .on_click(cx.listener(|this, _, window, cx| this.show_panel(window, cx)))
@@ -2747,6 +2751,13 @@ pub(crate) fn total_counts(diffs: &[ComputedDiff]) -> (usize, usize) {
     diffs.iter().fold((0, 0), |(added, removed), diff| {
         (added + diff.added, removed + diff.removed)
     })
+}
+
+pub(crate) fn total_counts_if_ready(diffs: &[ComputedDiff]) -> Option<(usize, usize)> {
+    diffs
+        .iter()
+        .all(|diff| diff.state == DiffState::Ready)
+        .then(|| total_counts(diffs))
 }
 
 pub(crate) fn files_changed_label(count: usize) -> String {
@@ -4188,6 +4199,33 @@ mod tests {
             total_counts(&[diff("a\n", "b\nc\n"), diff("", "x\n")]),
             (3, 1)
         );
+    }
+
+    #[test]
+    fn total_counts_are_withheld_until_every_diff_is_ready() {
+        let ready = ComputedDiff::new(crate::thread::FileDiff {
+            path: PathBuf::from("/a"),
+            old_text: Some("a\n".into()),
+            new_text: "b\n".into(),
+        });
+        assert_eq!(
+            total_counts_if_ready(std::slice::from_ref(&ready)),
+            Some((1, 1))
+        );
+        let pending = ComputedDiff::deferred(crate::thread::FileDiff {
+            path: PathBuf::from("/b"),
+            old_text: Some("a".repeat(80 * 1024)),
+            new_text: "b".repeat(80 * 1024),
+        });
+        assert_eq!(pending.state, DiffState::Pending);
+        assert_eq!(total_counts_if_ready(&[ready, pending]), None);
+        let too_large = ComputedDiff::deferred(crate::thread::FileDiff {
+            path: PathBuf::from("/c"),
+            old_text: None,
+            new_text: "a".repeat(crate::thread::MAX_DIFF_BYTES + 1),
+        });
+        assert_eq!(too_large.state, DiffState::TooLarge);
+        assert_eq!(total_counts_if_ready(&[too_large]), None);
     }
 
     #[test]

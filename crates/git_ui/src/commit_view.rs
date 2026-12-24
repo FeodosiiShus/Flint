@@ -178,6 +178,15 @@ impl Addon for CommitDiffAddon {
 
 const FILE_NAMESPACE_SORT_PREFIX: u64 = 1;
 
+fn decode_revision_text(content: Vec<u8>) -> Option<String> {
+    if git::repository::is_binary_content(&content) {
+        return None;
+    }
+    file_content::decode_text(content)
+        .ok()
+        .map(|decoded| decoded.text)
+}
+
 fn load_revision_diff(
     repository: &mut Repository,
     base: String,
@@ -196,22 +205,15 @@ fn load_revision_diff(
         let mut contents = contents.await?.into_iter();
         let old_content = contents.next().flatten();
         let new_content = contents.next().flatten();
-        let is_binary = [&old_content, &new_content]
-            .into_iter()
-            .flatten()
-            .any(|content| content.contains(&0) || std::str::from_utf8(content).is_err());
-        let decode = |content: Vec<u8>| {
-            if is_binary {
-                String::new()
-            } else {
-                String::from_utf8_lossy(&content).into_owned()
-            }
-        };
+        let texts = [old_content, new_content].map(|content| content.map(decode_revision_text));
+        let is_binary = texts.iter().flatten().any(Option::is_none);
+        let [old_text, new_text] =
+            texts.map(|text| text.map(|text| text.filter(|_| !is_binary).unwrap_or_default()));
         Ok(CommitDiff {
             files: vec![CommitFile {
                 path,
-                old_text: old_content.map(decode),
-                new_text: new_content.map(decode),
+                old_text,
+                new_text,
                 is_binary,
             }],
             is_shallow_boundary: false,

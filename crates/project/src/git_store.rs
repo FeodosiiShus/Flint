@@ -53,7 +53,7 @@ use git::{
     },
     stash::{GitStash, StashEntry},
     status::{
-        self, DiffStat, DiffTreeType, FileStatus, GitSummary, StatusCode, TrackedStatus, TreeDiff,
+        DiffStat, DiffTreeType, FileStatus, GitSummary, StatusCode, TrackedStatus, TreeDiff,
         TreeDiffStatus, UnmergedStatus, UnmergedStatusCode,
     },
 };
@@ -12457,8 +12457,6 @@ impl Repository {
                     return Ok(());
                 }
 
-                let has_head = prev_snapshot.head_commit.is_some();
-
                 let changed_path_statuses = cx
                     .background_spawn(async move {
                         let changed_paths = GitStore::coalesce_repo_paths(
@@ -12472,20 +12470,13 @@ impl Repository {
                         let changed_paths_vec = changed_paths.iter().cloned().collect::<Vec<_>>();
 
                         let status_task = backend.status(&changed_paths_vec);
-                        let diff_stat_future = |diff| {
-                            if has_head {
-                                backend.diff_stat(diff, &changed_paths_vec)
-                            } else {
-                                future::ready(Ok(status::GitDiffStat::default())).boxed()
-                            }
-                        };
-
                         let (statuses, diff_stats, staged_diff_stats, unstaged_diff_stats) =
                             futures::future::try_join4(
                                 status_task,
-                                diff_stat_future(DiffStatType::HeadToWorktree),
-                                diff_stat_future(DiffStatType::HeadToIndex),
-                                diff_stat_future(DiffStatType::IndexToWorktree),
+                                backend.diff_stat(DiffStatType::HeadToWorktree, &changed_paths_vec),
+                                backend.diff_stat(DiffStatType::HeadToIndex, &changed_paths_vec),
+                                backend
+                                    .diff_stat(DiffStatType::IndexToWorktree, &changed_paths_vec),
                             )
                             .await?;
 
@@ -14866,23 +14857,14 @@ async fn compute_snapshot(
         }
     };
     let diff_stats_future = {
-        let snapshot = snapshot.clone();
         let backend = backend.clone();
         async move {
-            if snapshot.head_commit.is_some() {
-                futures::future::join3(
-                    backend.diff_stat(DiffStatType::HeadToWorktree, &[]),
-                    backend.diff_stat(DiffStatType::HeadToIndex, &[]),
-                    backend.diff_stat(DiffStatType::IndexToWorktree, &[]),
-                )
-                .await
-            } else {
-                (
-                    Ok(status::GitDiffStat::default()),
-                    Ok(status::GitDiffStat::default()),
-                    Ok(status::GitDiffStat::default()),
-                )
-            }
+            futures::future::join3(
+                backend.diff_stat(DiffStatType::HeadToWorktree, &[]),
+                backend.diff_stat(DiffStatType::HeadToIndex, &[]),
+                backend.diff_stat(DiffStatType::IndexToWorktree, &[]),
+            )
+            .await
         }
     };
     let stash_entries_future = {

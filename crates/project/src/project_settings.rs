@@ -669,8 +669,7 @@ impl SettingsObserver {
                                     for ((worktree_id, directory_path), settings_contents) in
                                         pending_local_settings
                                     {
-                                        let path =
-                                            LocalSettingsPath::InWorktree(directory_path.clone());
+                                        let path = LocalSettingsPath::InWorktree(directory_path);
                                         apply_local_settings(
                                             worktree_id,
                                             path.clone(),

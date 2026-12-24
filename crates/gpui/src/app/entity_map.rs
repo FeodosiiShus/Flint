@@ -1184,14 +1184,13 @@ impl fmt::Debug for BacktraceFormatter {
         for frame in self.0.frames() {
             if let [symbol, ..] = frame.symbols()
                 && let Some(name) = symbol.name()
-                && let Some(filename) = name.as_str()
             {
-                match filename {
+                match format!("{name:#}").as_str() {
                     "test::run_test_in_process"
                     | "scheduler::executor::spawn_local_with_source_location::impl$1::poll<core::pin::Pin<alloc::boxed::Box<dyn$<core::future::future::Future<assoc$<Output,enum2$<core::result::Result<workspace::OpenResult,anyhow::Error> > > > >,alloc::alloc::Global> > >" => {
                         strip = true
                     }
-                    "gpui::app::entity_map::LeakDetector::handle_created" => {
+                    name if name.ends_with("handle_created") => {
                         strip = false;
                         continue;
                     }
@@ -1304,5 +1303,24 @@ mod test {
 
         drop(pre_existing);
         drop(leaked);
+    }
+
+    #[test]
+    fn test_leak_backtrace_starts_where_the_handle_was_created() {
+        struct LeakDetector;
+        impl LeakDetector {
+            #[inline(never)]
+            fn handle_created() -> backtrace::Backtrace {
+                backtrace::Backtrace::new_unresolved()
+            }
+        }
+
+        let mut backtrace = LeakDetector::handle_created();
+        backtrace.resolve();
+        let formatted = format!("{:?}", super::BacktraceFormatter(backtrace));
+        assert!(
+            formatted.contains("test_leak_backtrace_starts_where_the_handle_was_created"),
+            "the backtrace names the code that created the handle: {formatted}"
+        );
     }
 }

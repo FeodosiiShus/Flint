@@ -156,12 +156,10 @@ impl OffsetUnifiedDiffBuilder<'_> {
 /// Computes a diff between two strings, returning a vector of old and new row
 /// ranges.
 pub fn line_diff(old_text: &str, new_text: &str) -> Vec<(Range<u32>, Range<u32>)> {
-    let mut edits = Vec::new();
     let input = InternedInput::new(lines(old_text), lines(new_text));
-    diff_internal(&input, &mut |_, _, old_rows, new_rows| {
-        edits.push((old_rows, new_rows));
-    });
-    edits
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    diff.hunks().map(|hunk| (hunk.before, hunk.after)).collect()
 }
 
 /// Computes a diff between two strings, returning a vector of edits.
@@ -477,6 +475,16 @@ mod tests {
                 (49..49, "ELEVEN\n".into())
             ]
         );
+    }
+
+    #[test]
+    fn test_line_diff_postprocesses_sliders() {
+        assert_eq!(
+            line_diff("dup\n\n\n\n", "dup\n\n\n\n\n"),
+            vec![(3..3, 3..4)]
+        );
+        assert_eq!(line_diff("\n\n\n\n\n", "\n\n\n\n"), vec![(3..4, 3..3)]);
+        assert_eq!(line_diff("a\nb\nc\n", "a\nB\nc\n"), vec![(1..2, 1..2)]);
     }
 
     #[test]

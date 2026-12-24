@@ -2468,7 +2468,7 @@ impl Element for MarkdownElement {
                                 .fill();
 
                                 if let Some(on_toggle) = self.on_checkbox_toggle.clone() {
-                                    let task_source_range = task_range.clone();
+                                    let task_source_range = task_range;
                                     checkbox
                                         .on_click(move |_state, window, cx| {
                                             on_toggle(
