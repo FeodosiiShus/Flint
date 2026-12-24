@@ -394,6 +394,11 @@ mod tests {
         let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode("привет");
         app_state
             .fs
+            .create_dir(Path::new("/folder"))
+            .await
+            .expect("the folder is created");
+        app_state
+            .fs
             .as_fake()
             .insert_file("/folder/a.txt", bytes.into_owned())
             .await;
