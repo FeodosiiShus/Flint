@@ -7375,9 +7375,9 @@ impl Repository {
 
                 let buffer_diff_base_changes = cx
                     .background_spawn(async move {
-                        let mut loaded_bases = Vec::with_capacity(repo_diff_state_updates.len());
-                        for chunk in repo_diff_state_updates.chunks(MAX_CONCURRENT_OBJECT_READS) {
-                            let loads = chunk.iter().map(
+                        let revisions = repo_diff_state_updates
+                            .iter()
+                            .map(
                                 |(_, repo_path, is_symlink, current_index, current_head_text)| {
                                     let mut revisions = Vec::new();
                                     if current_index.is_some() && !*is_symlink {
@@ -7386,11 +7386,12 @@ impl Repository {
                                     if current_head_text.is_some() && !*is_symlink {
                                         revisions.push(format!("HEAD:{}", repo_path.as_unix_str()));
                                     }
-                                    backend.load_revisions_filtered(revisions)
+                                    revisions
                                 },
-                            );
-                            loaded_bases.extend(future::join_all(loads).await);
-                        }
+                            )
+                            .collect();
+                        let loaded_bases =
+                            load_revisions_of_files(backend.as_ref(), revisions).await;
 
                         let mut changes = Vec::new();
                         for (
@@ -14313,6 +14314,72 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    #[allow(clippy::disallowed_methods)]
+    async fn test_revisions_of_many_files_are_loaded_together(cx: &mut TestAppContext) {
+        use git::repository::RealGitRepository;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let git = |arguments: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(path)
+                .args(["-c", "user.name=test", "-c", "user.email=test@zed.dev"])
+                .args(arguments)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {arguments:?} failed");
+        };
+        git(&["init", "-q"]);
+        for index in 0..20 {
+            std::fs::write(path.join(format!("{index}.txt")), format!("{index}\n")).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let log = path.join(".git/processes");
+        let script = path.join(".git/counting-git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend =
+            RealGitRepository::new(&path.join(".git"), None, Some(script), cx.executor()).unwrap();
+        let mut revisions = (0..20)
+            .map(|index| vec![format!(":{index}.txt"), format!("HEAD:{index}.txt")])
+            .collect::<Vec<_>>();
+        let assert_loaded = |loaded: &[Result<Vec<Option<Vec<u8>>>>]| {
+            for (index, loaded) in loaded.iter().take(20).enumerate() {
+                let contents = Some(format!("{index}\n").into_bytes());
+                assert_eq!(loaded.as_ref().unwrap(), &[contents.clone(), contents]);
+            }
+        };
+
+        let loaded = load_revisions_of_files(&backend, revisions.clone()).await;
+        assert_eq!(loaded.len(), 20);
+        assert_loaded(&loaded);
+        let processes = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            processes.lines().count() <= 6,
+            "git was started too often:\n{processes}"
+        );
+
+        revisions.push(vec!["--not-a-revision".to_string()]);
+        revisions.push(Vec::new());
+        let loaded = load_revisions_of_files(&backend, revisions).await;
+        assert_eq!(loaded.len(), 22);
+        assert_loaded(&loaded);
+        assert!(loaded[20].is_err());
+        assert_eq!(loaded[21].as_ref().unwrap(), &Vec::new());
+    }
+
     #[gpui::test]
     async fn test_append_pattern_to_ignore_file_creates_and_deduplicates(cx: &mut TestAppContext) {
         let fs: Arc<dyn Fs> = FakeFs::new(cx.executor());
@@ -14776,6 +14843,40 @@ mod tests {
             repo_paths(&["submodule/a.txt", "submodule/nested/b.txt", "top_level.rs"])
         );
     }
+}
+
+/// Loads the revisions of all files at once, since git needs a few processes for a request, no
+/// matter how many revisions it asks for. If that fails, each file is loaded on its own, so that
+/// one that can't be read doesn't affect the others.
+async fn load_revisions_of_files(
+    backend: &dyn GitRepository,
+    revisions_by_file: Vec<Vec<String>>,
+) -> Vec<Result<Vec<Option<Vec<u8>>>>> {
+    let all_revisions = revisions_by_file.concat();
+    let revision_count = all_revisions.len();
+    match backend.load_revisions_filtered(all_revisions).await {
+        Ok(loaded) if loaded.len() == revision_count => {
+            let mut loaded = loaded.into_iter();
+            return revisions_by_file
+                .iter()
+                .map(|revisions| Ok(loaded.by_ref().take(revisions.len()).collect()))
+                .collect();
+        }
+        Ok(loaded) => log::error!(
+            "git returned {} of {revision_count} revisions",
+            loaded.len()
+        ),
+        Err(error) => log::debug!("loading the diff bases file by file: {error:#}"),
+    }
+
+    let mut loaded = Vec::with_capacity(revisions_by_file.len());
+    for chunk in revisions_by_file.chunks(MAX_CONCURRENT_OBJECT_READS) {
+        let loads = chunk
+            .iter()
+            .map(|revisions| backend.load_revisions_filtered(revisions.clone()));
+        loaded.extend(future::join_all(loads).await);
+    }
+    loaded
 }
 
 /// This snapshot computes the repository state on the foreground thread while
