@@ -10,8 +10,9 @@ use std::{
     borrow::Cow,
     collections::BTreeSet,
     io::{self, Read},
+    iter,
     ops::Range,
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 use text::Anchor;
 use util::{
@@ -437,17 +438,6 @@ impl SearchQuery {
                 escaped: false,
                 ..
             } => {
-                static TEXT_REPLACEMENT_SPECIAL_CHARACTERS_REGEX: LazyLock<Regex> =
-                    LazyLock::new(|| Regex::new(r"\\\\|\\n|\\t").unwrap());
-                let replacement = TEXT_REPLACEMENT_SPECIAL_CHARACTERS_REGEX.replace_all(
-                    replacement,
-                    |c: &Captures<str>| match c.get(0).unwrap().as_str() {
-                        r"\\" => "\\",
-                        r"\n" => "\n",
-                        r"\t" => "\t",
-                        x => unreachable!("Unexpected escape sequence: {}", x),
-                    },
-                );
                 let captures = regex
                     .captures_from_pos(line, hit.start)
                     .ok()
@@ -457,11 +447,15 @@ impl SearchQuery {
                     // The pattern is not guaranteed to match the whole line, for instance when
                     // searching within a selection that starts or ends mid-line, so fall back to
                     // matching the hit on its own.
-                    return Some(regex.replace(line.get(hit)?, replacement));
+                    return Some(regex.replace(line.get(hit)?, |captures: &Captures<str>| {
+                        expand_replacement(replacement, regex, captures)
+                    }));
                 };
-                let mut replaced = String::new();
-                captures.expand(&replacement, &mut replaced);
-                Some(Cow::Owned(replaced))
+                Some(Cow::Owned(expand_replacement(
+                    replacement,
+                    regex,
+                    &captures,
+                )))
             }
 
             SearchQuery::Regex {
@@ -678,6 +672,77 @@ impl SearchQuery {
         }
         matches
     }
+}
+
+/// Expands `\\`, `\n`, `\t`, `$$` and the references to capture groups.
+///
+/// References to groups that the pattern doesn't have stay as they were typed, so that replacing
+/// with text such as `$name` or `$5` doesn't delete the match.
+fn expand_replacement(replacement: &str, regex: &Regex, captures: &Captures<str>) -> String {
+    let mut expanded = String::new();
+    let mut rest = replacement;
+    while let Some(index) = rest.find(['\\', '$']) {
+        let (literal, sequence) = rest.split_at(index);
+        expanded.push_str(literal);
+        let (value, sequence_len) = if sequence.starts_with(r"\\") {
+            ("\\", 2)
+        } else if sequence.starts_with(r"\n") {
+            ("\n", 2)
+        } else if sequence.starts_with(r"\t") {
+            ("\t", 2)
+        } else if sequence.starts_with("$$") {
+            ("$", 2)
+        } else if let Some(reference) = expand_group_reference(sequence, regex, captures) {
+            reference
+        } else {
+            (&sequence[..1], 1)
+        };
+        expanded.push_str(value);
+        rest = &sequence[sequence_len..];
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
+/// Returns the text of the group that `sequence` starts with a reference to, and the length of
+/// that reference.
+fn expand_group_reference<'a>(
+    sequence: &str,
+    regex: &Regex,
+    captures: &'a Captures<str>,
+) -> Option<(&'a str, usize)> {
+    let group_text = |name: &str| {
+        let group = if name.bytes().all(|byte| byte.is_ascii_digit()) {
+            let index = name.parse::<usize>().ok()?;
+            if index >= regex.captures_len() {
+                return None;
+            }
+            captures.get(index)
+        } else {
+            if !regex.capture_names().flatten().any(|group| group == name) {
+                return None;
+            }
+            captures.name(name)
+        };
+        Some(group.map_or("", |group| group.as_str()))
+    };
+
+    let reference = sequence.strip_prefix('$')?;
+    if let Some(braced) = reference.strip_prefix('{') {
+        let (name, _) = braced.split_once('}')?;
+        return Some((group_text(name)?, name.len() + "${}".len()));
+    }
+    let name_len = reference
+        .find(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .unwrap_or(reference.len());
+    let digit_count = reference
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    // In `$1rem` and `$10` the reference ends where the pattern has a group for it.
+    iter::once(name_len)
+        .chain((1..=digit_count).rev())
+        .find_map(|len| Some((group_text(&reference[..len])?, len + "$".len())))
 }
 
 async fn detect_single_line(
