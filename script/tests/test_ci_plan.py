@@ -1,0 +1,368 @@
+import contextlib
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from script_loader import load_script
+
+ci_plan = load_script("ci-plan")
+
+LOCKFILE = """version = 4
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = ["parser", "testkit"]
+
+[[package]]
+name = "helper"
+version = "0.1.0"
+
+[[package]]
+name = "panel"
+version = "0.1.0"
+dependencies = ["engine"]
+
+[[package]]
+name = "parser"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa"
+dependencies = ["tokens"]
+
+[[package]]
+name = "testkit"
+version = "0.1.0"
+dependencies = ["helper"]
+
+[[package]]
+name = "tokens"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb"
+
+[[package]]
+name = "ui"
+version = "0.1.0"
+
+[[package]]
+name = "zed"
+version = "1.0.0"
+dependencies = ["panel"]
+"""
+
+ENGINE_SOURCE = """mod gears;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test;
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
+
+pub fn start() {}
+
+#[cfg(test)]
+mod inline_tests {
+    #[test]
+    fn starts() {}
+}
+"""
+
+NEXTEST_CONFIG = """[profile.default]
+retries = 0
+
+[profile.macos]
+default-filter = 'package(engine)'
+"""
+
+MEMBERS = ("engine", "helper", "panel", "testkit", "ui", "zed")
+
+
+def manifest(name, version="0.1.0", dependencies=""):
+    return (
+        f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
+        f'[lib]\npath = "src/{name}.rs"\n{dependencies}'
+    )
+
+
+FILES = {
+    "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n'
+    '[workspace.dependencies]\nparser = "1"\ntokens = "1"\n',
+    "Cargo.lock": LOCKFILE,
+    ".config/nextest.toml": NEXTEST_CONFIG,
+    ".github/workflows/checks.yml": "name: Checks\n",
+    ".github/workflows/build-macos.yml": "name: Build macOS\n",
+    "docs/guide.md": "Guide\n",
+    "crates/engine/Cargo.toml": manifest(
+        "engine",
+        dependencies='[dependencies]\nparser.workspace = true\n'
+        '[dev-dependencies]\ntestkit = { path = "../testkit" }\n',
+    ),
+    "crates/engine/src/engine.rs": ENGINE_SOURCE,
+    "crates/engine/src/engine_tests.rs": "mod deep;\n",
+    "crates/engine/src/deep.rs": "#[test]\nfn deep() {}\n",
+    "crates/engine/src/gears.rs": "pub fn turn() {}\n",
+    "crates/engine/src/test.rs": "pub fn fixture() {}\n",
+    "crates/engine/tests/integration.rs": "#[test]\nfn whole() {}\n",
+    "crates/helper/Cargo.toml": manifest("helper"),
+    "crates/helper/src/helper.rs": "",
+    "crates/panel/Cargo.toml": manifest(
+        "panel", dependencies='[dependencies]\nengine = { path = "../engine" }\n'
+    ),
+    "crates/panel/src/panel.rs": "",
+    "crates/testkit/Cargo.toml": manifest(
+        "testkit", dependencies='[dependencies]\nhelper = { path = "../helper" }\n'
+    ),
+    "crates/testkit/src/testkit.rs": "",
+    "crates/ui/Cargo.toml": manifest("ui"),
+    "crates/ui/src/ui.rs": "",
+    "crates/zed/Cargo.toml": manifest(
+        "zed", "1.0.0", '[dependencies]\npanel = { path = "../panel" }\n'
+    ),
+    "crates/zed/src/zed.rs": "",
+}
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        for path, content in FILES.items():
+            self.write(path, content)
+        subprocess.run(["git", "init", "--quiet"], cwd=self.root, check=True)
+        self.base = self.snapshot()
+
+    def write(self, path, content):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+
+    def append(self, path, content="\n// changed\n"):
+        self.write(path, (self.root / path).read_text(encoding="utf-8") + content)
+
+    def replace(self, path, old, new):
+        text = (self.root / path).read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        self.write(path, text.replace(old, new, 1))
+
+    def snapshot(self):
+        return ci_plan.take_snapshot(self.root)
+
+    def retested(self):
+        head = self.snapshot()
+        return {name for name in MEMBERS if head.test_key(name) != self.base.test_key(name)}
+
+    def rerun_jobs(self):
+        head = self.snapshot()
+        return {
+            job for job in ("format", "check-app", "clippy") if head.job_key(job) != self.base.job_key(job)
+        }
+
+
+class SelectionTest(PlanTest):
+    def test_nothing_changed(self):
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.rerun_jobs(), set())
+
+    def test_shipped_code_retests_every_crate_built_on_it(self):
+        self.append("crates/engine/src/gears.rs")
+        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(self.rerun_jobs(), {"format", "check-app", "clippy"})
+
+    def test_a_test_module_retests_only_its_crate(self):
+        self.append("crates/engine/src/engine_tests.rs")
+        self.assertEqual(self.retested(), {"engine", "ui"})
+        self.assertEqual(self.rerun_jobs(), {"format", "clippy"})
+
+    def test_a_module_inside_a_test_module_retests_only_its_crate(self):
+        self.write("crates/engine/src/engine_tests.rs", "#[path = \"deep.rs\"]\nmod deep;\n")
+        self.base = self.snapshot()
+        self.append("crates/engine/src/deep.rs")
+        self.assertEqual(self.retested(), {"engine", "ui"})
+
+    def test_an_inline_test_module_retests_only_its_crate(self):
+        self.replace("crates/engine/src/engine.rs", "fn starts() {}", "fn starts() { super::start() }")
+        self.assertEqual(self.retested(), {"engine", "ui"})
+
+    def test_code_beside_an_inline_test_module_retests_dependents(self):
+        self.replace("crates/engine/src/engine.rs", "pub fn start() {}", "pub fn start() { }")
+        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+
+    def test_an_integration_test_retests_only_its_crate(self):
+        self.append("crates/engine/tests/integration.rs")
+        self.assertEqual(self.retested(), {"engine", "ui"})
+
+    def test_a_test_support_module_retests_dependents(self):
+        self.append("crates/engine/src/test.rs")
+        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+
+    def test_a_module_that_stops_being_test_only_retests_dependents(self):
+        self.replace(
+            "crates/engine/src/engine.rs",
+            '#[cfg(test)]\n#[path = "engine_tests.rs"]',
+            '#[path = "engine_tests.rs"]',
+        )
+        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+
+    def test_a_dev_dependency_reaches_only_the_crate_that_tests_with_it(self):
+        self.append("crates/helper/src/helper.rs")
+        self.assertEqual(self.retested(), {"helper", "testkit", "engine", "ui"})
+
+    def test_a_deleted_file_retests_dependents(self):
+        (self.root / "crates/engine/src/gears.rs").unlink()
+        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+
+
+class ManifestTest(PlanTest):
+    def test_raising_the_app_version_retests_only_the_app(self):
+        self.replace("crates/zed/Cargo.toml", 'version = "1.0.0"', 'version = "1.1.0"')
+        self.replace("Cargo.lock", 'name = "zed"\nversion = "1.0.0"', 'name = "zed"\nversion = "1.1.0"')
+        self.assertEqual(self.retested(), {"zed"})
+
+    def test_a_locked_dependency_retests_the_crates_that_reach_it(self):
+        self.replace("Cargo.lock", 'checksum = "bb"', 'checksum = "cc"')
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
+
+    def test_a_workspace_dependency_retests_the_crates_that_use_it(self):
+        self.replace("Cargo.toml", 'parser = "1"', 'parser = { version = "1", features = ["fast"] }')
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
+
+    def test_an_unused_workspace_dependency_retests_nothing(self):
+        self.replace("Cargo.toml", 'tokens = "1"', 'tokens = "1.0"')
+        self.assertEqual(self.retested(), set())
+
+    def test_a_build_profile_retests_everything(self):
+        self.append("Cargo.toml", "\n[profile.dev]\nopt-level = 1\n")
+        self.assertEqual(self.retested(), set(MEMBERS))
+
+
+class ConfigurationTest(PlanTest):
+    def test_documentation_and_the_macos_build_retest_nothing(self):
+        self.append("docs/guide.md")
+        self.append(".github/workflows/build-macos.yml")
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.rerun_jobs(), set())
+
+    def test_the_checks_workflow_retests_everything(self):
+        self.append(".github/workflows/checks.yml")
+        self.assertEqual(self.retested(), set(MEMBERS))
+
+    def test_an_unknown_file_retests_everything(self):
+        self.write("surprise.bin", "?")
+        self.assertEqual(self.retested(), set(MEMBERS))
+
+    def test_the_list_of_macos_tests_does_not_matter_on_linux(self):
+        self.replace(".config/nextest.toml", "package(engine)", "package(panel)")
+        self.assertEqual(self.retested(), set())
+
+    def test_other_nextest_settings_retest_everything(self):
+        self.replace(".config/nextest.toml", "retries = 0", "retries = 1")
+        self.assertEqual(self.retested(), set(MEMBERS))
+
+
+class PassedKeysTest(PlanTest):
+    def pending(self, passed):
+        head = self.snapshot()
+        return ci_plan.pending_checks(head, self.base, passed)
+
+    def test_a_check_that_passed_for_the_same_code_is_skipped(self):
+        self.append("crates/engine/src/gears.rs")
+        first = self.pending(frozenset())
+        self.assertEqual(set(first.tests), {"engine", "panel", "zed", "ui"})
+        self.assertIn("clippy", first.jobs)
+
+        passed = frozenset({first.tests["panel"], first.tests["zed"], first.jobs["clippy"]})
+        second = self.pending(passed)
+        self.assertEqual(set(second.tests), {"engine", "ui"})
+        self.assertNotIn("clippy", second.jobs)
+
+        self.append("crates/panel/src/panel.rs")
+        third = self.pending(passed)
+        self.assertEqual(set(third.tests), {"engine", "panel", "zed", "ui"})
+        self.assertIn("clippy", third.jobs)
+
+    def test_without_a_base_everything_runs(self):
+        everything = ci_plan.pending_checks(self.snapshot(), None, frozenset())
+        self.assertEqual(set(everything.tests), set(MEMBERS))
+
+
+JUNIT = """<testsuites>
+<testsuite name="engine"><testcase classname="engine" name="a" time="1"/></testsuite>
+<testsuite name="panel::it"><testcase classname="panel::it" name="b" time="1">{panel}</testcase></testsuite>
+</testsuites>"""
+
+
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.plan = {
+            "tests": {"engine": "key-engine", "panel": "key-panel", "ui": "key-ui"},
+            "jobs": {"clippy": "key-clippy", "format": "key-format"},
+            "shards": [
+                {"packages": "engine panel", "partition": ""},
+                {"packages": "ui", "partition": "slice:1/2"},
+                {"packages": "ui", "partition": "slice:2/2"},
+            ],
+        }
+
+    def report(self, index, exit_code, junit="<testsuites/>"):
+        directory = self.directory / f"junit-{index}"
+        directory.mkdir()
+        (directory / "exit-code").write_text(f"{exit_code}\n")
+        (directory / "junit.xml").write_text(junit)
+
+    def passed(self, jobs=None):
+        return ci_plan.passed_keys(self.plan, self.directory, jobs or {})
+
+    def test_only_the_package_with_a_failing_test_is_left_out(self):
+        self.report(0, 100, JUNIT.format(panel='<failure type="test failure"/>'))
+        self.assertEqual(self.passed(), {"key-engine"})
+
+    def test_every_package_of_a_green_shard_passed(self):
+        self.report(0, 0, JUNIT.format(panel=""))
+        self.assertEqual(self.passed(), {"key-engine", "key-panel"})
+
+    def test_a_build_failure_records_nothing(self):
+        self.report(0, 101)
+        self.assertEqual(self.passed(), set())
+
+    def test_a_partitioned_package_needs_all_its_shards(self):
+        self.report(1, 0)
+        self.assertEqual(self.passed(), set())
+        self.report(2, 0)
+        self.assertEqual(self.passed(), {"key-ui"})
+
+    def test_a_shard_without_a_report_records_nothing(self):
+        self.assertEqual(self.passed(), set())
+
+    def test_successful_jobs_are_recorded(self):
+        jobs = {"clippy": {"result": "success"}, "format": {"result": "cancelled"}}
+        self.assertEqual(self.passed(jobs), {"key-clippy"})
+
+    def test_a_failing_test_the_report_does_not_explain_records_nothing(self):
+        self.report(0, 100, JUNIT.format(panel=""))
+        self.assertEqual(self.passed(), set())
+
+
+class RepositoryTest(unittest.TestCase):
+    def test_the_real_workspace_can_be_planned(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()):
+            plan_file = Path(directory) / "plan.json"
+            with contextlib.redirect_stdout(output):
+                ci_plan.plan(None, None, None, plan_file)
+            plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        outputs = dict(line.split("=", 1) for line in output.getvalue().splitlines())
+        self.assertEqual(json.loads(outputs["check-app"]), True)
+        planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
+        self.assertEqual(planned, set(plan["tests"]))
+        self.assertIn("zed", planned)
+
+
+if __name__ == "__main__":
+    unittest.main()
