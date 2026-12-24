@@ -30,12 +30,13 @@ fn environment() -> Arc<HashMap<String, String>> {
     ))
 }
 
-fn run_git(directory: &Path, arguments: &[&str]) -> Result<()> {
-    let output = std::process::Command::new("git")
+async fn run_git(directory: &Path, arguments: &[&str]) -> Result<()> {
+    let output = smol::process::Command::new("git")
         .current_dir(directory)
         .envs(environment().iter())
         .args(arguments)
-        .output()?;
+        .output()
+        .await?;
     ensure!(
         output.status.success(),
         "git {arguments:?}: {}",
@@ -68,26 +69,27 @@ fn file_states() -> Vec<FileState> {
     states
 }
 
-fn prepare_real(directory: &Path, state: FileState) -> Result<()> {
-    let set = |content: Option<&str>| -> Result<()> {
-        match content {
-            Some(content) => {
-                std::fs::write(directory.join(FILE), content)?;
-                run_git(directory, &["add", FILE])
-            }
-            None => run_git(
-                directory,
-                &["rm", "--quiet", "--cached", "--ignore-unmatch", FILE],
-            ),
+async fn set_index(directory: &Path, content: Option<&str>) -> Result<()> {
+    match content {
+        Some(content) => {
+            std::fs::write(directory.join(FILE), content)?;
+            run_git(directory, &["add", FILE]).await
         }
-    };
-    run_git(directory, &["init", "--quiet", "--initial-branch=main"])?;
+        None => {
+            let arguments = ["rm", "--quiet", "--cached", "--ignore-unmatch", FILE];
+            run_git(directory, &arguments).await
+        }
+    }
+}
+
+async fn prepare_real(directory: &Path, state: FileState) -> Result<()> {
+    run_git(directory, &["init", "--quiet", "--initial-branch=main"]).await?;
     std::fs::write(directory.join(OTHER), "other\n")?;
-    run_git(directory, &["add", OTHER])?;
-    set(state.head)?;
-    run_git(directory, &["commit", "--quiet", "--message=initial"])?;
-    run_git(directory, &["branch", "feature"])?;
-    set(state.index)?;
+    run_git(directory, &["add", OTHER]).await?;
+    set_index(directory, state.head).await?;
+    run_git(directory, &["commit", "--quiet", "--message=initial"]).await?;
+    run_git(directory, &["branch", "feature"]).await?;
+    set_index(directory, state.index).await?;
     match state.worktree {
         Some(content) => std::fs::write(directory.join(FILE), content)?,
         None if directory.join(FILE).exists() => std::fs::remove_file(directory.join(FILE))?,
@@ -417,7 +419,9 @@ async fn differences_of(
 ) -> Result<Vec<String>> {
     let directory = TempDir::new()?;
     let root = directory.path().canonicalize()?;
-    prepare_real(&root, state).context("preparing the real repository")?;
+    prepare_real(&root, state)
+        .await
+        .context("preparing the real repository")?;
     let fake = FakeFs::new(executor.clone());
     prepare_fake(&fake, &root, state)
         .await
