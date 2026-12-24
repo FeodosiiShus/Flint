@@ -295,6 +295,7 @@ mod tests {
         reason = "the test needs a real child process and may block"
     )]
     fn test_change_during_a_refresh_is_noticed(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
         use std::io::{BufRead as _, Write as _};
 
         let tree = util::test::TempTree::new(serde_json::json!({ "nested": {} }));
