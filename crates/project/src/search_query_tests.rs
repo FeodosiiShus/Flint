@@ -1790,6 +1790,15 @@ fn whole_word_applies_to_every_regex_alternative() {
     );
 }
 
+#[test]
+fn whole_word_checks_the_edges_of_each_match_rather_than_of_the_pattern() {
+    let query = regex("foo|@bar", true, true, false, false);
+    assert_eq!(query.search_str("foo @bar"), vec![0..3, 4..8]);
+
+    let query = regex("foo|bar[0-9]", true, true, false, false);
+    assert_eq!(query.search_str("food bar1x"), Vec::<Range<usize>>::new());
+}
+
 #[gpui::test]
 async fn whole_word_text_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext) {
     let query = text("foo", true, true, false);

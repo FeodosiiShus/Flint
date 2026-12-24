@@ -99,21 +99,18 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
         RemoteAction::Pull(remote_ref) => {
             let get_changes = |output: &RemoteCommandOutput| -> anyhow::Result<u32> {
                 // Git lists created, deleted and renamed files after the summary line.
-                let summary_line = output
+                output
                     .stdout
                     .lines()
                     .rev()
-                    .map(str::trim)
-                    .find(|line| line.contains(" file changed") || line.contains(" files changed"))
-                    .context("Failed to find the summary line of the output")?;
-
-                let files_changed = summary_line
-                    .split_whitespace()
-                    .next()
-                    .context("Failed to get first word of the summary line")?
-                    .parse()?;
-
-                Ok(files_changed)
+                    .find_map(|line| {
+                        let mut words = line.split_whitespace();
+                        let files_changed = words.next()?.parse().ok()?;
+                        let is_summary = matches!(words.next(), Some("file" | "files"))
+                            && words.next()?.starts_with("changed");
+                        is_summary.then_some(files_changed)
+                    })
+                    .context("Failed to find the summary line of the output")
             };
             if output.stdout.ends_with("Already up to date.\n") {
                 SuccessMessage {
@@ -310,6 +307,29 @@ mod tests {
         assert_eq!(
             format_output(&RemoteAction::Pull(remote), output).message,
             "Received 2 file changes from origin"
+        );
+    }
+
+    #[test]
+    fn test_pull_summary_is_not_confused_with_a_file_name() {
+        let remote = Remote {
+            name: "origin".into(),
+        };
+        let output = RemoteCommandOutput {
+            stdout: indoc! {"
+                Updating 1a2b3c4..5d6e7f8
+                Fast-forward
+                 docs/one file changed.txt | 1 +
+                 1 file changed, 1 insertion(+)
+                 create mode 100644 docs/one file changed.txt
+            "}
+            .to_string(),
+            stderr: String::new(),
+        };
+
+        assert_eq!(
+            format_output(&RemoteAction::Pull(remote), output).message,
+            "Received 1 file change from origin"
         );
     }
 }

@@ -94,12 +94,6 @@ pub enum SearchQuery {
     },
 }
 
-static WORD_MATCH_TEST: LazyLock<Regex> = LazyLock::new(|| {
-    RegexBuilder::new(r"\B")
-        .build()
-        .expect("Failed to create WORD_MATCH_TEST")
-});
-
 impl SearchQuery {
     /// Create a text query
     ///
@@ -239,27 +233,10 @@ impl SearchQuery {
         }
 
         if whole_word {
-            let is_word = |c: Option<char>| {
-                c.is_some_and(|c| {
-                    WORD_MATCH_TEST
-                        .is_match(c.encode_utf8(&mut [0; 4]))
-                        .is_ok_and(|matched| !matched)
-                })
-            };
-            let leading = is_word(pattern.chars().next());
-            let trailing = is_word(pattern.chars().next_back());
-            if leading || trailing {
-                // Without the group, a boundary would only bind to the outermost alternative.
-                if pattern.contains('|') {
-                    pattern = format!("(?:{pattern})");
-                }
-                if leading {
-                    pattern.insert_str(0, "\\b");
-                }
-                if trailing {
-                    pattern.push_str("\\b");
-                }
-            }
+            // Rejects a match edge only when the characters on both sides of it are word
+            // characters, whichever alternative of the pattern matched.
+            const EDGE: &str = r"(?:\b{start-half}|\b{end-half})";
+            pattern = format!("{EDGE}(?:{pattern}){EDGE}");
         }
 
         let regex = RegexBuilder::new(&pattern)
