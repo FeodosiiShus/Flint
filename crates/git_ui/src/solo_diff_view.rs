@@ -713,8 +713,115 @@ struct SoloDiffButtonStates {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use multi_buffer::MultiBufferRow;
+    use project::FakeFs;
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
+    fn init_test(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_new_hunk_rebuilds_excerpts_from_the_diff(cx: &mut TestAppContext) {
+        init_test(cx);
+        let base: String = (1..=35).map(|line| format!("line {line}\n")).collect();
+        let mut initial = base.clone();
+        initial = initial.replace("line 2\n", "line 2 changed\n");
+        initial = initial.replace("line 15\n", "line 15 changed\n");
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ ".git": {}, "foo.txt": initial.clone() }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        fs.set_head_and_index_for_repo(
+            std::path::Path::new(path!("/project/.git")),
+            &[("foo.txt", base.clone())],
+        );
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the repository is active")
+        });
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/project/foo.txt"), cx)
+            })
+            .await
+            .expect("the buffer opens");
+        let diff = project
+            .update(cx, |project, cx| {
+                project.open_uncommitted_diff(buffer.clone(), cx)
+            })
+            .await
+            .expect("the diff opens");
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let view = cx.new_window_entity(|window, cx| {
+            SoloDiffView::new(
+                project.clone(),
+                repository,
+                RepoPath::new("foo.txt").expect("the repo path is valid"),
+                buffer.clone(),
+                diff,
+                workspace,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let hunk_count = |view: &Entity<SoloDiffView>, cx: &VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.editor
+                    .read(cx)
+                    .rhs_editor()
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .snapshot(cx)
+                    .diff_hunks()
+                    .count()
+            })
+        };
+        assert_eq!(hunk_count(&view, cx), 2);
+
+        buffer.update(cx, |buffer, cx| {
+            let edited = initial.replace("line 30\n", "line 30 changed\n");
+            buffer.set_text(edited, cx);
+        });
+        project
+            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+            .await
+            .expect("the buffer saves");
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&view, cx), 3);
+        assert!(view.read_with(cx, |view, cx| {
+            view.editor
+                .read(cx)
+                .rhs_editor()
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .snapshot(cx)
+                .text()
+                .contains("line 30 changed")
+        }));
+    }
 
     #[gpui::test]
     fn test_changes_only_multibuffer_has_one_buffer_and_expand_controls(cx: &mut TestAppContext) {

@@ -374,17 +374,35 @@ impl SettingsStore {
             );
 
             while let Some((settings_file, content)) = settings_streams.next().await {
-                cx.update_global(|store: &mut SettingsStore, cx| {
-                    let result = match settings_file {
-                        SettingsFile::User => store.set_user_settings(&content, cx),
-                        SettingsFile::Global => store.set_global_settings(&content, cx),
-                        _ => return,
-                    };
-                    settings_changed(settings_file, result, cx);
-                    cx.refresh_windows();
+                cx.update(|cx| {
+                    if cx
+                        .global::<SettingsStore>()
+                        .has_loaded(&settings_file, &content)
+                    {
+                        settings_changed(settings_file, SettingsParseResult::unchanged(), cx);
+                        return;
+                    }
+                    cx.update_global(|store: &mut SettingsStore, cx| {
+                        let result = match settings_file {
+                            SettingsFile::User => store.set_user_settings(&content, cx),
+                            SettingsFile::Global => store.set_global_settings(&content, cx),
+                            _ => return,
+                        };
+                        settings_changed(settings_file, result, cx);
+                        cx.refresh_windows();
+                    });
                 });
             }
         }));
+    }
+
+    fn has_loaded(&self, settings_file: &SettingsFile, content: &str) -> bool {
+        let loaded_content = match settings_file {
+            SettingsFile::User => &self.last_user_settings_content,
+            SettingsFile::Global => &self.last_global_settings_content,
+            SettingsFile::Default | SettingsFile::Project(_) => return false,
+        };
+        loaded_content.as_deref() == Some(content)
     }
 
     /// Add a new type of setting to the store.
@@ -934,11 +952,8 @@ impl SettingsStore {
         user_settings_content: &str,
         cx: &mut App,
     ) -> SettingsParseResult {
-        if self.last_user_settings_content.as_deref() == Some(user_settings_content) {
-            return SettingsParseResult {
-                parse_status: ParseStatus::Unchanged,
-                migration_status: MigrationStatus::NotNeeded,
-            };
+        if self.has_loaded(&SettingsFile::User, user_settings_content) {
+            return SettingsParseResult::unchanged();
         }
         self.last_user_settings_content = Some(user_settings_content.to_string());
 
@@ -961,11 +976,8 @@ impl SettingsStore {
         global_settings_content: &str,
         cx: &mut App,
     ) -> SettingsParseResult {
-        if self.last_global_settings_content.as_deref() == Some(global_settings_content) {
-            return SettingsParseResult {
-                parse_status: ParseStatus::Unchanged,
-                migration_status: MigrationStatus::NotNeeded,
-            };
+        if self.has_loaded(&SettingsFile::Global, global_settings_content) {
+            return SettingsParseResult::unchanged();
         }
         self.last_global_settings_content = Some(global_settings_content.to_string());
 
@@ -1398,6 +1410,13 @@ impl Default for SettingsParseResult {
 }
 
 impl SettingsParseResult {
+    fn unchanged() -> Self {
+        Self {
+            parse_status: ParseStatus::Unchanged,
+            migration_status: MigrationStatus::NotNeeded,
+        }
+    }
+
     pub fn unwrap(self) -> bool {
         self.result().unwrap()
     }
@@ -1562,7 +1581,10 @@ impl<T: Settings> AnySettingValue for SettingValue<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, num::NonZeroU32};
+    use std::{
+        cell::{Cell, RefCell},
+        num::NonZeroU32,
+    };
 
     use crate::{
         ClosePosition, ItemSettingsContent, VsCodeSettingsSource, default_settings,
@@ -1703,9 +1725,18 @@ mod tests {
             );
         });
 
+        let settings_notifications = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let settings_notifications = settings_notifications.clone();
+            cx.observe_global::<SettingsStore>(move |_| {
+                settings_notifications.set(settings_notifications.get() + 1);
+            })
+        });
+
         // When the FS event occurs, the settings are recognized as unchanged.
         fs.flush_events(100);
         cx.run_until_parked();
+        assert_eq!(settings_notifications.get(), 0);
         assert_eq!(
             parse_results.borrow().as_slice(),
             &[

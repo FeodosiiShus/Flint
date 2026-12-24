@@ -2020,7 +2020,7 @@ struct Probe {
 impl Probe {
     fn effects(&self, behavior: DialogBehavior) -> DriverEffects {
         let dialogs = self.dialogs.clone();
-        let notices = self.notices.clone();
+        let notices = Rc::downgrade(&self.notices);
         DriverEffects {
             open_dialog: Rc::new(move |request: ConflictsDialogRequest, cx: &mut App| {
                 let ConflictsDialogRequest {
@@ -2079,7 +2079,9 @@ impl Probe {
                 }
             }),
             notify: Rc::new(move |notice: BranchNotice, _cx: &mut App| {
-                notices.borrow_mut().push(notice)
+                if let Some(notices) = notices.upgrade() {
+                    notices.borrow_mut().push(notice)
+                }
             }),
         }
     }
