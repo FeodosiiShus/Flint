@@ -16,11 +16,18 @@ pub struct RemoteUrl(Url);
 static USERNAME_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^/@:]+@").expect("Failed to create USERNAME_REGEX"));
 
+// The same form without a user (`host.name:path`). The dot tells a host from a
+// URL scheme such as `file:`.
+static SCP_HOST_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^/@:]+\.[^/@:]+:").expect("Failed to create SCP_HOST_REGEX"));
+
 impl FromStr for RemoteUrl {
     type Err = url::ParseError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        if USERNAME_REGEX.is_match(input) {
+        if USERNAME_REGEX.is_match(input)
+            || (!input.contains("://") && SCP_HOST_REGEX.is_match(input))
+        {
             // Rewrite remote URLs like `git@github.com:user/repo.git` to `ssh://git@github.com/user/repo.git`
             let ssh_url = format!("ssh://{}", input.replacen(':', "/", 1));
             Ok(RemoteUrl(Url::parse(&ssh_url)?))

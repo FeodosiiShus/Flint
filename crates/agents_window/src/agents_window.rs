@@ -1560,6 +1560,12 @@ impl AgentsWindow {
             }
         })
         .detach();
+        // A program that cannot be launched fails before anything subscribes.
+        if matches!(thread.read(cx).status, ThreadStatus::Failed(_)) {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                activity.session_failed(activity_id)
+            });
+        }
         let subscriptions = vec![
             cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
                 if let ThreadEvent::SpawnSession { prompt, title } = event {
@@ -1685,6 +1691,9 @@ impl AgentsWindow {
         let command = thread.agent_command().clone();
         let prompt = unanswered_prompt(&thread.entries);
         let model = session.model.clone();
+        let view = session.view.read(cx);
+        let draft = view.composer().read(cx).text(cx);
+        let images = view.pasted_images();
         let thread = self.start_thread(
             StartOptions {
                 harness,
@@ -1709,6 +1718,11 @@ impl AgentsWindow {
             cx,
         );
         self.remove_session(failed, window, cx);
+        if let Some(session) = self.active_session() {
+            session
+                .view
+                .update(cx, |view, cx| view.restore_draft(draft, images, window, cx));
+        }
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

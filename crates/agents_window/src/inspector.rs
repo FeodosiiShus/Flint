@@ -319,10 +319,14 @@ impl Inspector {
         self.changes = changes;
         self.ensure_diff_scrolls();
 
+        // A new file can come with new folders, so the nearest listed one is read again.
         let new_parents = new_files
             .iter()
-            .filter_map(|path| path.parent())
-            .filter(|parent| self.listings.contains_key(*parent))
+            .filter_map(|path| {
+                path.ancestors()
+                    .skip(1)
+                    .find(|ancestor| self.listings.contains_key(*ancestor))
+            })
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
         for parent in new_parents {

@@ -55,6 +55,9 @@ pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 /// %x00 - Null byte separator, used to split up commit data
 static GRAPH_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D%x00%ct";
 
+/// `log.decorate=full` would otherwise write `%D` with full ref names.
+const GRAPH_DECORATION: &str = "--decorate=short";
+
 /// Used to get commits that match with a search
 /// %H - Full commit hash
 static SEARCH_COMMIT_FORMAT: &str = "--format=%H";
@@ -1418,6 +1421,7 @@ fn committed_files_listing(diff_filter: &str, revisions: &[String]) -> Vec<Strin
         "--name-only",
         "-z",
         "--no-renames",
+        "--root",
         diff_filter,
     ]
     .map(str::to_string)
@@ -1677,7 +1681,9 @@ async fn ensure_rebase_keeps_local_files(
     branch: Option<&str>,
     env: &HashMap<String, String>,
 ) -> Result<()> {
-    let rebased = branch.unwrap_or("HEAD");
+    let rebased =
+        qualify_ambiguous_reference(git, branch.unwrap_or("HEAD").to_string(), env).await?;
+    let rebased = rebased.as_str();
     let listings = if rebase_is_up_to_date(git, upstream, rebased, env).await? {
         vec![added_files_listing("HEAD", rebased)]
     } else {
@@ -1718,10 +1724,12 @@ async fn ensure_forced_switch_keeps_local_files(
     env: &HashMap<String, String>,
 ) -> Result<()> {
     ensure_revision_is_not_an_option(target)?;
+    // Git switches to the branch, but would diff a tag of the same name.
+    let target = qualify_ambiguous_reference(git, target.to_string(), env).await?;
     ensure_local_files_survive(
         git,
         operation,
-        &[added_files_listing("HEAD", target)],
+        &[added_files_listing("HEAD", &target)],
         EndangeredFiles::IgnoredAndUntracked,
         env,
     )
@@ -3814,12 +3822,19 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 ensure_revision_is_not_an_option(&commit)?;
+                // Showing an annotated tag prints the tag itself before its commit. A
+                // `:/text` search would take the suffix as part of the text.
+                let revision = if commit.starts_with(":/") {
+                    commit.clone()
+                } else {
+                    format!("{commit}^{{commit}}")
+                };
                 let output = git
                     .build_command(&[
                         "show",
                         "--no-patch",
                         "--format=%H%x00%B%x00%at%x00%ae%x00%an%x00",
-                        &commit,
+                        &revision,
                         // `commit` reaches here as whatever the user typed, so it can name
                         // a branch that also names a path in the working tree.
                         "--",
@@ -3875,6 +3890,7 @@ impl GitRepository for RealGitRepository {
                     "--raw",
                     "--no-abbrev",
                     "--first-parent",
+                    "--root",
                 ])
                 .arg(&commit)
                 .arg("--")
@@ -4295,7 +4311,11 @@ impl GitRepository for RealGitRepository {
         log::debug!("Checking for git status in {path_prefixes:?}");
         self.executor.spawn(async move {
             let git = git?;
-            let output = git.build_command(&args).output().await?;
+            let output = git
+                .build_command(&args)
+                .env(LITERAL_PATHSPECS_ENV, "1")
+                .output()
+                .await?;
             if output.status.success() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 stdout.parse()
@@ -4588,7 +4608,7 @@ impl GitRepository for RealGitRepository {
                         upstream.slashed_remote = slashed_remote(&upstream.ref_name, &remotes);
                     }
                 }
-                if branches.is_empty() {
+                if !branches.iter().any(|branch| branch.is_head) {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
                     let output = git.build_command(&args).output().await?;
@@ -6791,7 +6811,12 @@ impl GitRepository for RealGitRepository {
                 return Ok(());
             }
             let log_source_args = log_source.get_args()?;
-            let mut git_log_command = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
+            let mut git_log_command = vec![
+                "log",
+                GRAPH_COMMIT_FORMAT,
+                GRAPH_DECORATION,
+                log_order.as_arg(),
+            ];
             git_log_command.extend(log_source_args.iter().map(|arg| arg.as_ref()));
             let mut command = git.build_command(&git_log_command);
             command.env(LITERAL_PATHSPECS_ENV, "1");
@@ -6960,6 +6985,7 @@ impl GitRepository for RealGitRepository {
                 "log",
                 max_count_arg.as_str(),
                 "--full-diff",
+                "--root",
                 "--no-renames",
                 "--name-only",
                 "-z",
@@ -8474,7 +8500,12 @@ async fn read_graph_commits(
     log_order: LogOrder,
     args: &[Cow<'_, str>],
 ) -> Result<Vec<Arc<InitialGraphCommitData>>> {
-    let mut command_args = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
+    let mut command_args = vec![
+        "log",
+        GRAPH_COMMIT_FORMAT,
+        GRAPH_DECORATION,
+        log_order.as_arg(),
+    ];
     command_args.extend(args.iter().map(|argument| argument.as_ref()));
     let output = git
         .build_command(&command_args)
@@ -15772,5 +15803,207 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
         assert!(untracked.contains("nothing added to commit but untracked files present"));
         assert!(cherry_pick_stderr.contains("previous cherry-pick is now empty"));
         assert!(!"Already up to date".contains("nothing to commit"));
+    }
+
+    #[gpui::test]
+    async fn test_checkout_force_keeps_untracked_files_when_a_tag_shares_the_branch_name(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "release"]);
+        git_command(path, ["checkout", "-b", "release"]);
+        commit_file(path, "local.txt", "committed\n", "add local.txt");
+        git_command(path, ["checkout", "main"]);
+        fs::write(path.join("local.txt"), "untracked\n").expect("untracked file");
+
+        let result = open_real_repository(path, cx)
+            .checkout_force("release".into())
+            .await;
+
+        assert!(result.is_err(), "the untracked file would be overwritten");
+        assert_eq!(
+            fs::read_to_string(path.join("local.txt")).expect("untracked file"),
+            "untracked\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_rebase_keeps_ignored_files_when_a_tag_shares_the_branch_name(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "release"]);
+        git_command(path, ["checkout", "-b", "release"]);
+        commit_file(path, "local.txt", "committed\n", "add local.txt");
+        git_command(path, ["checkout", "main"]);
+        fs::write(path.join(".git/info/exclude"), "local.txt\n").expect("exclude file");
+        fs::write(path.join("local.txt"), "ignored\n").expect("ignored file");
+
+        let result = open_real_repository(path, cx)
+            .rebase(
+                RebaseAction::Start {
+                    upstream: "main".into(),
+                    branch: Some("release".into()),
+                    fork_point: false,
+                },
+                Arc::new(HashMap::default()),
+            )
+            .await;
+
+        assert!(result.is_err(), "the ignored file would be overwritten");
+        assert_eq!(
+            fs::read_to_string(path.join("local.txt")).expect("ignored file"),
+            "ignored\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_show_resolves_an_annotated_tag_to_its_commit(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "-a", "v1.0", "-m", "release"]);
+
+        let details = open_real_repository(path, cx)
+            .show("v1.0".into())
+            .await
+            .expect("an annotated tag names a commit");
+
+        assert_eq!(
+            details.sha.as_ref(),
+            git_command_output(path, ["rev-parse", "v1.0^{commit}"])
+        );
+    }
+
+    #[gpui::test]
+    async fn test_branches_report_an_unborn_head_beside_fetched_branches(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let (remote_directory, _clone_directory) =
+            clone_remote_repository_with_main_and_feature(directory.path());
+        let path = directory.path().join("fetched");
+        git_init_repo(&path);
+        git_command(
+            &path,
+            [
+                OsString::from("remote"),
+                OsString::from("add"),
+                OsString::from("origin"),
+                remote_directory.into(),
+            ],
+        );
+        git_command(&path, ["fetch", "origin"]);
+
+        let branches = open_real_repository(&path, cx)
+            .branches()
+            .await
+            .expect("branches")
+            .branches;
+
+        let head = branches.iter().find(|branch| branch.is_head);
+        assert_eq!(
+            head.map(|branch| branch.ref_name.as_ref()),
+            Some("refs/heads/main")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_graph_ref_names_stay_short_when_git_decorates_full_names(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "v1"]);
+        git_command(path, ["config", "log.decorate", "full"]);
+        let repository = open_real_repository(path, cx);
+        let (sender, receiver) = smol::channel::unbounded();
+
+        repository
+            .initial_graph_data(LogSource::All, LogOrder::DateOrder, sender)
+            .await
+            .expect("graph data");
+
+        let mut ref_names = Vec::new();
+        while let Ok(chunk) = receiver.try_recv() {
+            ref_names.extend(
+                chunk
+                    .iter()
+                    .flat_map(|commit| commit.ref_names.iter().map(ToString::to_string)),
+            );
+        }
+        ref_names.sort();
+        assert_eq!(ref_names, ["HEAD -> main", "tag: v1"]);
+    }
+
+    #[gpui::test]
+    async fn test_load_commit_lists_the_files_of_a_root_commit_without_show_root(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["config", "log.showRoot", "false"]);
+        let root = git_command_output(path, ["rev-parse", "HEAD"]);
+
+        let diff = open_real_repository(path, cx)
+            .load_commit(root, false, cx.to_async())
+            .await
+            .expect("commit diff");
+
+        assert_eq!(diff.files.len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_status_of_a_file_name_that_looks_like_pathspec_magic(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        fs::write(path.join(":notes"), "one\n").expect("file");
+        fs::write(path.join("notes"), "two\n").expect("file");
+
+        let status = open_real_repository(path, cx)
+            .status(&[repo_path(":notes")])
+            .await
+            .expect("status");
+
+        let paths = status
+            .entries
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [repo_path(":notes")]);
+    }
+
+    #[gpui::test]
+    async fn test_blame_labels_a_tag_that_shares_its_name_with_a_branch(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "v1"]);
+        git_command(path, ["branch", "v1"]);
+
+        let blame = open_real_repository(path, cx)
+            .blame(
+                repo_path("file.txt"),
+                Rope::from("base\n"),
+                LineEnding::Unix,
+            )
+            .await
+            .expect("blame");
+
+        let tag_names = blame.tag_names.values().flatten().collect::<Vec<_>>();
+        assert_eq!(tag_names, ["v1"]);
     }
 }

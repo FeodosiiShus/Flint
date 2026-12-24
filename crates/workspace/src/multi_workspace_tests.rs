@@ -2138,6 +2138,38 @@ async fn test_dragging_a_project_tab_reorders_the_tabs(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_project_tabs_with_same_named_folders_get_their_full_paths(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/a/src/app", json!({ "main.rs": "" })).await;
+    fs.insert_tree("/b/src/app", json!({ "main.rs": "" })).await;
+    let first = Project::test(fs.clone(), ["/a/src/app".as_ref()], cx).await;
+    let second = Project::test(fs, ["/b/src/app".as_ref()], cx).await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(first, window, cx));
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(second, window, cx);
+    });
+    cx.run_until_parked();
+
+    let titles = multi_workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .project_tabs(cx)
+            .into_iter()
+            .map(|tab| tab.title.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        titles,
+        vec![
+            "app [/a/src/app]".to_string(),
+            "app [/b/src/app]".to_string()
+        ]
+    );
+}
+
+#[gpui::test]
 async fn test_project_tabs_tell_projects_with_the_same_name_apart_like_intellij(
     cx: &mut TestAppContext,
 ) {

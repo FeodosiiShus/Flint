@@ -9675,13 +9675,8 @@ impl Repository {
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         let work_dir = self.snapshot.work_directory_abs_path.clone();
-        let path_display = repo_path.as_ref().display(PathStyle::Unix);
         let path = repo_path.as_unix_str().to_owned();
-        let file_path_str = if is_dir {
-            format!("{}/", path_display)
-        } else {
-            path_display.to_string()
-        };
+        let file_path_str = ignore_pattern(&path, is_dir);
 
         self.send_git_operation(
             "add_path_to_gitignore",
@@ -9720,13 +9715,8 @@ impl Repository {
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         let repository_dir = self.snapshot.common_dir_abs_path.clone();
-        let path_display = repo_path.as_ref().display(PathStyle::Unix);
         let path = repo_path.as_unix_str().to_owned();
-        let file_path_str = if is_dir {
-            format!("{}/", path_display)
-        } else {
-            path_display.to_string()
-        };
+        let file_path_str = ignore_pattern(&path, is_dir);
 
         self.send_git_operation(
             "add_path_to_git_info_exclude",
@@ -13503,6 +13493,32 @@ fn proto_to_commit_details(proto: &proto::GitCommitDetails) -> CommitDetails {
     }
 }
 
+/// The ignore file pattern that matches `path`, relative to the repository root,
+/// and nothing else.
+fn ignore_pattern(path: &str, is_dir: bool) -> String {
+    let mut pattern = String::with_capacity(path.len() + 2);
+    // A pattern without a slash would match the name in every folder.
+    if !path.contains('/') {
+        pattern.push('/');
+    }
+    for character in path.chars() {
+        let starts_the_line = pattern.is_empty() && matches!(character, '#' | '!');
+        if starts_the_line || matches!(character, '\\' | '*' | '?' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    if is_dir {
+        pattern.push('/');
+    } else {
+        // Git drops trailing spaces unless each is escaped.
+        let spaces = pattern.len() - pattern.trim_end_matches(' ').len();
+        pattern.truncate(pattern.len() - spaces);
+        pattern.push_str(&"\\ ".repeat(spaces));
+    }
+    pattern
+}
+
 async fn append_pattern_to_ignore_file(
     fs: Arc<dyn Fs>,
     file_path: PathBuf,
@@ -13523,7 +13539,10 @@ async fn append_pattern_to_ignore_file(
         }
     };
 
-    if existing_content.lines().any(|line| line.trim() == pattern) {
+    if existing_content
+        .lines()
+        .any(|line| line == pattern || line.trim() == pattern)
+    {
         return Ok(());
     }
 

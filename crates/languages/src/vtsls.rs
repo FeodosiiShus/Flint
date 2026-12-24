@@ -108,7 +108,8 @@ fn scoped_configuration_paths(
             path.strip_prefix(worktree_root)
                 .ok()
                 .and_then(|path| RelPath::from_unix_str(&path).ok().map(ToOwned::to_owned))
-        });
+        })
+        .filter(|path| !path.is_empty());
     let typescript_path = requested_path.clone().unwrap_or_else(|| {
         RelPath::from_unix_str("file.ts")
             .unwrap_or(RelPath::empty())
@@ -599,6 +600,16 @@ mod extra_tests {
 
         assert_eq!(typescript_path.as_unix_str(), "packages/app/src/index.tsx");
         assert_eq!(javascript_path.as_unix_str(), "packages/app/src/index.tsx");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_falls_back_for_the_worktree_root_itself() {
+        let root = Path::new("/repo");
+        let uri = lsp::Uri::from_file_path("/repo").unwrap();
+        let (typescript_path, javascript_path) = scoped_configuration_paths(Some(&uri), root);
+
+        assert_eq!(typescript_path.as_unix_str(), "file.ts");
+        assert_eq!(javascript_path.as_unix_str(), "file.js");
     }
 
     #[test]

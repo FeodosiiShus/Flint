@@ -63,7 +63,10 @@ fn editing_agent() -> Arc<FakeLauncher> {
 }
 
 fn start_thread(cx: &mut TestAppContext) -> Entity<AgentThread> {
-    let launcher = editing_agent();
+    start_thread_with(editing_agent(), cx)
+}
+
+fn start_thread_with(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
     cx.new(|cx| {
         AgentThread::start(
             StartOptions {
@@ -1548,5 +1551,58 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
             None
         );
         assert_eq!(inspector.total_line_counts(), (3, 1));
+    });
+}
+
+#[gpui::test]
+async fn a_folder_the_agent_creates_appears_in_the_tree(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let launcher = Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "tool_call", "toolCallId": "edit-1",
+                            "title": "Edit", "kind": "edit", "status": "completed",
+                            "content": [{"type": "diff",
+                                "path": format!("{ROOT}/src/newmod/foo.rs"),
+                                "oldText": null, "newText": "fn foo() {}\n"}]}),
+                    );
+                    agent.respond(id, json!({"stopReason": "end_turn"}));
+                }
+                _ => {}
+            }
+        },
+    ));
+    let thread = start_thread_with(launcher, cx);
+    let (inspector, cx) = cx.add_window_view({
+        let fs = fs.clone();
+        let thread = thread.clone();
+        |window, cx| Inspector::new(root(), thread, fs, None, window, cx)
+    });
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.load_directory(path("src"), cx)
+    });
+    cx.run_until_parked();
+
+    fs.create_dir(&path("src/newmod"))
+        .await
+        .expect("the new folder");
+    fs.insert_file(path("src/newmod/foo.rs"), b"fn foo() {}\n".to_vec())
+        .await;
+    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
+    cx.run_until_parked();
+
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(
+            listing(inspector, &path("src")),
+            ["deep/", "newmod/", "main.rs"]
+        );
     });
 }

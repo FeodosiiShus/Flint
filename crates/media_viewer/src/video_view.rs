@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size,
-    Styled, StyledImage, Task, WeakEntity, Window, canvas, div, fill, img, px,
+    Styled, StyledImage, Subscription, Task, WeakEntity, Window, canvas, div, fill, img, px,
 };
 use path::PathStyle;
 use project::Project;
@@ -33,6 +33,7 @@ pub struct VideoView {
     displayed_image: Option<Arc<RenderImage>>,
     rendered_playback: Option<PlaybackSnapshot>,
     is_polling: bool,
+    _item_subscription: Subscription,
 }
 
 #[derive(PartialEq)]
@@ -61,7 +62,12 @@ impl VideoView {
             }
         })
         .detach();
+        let item_subscription = cx.observe(&item, |_, _, cx| {
+            cx.emit(MediaViewerEvent::UpdateTab);
+            cx.notify();
+        });
         Self {
+            _item_subscription: item_subscription,
             item,
             focus_handle: cx.focus_handle(),
             player,

@@ -472,6 +472,83 @@ async fn a_failed_undo_commit_keeps_the_commit_message_draft(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn undoing_a_commit_during_an_amend_keeps_its_message(cx: &mut TestAppContext) {
+    init_test(cx);
+    let project = project_with_commits(cx).await;
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    let fs = fs.as_fake();
+    let repository = project.read_with(cx, |project, cx| {
+        project
+            .active_repository(cx)
+            .expect("the project should have a repository")
+    });
+    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+        workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+    });
+    let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+    let panel = workspace.update_in(cx, crate::git_panel::GitPanel::new_test);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx)
+    });
+    for _ in 0..2 {
+        let askpass = askpass::AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {});
+        let committed = repository.update(cx, |repository, cx| {
+            repository.commit(
+                "Commit".into(),
+                None,
+                git::repository::CommitOptions {
+                    allow_empty: true,
+                    ..Default::default()
+                },
+                askpass,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        committed
+            .await
+            .expect("the commit job should finish")
+            .expect("the commit should succeed");
+    }
+    fs.with_git_state(Path::new("/project/.git"), true, |state| {
+        let outdated = state.commit_history.len() - 2;
+        state.commit_history.drain(..outdated);
+        for (snapshot, own) in state.commit_history.iter_mut().zip([3, 2]) {
+            snapshot.sha = sha(own).to_string();
+        }
+        state.refs.insert("HEAD".into(), sha(1).to_string());
+    })
+    .expect("seed the history");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| panel.set_amend_pending(true, cx));
+    cx.run_until_parked();
+    let commit = MenuCommit {
+        sha: sha(1),
+        parents: vec![sha(2)],
+        labels: Vec::new(),
+        data: Some(Arc::new(commit_data(1, &[2], "Third"))),
+    };
+    let context = BranchContext::new(workspace.downgrade(), repository);
+
+    cx.update(|window, cx| reset_dialog::undo_commit(context, commit, window, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let (amend_pending, message) = panel.read_with(&*cx, |panel, cx| {
+        (
+            panel.amend_pending(),
+            panel.commit_message_buffer(cx).read(cx).text(),
+        )
+    });
+    assert!(!amend_pending);
+    assert!(message.starts_with("Third"), "{message:?}");
+}
+
+#[gpui::test]
 async fn go_to_parent_and_child_follow_graph_edges(cx: &mut TestAppContext) {
     init_test(cx);
     let project = project_with_commits(cx).await;
