@@ -865,7 +865,7 @@ impl LanguageServerState {
             };
             if let Some(worktree_name) = worktree_name {
                 servers_per_worktree
-                    .entry(worktree_name.clone())
+                    .entry(worktree_name)
                     .or_default()
                     .push(server_data);
             }
@@ -901,14 +901,13 @@ impl LanguageServerState {
                     .or_else(|| worktrees_for_name.iter().next())
             {
                 let worktree_name = SharedString::new(worktree.read(cx).root_name_str());
-                servers_per_worktree
-                    .entry(worktree_name.clone())
-                    .or_default()
-                    .push(ServerData::WithBinaryStatus {
+                servers_per_worktree.entry(worktree_name).or_default().push(
+                    ServerData::WithBinaryStatus {
                         server_name,
                         binary_status,
                         server_id: *server_id,
-                    });
+                    },
+                );
             }
         }
 
