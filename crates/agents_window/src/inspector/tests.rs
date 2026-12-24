@@ -441,55 +441,6 @@ async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContex
     });
 }
 
-#[test]
-fn the_terminal_is_ghostty_when_it_is_installed() {
-    let directory = Path::new("/code/my app");
-    assert_eq!(
-        terminal_command(
-            Some(PathBuf::from("/Applications/Ghostty.app")),
-            None,
-            directory,
-            true
-        ),
-        (
-            "open".to_string(),
-            vec![
-                "-na".to_string(),
-                "/Applications/Ghostty.app".to_string(),
-                "--args".to_string(),
-                "--working-directory=/code/my app".to_string(),
-            ]
-        )
-    );
-    assert_eq!(
-        terminal_command(None, None, directory, true),
-        (
-            "open".to_string(),
-            vec![
-                "-a".to_string(),
-                "Terminal".to_string(),
-                "/code/my app".to_string()
-            ]
-        )
-    );
-    assert_eq!(
-        terminal_command(
-            None,
-            Some(PathBuf::from("/usr/bin/ghostty")),
-            directory,
-            false
-        ),
-        (
-            "/usr/bin/ghostty".to_string(),
-            vec!["--working-directory=/code/my app".to_string()]
-        )
-    );
-    assert_eq!(
-        terminal_command(None, None, directory, false),
-        ("x-terminal-emulator".to_string(), Vec::new())
-    );
-}
-
 #[gpui::test]
 async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut TestAppContext) {
     init(cx);
@@ -697,48 +648,6 @@ fn whitespace_in_a_query_is_skipped_only_for_letters_in_order() {
 #[test]
 fn a_query_longer_than_the_path_does_not_match() {
     assert_eq!(match_score("a.rs", "a.rs.bak"), None);
-}
-
-#[test]
-fn the_terminal_opens_unicode_folders() {
-    assert_eq!(
-        terminal_command(None, None, Path::new("/код/проект"), true).1,
-        ["-a", "Terminal", "/код/проект"]
-    );
-    assert_eq!(
-        terminal_command(
-            None,
-            Some(PathBuf::from("/bin/ghostty")),
-            Path::new("/код"),
-            false
-        )
-        .1,
-        ["--working-directory=/код"]
-    );
-}
-
-#[test]
-fn ghostty_on_the_path_is_not_used_on_macos() {
-    assert_eq!(
-        terminal_command(
-            None,
-            Some(PathBuf::from("/bin/ghostty")),
-            Path::new("/x"),
-            true
-        )
-        .0,
-        "open"
-    );
-    assert_eq!(
-        terminal_command(
-            Some(PathBuf::from("/Applications/Ghostty.app")),
-            None,
-            Path::new("/x"),
-            false
-        )
-        .0,
-        "x-terminal-emulator"
-    );
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -1229,85 +1138,6 @@ fn total_line_counts_zero_counts() {
     assert_eq!(
         total_line_counts(&[changed("/a", None, 0, 0), changed("/b", None, 0, 0)]),
         (0, 0)
-    );
-}
-
-#[test]
-fn terminal_command_mac_ghostty_app_with_spaces() {
-    assert_eq!(
-        terminal_command(
-            Some(PathBuf::from("/Applications/My Ghostty.app")),
-            None,
-            Path::new("/code"),
-            true
-        ),
-        (
-            "open".to_string(),
-            vec![
-                "-na".to_string(),
-                "/Applications/My Ghostty.app".to_string(),
-                "--args".to_string(),
-                "--working-directory=/code".to_string()
-            ]
-        )
-    );
-}
-
-#[test]
-fn terminal_command_mac_terminal_with_unicode_folder() {
-    assert_eq!(
-        terminal_command(None, None, Path::new("/код/приложение"), true),
-        (
-            "open".to_string(),
-            vec![
-                "-a".to_string(),
-                "Terminal".to_string(),
-                "/код/приложение".to_string()
-            ]
-        )
-    );
-}
-
-#[test]
-fn terminal_command_linux_ghostty_with_spaces() {
-    assert_eq!(
-        terminal_command(
-            None,
-            Some(PathBuf::from("/opt/my ghostty/ghostty")),
-            Path::new("/code/my app"),
-            false
-        ),
-        (
-            "/opt/my ghostty/ghostty".to_string(),
-            vec!["--working-directory=/code/my app".to_string()]
-        )
-    );
-}
-
-#[test]
-fn terminal_command_linux_ignores_mac_ghostty_app() {
-    assert_eq!(
-        terminal_command(
-            Some(PathBuf::from("/Applications/Ghostty.app")),
-            None,
-            Path::new("/code"),
-            false
-        ),
-        ("x-terminal-emulator".to_string(), Vec::new())
-    );
-}
-
-#[test]
-fn terminal_command_mac_ignores_ghostty_on_path() {
-    assert_eq!(
-        terminal_command(
-            None,
-            Some(PathBuf::from("/usr/local/bin/ghostty")),
-            Path::new("/code"),
-            true
-        )
-        .0,
-        "open"
     );
 }
 

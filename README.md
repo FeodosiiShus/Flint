@@ -13,7 +13,7 @@ It is made for one person's daily work and changes often. You are welcome to use
 curl -fsSL https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh | sh
 ```
 
-This puts the latest release into `/Applications`. To update, quit Flint and run the command again.
+This puts the latest release into `/Applications`. To update, quit Flint and run the command again. The permissions you gave Flint in System Settings stay, except when you update from 1.27.0 or older: give them once more after that update.
 
 <details>
 <summary>Other ways to install</summary>

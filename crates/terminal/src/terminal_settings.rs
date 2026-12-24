@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 pub use settings::AlternateScroll;
 
 use settings::{
-    IntoGpui, PathHyperlinkRegex, RegisterSetting, ShowScrollbar, TerminalBell, TerminalBlink,
-    TerminalDockPosition, TerminalLineHeight, VenvSettings, WorkingDirectory,
+    IntoGpui, PathHyperlinkRegex, RegisterSetting, ShowScrollbar, TerminalApp, TerminalBell,
+    TerminalBlink, TerminalDockPosition, TerminalLineHeight, VenvSettings, WorkingDirectory,
     merge_from::MergeFrom,
 };
 use theme_settings::FontFamilyName;
@@ -37,6 +37,7 @@ pub struct TerminalSettings {
     pub keep_selection_on_copy: bool,
     pub open_links_in_mouse_mode: bool,
     pub button: bool,
+    pub default_app: TerminalApp,
     pub dock: TerminalDockPosition,
     pub starts_open: bool,
     pub flexible: bool,
@@ -109,6 +110,7 @@ impl settings::Settings for TerminalSettings {
             keep_selection_on_copy: user_content.keep_selection_on_copy.unwrap(),
             open_links_in_mouse_mode: user_content.open_links_in_mouse_mode.unwrap(),
             button: user_content.button.unwrap(),
+            default_app: user_content.default_app.unwrap(),
             dock: user_content.dock.unwrap(),
             starts_open: user_content.starts_open.unwrap(),
             default_width: user_content.default_width.unwrap().into_gpui(),

@@ -188,7 +188,6 @@ async fn test_default_session_work_dirs_falls_back_to_home_for_empty_project(
 // NOTE:
 // While POSIX symbolic links are somewhat supported on Windows, they are an opt in by the user, and thus
 // we assume that they are not supported out of the box.
-#[cfg(not(windows))]
 #[gpui::test]
 async fn test_symlinks(cx: &mut gpui::TestAppContext) {
     init_test(cx);
@@ -18415,7 +18414,6 @@ async fn test_single_file_diffs(cx: &mut gpui::TestAppContext) {
 
 // TODO: Should we test this on Windows also?
 #[gpui::test]
-#[cfg(not(windows))]
 async fn test_staging_hunk_preserve_executable_permission(cx: &mut gpui::TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     init_test(cx);
@@ -20029,7 +20027,6 @@ async fn test_update_gitignore(cx: &mut gpui::TestAppContext) {
 // See: https://stackoverflow.com/questions/41365318/access-is-denied-when-renaming-folder
 // See: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_rename_work_directory(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -20124,7 +20121,6 @@ async fn test_rename_work_directory(cx: &mut gpui::TestAppContext) {
 // See: https://stackoverflow.com/questions/41365318/access-is-denied-when-renaming-folder
 // See: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_file_status(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -22441,7 +22437,6 @@ async fn test_read_only_files_empty_setting(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-#[cfg(not(windows))]
 async fn test_os_read_only_files_open_as_read_only(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -22946,7 +22941,6 @@ async fn code_action_project(
 }
 
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_commit_clears_statuses_in_main_checkout_and_linked_worktree(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -23070,7 +23064,6 @@ async fn test_commit_through_a_formatting_pre_commit_hook_clears_statuses(
 }
 
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_commit_clears_statuses_of_a_project_below_the_repository_root(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -23140,7 +23133,6 @@ async fn test_commit_clears_statuses_of_a_project_below_the_repository_root(
 // Every project shares the app's file watcher. A linked worktree's git dir inside the main
 // checkout gets no native watch of its own while the main checkout's watch covers it.
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_closing_the_main_checkout_keeps_a_linked_worktree_seeing_its_commits(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -23184,7 +23176,6 @@ async fn test_closing_the_main_checkout_keeps_a_linked_worktree_seeing_its_commi
 }
 
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
     cx: &mut gpui::TestAppContext,
 ) {

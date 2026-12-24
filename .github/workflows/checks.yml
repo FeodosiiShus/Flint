@@ -175,16 +175,39 @@ jobs:
           SUMMARY_LOG_NAME: dylint.log
         run: python3 script/ci-failure-summary.py
 
-  performance:
-    name: Performance and memory
+  memory:
+    name: Editor memory
     needs: plan
-    if: needs.plan.outputs.performance == 'true'
+    if: needs.plan.outputs.performance != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
-      GUNGRAUN_COLOR: never
-      BENCHMARKS: --locked --package performance_checks --features bench-support --profile release-fast
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
+
+      - name: Check that closing editors frees their memory
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
+
+  benchmarks:
+    name: Build benchmarks (${{ matrix.revision }})
+    needs: plan
+    if: needs.plan.outputs.performance != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        revision: ${{ fromJSON(github.event_name == 'pull_request' && '["base","head"]' || '["head"]') }}
+    env:
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -197,33 +220,78 @@ jobs:
         with:
           cache-key: linux-performance
 
+      - name: Check out the base branch
+        if: matrix.revision == 'base'
+        run: git checkout --quiet HEAD^1
+
+      - name: Build the benchmarks
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          set -o pipefail
+          executable="$(cargo bench --locked --package performance_checks --features bench-support --profile release-fast \
+            --bench foreground --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "foreground") | .executable')"
+          cp "$executable" "${RUNNER_TEMP}/foreground-${REVISION}"
+
+      - name: Upload the benchmarks
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmarks-${{ matrix.revision }}
+          path: ${{ runner.temp }}/foreground-${{ matrix.revision }}
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+          overwrite: true
+
+  performance:
+    name: Performance (${{ matrix.scenario }})
+    needs: [plan, benchmarks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.plan.outputs.performance) }}
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      GUNGRAUN_COLOR: never
+      GUNGRAUN_FILTER: foreground::${{ matrix.scenario }}::*
+      GUNGRAUN_HOME: ${{ github.workspace }}/target/gungraun
+      GUNGRAUN_WORKSPACE_ROOT: ${{ github.workspace }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Install gungraun-runner and Valgrind
         uses: gungraun/setup-gungraun@v1
 
-      - name: Check that closing editors frees their memory
-        run: cargo test ${BENCHMARKS} --test memory
-
-      - name: Count the instructions of the base branch
-        id: base
-        if: github.event_name == 'pull_request'
+      - name: Install the libraries the benchmarks load
         run: |
-          pull_request="$(git rev-parse HEAD)"
-          git checkout --quiet HEAD^1
-          if [ -d crates/performance_checks ]; then
-            cargo bench ${BENCHMARKS} --bench foreground -- --save-baseline=base
-            echo "arguments=--baseline=base" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::The base branch has no benchmarks yet, so there is nothing to compare with."
-          fi
-          git checkout --quiet "$pull_request"
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y libfontconfig1 libxkbcommon-x11-0
 
-      - name: Compare the instructions of this branch
+      - name: Download the benchmarks
+        uses: actions/download-artifact@v8
+        with:
+          pattern: benchmarks-*
+          path: ${{ runner.temp }}
+          merge-multiple: true
+
+      - name: Compare this branch with the base branch
         id: compare
-        env:
-          BASELINE_ARGUMENTS: ${{ steps.base.outputs.arguments }}
+        working-directory: crates/performance_checks
         run: |
           set -o pipefail
-          cargo bench ${BENCHMARKS} --bench foreground -- ${BASELINE_ARGUMENTS} | tee "${RUNNER_TEMP}/performance.log"
+          chmod +x "${RUNNER_TEMP}"/foreground-*
+          arguments=(--bench)
+          if [ -f "${RUNNER_TEMP}/foreground-base" ]; then
+            "${RUNNER_TEMP}/foreground-base" --bench --save-baseline=base
+            arguments+=(--baseline=base)
+          fi
+          "${RUNNER_TEMP}/foreground-head" "${arguments[@]}" | tee "${RUNNER_TEMP}/performance.log"
 
       - name: Show the results
         if: ${{ !cancelled() && steps.compare.outcome != 'skipped' }}
@@ -331,6 +399,8 @@ jobs:
       - check-app
       - clippy
       - dylint
+      - memory
+      - benchmarks
       - performance
       - audit
       - test

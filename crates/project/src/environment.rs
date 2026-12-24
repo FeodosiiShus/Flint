@@ -17,7 +17,7 @@ use crate::{
 
 pub struct ProjectEnvironment {
     cli_environment: Option<HashMap<String, String>>,
-    local_environments: HashMap<(Shell, Arc<Path>), Shared<Task<Option<HashMap<String, String>>>>>,
+    local_environments: HashMap<Arc<Path>, Shared<Task<Option<HashMap<String, String>>>>>,
     environment_error_messages: VecDeque<String>,
     environment_error_messages_tx: mpsc::UnboundedSender<String>,
     worktree_store: WeakEntity<WorktreeStore>,
@@ -110,7 +110,7 @@ impl ProjectEnvironment {
             abs_path = parent.into();
         }
 
-        self.local_directory_environment(&Shell::System, abs_path, cx)
+        self.local_directory_environment(abs_path, cx)
     }
 
     pub fn directory_environment(
@@ -123,7 +123,7 @@ impl ProjectEnvironment {
                 worktree_store.find_worktree(&abs_path, cx)
             })
             .ok()
-            .map(|_| self.local_directory_environment(&Shell::System, abs_path, cx))
+            .map(|_| self.local_directory_environment(abs_path, cx))
             .unwrap_or_else(|| Task::ready(None).shared())
     }
 
@@ -145,7 +145,7 @@ impl ProjectEnvironment {
             .flatten()
             .map(|path| Arc::<Path>::from(path))
             .unwrap_or_else(|| paths::home_dir().as_path().into());
-        self.local_directory_environment(&Shell::System, abs_path, cx)
+        self.local_directory_environment(abs_path, cx)
     }
 
     /// Returns the project environment, if possible.
@@ -154,7 +154,6 @@ impl ProjectEnvironment {
     /// that directory, to get environment variables as if the user has `cd`'d there.
     pub fn local_directory_environment(
         &mut self,
-        shell: &Shell,
         abs_path: Arc<Path>,
         cx: &mut App,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
@@ -164,15 +163,14 @@ impl ProjectEnvironment {
         }
 
         self.local_environments
-            .entry((shell.clone(), abs_path.clone()))
+            .entry(abs_path.clone())
             .or_insert_with(|| {
                 let load_direnv = ProjectSettings::get_global(cx).load_direnv.clone();
-                let shell = shell.clone();
                 let tx = self.environment_error_messages_tx.clone();
                 cx.spawn(async move |cx| {
                     let mut shell_env = match cx
                         .background_spawn(load_directory_shell_environment(
-                            shell,
+                            Shell::System,
                             abs_path.clone(),
                             load_direnv,
                             tx,

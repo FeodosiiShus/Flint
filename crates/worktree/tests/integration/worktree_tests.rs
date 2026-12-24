@@ -1834,7 +1834,7 @@ async fn test_root_rescan_keeps_root_watcher_registered(cx: &mut TestAppContext)
 
 // Native watches are recursive on macOS and Windows, so the new directory is
 // covered by the root watch and never watched separately.
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 async fn test_new_directory_scan_does_not_miss_event_before_adding_watcher(
     cx: &mut TestAppContext,

@@ -73,7 +73,7 @@ cd "${publish_worktree}"
 bash script/local-ci-tests --macos --all
 CARGO_PROFILE_RELEASE_DEBUG=none CARGO_INCREMENTAL=0 \
   CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix=${HOME}=/build" \
-  script/bundle-mac
+  script/bundle-mac -s
 
 release_directory="${PWD}/target/${target_triple}/release"
 shopt -s nullglob

@@ -545,21 +545,6 @@ async fn test_realfs_atomic_write_non_existing_file(executor: BackgroundExecutor
 }
 
 #[gpui::test]
-#[cfg(target_os = "windows")]
-async fn test_realfs_canonicalize(executor: BackgroundExecutor) {
-    use util::paths::SanitizedPath;
-
-    let fs = RealFs::new(None, executor);
-    let temp_dir = TempDir::new().unwrap();
-    let file = temp_dir.path().join("test (1).txt");
-    let file = SanitizedPath::new(&file);
-    std::fs::write(&file, "test").unwrap();
-
-    let canonicalized = fs.canonicalize(file.as_path()).await;
-    assert!(canonicalized.is_ok());
-}
-
-#[gpui::test]
 async fn test_rename(executor: BackgroundExecutor) {
     let fs = FakeFs::new(executor.clone());
     fs.insert_tree(
@@ -619,7 +604,6 @@ async fn test_rename(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 async fn test_realfs_parallel_rename_without_overwrite_preserves_losing_source(
     executor: BackgroundExecutor,
 ) {
@@ -647,7 +631,6 @@ async fn test_realfs_parallel_rename_without_overwrite_preserves_losing_source(
 }
 
 #[gpui::test]
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 async fn test_realfs_rename_ignore_if_exists_leaves_source_and_target_unchanged(
     executor: BackgroundExecutor,
 ) {
@@ -781,7 +764,6 @@ async fn assert_remove_file_unlinks_symlink(root: &Path, fs: &dyn Fs) {
 }
 
 #[gpui::test]
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 async fn test_realfs_copy_and_remove_semantics(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let executor = cx.executor();

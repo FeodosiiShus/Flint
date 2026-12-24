@@ -50,7 +50,7 @@ exec bash script/check-static
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
-| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests and the app                                                                                             |
+| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The app, and then the macOS tests, on one Mac runner                                                                    |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
 Pushes to `main` and to branches without a pull request are not checked. [`script/ci-plan`](../script/ci-plan) decides which crates a pull request affects and splits their tests into at most 10 parallel jobs.
@@ -59,12 +59,14 @@ Tests that need macOS are listed in the `macos` profile of [`.config/nextest.tom
 
 ### Performance and memory
 
-The "Performance and memory" job opens, edits and scrolls large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). It fails when:
+Pull requests open, edit and scroll large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
-- the interface thread needs over 10% more processor instructions for one of them than on the base branch;
-- opening and closing an editor again and again keeps more and more memory.
+- the interface thread needs over 10% more processor instructions for one of them than on the base branch ("Performance", one job for each scenario);
+- opening and closing an editor again and again keeps more and more memory ("Editor memory").
 
-Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of every scenario are in the summary of the run. When a change is slower on purpose, say why in the pull request.
+Both versions of a scenario run on the same machine, because the number of instructions also depends on the processor.
+
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of its job. When a change is slower on purpose, say why in the pull request.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
 
@@ -96,7 +98,19 @@ Each version is published once. Before the next release, raise `version` in `cra
 cargo update --workspace --offline
 ```
 
-Without a Mac, open Actions → Build macOS → Run workflow. Run from `main` it publishes the same release as `script/publish-mac`. From any other branch, take the `flint-macos-aarch64` artifact from the run.
+Without a Mac, open Actions → Build macOS → Run workflow. Run from `main` it publishes the same release as `script/publish-mac`. From any other branch, take the `flint-macos-aarch64` artifact from the run. The artifact is there as soon as the app is built; the tests run after that, and a failed test keeps the release from being published.
+
+### The signing certificate
+
+macOS ties the permissions you give an app, such as App Management or access to folders, to the app's signature. Every Flint release is signed with the same self-signed certificate, "Flint Release Signing", so an update keeps them. An app signed without it (ad hoc) loses them each time it is replaced.
+
+The certificate is not from Apple. It only proves that two builds come from the same place, and it does not have to be trusted on the Mac.
+
+- GitHub Actions reads it from the repository secrets `FLINT_SIGNING_CERTIFICATE` (the `.p12` file in base64) and `FLINT_SIGNING_CERTIFICATE_PASSWORD`.
+- On a Mac, `script/publish-mac` and `script/bundle-mac` take it from the keychain. To move it to another Mac, export "Flint Release Signing" from Keychain Access as a `.p12` file and open that file there.
+- `script/bundle-mac` without the certificate signs ad hoc; with `-s` it stops instead.
+
+Keep a copy of the certificate. A new one means a new value for `release_certificate_sha1` in `script/bundle-mac`, and everyone has to give the permissions again.
 
 ## Check the interface with a script
 

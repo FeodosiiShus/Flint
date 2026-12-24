@@ -380,41 +380,9 @@ impl Inspector {
     /// Opens a terminal in the session's folder: Ghostty when it is
     /// installed, otherwise the system's terminal.
     pub fn open_terminal(&self, cx: &App) {
-        let fs = self.fs.clone();
         let directory = self.directory.clone();
         cx.background_spawn(async move {
-            let is_macos = cfg!(target_os = "macos");
-            let mut ghostty_app = None;
-            if is_macos {
-                let candidates = [
-                    PathBuf::from("/Applications/Ghostty.app"),
-                    util::paths::home_dir().join("Applications/Ghostty.app"),
-                ];
-                for candidate in candidates {
-                    if fs.is_dir(&candidate).await {
-                        ghostty_app = Some(candidate);
-                        break;
-                    }
-                }
-            }
-            let ghostty_on_path = if is_macos {
-                None
-            } else {
-                // Not finding Ghostty only means another terminal opens.
-                which::which("ghostty").ok()
-            };
-            let (program, arguments) =
-                terminal_command(ghostty_app, ghostty_on_path, &directory, is_macos);
-            let status = util::command::new_command(&program)
-                .args(&arguments)
-                .current_dir(&directory)
-                .status()
-                .await
-                .with_context(|| format!("starting {program}"))?;
-            if !status.success() {
-                return Err(anyhow!("{program} exited with {status}"));
-            }
-            anyhow::Ok(())
+            util::external_terminal::open_in_external_terminal(&directory).await
         })
         .detach_and_log_err(cx);
     }
@@ -1495,47 +1463,6 @@ fn contains_changes(changes: &[ChangedFile], directory: &Path) -> bool {
     changes
         .iter()
         .any(|change| change.diff.path.starts_with(directory))
-}
-
-/// The program and arguments that open a terminal in `directory`.
-fn terminal_command(
-    ghostty_app: Option<PathBuf>,
-    ghostty_on_path: Option<PathBuf>,
-    directory: &Path,
-    is_macos: bool,
-) -> (String, Vec<String>) {
-    let working_directory = format!("--working-directory={}", directory.to_string_lossy());
-    if is_macos {
-        match ghostty_app {
-            // `-n` opens a new Ghostty window even when Ghostty runs already,
-            // since `open` would otherwise drop the arguments.
-            Some(app) => (
-                "open".to_string(),
-                vec![
-                    "-na".to_string(),
-                    app.to_string_lossy().into_owned(),
-                    "--args".to_string(),
-                    working_directory,
-                ],
-            ),
-            None => (
-                "open".to_string(),
-                vec![
-                    "-a".to_string(),
-                    "Terminal".to_string(),
-                    directory.to_string_lossy().into_owned(),
-                ],
-            ),
-        }
-    } else {
-        match ghostty_on_path {
-            Some(ghostty) => (
-                ghostty.to_string_lossy().into_owned(),
-                vec![working_directory],
-            ),
-            None => ("x-terminal-emulator".to_string(), Vec::new()),
-        }
-    }
 }
 
 async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
