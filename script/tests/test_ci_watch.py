@@ -1,10 +1,15 @@
+import contextlib
+import io
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from script_loader import load_script
 
 ci_watch = load_script("ci-watch")
 
+OLD, NEW = "a" * 40, "b" * 40
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 
 
@@ -21,8 +26,59 @@ def job(name, status="completed", conclusion="success", runner=1, minutes_ago=0,
     }
 
 
-def run(status="in_progress", conclusion=None):
-    return {"id": 1, "status": status, "conclusion": conclusion}
+def run(status="in_progress", conclusion=None, attempt=1, commit=OLD, branch="topic", id=1):
+    return {
+        "id": id,
+        "status": status,
+        "conclusion": conclusion,
+        "run_attempt": attempt,
+        "head_sha": commit,
+        "head_branch": branch,
+        "html_url": f"https://example.com/{id}",
+    }
+
+
+class FakeGitHub:
+    """Answers with one snapshot of the run and its jobs after another."""
+
+    def __init__(self, snapshots, head=OLD, newest=None):
+        self.snapshots = snapshots
+        self.head = head
+        self.newest = newest
+        self.posts = []
+
+    def __call__(self, *arguments):
+        path = arguments[-1]
+        if "POST" in arguments:
+            self.posts.append(path.rsplit("/", 1)[1])
+            self.snapshots.pop(0)
+            return ""
+        current, jobs = self.snapshots[0]
+        if "matching-refs" in path:
+            references = [{"ref": "refs/heads/topic-2", "object": {"sha": "f" * 40}}]
+            if self.head:
+                references.append({"ref": "refs/heads/topic", "object": {"sha": self.head}})
+            return json.dumps(references)
+        if "/workflows/" in path:
+            return json.dumps({"workflow_runs": [self.newest or current]})
+        if "/jobs?" in path:
+            if len(self.snapshots) > 1 and current["status"] != "completed":
+                self.snapshots.pop(0)
+            return json.dumps({"jobs": jobs})
+        if path.endswith("/logs"):
+            return "error: the reason"
+        return json.dumps(current)
+
+
+def watch(command, github):
+    output = io.StringIO()
+    with (
+        mock.patch.object(ci_watch, "github", github),
+        mock.patch.object(ci_watch.time, "sleep"),
+        contextlib.redirect_stdout(output),
+    ):
+        result = command(ci_watch.Repository("owner/name"))
+    return result, output.getvalue()
 
 
 class ChecksTest(unittest.TestCase):
@@ -51,30 +107,96 @@ class ChecksTest(unittest.TestCase):
         )
 
 
+class ReportTest(unittest.TestCase):
+    def checks(self, snapshots, **options):
+        return watch(lambda repository: repository.wait_for_checks(OLD), FakeGitHub(snapshots, **options))
+
+    def build(self, github):
+        return watch(lambda repository: repository.wait_for_build(1), github)
+
+    def test_a_pass_names_the_commit_to_merge(self):
+        state, output = self.checks([(run(), []), (run("completed", "success"), [job("Clippy")])])
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertIn(
+            "Result: passed, commit aaaaaaa (the latest commit of topic), run 1, attempt 1", output
+        )
+        self.assertIn(f"Next: merge with sha={OLD}", output)
+
+    def test_a_failure_shows_the_log_and_the_next_step(self):
+        state, output = self.checks([(run(), [job("Clippy", conclusion="failure")])])
+        self.assertEqual(state, ci_watch.State.FAILED)
+        self.assertIn("error: the reason", output)
+        self.assertIn("Next: fix the cause, push", output)
+
+    def test_a_push_during_the_run_makes_every_result_out_of_date(self):
+        jobs = [job("Clippy", conclusion="failure"), job("Checks result", conclusion="failure")]
+        for conclusion in ("success", "failure", "cancelled"):
+            state, output = self.checks([(run("completed", conclusion), jobs)], head=NEW)
+            self.assertEqual(state, ci_watch.State.REPLACED)
+            self.assertIn("commit aaaaaaa (OUT OF DATE, topic is now at bbbbbbb)", output)
+            self.assertIn("Failed in the replaced run: Clippy.", output)
+            self.assertIn(f"script/ci-watch checks --commit {NEW}", output)
+            self.assertNotIn("error: the reason", output)
+
+    def test_a_deleted_branch_does_not_replace_its_run(self):
+        state, output = self.checks([(run("completed", "success"), [])], head=None)
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertIn("topic no longer exists", output)
+
+    def test_a_run_cancelled_by_hand_is_not_called_replaced(self):
+        state, output = self.checks([(run("completed", "cancelled"), [])])
+        self.assertEqual(state, ci_watch.State.CANCELLED)
+        self.assertIn("cancelled by hand", output)
+
+    def test_a_restarted_build_keeps_its_run_and_says_the_new_attempt(self):
+        no_runner = [job("Version"), job("Build", conclusion="cancelled", runner=0, steps=0)]
+        github = FakeGitHub(
+            [
+                (run("completed", "failure"), no_runner),
+                (run("completed", "success", attempt=2), [job("Build")]),
+            ]
+        )
+        state, output = self.build(github)
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertEqual(github.posts, ["rerun-failed-jobs"])
+        self.assertIn("Starting attempt 2 of the same run.", output)
+        self.assertIn("run 1, attempt 2", output)
+
+    def test_a_build_that_was_cancelled_is_not_started_again(self):
+        jobs = [job("Version"), job("Build", conclusion="cancelled", runner=0, steps=0)]
+        cancelled = (run("completed", "cancelled"), jobs)
+        github = FakeGitHub([cancelled])
+        self.assertEqual(self.build(github)[0], ci_watch.State.CANCELLED)
+        self.assertEqual(github.posts, [])
+
+        github = FakeGitHub([cancelled], head=NEW, newest=run(commit=NEW, id=2))
+        state, output = self.build(github)
+        self.assertEqual(state, ci_watch.State.REPLACED)
+        self.assertEqual(github.posts, [])
+        self.assertIn("script/ci-watch build --run 2", output)
+
+    def test_status_says_whether_a_run_is_out_of_date(self):
+        waiting = job("Tests", status="queued", runner=0, steps=0)
+        github = FakeGitHub([(run(), [job("Clippy", conclusion="failure"), waiting])], head=NEW)
+        _, output = watch(lambda repository: repository.show_status("topic"), github)
+        self.assertIn("topic is at bbbbbbb on GitHub.", output)
+        self.assertIn("Checks: failed, commit aaaaaaa (OUT OF DATE, topic is now at bbbbbbb)", output)
+        self.assertIn("failed: Clippy; 0 passed; 0 running; 1 waiting for a runner", output)
+
+
 class BuildTest(unittest.TestCase):
     def state(self, run_, jobs):
-        return ci_watch.build_state(run_, jobs, NOW)
+        return ci_watch.build_state(run_, jobs)
 
-    def test_waits_a_while_for_a_runner(self):
-        jobs = [job("Version"), job("Build", status="queued", runner=0, minutes_ago=5, steps=0)]
-        self.assertEqual(self.state(run("queued"), jobs), ci_watch.State.WAITING)
-
-    def test_restarts_when_no_runner_took_the_job(self):
+    def test_leaves_giving_up_on_a_runner_to_github(self):
         jobs = [job("Version"), job("Build", status="queued", runner=0, minutes_ago=20, steps=0)]
-        self.assertEqual(self.state(run("queued"), jobs), ci_watch.State.NO_RUNNER)
-
-    def test_a_job_that_waits_for_another_job_has_no_runner_problem(self):
-        jobs = [
-            job("Build", status="in_progress", minutes_ago=60),
-            job("Release", status="queued", runner=0, minutes_ago=60, steps=0),
-        ]
-        self.assertEqual(self.state(run(), jobs), ci_watch.State.WAITING)
+        self.assertEqual(self.state(run("queued"), jobs), ci_watch.State.WAITING)
 
     def test_restarts_when_github_gave_up_on_finding_a_runner(self):
         for conclusion in ("failure", "cancelled"):
             jobs = [job("Version"), job("Build", conclusion=conclusion, runner=0, steps=0)]
             self.assertEqual(
-                self.state(run("completed", conclusion), jobs), ci_watch.State.NO_RUNNER
+                self.state(run("completed", "failure"), jobs), ci_watch.State.NO_RUNNER
             )
 
     def test_a_failed_build_is_not_restarted(self):

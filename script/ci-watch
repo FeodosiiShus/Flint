@@ -8,7 +8,12 @@
       Start "Build macOS" and wait for it. While GitHub has no runner for it, start it again.
       --run continues to wait for a run that was already started.
 
-Exit status: 0 passed, 1 failed, 3 cancelled, usually by a newer push.
+  script/ci-watch status [--ref BRANCH]
+      Show the newest checks and build of a branch (the current one by default) without waiting,
+      and whether they belong to its latest commit.
+
+The last lines name the commit, the run and its attempt, and what to do next.
+Exit status: 0 passed, 1 failed, 3 cancelled or replaced by a newer commit. "status" exits with 0.
 """
 
 import argparse
@@ -28,12 +33,12 @@ RESULT_JOB = "Checks result"
 
 POLL_SECONDS = 20
 RUN_START_TIMEOUT = timedelta(minutes=5)
-RUNNER_TIMEOUT = timedelta(minutes=15)
 API_ATTEMPTS = 6
 MAXIMUM_EXCERPT_LINES = 120
 
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 PASSED_TEST = re.compile(r"^\s*PASS \[")
 ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
@@ -44,10 +49,11 @@ class State(enum.Enum):
     PASSED = "passed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    REPLACED = "replaced"
     NO_RUNNER = "no runner"
 
 
-EXIT_CODES = {State.PASSED: 0, State.FAILED: 1, State.CANCELLED: 3}
+EXIT_CODES = {State.PASSED: 0, State.FAILED: 1, State.CANCELLED: 3, State.REPLACED: 3}
 
 
 def failed_jobs(jobs):
@@ -66,24 +72,69 @@ def never_had_a_runner(job):
     return not job.get("runner_id") and not job.get("steps")
 
 
-def build_state(run, jobs, now):
-    if run["status"] == "completed":
-        if run["conclusion"] == "success":
-            return State.PASSED
-        unfinished = [job for job in jobs if job["conclusion"] in (*FAILED_CONCLUSIONS, "cancelled")]
-        if unfinished and all(never_had_a_runner(job) for job in unfinished):
-            return State.NO_RUNNER
-        return State.CANCELLED if run["conclusion"] == "cancelled" else State.FAILED
-    if failed_jobs(jobs):
+def build_state(run, jobs):
+    if run["status"] != "completed":
         return State.WAITING
-    if any(job["status"] == "in_progress" for job in jobs):
-        return State.WAITING
-    for job in jobs:
-        created = datetime.strptime(job["created_at"], "%Y-%m-%dT%H:%M:%SZ")
-        waited = now - created.replace(tzinfo=timezone.utc)
-        if job["status"] == "queued" and never_had_a_runner(job) and waited > RUNNER_TIMEOUT:
-            return State.NO_RUNNER
-    return State.WAITING
+    if run["conclusion"] == "success":
+        return State.PASSED
+    # GitHub ends a job that got no runner within 15 minutes: the job is cancelled, the run failed.
+    # A run that is cancelled itself was stopped by someone or by a newer build of the branch.
+    if run["conclusion"] == "cancelled":
+        return State.CANCELLED
+    unfinished = [job for job in jobs if job["conclusion"] in (*FAILED_CONCLUSIONS, "cancelled")]
+    if unfinished and all(never_had_a_runner(job) for job in unfinished):
+        return State.NO_RUNNER
+    return State.FAILED
+
+
+def describe(run, head):
+    """Name a run so that it can't be taken for another one. `head` is None for a deleted branch."""
+    commit, branch = run["head_sha"], run["head_branch"]
+    if head is None:
+        age = f"{branch} no longer exists"
+    elif head == commit:
+        age = f"the latest commit of {branch}"
+    else:
+        age = f"OUT OF DATE, {branch} is now at {head[:7]}"
+    return f"commit {commit[:7]} ({age}), run {run['id']}, attempt {run['run_attempt']}"
+
+
+def next_step(workflow, state, run, newer):
+    if state is State.REPLACED:
+        command = f"build --run {newer}" if workflow == BUILD_WORKFLOW else f"checks --commit {newer}"
+        return (
+            "nothing to fix, this run doesn't count any more. Unless something already waits for "
+            f"the newer one: script/ci-watch {command}"
+        )
+    if state is State.CANCELLED:
+        return (
+            "nothing newer replaced this run, so it was cancelled by hand and has no result. "
+            "Find out why before starting it again."
+        )
+    if workflow == BUILD_WORKFLOW:
+        if state is State.FAILED:
+            return "nothing was published. Fix the cause and push it."
+        if run["head_branch"] == "main":
+            return "the app is published."
+        return "a build of a branch publishes nothing."
+    if state is State.FAILED:
+        return "fix the cause, push, and start script/ci-watch checks again. Don't wait for the other jobs."
+    return f"merge with sha={run['head_sha']}"
+
+
+def summarize_jobs(jobs, now):
+    failed = [job["name"] for job in failed_jobs(jobs) if job["name"] != RESULT_JOB]
+    queued = [job for job in jobs if job["status"] == "queued"]
+    parts = []
+    if failed:
+        parts.append(f"failed: {', '.join(failed)}")
+    parts.append(f"{sum(job['conclusion'] == 'success' for job in jobs)} passed")
+    parts.append(f"{sum(job['status'] == 'in_progress' for job in jobs)} running")
+    if queued:
+        oldest = min(datetime.fromisoformat(job["created_at"].replace("Z", "+00:00")) for job in queued)
+        minutes = (now - oldest) // timedelta(minutes=1)
+        parts.append(f"{len(queued)} waiting for a runner, for up to {minutes} min")
+    return "; ".join(parts)
 
 
 def failure_excerpt(log):
@@ -130,11 +181,20 @@ def github_json(*arguments):
 class Repository:
     def __init__(self, name):
         self.actions = f"repos/{name}/actions"
+        self.git = f"repos/{name}/git"
 
     def latest_run(self, workflow, query):
         path = f"{self.actions}/workflows/{workflow}/runs?per_page=1&{query}"
         runs = github_json(path)["workflow_runs"]
         return runs[0] if runs else None
+
+    def branch_head(self, branch):
+        # Unlike "git/ref", this answers with an empty list when the branch is gone.
+        references = github_json(f"{self.git}/matching-refs/heads/{branch}")
+        for reference in references:
+            if reference["ref"] == f"refs/heads/{branch}":
+                return reference["object"]["sha"]
+        return None
 
     def run(self, run_id):
         return github_json(f"{self.actions}/runs/{run_id}")
@@ -151,23 +211,43 @@ class Repository:
             except RuntimeError as error:
                 say(f"Its log can't be read yet: {error}")
 
+    def finish(self, workflow, state, run, jobs):
+        """Report a run that needs no more waiting."""
+        head = self.branch_head(run["head_branch"])
+        if workflow == CHECKS_WORKFLOW:
+            newer = head if head != run["head_sha"] else None
+        else:
+            # A build of an older commit still counts, unless a newer build cancelled it.
+            newest = self.latest_run(BUILD_WORKFLOW, f"branch={run['head_branch']}")
+            replaced = state is State.CANCELLED and newest["id"] != run["id"]
+            newer = newest["id"] if replaced else None
+        if newer:
+            state = State.REPLACED
+            failed = [job["name"] for job in failed_jobs(jobs) if job["name"] != RESULT_JOB]
+            if failed:
+                say(f"Failed in the replaced run: {', '.join(failed)}. The newer run repeats them.")
+        else:
+            self.show_failures(jobs)
+        say(f"\nResult: {state.value}, {describe(run, head)}\n{run['html_url']}")
+        say(f"Next: {next_step(workflow, state, run, newer)}")
+        return state
+
     def wait_for_checks(self, commit):
         deadline = time.monotonic() + RUN_START_TIMEOUT.total_seconds()
         while not (run := self.latest_run(CHECKS_WORKFLOW, f"head_sha={commit}")):
             if time.monotonic() > deadline:
                 say(
-                    f"No checks started for {commit}. They need an open pull request that has "
-                    "no conflicts with main."
+                    f"\nResult: failed, no checks started for {commit}\nNext: push the commit, open a "
+                    "pull request, and merge main into the branch if they conflict."
                 )
                 return State.FAILED
             time.sleep(POLL_SECONDS)
-        say(f"Waiting for {run['html_url']}")
+        say(f"Waiting for {describe(run, self.branch_head(run['head_branch']))}\n{run['html_url']}")
         while True:
             jobs = self.jobs(run["id"])
             state = checks_state(run, jobs)
             if state is not State.WAITING:
-                self.show_failures(jobs)
-                return state
+                return self.finish(CHECKS_WORKFLOW, state, run, jobs)
             time.sleep(POLL_SECONDS)
             run = self.run(run["id"])
 
@@ -179,28 +259,53 @@ class Repository:
         return response["workflow_run_id"]
 
     def restart_build(self, run):
-        if run["status"] != "completed":
-            github("--method", "POST", f"{self.actions}/runs/{run['id']}/cancel")
-            while run["status"] != "completed":
-                time.sleep(POLL_SECONDS)
-                run = self.run(run["id"])
-        github("--method", "POST", f"{self.actions}/runs/{run['id']}/rerun-failed-jobs")
+        try:
+            github("--method", "POST", f"{self.actions}/runs/{run['id']}/rerun-failed-jobs")
+        except RuntimeError:
+            # Someone else who waits for this run may have been faster.
+            if self.run(run["id"])["run_attempt"] == run["run_attempt"]:
+                raise
         while self.run(run["id"])["run_attempt"] == run["run_attempt"]:
             time.sleep(POLL_SECONDS)
 
     def wait_for_build(self, run_id):
-        say(f"Waiting for {self.run(run_id)['html_url']}")
+        run = self.run(run_id)
+        say(f"Waiting for {describe(run, self.branch_head(run['head_branch']))}\n{run['html_url']}")
         while True:
-            run = self.run(run_id)
             jobs = self.jobs(run_id)
-            state = build_state(run, jobs, datetime.now(timezone.utc))
+            state = build_state(run, jobs)
             if state is State.NO_RUNNER:
-                say("No macOS runner took the build, starting it again.")
+                say(
+                    f"GitHub found no Mac runner for attempt {run['run_attempt']}. Starting attempt "
+                    f"{run['run_attempt'] + 1} of the same run."
+                )
                 self.restart_build(run)
             elif state is not State.WAITING:
-                self.show_failures(jobs)
-                return state
+                return self.finish(BUILD_WORKFLOW, state, run, jobs)
             time.sleep(POLL_SECONDS)
+            run = self.run(run_id)
+
+    def show_status(self, branch):
+        head = self.branch_head(branch)
+        if head is None:
+            say(f"{branch} is not on GitHub: it was never pushed, or deleted after a merge.")
+            return
+        say(f"{branch} is at {head[:7]} on GitHub.")
+        for name, workflow in (("Checks", CHECKS_WORKFLOW), ("Build macOS", BUILD_WORKFLOW)):
+            run = self.latest_run(workflow, f"branch={branch}")
+            if not run:
+                say(f"\n{name}: never ran on this branch.")
+                continue
+            jobs = self.jobs(run["id"])
+            state = (checks_state if workflow == CHECKS_WORKFLOW else build_state)(run, jobs)
+            say(f"\n{name}: {state.value}, {describe(run, head)}\n{run['html_url']}")
+            say(summarize_jobs(jobs, datetime.now(timezone.utc)))
+
+
+def git(*arguments):
+    return subprocess.run(
+        ["git", *arguments], capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 def main():
@@ -213,18 +318,25 @@ def main():
     build_parser = commands.add_parser("build")
     build_parser.add_argument("--ref", default="main")
     build_parser.add_argument("--run", type=int)
+    status_parser = commands.add_parser("status")
+    status_parser.add_argument("--ref")
     arguments = parser.parse_args()
 
     repository = Repository(os.environ.get("GH_REPO", DEFAULT_REPOSITORY))
+    if arguments.command == "status":
+        repository.show_status(arguments.ref or git("branch", "--show-current"))
+        return
     if arguments.command == "checks":
-        commit = subprocess.run(
-            ["git", "rev-parse", "--verify", f"{arguments.commit}^{{commit}}"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()  # fmt: skip
+        commit = arguments.commit
+        # The newer commit of a replaced run may come from another machine.
+        if not FULL_COMMIT.fullmatch(commit):
+            try:
+                commit = git("rev-parse", "--verify", f"{commit}^{{commit}}")
+            except subprocess.CalledProcessError:
+                parser.error(f"{commit} is not known here, fetch it or give all 40 characters")
         state = repository.wait_for_checks(commit)
     else:
         state = repository.wait_for_build(arguments.run or repository.start_build(arguments.ref))
-    say(f"\nResult: {state.value}")
     sys.exit(EXIT_CODES[state])
 
 

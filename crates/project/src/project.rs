@@ -177,6 +177,10 @@ pub trait ProjectItem: 'static {
     fn entry_id(&self, cx: &App) -> Option<ProjectEntryId>;
     fn project_path(&self, cx: &App) -> Option<ProjectPath>;
     fn is_dirty(&self) -> bool;
+    /// Whether an autosave wrote the item without formatting it and nothing changed it since.
+    fn needs_format_after_autosave(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -4717,6 +4721,10 @@ impl ProjectItem for Buffer {
 
     fn is_dirty(&self) -> bool {
         self.is_dirty()
+    }
+
+    fn needs_format_after_autosave(&self) -> bool {
+        self.needs_format_after_autosave()
     }
 }
 

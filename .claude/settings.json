@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$CLAUDE_PROJECT_DIR/script/reject-foreground-wait\"; [ ! -f \"$hook\" ] || python3 \"$hook\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

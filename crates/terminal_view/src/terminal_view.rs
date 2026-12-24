@@ -2544,6 +2544,57 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn focusing_the_terminal_saves_modified_files_before_the_autosave_delay(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        set_autosave(
+            settings::AutosaveSetting::AfterDelay {
+                milliseconds: 500.into(),
+            },
+            cx,
+        );
+        let item = add_modified_item(&workspace, window_handle, cx);
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 0));
+
+        add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| {
+            assert_eq!(
+                item.save_count, 1,
+                "commands in the terminal see the last edit"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn focusing_the_terminal_formats_files_saved_while_typing(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        set_autosave(
+            settings::AutosaveSetting::AfterDelay {
+                milliseconds: 500.into(),
+            },
+            cx,
+        );
+        let item = add_modified_item(&workspace, window_handle, cx);
+        item.update(cx, |item, cx| {
+            item.is_dirty = false;
+            item.project_items[0].update(cx, |project_item, _| {
+                project_item.is_dirty = false;
+                project_item.needs_format_after_autosave = true;
+            });
+        });
+
+        add_display_only_terminal(&project, window_handle, true, false, cx);
+        cx.run_until_parked();
+        item.read_with(cx, |item, _| {
+            assert_eq!(item.formatted_save_count, 1);
+            assert_eq!(item.save_count, 1);
+        });
+    }
+
+    #[gpui::test]
     async fn focusing_the_terminal_keeps_modified_files_when_autosave_is_off(
         cx: &mut TestAppContext,
     ) {
@@ -3563,6 +3614,7 @@ mod tests {
                         path: second_entry.path.clone(),
                     }),
                     is_dirty: false,
+                    needs_format_after_autosave: false,
                 });
                 let tab_item =
                     cx.new(|cx| TestItem::new(cx).with_project_items(&[tab_project_item]));

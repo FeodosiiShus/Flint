@@ -39,7 +39,7 @@ pub struct WorkspaceSettingsContent {
     pub confirm_quit: Option<bool>,
     /// When to automatically save edited buffers.
     ///
-    /// Default: on_window_change
+    /// Default: after_delay, 500 milliseconds
     pub autosave: Option<AutosaveSetting>,
     /// Whether to save edited buffers after a while without input, independently of `autosave`.
     ///
@@ -585,7 +585,9 @@ pub struct ToolWindowHeadersSettingsContent {
 pub enum AutosaveSetting {
     /// Disable autosave.
     Off,
-    /// Save each buffer `milliseconds` after its last edit, without formatting it.
+    /// Save each buffer `milliseconds` after its last edit, without formatting it. Switching to
+    /// another application or to the built-in terminal saves at once and then formats the files
+    /// saved this way.
     AfterDelay { milliseconds: DelayMs },
     /// Autosave when focus leaves a buffer, and when switching to another application or to
     /// the built-in terminal.
@@ -786,7 +788,7 @@ pub struct ProjectPanelSettingsContent {
     pub hide_gitignore: Option<bool>,
     /// Customize default width (in pixels) taken by project panel
     ///
-    /// Default: 240
+    /// Default: 300
     pub default_width: Option<crate::PixelSetting>,
     /// The position of project panel
     ///
