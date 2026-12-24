@@ -119,6 +119,8 @@ jobs:
     name: linux-dylint
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
