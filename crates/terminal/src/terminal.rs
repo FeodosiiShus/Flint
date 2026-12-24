@@ -6863,18 +6863,19 @@ mod tests {
             })
             .await
             .unwrap();
-        let terminal = cx.new(|cx| builder.subscribe(cx));
-        let opened = Arc::new(Mutex::new(None));
-        cx.update(|cx| {
-            let opened = opened.clone();
-            cx.subscribe(&terminal, move |_, event, _| {
-                if let Event::Open(MaybeNavigationTarget::PathLike(target)) = event {
-                    *opened.lock() = Some(target.clone());
-                }
-            })
-        })
-        .detach();
         let window = cx.add_empty_window();
+        let terminal = window.new(|cx| builder.subscribe(cx));
+        let opened = Arc::new(Mutex::new(None));
+        window
+            .update(|_, cx| {
+                let opened = opened.clone();
+                cx.subscribe(&terminal, move |_, event, _| {
+                    if let Event::Open(MaybeNavigationTarget::PathLike(target)) = event {
+                        *opened.lock() = Some(target.clone());
+                    }
+                })
+            })
+            .detach();
         let run = |command: &str, window: &mut VisualTestContext| {
             terminal.update(window, |terminal, _| {
                 terminal.input(format!("{command}\r").into_bytes())

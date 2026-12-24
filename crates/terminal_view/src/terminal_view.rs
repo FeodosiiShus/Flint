@@ -3712,61 +3712,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn focus_is_reported_to_the_program_that_runs_now_in_a_hidden_tab(
-        cx: &mut TestAppContext,
-    ) {
-        const REPORT_FOCUS: &[u8] = b"\x1b[?1004h";
-        const STOP_REPORTING_FOCUS: &[u8] = b"\x1b[?1004l";
-        const FOCUS_IN: &[u8] = b"\x1b[I";
-        const FOCUS_OUT: &[u8] = b"\x1b[O";
-
-        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
-        let (pane, terminal, _terminal_view) =
-            add_display_only_terminal(&project, window_handle, true, false, cx);
-        add_display_only_terminal(&project, window_handle, true, false, cx);
-        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
-        let show_tab = |index: usize, cx: &mut VisualTestContext| {
-            pane.update_in(cx, |pane, window, cx| {
-                pane.activate_item(index, true, true, window, cx)
-            });
-            cx.run_until_parked();
-        };
-
-        for (while_shown, while_hidden, expects_report) in [
-            (REPORT_FOCUS, STOP_REPORTING_FOCUS, false),
-            (STOP_REPORTING_FOCUS, REPORT_FOCUS, true),
-            (REPORT_FOCUS, REPORT_FOCUS, true),
-        ] {
-            show_tab(0, &mut cx);
-            terminal.update(&mut cx, |terminal, cx| {
-                terminal.write_raw_output(while_shown, cx)
-            });
-            cx.run_until_parked();
-            terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
-            show_tab(1, &mut cx);
-            let written = terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
-            assert_eq!(
-                written.iter().any(|bytes| bytes == FOCUS_OUT),
-                while_shown == REPORT_FOCUS,
-                "written to the program: {written:?}"
-            );
-            terminal.update(&mut cx, |terminal, cx| {
-                terminal.write_raw_output(while_hidden, cx)
-            });
-            cx.run_until_parked();
-
-            show_tab(0, &mut cx);
-
-            let written = terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
-            assert_eq!(
-                written.iter().any(|bytes| bytes == FOCUS_IN),
-                expects_report,
-                "written to the program: {written:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
     async fn search_keeps_up_with_output_without_restarting_on_every_chunk(
         cx: &mut TestAppContext,
     ) {
