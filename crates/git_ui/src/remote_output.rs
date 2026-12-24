@@ -98,17 +98,19 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
         }
         RemoteAction::Pull(remote_ref) => {
             let get_changes = |output: &RemoteCommandOutput| -> anyhow::Result<u32> {
-                let last_line = output
+                // Git lists created, deleted and renamed files after the summary line.
+                let summary_line = output
                     .stdout
                     .lines()
-                    .last()
-                    .context("Failed to get last line of output")?
-                    .trim();
+                    .rev()
+                    .map(str::trim)
+                    .find(|line| line.contains(" file changed") || line.contains(" files changed"))
+                    .context("Failed to find the summary line of the output")?;
 
-                let files_changed = last_line
+                let files_changed = summary_line
                     .split_whitespace()
                     .next()
-                    .context("Failed to get first word of last line")?
+                    .context("Failed to get first word of the summary line")?
                     .parse()?;
 
                 Ok(files_changed)
@@ -285,5 +287,29 @@ mod tests {
         };
 
         assert_eq!(extract_pull_request_link(&output), None);
+    }
+
+    #[test]
+    fn test_pull_that_creates_files_reports_the_number_of_changes() {
+        let remote = Remote {
+            name: "origin".into(),
+        };
+        let output = RemoteCommandOutput {
+            stdout: indoc! {"
+                Updating 1a2b3c4..5d6e7f8
+                Fast-forward
+                 a.txt | 1 +
+                 b.txt | 1 +
+                 2 files changed, 2 insertions(+)
+                 create mode 100644 b.txt
+            "}
+            .to_string(),
+            stderr: String::new(),
+        };
+
+        assert_eq!(
+            format_output(&RemoteAction::Pull(remote), output).message,
+            "Received 2 file changes from origin"
+        );
     }
 }

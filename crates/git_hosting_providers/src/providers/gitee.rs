@@ -93,7 +93,7 @@ impl GitHostingProvider for Gitee {
             return None;
         }
 
-        let mut path_segments = url.path_segments()?;
+        let mut path_segments = url.repository_segments()?.into_iter();
         let owner = path_segments.next()?;
         let repo = path_segments.next()?.trim_end_matches(".git");
 
