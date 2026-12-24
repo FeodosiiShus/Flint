@@ -94,6 +94,15 @@ pub(crate) struct ComposerDraft {
     images: Vec<PastedImage>,
 }
 
+impl From<String> for ComposerDraft {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
 /// The panel of a harness that is open above the composer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum HarnessPanel {

@@ -83,7 +83,7 @@ fn row_text(entry: &ThreadEntry, look: ToolLook) -> Option<String> {
 fn conversation_text(thread: &AgentThread) -> String {
     let mut conversation = String::new();
     let mut speaker = None;
-    for entry in &thread.entries {
+    for entry in thread.shown_entries() {
         let (name, text) = match entry {
             ThreadEntry::User { text } => ("You", text.trim()),
             ThreadEntry::Assistant { text, .. } => (thread.harness.name(), text.trim()),
@@ -118,7 +118,7 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         let thread = self.thread.read(cx);
-        let entry = thread.entries.get(row);
+        let entry = thread.shown_entries().get(row);
         let markdown = match entry {
             Some(ThreadEntry::Assistant { markdown, .. }) => Some(markdown.clone()),
             Some(ThreadEntry::Thought { .. }) => self

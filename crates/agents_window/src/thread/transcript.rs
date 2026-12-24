@@ -228,6 +228,14 @@ impl Transcript {
         previous
     }
 
+    /// Has the listeners read every entry anew, as if none had been told of.
+    pub fn tell_again(&mut self) {
+        self.was_replaced = true;
+        self.published = 0;
+        self.updated.clear();
+        self.removed.clear();
+    }
+
     /// The events that tell of what changed since the last call, in the order
     /// that lets a listener follow them one by one.
     pub fn take_events(&mut self) -> Vec<ThreadEvent> {

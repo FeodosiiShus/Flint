@@ -1,7 +1,7 @@
 use gpui::TestAppContext;
 
 use super::*;
-use crate::thread::sessions::ChosenOption;
+use crate::thread::{ThreadEntry, sessions::ChosenOption};
 
 fn thread(session_id: &str) -> ThreadMetadata {
     let now = Utc::now();
@@ -19,6 +19,9 @@ fn thread(session_id: &str) -> ThreadMetadata {
         interacted_at: now,
         archived: false,
         choices: Vec::new(),
+        draft: None,
+        lines_added: 0,
+        lines_removed: 0,
     }
 }
 
@@ -74,6 +77,9 @@ async fn rows_come_back_as_they_were(cx: &mut TestAppContext) {
     let named = ThreadMetadata {
         title_override: Some("Мой чат 🔥".into()),
         archived: true,
+        draft: Some("ещё\nодна мысль".into()),
+        lines_added: 12,
+        lines_removed: 3,
         ..thread("b")
     };
     store.update(cx, |store, cx| {
@@ -229,4 +235,107 @@ fn only_the_last_change_of_a_row_is_written() {
     assert_eq!(operations.len(), 2);
     assert!(operations.contains(&save(&renamed)));
     assert!(operations.contains(&DbOperation::Delete(second.id)));
+}
+
+#[gpui::test]
+async fn the_window_state_comes_back(cx: &mut TestAppContext) {
+    let store = open(cx);
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| assert_eq!(store.window_state(), None));
+    let state = |draft: &str| WindowState {
+        active_session: Some(thread("a").id),
+        folder: Some(PathBuf::from("/code/ветка")),
+        draft: draft.into(),
+        collapsed_projects: vec![PathBuf::from("/code/app")],
+    };
+    let last = state("last");
+    store.update(cx, |store, _| {
+        store.save_window_state(state("first"));
+        store.save_window_state(last.clone());
+    });
+    let store = restart(cx);
+    store.read_with(cx, |store, _| assert_eq!(store.window_state(), Some(&last)));
+
+    let database = cx.update(|cx| ThreadDatabase::global(cx));
+    futures::executor::block_on(database.write(|connection| {
+        connection
+            .exec("UPDATE agents_window_state SET state = 'broken'")
+            .and_then(|mut update| update())
+            .expect("the state is changed");
+    }));
+    store.update(cx, |store, cx| store.save(thread("a"), cx));
+    let store = restart(cx);
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.window_state(), None);
+        assert_eq!(store.entries().count(), 1, "the sessions are still listed");
+    });
+}
+
+fn tail(text: &str) -> TranscriptTail {
+    TranscriptTail::of(&[ThreadEntry::User {
+        text: text.to_string().into(),
+    }])
+}
+
+#[gpui::test]
+async fn the_end_of_a_conversation_lives_as_long_as_its_row(cx: &mut TestAppContext) {
+    let store = open(cx);
+    let row = thread("a");
+    let unlisted = ThreadId::new();
+    store.update(cx, |store, cx| {
+        store.save_transcript(row.id, tail("not listed yet"));
+        store.save(row.clone(), cx);
+        store.save_transcript(row.id, tail("first"));
+        store.save_transcript(row.id, tail("last"));
+        store.save_transcript(unlisted, tail("nobody can open it"));
+    });
+    let read = |store: &Entity<ThreadStore>, id, cx: &mut TestAppContext| {
+        store.update(cx, |store, cx| store.transcript(id, cx))
+    };
+    assert_eq!(
+        read(&store, row.id, cx).await,
+        Some(tail("last")),
+        "what is still being written counts"
+    );
+    let store = restart(cx);
+    assert_eq!(read(&store, row.id, cx).await, Some(tail("last")));
+    assert_eq!(read(&store, unlisted, cx).await, None);
+
+    store.update(cx, |store, cx| {
+        store.save_transcript(row.id, tail("too late"));
+        store.delete(row.id, cx);
+    });
+    let store = restart(cx);
+    assert_eq!(read(&store, row.id, cx).await, None);
+}
+
+#[gpui::test]
+async fn an_end_that_cannot_be_read_is_left_out(cx: &mut TestAppContext) {
+    let store = open(cx);
+    let row = thread("a");
+    let change = |query: &'static str, cx: &mut TestAppContext| {
+        flush(cx);
+        let database = cx.update(|cx| ThreadDatabase::global(cx));
+        futures::executor::block_on(database.write(move |connection| {
+            connection
+                .exec(query)
+                .and_then(|mut update| update())
+                .expect("the row is changed");
+        }));
+    };
+    for query in [
+        "UPDATE agents_window_transcripts SET tail = x'00ff'",
+        "UPDATE agents_window_transcripts SET format = format + 1",
+    ] {
+        store.update(cx, |store, cx| {
+            store.save(row.clone(), cx);
+            store.save_transcript(row.id, tail("kept"));
+        });
+        let id = row.id;
+        let before = store.update(cx, |store, cx| store.transcript(id, cx));
+        assert_eq!(before.await, Some(tail("kept")));
+        change(query, cx);
+        let after = store.update(cx, |store, cx| store.transcript(id, cx));
+        assert_eq!(after.await, None, "{query}");
+    }
 }
