@@ -10098,6 +10098,43 @@ async fn test_save_as(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_save_as_same_path_keeps_one_buffer_per_file(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.txt": "text" }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/a.txt"), cx)
+        })
+        .await
+        .unwrap();
+    project
+        .update(cx, |project, cx| {
+            let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+            let path = ProjectPath {
+                worktree_id,
+                path: rel_path("a.txt").into(),
+            };
+            project.save_buffer_as(buffer.clone(), path, cx)
+        })
+        .await
+        .unwrap();
+    cx.executor().run_until_parked();
+
+    let reopened = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/a.txt"), cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(reopened, buffer);
+}
+
+#[gpui::test]
 async fn test_save_as_existing_file(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

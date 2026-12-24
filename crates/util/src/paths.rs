@@ -654,7 +654,11 @@ impl PathWithPosition {
                 // but in reality there could be `foo/bar.py:22:in` inputs which we want to match too.
                 // The regex mentioned is not very extendable with "digit or random string" checks, so do this here instead.
                 let delimiter = ':';
-                let mut path_parts = s
+                // Only the file name can carry a position: colons in directory names are
+                // part of the path.
+                let file_name_start = s.rfind(maybe_file_name_with_row_col).unwrap_or_default();
+                let (directory, file_name) = s.split_at(file_name_start);
+                let mut path_parts = file_name
                     .rsplitn(3, delimiter)
                     .collect::<Vec<_>>()
                     .into_iter()
@@ -683,7 +687,7 @@ impl PathWithPosition {
                 }
 
                 Self {
-                    path: PathBuf::from(path_string),
+                    path: PathBuf::from(format!("{directory}{path_string}")),
                     row,
                     column,
                 }
@@ -2430,6 +2434,14 @@ mod tests {
                 row: Some(7),
                 column: Some(15),
             }
+        );
+    }
+
+    #[perf]
+    fn path_with_position_parse_ignores_colons_in_directory_names() {
+        assert_eq!(
+            PathWithPosition::parse_str("/logs/10:30:00/out.txt"),
+            PathWithPosition::from_path(PathBuf::from("/logs/10:30:00/out.txt"))
         );
     }
 

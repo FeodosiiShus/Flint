@@ -14,7 +14,7 @@ use git::{
     RemoteUrl,
 };
 
-use crate::get_host_from_git_remote_url;
+use crate::{get_host_from_git_remote_url, self_hosted_base_url};
 
 #[derive(Debug, Deserialize)]
 struct CommitDetails {
@@ -107,7 +107,7 @@ impl Forgejo {
 
         Ok(Self::new(
             "Forgejo Self-Hosted",
-            Url::parse(&format!("https://{}", host))?,
+            self_hosted_base_url(remote_url)?,
         ))
     }
 
@@ -191,7 +191,7 @@ impl GitHostingProvider for Forgejo {
             return None;
         }
 
-        let mut path_segments = url.path_segments()?;
+        let mut path_segments = url.repository_segments()?.into_iter();
         let owner = path_segments.next()?;
         let repo = path_segments.next()?.trim_end_matches(".git");
 

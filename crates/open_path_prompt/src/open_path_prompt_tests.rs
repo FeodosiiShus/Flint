@@ -463,3 +463,28 @@ fn collect_match_candidates(
 ) -> Vec<String> {
     picker.update(cx, |f, _| f.delegate.collect_match_candidates())
 }
+
+#[gpui::test]
+async fn test_new_path_prompt_keeps_entries_listed_after_an_existing_file(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({
+                "lib": "",
+                "lib.rs": "",
+                "library.md": "",
+            }),
+        )
+        .await;
+
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (picker, cx) = build_open_path_prompt(project, true, false, cx);
+
+    insert_query(path!("/root/lib"), &picker, cx).await;
+    let mut candidates = collect_match_candidates(&picker, cx);
+    candidates.sort();
+    assert_eq!(candidates, vec!["lib", "lib.rs", "library.md"]);
+}

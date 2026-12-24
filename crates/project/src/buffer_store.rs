@@ -987,6 +987,7 @@ impl BufferStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let old_file = buffer.read(cx).file().cloned();
+        let new_path = path.clone();
         let task = match &self.state {
             BufferStoreState::Local(this) => this.save_buffer_as(buffer.clone(), path, cx),
             BufferStoreState::Remote(this) => {
@@ -996,12 +997,15 @@ impl BufferStore {
         cx.spawn(async move |this, cx| {
             task.await?;
             this.update(cx, |this, cx| {
-                old_file.clone().and_then(|file| {
-                    this.path_to_buffer_id.remove(&ProjectPath {
+                if let Some(file) = &old_file {
+                    let old_path = ProjectPath {
                         worktree_id: file.worktree_id(cx),
                         path: file.path().clone(),
-                    })
-                });
+                    };
+                    if old_path != new_path {
+                        this.path_to_buffer_id.remove(&old_path);
+                    }
+                }
 
                 cx.emit(BufferStoreEvent::BufferChangedFilePath { buffer, old_file });
             })

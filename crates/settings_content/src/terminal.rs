@@ -211,6 +211,7 @@ pub struct TerminalSettingsContent {
     /// The multiplier for scrolling with the mouse wheel.
     ///
     /// Default: 1.0
+    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub scroll_multiplier: Option<f32>,
     /// Toolbar related settings
     pub toolbar: Option<TerminalToolbarContent>,

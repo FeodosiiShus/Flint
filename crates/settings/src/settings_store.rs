@@ -2580,6 +2580,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_updated_numbers_are_written_without_float_noise(cx: &mut App) {
+        let store = SettingsStore::new(cx, &test_settings());
+
+        let actual = store
+            .new_text_for_update("{}".to_string(), |current| {
+                current.theme.buffer_line_height = Some(crate::BufferLineHeight::Custom(1.7));
+                current.terminal.get_or_insert_default().scroll_multiplier = Some(1.1);
+            })
+            .unwrap();
+
+        assert!(actual.contains("1.7\n"), "{actual}");
+        assert!(actual.contains("1.1\n"), "{actual}");
+    }
+
+    #[gpui::test]
     fn test_update_git_settings(cx: &mut App) {
         let store = SettingsStore::new(cx, &test_settings());
 

@@ -496,7 +496,13 @@ pub enum BufferLineHeight {
     /// The default line height.
     Standard,
     /// A custom line height, where 1.0 is the font's height. Must be at least 1.0.
-    Custom(#[serde(deserialize_with = "deserialize_line_height")] f32),
+    Custom(
+        #[serde(
+            serialize_with = "serialize_f32_with_two_decimal_places",
+            deserialize_with = "deserialize_line_height"
+        )]
+        f32,
+    ),
 }
 
 fn deserialize_line_height<'de, D>(deserializer: D) -> Result<f32, D::Error>

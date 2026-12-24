@@ -49680,3 +49680,106 @@ async fn test_tab_color_shows_local_changes_even_when_diffing_against_the_defaul
         );
     });
 }
+
+#[gpui::test]
+async fn test_cut_last_line_without_newline_pastes_as_whole_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.set_state("line1\nline2ˇ");
+    cx.update_editor(|editor, window, cx| editor.cut(&Cut, window, cx));
+    cx.assert_editor_state("line1\nˇ");
+
+    cx.set_state("ˇline1\n");
+    cx.update_editor(|editor, window, cx| editor.paste(&Paste, window, cx));
+    cx.assert_editor_state("line2\nˇline1\n");
+}
+
+#[gpui::test]
+async fn test_toggle_case_with_two_cursors_in_one_word(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.set_state("heˇllˇo world");
+    cx.update_editor(|editor, window, cx| editor.toggle_case(&ToggleCase, window, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), "HELLO world");
+}
+
+#[gpui::test]
+async fn test_join_lines_keeps_comment_marker_when_joining_code_with_comment(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+
+    cx.set_state(indoc! {"
+        let x = 1;ˇ
+        // explains the next line
+    "});
+    cx.update_editor(|editor, window, cx| editor.join_lines(&JoinLines, window, cx));
+    cx.assert_editor_state(indoc! {"
+        let x = 1;ˇ // explains the next line
+    "});
+
+    cx.set_state(indoc! {"
+        let x = 1; // first ˇhalf
+        // second half
+    "});
+    cx.update_editor(|editor, window, cx| editor.join_lines(&JoinLines, window, cx));
+    cx.assert_editor_state(indoc! {"
+        let x = 1; // first halfˇ second half
+    "});
+}
+
+#[gpui::test]
+async fn test_duplicate_line_up_above_last_line_without_newline(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.set_state("aaa\nbˇbb\nccc");
+    cx.update_editor(|editor, window, cx| editor.duplicate_line_up(&DuplicateLineUp, window, cx));
+    cx.assert_editor_state("aaa\nbˇbb\nbbb\nccc");
+}
+
+fn fold_first_block(cx: &mut EditorTestContext) {
+    cx.update_editor(|editor, window, cx| {
+        editor.fold_creases(
+            vec![Crease::simple(
+                Point::new(0, 6)..Point::new(2, 0),
+                FoldPlaceholder::test(),
+            )],
+            false,
+            window,
+            cx,
+        )
+    });
+}
+
+#[gpui::test]
+async fn test_newline_below_a_folded_block(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.set_state("fnˇ a() {\n    body();\n}\nnext\n");
+    fold_first_block(&mut cx);
+    cx.update_editor(|editor, window, cx| editor.newline_below(&NewlineBelow, window, cx));
+    assert_eq!(cx.buffer_text(), "fn a() {\n    body();\n}\n\nnext\n");
+}
+
+#[gpui::test]
+async fn test_newline_above_from_the_closing_line_of_a_folded_block(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.set_state("fn a() {\n    body();\n}ˇ\nnext\n");
+    fold_first_block(&mut cx);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(2, 1)..Point::new(2, 1)])
+        })
+    });
+    cx.update_editor(|editor, window, cx| editor.newline_above(&NewlineAbove, window, cx));
+    assert_eq!(cx.buffer_text(), "\nfn a() {\n    body();\n}\nnext\n");
+}

@@ -117,6 +117,17 @@ impl VsCodeSettings {
             .map(|v| v as f32)
     }
 
+    fn read_font_weight(&self, setting: &str) -> Option<FontWeightContent> {
+        let value = self.read_value(setting)?;
+        let weight = match value.as_str() {
+            Some("normal") => FontWeightContent::NORMAL,
+            Some("bold") => FontWeightContent::BOLD,
+            Some(weight) => FontWeightContent(weight.parse().ok()?),
+            None => FontWeightContent(value.as_f64()? as f32),
+        };
+        Some(weight)
+    }
+
     fn read_u64(&self, setting: &str) -> Option<u64> {
         self.read_value(setting).and_then(|v| v.as_u64())
     }
@@ -390,7 +401,7 @@ impl VsCodeSettings {
                                     .get("underline")
                                     .and_then(|b| b.as_bool())
                                     .unwrap_or(false);
-                                let strikethrough = v
+                                let mut strikethrough = v
                                     .get("strikethrough")
                                     .and_then(|b| b.as_bool())
                                     .unwrap_or(false);
@@ -411,28 +422,29 @@ impl VsCodeSettings {
                                         }
                                     });
 
-                                match v.get("fontStyle").and_then(|s| s.as_str()).unwrap_or("") {
-                                    "bold" => {
-                                        font_style = Some(SemanticTokenFontStyle::Normal);
-                                        font_weight = Some(SemanticTokenFontWeight::Bold);
-                                    }
-                                    "italic" => {
-                                        font_style = Some(SemanticTokenFontStyle::Italic);
-                                        font_weight = Some(SemanticTokenFontWeight::Normal);
-                                    }
-                                    "underline" => {
-                                        underline = true;
-                                    }
-                                    "bold italic" | "italic bold" => {
-                                        font_style = Some(SemanticTokenFontStyle::Italic);
-                                        font_weight = Some(SemanticTokenFontWeight::Bold);
-                                    }
-                                    "normal" => {
-                                        font_style = Some(SemanticTokenFontStyle::Normal);
-                                        font_weight = Some(SemanticTokenFontWeight::Normal);
-                                    }
-                                    _ => {}
+                                // `fontStyle` is a space separated list, such as "italic underline".
+                                let styles = v
+                                    .get("fontStyle")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or("")
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>();
+                                let bold = styles.contains(&"bold");
+                                let italic = styles.contains(&"italic");
+                                if bold || italic || styles.contains(&"normal") {
+                                    font_style = Some(if italic {
+                                        SemanticTokenFontStyle::Italic
+                                    } else {
+                                        SemanticTokenFontStyle::Normal
+                                    });
+                                    font_weight = Some(if bold {
+                                        SemanticTokenFontWeight::Bold
+                                    } else {
+                                        SemanticTokenFontWeight::Normal
+                                    });
                                 }
+                                underline |= styles.contains(&"underline");
+                                strikethrough |= styles.contains(&"strikethrough");
 
                                 let foreground = v
                                     .get("foreground")
@@ -568,7 +580,9 @@ impl VsCodeSettings {
             linked_edits: self.read_bool("editor.linkedEditing"),
             preferred_line_length: self.read_u32("editor.wordWrapColumn"),
             prettier: None,
-            remove_trailing_whitespace_on_save: self.read_bool("editor.trimAutoWhitespace"),
+            remove_trailing_whitespace_on_save: self
+                .read_bool("files.trimTrailingWhitespace")
+                .or_else(|| self.read_bool("editor.trimAutoWhitespace")),
             show_completion_documentation: None,
             colorize_brackets: self.read_bool("editor.bracketPairColorization.enabled"),
             show_completions_on_input: self.read_bool("editor.suggestOnTriggerCharacters"),
@@ -605,7 +619,11 @@ impl VsCodeSettings {
                 .and_then(|v| v.as_array())
                 .map(|v| {
                     v.iter()
-                        .flat_map(|n| n.as_u64().map(|n| n as usize))
+                        // A ruler is either a column or `{ "column": 80, "color": "#fff" }`.
+                        .flat_map(|ruler| {
+                            let column = ruler.get("column").unwrap_or(ruler);
+                            column.as_u64().map(|column| column as usize)
+                        })
                         .collect()
                 }),
             word_diff_enabled: None,
@@ -889,7 +907,7 @@ impl VsCodeSettings {
             buffer_font_family,
             buffer_font_fallbacks,
             buffer_font_size: self.read_f32("editor.fontSize").map(FontSize::from),
-            buffer_font_weight: self.read_f32("editor.fontWeight").map(FontWeightContent),
+            buffer_font_weight: self.read_font_weight("editor.fontWeight"),
             buffer_line_height: None,
             buffer_font_features: None,
             git_commit_buffer_font_size: None,
@@ -1417,6 +1435,90 @@ mod tests {
             .all_languages
             .defaults
             .soft_wrap_indent
+    }
+
+    fn imported(content: &str) -> SettingsContent {
+        VsCodeSettings::from_str(content, VsCodeSettingsSource::VsCode)
+            .unwrap()
+            .settings_content()
+    }
+
+    #[test]
+    fn test_import_rulers_with_colors() {
+        let settings =
+            imported(r##"{ "editor.rulers": [{ "column": 80, "color": "#ff0000" }, 120] }"##);
+        assert_eq!(
+            settings.project.all_languages.defaults.wrap_guides,
+            Some(vec![80, 120])
+        );
+    }
+
+    #[test]
+    fn test_import_font_weight_written_as_a_string() {
+        for (content, expected) in [
+            (r#"{ "editor.fontWeight": "600" }"#, 600.0),
+            (r#"{ "editor.fontWeight": "bold" }"#, 700.0),
+            (r#"{ "editor.fontWeight": "normal" }"#, 400.0),
+        ] {
+            assert_eq!(
+                imported(content).theme.buffer_font_weight,
+                Some(FontWeightContent(expected)),
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_import_files_trim_trailing_whitespace() {
+        for (content, expected) in [
+            (r#"{ "files.trimTrailingWhitespace": false }"#, false),
+            (
+                r#"{ "files.trimTrailingWhitespace": true, "editor.trimAutoWhitespace": false }"#,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                imported(content)
+                    .project
+                    .all_languages
+                    .defaults
+                    .remove_trailing_whitespace_on_save,
+                Some(expected),
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_import_combined_semantic_token_font_styles() {
+        let settings = imported(
+            r#"{ "editor.semanticTokenColorCustomizations": { "rules": {
+                "keyword": { "fontStyle": "italic underline" },
+                "type": { "fontStyle": "bold strikethrough" }
+            } } }"#,
+        );
+        let rules = settings
+            .global_lsp_settings
+            .and_then(|settings| settings.semantic_token_rules)
+            .unwrap()
+            .rules;
+        let rule = |token_type: &str| {
+            rules
+                .iter()
+                .find(|rule| rule.token_type.as_deref() == Some(token_type))
+                .unwrap()
+        };
+
+        assert_eq!(
+            rule("keyword").font_style,
+            Some(SemanticTokenFontStyle::Italic)
+        );
+        assert!(rule("keyword").underline.is_some());
+        assert_eq!(
+            rule("type").font_weight,
+            Some(SemanticTokenFontWeight::Bold)
+        );
+        assert!(rule("type").strikethrough.is_some());
     }
 
     #[test]

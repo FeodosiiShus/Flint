@@ -366,12 +366,15 @@ impl Editor {
             for selection in &mut selections {
                 let is_entire_line =
                     (selection.is_empty() && cut_no_selection_line) || self.selections.line_mode();
+                let mut add_trailing_newline = false;
                 if is_entire_line {
                     selection.start = Point::new(selection.start.row, 0);
                     if !selection.is_empty() && selection.end.column == 0 {
                         selection.end = cmp::min(max_point, selection.end);
                     } else {
-                        selection.end = cmp::min(max_point, Point::new(selection.end.row + 1, 0));
+                        let next_line_start = Point::new(selection.end.row + 1, 0);
+                        add_trailing_newline = next_line_start > max_point;
+                        selection.end = cmp::min(max_point, next_line_start);
                     }
                     selection.goal = SelectionGoal::None;
                 }
@@ -385,6 +388,10 @@ impl Editor {
                 for chunk in buffer.text_for_range(selection.start..selection.end) {
                     text.push_str(chunk);
                     len += chunk.len();
+                }
+                if add_trailing_newline {
+                    text.push('\n');
+                    len += 1;
                 }
 
                 clipboard_selections.push(ClipboardSelection::for_buffer(

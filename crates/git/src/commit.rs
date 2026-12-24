@@ -133,11 +133,11 @@ fn parse_tag_names(output: &str, shas: &[Oid]) -> HashMap<Oid, Vec<String>> {
 }
 
 async fn get_messages_impl(git: &GitBinary, shas: &[Oid]) -> Result<Vec<String>> {
-    const MARKER: &str = "<MARKER>";
+    // Only NUL cannot occur in a commit message.
     let output = git
         .build_command(&["show"])
         .arg("-s")
-        .arg(format!("--format=%B{}", MARKER))
+        .arg("--format=%B%x00")
         .args(shas.iter().map(ToString::to_string))
         .output()
         .await
@@ -149,7 +149,7 @@ async fn get_messages_impl(git: &GitBinary, shas: &[Oid]) -> Result<Vec<String>>
     );
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim()
-        .split_terminator(MARKER)
+        .split_terminator('\0')
         .map(|str| str.trim().replace("<", "&lt;").replace(">", "&gt;"))
         .collect::<Vec<_>>())
 }

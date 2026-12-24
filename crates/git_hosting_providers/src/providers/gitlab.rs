@@ -26,7 +26,7 @@ fn merge_request_number_regex() -> &'static Regex {
     &MERGE_REQUEST_NUMBER_REGEX
 }
 
-use crate::get_host_from_git_remote_url;
+use crate::{get_host_from_git_remote_url, self_hosted_base_url};
 
 #[derive(Debug, Deserialize)]
 struct CommitDetails {
@@ -71,7 +71,7 @@ impl Gitlab {
 
         Ok(Self::new(
             "GitLab Self-Hosted",
-            Url::parse(&format!("https://{}", host))?,
+            self_hosted_base_url(remote_url)?,
         ))
     }
 
@@ -117,7 +117,10 @@ impl Gitlab {
             .map(|commit| commit.author_email)
             .context("failed to deserialize GitLab commit details")?;
 
-        let avatar_info_url = format!("https://{host}/api/v4/avatar?email={author_email}");
+        let avatar_info_url = format!(
+            "https://{host}/api/v4/avatar?email={}",
+            encode(&author_email)
+        );
 
         let request = Request::get(&avatar_info_url)
             .header("Content-Type", "application/json")
@@ -176,7 +179,7 @@ impl GitHostingProvider for Gitlab {
             return None;
         }
 
-        let mut path_segments = url.path_segments()?.collect::<Vec<_>>();
+        let mut path_segments = url.repository_segments()?;
         let repo = path_segments.pop()?.trim_end_matches(".git");
         let owner = path_segments.join("/");
 

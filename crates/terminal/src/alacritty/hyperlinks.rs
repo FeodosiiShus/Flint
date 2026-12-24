@@ -218,20 +218,17 @@ fn normalize_hyperlink_match(
     }
 }
 
-// OSC 8 mandates that file:// URIs must be encoded as file://{host}{path}
-// We need to skip the {host} part if it's set
+// OSC 8 mandates that file:// URIs name their host, as in `ls --hyperlink`. `to_file_path`
+// rejects hosts other than `localhost` on POSIX, so take the path and leave the host out.
 fn try_osc8_url_to_path(url: url::Url) -> Option<String> {
-    use percent_encoding::percent_decode;
     if url.scheme() != "file" {
         return None;
     }
 
-    let bytes = url
-        .path_segments()?
-        .skip(1)
-        .flat_map(|segment| percent_decode(segment.as_bytes()))
-        .collect::<Vec<u8>>();
-    bytes.try_into().ok()
+    percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .ok()
+        .map(|path| path.into_owned())
 }
 
 fn sanitize_url_punctuation<T: EventListener>(
@@ -242,15 +239,12 @@ fn sanitize_url_punctuation<T: EventListener>(
     let mut sanitized_url = url;
     let mut chars_trimmed = 0;
 
-    // Count parentheses in the URL
-    let (open_parens, mut close_parens) =
-        sanitized_url
-            .chars()
-            .fold((0, 0), |(opens, closes), c| match c {
-                '(' => (opens + 1, closes),
-                ')' => (opens, closes + 1),
-                _ => (opens, closes),
-            });
+    // Count parentheses and square brackets in the URL
+    let count = |wanted: char| sanitized_url.chars().filter(|&c| c == wanted).count();
+    let open_parens = count('(');
+    let mut close_parens = count(')');
+    let open_brackets = count('[');
+    let mut close_brackets = count(']');
 
     // Remove trailing characters that shouldn't be at the end of URLs
     while let Some(last_char) = sanitized_url.chars().last() {
@@ -262,6 +256,11 @@ fn sanitize_url_punctuation<T: EventListener>(
             '(' => true,
             ')' if close_parens > open_parens => {
                 close_parens -= 1;
+
+                true
+            }
+            ']' if close_brackets > open_brackets => {
+                close_brackets -= 1;
 
                 true
             }
@@ -536,6 +535,38 @@ mod tests {
             assert_eq!(captures.name("line").map(|capture| capture.as_str()), line);
         }
         Ok(())
+    }
+
+    #[test]
+    fn test_file_iri_with_hostname_resolves_to_its_path() {
+        let found = normalize_hyperlink_match(
+            "file://build-host/home/user/my%20project/main.rs".to_string(),
+            true,
+            Range::new(crate::Point::new(0, 0), crate::Point::new(0, 0)),
+            PathStyle::Unix,
+        );
+        assert_eq!(found.text, "/home/user/my project/main.rs");
+        assert!(!found.is_url);
+    }
+
+    #[test]
+    fn test_url_in_square_brackets_drops_the_closing_bracket() {
+        let mut term = Term::new(Config::default(), &TermSize::new(80, 2), VoidListener);
+        for character in "[http://example.com/page] http://[::1]".chars() {
+            term.input(character);
+        }
+        let mut searches = RegexSearches::default();
+        let mut url_at = |column| {
+            find_from_grid_point(
+                &term,
+                AlacPoint::new(Line(0), Column(column)),
+                &mut searches,
+                PathStyle::Unix,
+            )
+            .map(|found| found.text)
+        };
+        assert_eq!(url_at(10).as_deref(), Some("http://example.com/page"));
+        assert_eq!(url_at(30).as_deref(), Some("http://[::1]"));
     }
 
     #[test]
