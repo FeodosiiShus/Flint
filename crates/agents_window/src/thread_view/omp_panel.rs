@@ -8,11 +8,15 @@ use std::rc::Rc;
 use gpui::{AnyElement, WeakEntity};
 use picker::Picker;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_MEDIUM, PopoverMenu, Switch,
-    ToggleState, Tooltip, prelude::*,
+    ButtonLike, CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_MEDIUM, PopoverMenu,
+    Switch, ToggleState, Tooltip, prelude::*,
 };
 
-use super::{composer::ComposerArea, model_picker::ModelPickerDelegate, named};
+use super::{
+    composer::ComposerArea,
+    model_picker::{ModelButtonLabel, ModelPickerDelegate, model_button_label},
+    named,
+};
 use crate::{
     composer_card,
     harness::Harness,
@@ -345,23 +349,27 @@ impl ComposerArea {
                 .map_or((None, None), |(model, level)| {
                     (Some(model.to_string()), level)
                 });
-            let model_name: SharedString = match (&model, &model_option) {
-                (Some(model), Some(option)) => option
-                    .choices
-                    .iter()
-                    .find(|choice| choice.value.as_ref() == model)
-                    .map(|choice| choice.name.clone())
-                    .unwrap_or_else(|| model.clone().into()),
-                (Some(model), None) => model.clone().into(),
-                (None, _) if role.id == "default" => "Session model".into(),
-                (None, _) => "Not set".into(),
+            let model_label = match (&model, &model_option) {
+                (Some(model), Some(option)) => model_button_label(&option.choices, model),
+                (Some(model), None) => ModelButtonLabel {
+                    name: model.clone().into(),
+                    provider: None,
+                },
+                (None, _) if role.id == "default" => ModelButtonLabel {
+                    name: "Session model".into(),
+                    provider: None,
+                },
+                (None, _) => ModelButtonLabel {
+                    name: "Not set".into(),
+                    provider: None,
+                },
             };
             let picker = match (&model_option, role.chat) {
                 (Some(option), true) => {
                     let level = level.map(ToOwned::to_owned);
                     model_button(
                         SharedString::from(format!("omp-role-{}", role.id)),
-                        model_name,
+                        model_label,
                         option.clone(),
                         model.clone().unwrap_or_default().into(),
                         {
@@ -383,7 +391,7 @@ impl ComposerArea {
                 }
                 // Image, speech and search models are not in the session's
                 // list; omp's terminal or `omp config` sets them.
-                _ => Label::new(model_name)
+                _ => Label::new(model_label.name)
                     .size(LabelSize::Small)
                     .color(Color::Muted)
                     .into_any_element(),
@@ -638,11 +646,16 @@ impl ComposerArea {
             let picker = model_option.clone().map(|option| {
                 let weak_thread = weak_thread.clone();
                 let agent_name = name.to_string();
+                let label = override_value.as_deref().map_or_else(
+                    || ModelButtonLabel {
+                        name: "Override…".into(),
+                        provider: None,
+                    },
+                    |value| model_button_label(&option.choices, value),
+                );
                 model_button(
                     SharedString::from(format!("omp-agent-{index}")),
-                    override_value
-                        .clone()
-                        .map_or_else(|| SharedString::from("Override…"), Into::into),
+                    label,
                     option,
                     override_value.clone().unwrap_or_default().into(),
                     Rc::new(move |picked: SharedString, _, cx: &mut App| {
@@ -845,11 +858,42 @@ impl ComposerArea {
 
 fn model_button(
     id: SharedString,
-    label: SharedString,
+    label: ModelButtonLabel,
     option: ThreadOption,
     current: SharedString,
     on_pick: super::model_picker::OnPick,
 ) -> AnyElement {
+    let ModelButtonLabel { name, provider } = label;
+    let provider_selector = format!("{id}-provider");
+    let aria_label = name.clone();
+    let trigger = ButtonLike::new(SharedString::from(format!("{id}-trigger")))
+        .style(ButtonStyle::Subtle)
+        .size(ButtonSize::Compact)
+        .aria_label(aria_label)
+        .child(
+            h_flex()
+                .min_w_0()
+                .overflow_hidden()
+                .gap_1()
+                .child(Label::new(name).size(LabelSize::Small).truncate())
+                .when_some(provider, move |this, provider| {
+                    this.child(
+                        div()
+                            .debug_selector(move || provider_selector.clone())
+                            .child(
+                                Label::new(provider)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                    )
+                })
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                ),
+        );
     let menu = PopoverMenu::new(id.clone())
         .menu(move |window, cx| {
             let delegate = ModelPickerDelegate::picking(&option, current.clone(), on_pick.clone());
@@ -860,18 +904,7 @@ fn model_button(
                     .max_height(rems(24.))
             }))
         })
-        .trigger(
-            Button::new(SharedString::from(format!("{id}-trigger")), label)
-                .style(ButtonStyle::Subtle)
-                .size(ButtonSize::Compact)
-                .label_size(LabelSize::Small)
-                .truncate(true)
-                .end_icon(
-                    Icon::new(IconName::ChevronDown)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                ),
-        )
+        .trigger(trigger)
         .anchor(gpui::Anchor::BottomLeft);
     named(id.to_string(), menu)
         .flex_shrink(1.)

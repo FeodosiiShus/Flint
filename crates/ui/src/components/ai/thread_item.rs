@@ -1,6 +1,6 @@
 use crate::{
-    BackgroundImageTarget, CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel,
-    ToolbarWidgetColors, Tooltip, component_corner_radii, has_background_image, prelude::*,
+    BackgroundImageTarget, CommonAnimationExt, DiffStat, GLASS_RADIUS_MEDIUM, GradientFade,
+    HighlightedLabel, ToolbarWidgetColors, Tooltip, has_background_image, prelude::*,
 };
 
 use gpui::{
@@ -487,7 +487,7 @@ impl RenderOnce for ThreadItem {
             .border_1()
             .map(|s| {
                 if self.rounded {
-                    s.rounded(component_corner_radii(cx).selection)
+                    s.rounded(GLASS_RADIUS_MEDIUM)
                 } else {
                     s.border_r_2()
                 }

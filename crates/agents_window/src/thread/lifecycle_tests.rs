@@ -308,19 +308,28 @@ async fn a_message_sent_beside_a_background_permission_starts_a_turn(cx: &mut Te
 }
 
 #[gpui::test]
-async fn an_approval_keeps_the_turns_start(cx: &mut TestAppContext) {
+async fn an_approval_adds_only_its_wait_to_the_turns_start(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);
     send(&thread, "build", cx);
-    let started = thread.read_with(cx, |thread, _| thread.status.clone());
-    assert!(matches!(started, ThreadStatus::Working { .. }));
+    let working_since = |cx: &mut TestAppContext| {
+        thread.read_with(cx, |thread, _| match thread.status {
+            ThreadStatus::Working { since } => since,
+            _ => panic!("the turn runs: {:?}", thread.status),
+        })
+    };
+    let started = working_since(cx);
+    std::thread::sleep(Duration::from_millis(5));
+    let asked = std::time::Instant::now();
     ask_permission(&launcher, "ask", "session-1");
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(5));
     thread.update(cx, |thread, cx| {
         thread.answer_permission(&json!("ask"), Some("yes".into()), cx)
     });
-    thread.read_with(cx, |thread, _| assert_eq!(thread.status, started));
+    let waited = working_since(cx).duration_since(started);
+    assert!(waited >= Duration::from_millis(5), "{waited:?}");
+    assert!(waited <= asked.elapsed(), "{waited:?}");
 }
 
 fn start_tools(launcher: &FakeLauncher) {
@@ -681,7 +690,18 @@ async fn the_thread_is_not_ready_before_its_options_are_set(cx: &mut TestAppCont
 
 #[gpui::test]
 async fn a_hung_option_request_does_not_hold_the_first_prompt(cx: &mut TestAppContext) {
-    let launcher = agent(|message, _| method(message) == Some("session/set_config_option"));
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let launcher = agent({
+        let held = held.clone();
+        move |message, _| {
+            if method(message) == Some("session/set_config_option") {
+                held.lock().push(message["id"].clone());
+                true
+            } else {
+                false
+            }
+        }
+    });
     let thread = start_with(Harness::ClaudeCode, Some("opus"), Some("hi"), &launcher, cx);
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(20));
@@ -689,7 +709,171 @@ async fn a_hung_option_request_does_not_hold_the_first_prompt(cx: &mut TestAppCo
     assert_eq!(prompts(&launcher), [("session-1".into(), "hi".into())]);
     thread.read_with(cx, |thread, _| {
         assert!(matches!(thread.status, ThreadStatus::Working { .. }));
-        assert_eq!(notices(thread).len(), 1, "{:?}", notices(thread));
+        assert_eq!(notices(thread).len(), 2, "{:?}", notices(thread));
+    });
+    for id in held.lock().clone() {
+        launcher.agent().fail(&id, "not now");
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let model = thread
+            .option(OptionCategory::Model)
+            .expect("a model option");
+        assert_eq!(model.current, "auto");
+        assert!(thread.pending_choices.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn clearing_a_restored_session_does_not_retry_the_old_one(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let stored = past_session("old");
+    let thread = cx.new(|cx| {
+        AgentThread::restore(
+            options_for(Harness::ClaudeCode, None),
+            stored,
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.session_id(), Some("session-1"));
+    });
+    launcher.agent().exit();
+    cx.run_until_parked();
+    let stored = thread.read_with(cx, |thread, _| thread.stored_session());
+    let retry = agent(|_, _| false);
+    let retried = cx.new(|cx| match stored {
+        Some(session) => AgentThread::restore(
+            options_for(Harness::ClaudeCode, None),
+            session,
+            retry.clone(),
+            None,
+            cx,
+        ),
+        None => AgentThread::start(
+            options_for(Harness::ClaudeCode, None),
+            None,
+            retry.clone(),
+            None,
+            cx,
+        ),
+    });
+    cx.run_until_parked();
+    assert!(
+        requests(&retry, "session/load").is_empty(),
+        "the cleared conversation is not loaded again"
+    );
+    drop(retried);
+}
+
+#[gpui::test]
+async fn stopping_a_restore_leaves_no_replayed_user_message(cx: &mut TestAppContext) {
+    let held = Arc::new(Mutex::new(None));
+    let launcher = agent({
+        let held = held.clone();
+        move |message, agent| {
+            if method(message) == Some("session/load") {
+                agent.update(
+                    "old",
+                    json!({"sessionUpdate": "user_message_chunk", "messageId": "replayed",
+                        "content": {"type": "text", "text": "half a question"}}),
+                );
+                *held.lock() = Some(message["id"].clone());
+                true
+            } else {
+                false
+            }
+        }
+    });
+    let stored = past_session("old");
+    let thread = cx.new(|cx| {
+        AgentThread::restore(
+            options_for(Harness::ClaudeCode, None),
+            stored.clone(),
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.has_conversation());
+    });
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    let replayed = held.lock().clone().expect("session/load was held");
+    launcher.agent().fail(&replayed, "stopped");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.has_conversation());
+        assert_eq!(messages(thread), Vec::<String>::new());
+        assert_eq!(thread.stored_session(), Some(stored));
+    });
+}
+
+#[gpui::test]
+async fn a_replayed_thought_has_unknown_duration(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.update(
+                "old",
+                json!({"sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "pondering"}}),
+            );
+        }
+        false
+    });
+    let thread = start(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.resume_session(past_session("old"), cx)
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let Some(ThreadEntry::Thought { text, duration, .. }) = thread
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, ThreadEntry::Thought { .. }))
+        else {
+            panic!("the thought was replayed");
+        };
+        assert_eq!(text.as_str(), "pondering");
+        assert_eq!(*duration, Some(Duration::ZERO));
+    });
+}
+
+#[gpui::test]
+async fn an_empty_replayed_user_chunk_adds_no_message(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            agent.update(
+                "old",
+                json!({"sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": ""},
+                    "_meta": {"kiro": {"messageId": "steer-1", "source": "steer",
+                        "steeringClearedIds": ["steer-1"]}}}),
+            );
+        }
+        false
+    });
+    let thread = start_with(Harness::KiroCli, None, None, &launcher, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.resume_session(past_session("old"), cx)
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+        );
     });
 }
 

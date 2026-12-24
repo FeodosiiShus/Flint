@@ -876,7 +876,11 @@ impl Dock {
                             .visible_panel()
                             .is_some_and(|p| p.panel_id() == Entity::entity_id(panel))
                         {
+                            let focus_center = this.focus_handle(cx).contains_focused(window, cx);
                             this.set_open(false, window, cx);
+                            if focus_center {
+                                workspace.update(cx, |_, cx| cx.focus_self(window)).ok();
+                            }
                         }
                     }
                 },

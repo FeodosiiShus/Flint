@@ -1,7 +1,7 @@
 //! Diffs, output and code as the conversation, the permission cards and the inspector show them.
 //! What is drawn is prepared once, and of a diff only the lines on screen become elements.
 
-use std::{rc::Rc, sync::Arc};
+use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Element, ElementId, GlobalElementId,
@@ -12,7 +12,7 @@ use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, VisibleOnHover as _, prelude::*};
 
 use crate::{
-    text_style::{AgentText, StyledAgentText as _},
+    text_style::{AgentText, CODE_BLOCK_FILL, StyledAgentText as _},
     thread::DiffLine,
 };
 
@@ -20,6 +20,7 @@ use crate::{
 pub(crate) const MAX_SHOWN_LINES: usize = 400;
 /// The digits the narrowest line number column has room for.
 const MIN_GUTTER_DIGITS: usize = 4;
+const TAB_WIDTH: usize = 4;
 
 pub(super) fn copy_button(id: impl Into<ElementId>, text: SharedString) -> IconButton {
     copy_button_with(id, move |_| text.to_string())
@@ -137,9 +138,39 @@ impl PreparedDiff {
 
 /// How many columns a line takes: letters outside ASCII may be drawn twice as wide.
 fn line_width(line: &str) -> usize {
-    line.chars()
-        .map(|character| if character.is_ascii() { 1 } else { 2 })
-        .sum()
+    line.chars().fold(0, |column, character| {
+        column + column_advance(character, column)
+    })
+}
+
+fn column_advance(character: char, column: usize) -> usize {
+    if character == '\t' {
+        TAB_WIDTH - column % TAB_WIDTH
+    } else if character.is_ascii() {
+        1
+    } else {
+        2
+    }
+}
+
+fn expand_tabs(line: &str) -> Cow<'_, str> {
+    if !line.contains('\t') {
+        return Cow::Borrowed(line);
+    }
+    let mut expanded = String::with_capacity(line.len());
+    let mut column = 0;
+    for character in line.chars() {
+        let width = column_advance(character, column);
+        if character == '\t' {
+            for _ in 0..width {
+                expanded.push(' ');
+            }
+        } else {
+            expanded.push(character);
+        }
+        column += width;
+    }
+    Cow::Owned(expanded)
 }
 
 /// The line number each diff line has in the file: the new file's for context and added lines,
@@ -284,6 +315,7 @@ impl DiffRows {
                 colors.text,
             ),
         };
+        let text = expand_tabs(text);
         Some(
             h_flex()
                 .debug_selector(move || format!("diff-row-{index}"))
@@ -398,7 +430,7 @@ impl Element for DiffRows {
 /// The end of a tool's output, which usually says how it went, and the whole of it to copy.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedOutput {
-    full: SharedString,
+    pub(super) full: SharedString,
     shown: SharedString,
     skipped: usize,
 }
@@ -431,8 +463,12 @@ fn code_panel(cx: &App) -> Div {
         .min_w_0()
         .p_3()
         .gap_1()
-        .rounded_md()
-        .bg(cx.theme().colors().editor_background.opacity(0.7))
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .bg(cx
+            .theme()
+            .colors()
+            .editor_background
+            .opacity(CODE_BLOCK_FILL))
         .agent_text(AgentText::Code, cx)
 }
 
@@ -540,7 +576,7 @@ impl PreparedLines {
         }
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let mut text = String::new();
         for (_, line) in self.lines.iter() {
             text.push_str(line);

@@ -610,30 +610,105 @@ async fn enter_submits_a_form_and_tab_moves_between_its_fields(cx: &mut TestAppC
 #[gpui::test]
 async fn tall_cards_scroll_and_leave_the_composer_and_transcript_in_sight(cx: &mut TestAppContext) {
     let app_state = init(cx);
-    let launcher = asking_agent(ask_form(30));
+    {
+        let launcher = asking_agent(ask_form(30));
+        let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+
+        let island = assert_bounds(cx, "thread-island");
+        let column = assert_bounds(cx, "thread-composer-column");
+        let composer = assert_bounds(cx, "thread-composer");
+        let cards = assert_bounds(cx, "thread-composer-cards");
+        assert!(column.size.height <= island.size.height * 0.71);
+        assert!(composer.bottom() <= island.bottom());
+        assert!(cards.size.height > px(100.));
+        assert!(cards.bottom() <= composer.top());
+
+        let scrolled = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.composer_area.read(cx).cards_scroll.offset().y
+            })
+        };
+        assert_eq!(scrolled(&view, cx), px(0.));
+        scroll_wheel(cx, cards.center(), 0., -200.);
+        assert_eq!(scrolled(&view, cx), px(-200.));
+    }
+
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({
+                "a.rs": "", "b.rs": "", "c.rs": "", "d.rs": "", "e.rs": "",
+                "f.rs": "", "g.rs": "", "h.rs": "", "i.rs": "", "j.rs": "",
+            }),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    cx.simulate_resize(gpui::size(px(1180.), px(760.)));
-    cx.simulate_input("go");
-    cx.simulate_keystrokes("enter");
+    cx.simulate_resize(gpui::size(px(1180.), px(620.)));
+    cx.run_until_parked();
+    for _ in 0..9 {
+        cx.simulate_input("message");
+        cx.simulate_keystrokes("shift-enter");
+    }
+    cx.simulate_input("message @");
+    cx.run_until_parked();
+    cx.executor().advance_clock(MENTION_SEARCH_DELAY);
+    cx.run_until_parked();
+    draw(cx);
     draw(cx);
 
     let island = assert_bounds(cx, "thread-island");
-    let column = assert_bounds(cx, "thread-composer-column");
+    let footer = assert_bounds(cx, "session-footer");
     let composer = assert_bounds(cx, "thread-composer");
-    let cards = assert_bounds(cx, "thread-composer-cards");
-    assert!(column.size.height <= island.size.height * 0.71);
-    assert!(composer.bottom() <= island.bottom());
-    assert!(cards.size.height > px(100.));
-    assert!(cards.bottom() <= composer.top());
+    let send = assert_bounds(cx, "ICON-ArrowUp");
+    let suggestions = assert_bounds(cx, "SURFACE-Popup");
+    let first = assert_bounds(cx, "suggestion-0");
+    let second = assert_bounds(cx, "suggestion-1");
+    assert!(
+        footer.bottom() <= island.bottom() && footer.top() >= island.top(),
+        "the footer ends inside the island: {footer:?} in {island:?}"
+    );
+    assert!(
+        composer.top() >= island.top()
+            && composer.bottom() <= island.bottom()
+            && composer.left() >= island.left()
+            && composer.right() <= island.right(),
+        "the whole composer is visible: {composer:?} in {island:?}"
+    );
+    assert!(
+        send.top() >= composer.top() && send.bottom() <= composer.bottom(),
+        "the send button is in the composer: {send:?} in {composer:?}"
+    );
+    assert!(
+        suggestions.bottom() <= composer.top(),
+        "the list stays above the composer: {suggestions:?} {composer:?}"
+    );
+    assert!(
+        second.top() < suggestions.bottom() && second.top() > first.top(),
+        "the list is taller than one row: {suggestions:?} {first:?} {second:?}"
+    );
+    assert_eq!(
+        suggested(&view, cx).len(),
+        10,
+        "the list has at least eight items"
+    );
 
-    let scrolled = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.composer_area.read(cx).cards_scroll.offset().y
-        })
-    };
-    assert_eq!(scrolled(&view, cx), px(0.));
-    scroll_wheel(cx, cards.center(), 0., -200.);
-    assert_eq!(scrolled(&view, cx), px(-200.));
+    for _ in 0..9 {
+        cx.simulate_keystrokes("down");
+    }
+    draw(cx);
+    assert_eq!(selected(&view, cx), Some(9));
+    let last = assert_bounds(cx, "suggestion-9");
+    assert!(
+        last.top() >= suggestions.top() && last.bottom() <= suggestions.bottom() + px(1.),
+        "the selected row stays in view: {last:?} in {suggestions:?}"
+    );
 }
 
 #[gpui::test]
@@ -776,6 +851,61 @@ async fn answers_output_and_diffs_can_be_copied(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_file_link_in_a_thought_opens_the_editor_at_its_line(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({"src": {"main.rs": "one\ntwo\nthree\nfour\n"}}),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let thought = ThreadEntry::Thought {
+        text: "[wide wide wide wide wide link](src/main.rs:3)".to_string(),
+        started: Instant::now(),
+        duration: Some(Duration::from_secs(1)),
+    };
+    push_entries(&view, cx, vec![thought]);
+    toggle_entry(&view, 0, cx);
+    draw(cx);
+    let body = assert_bounds(cx, "thread-thought-body-0");
+    let on_the_link = gpui::point(body.left() + px(24.), body.center().y);
+    cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
+    cx.simulate_click(on_the_link, Modifiers::none());
+    cx.run_until_parked();
+
+    let editor_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+        .expect("an editor window opened");
+    let (title, row) = editor_window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let editor = workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the file is open");
+            let title = editor.read(cx).title(cx).to_string();
+            let row = editor.update(cx, |editor, cx| {
+                let snapshot = editor.snapshot(window, cx);
+                editor
+                    .selections
+                    .newest::<language::Point>(&snapshot.display_snapshot)
+                    .head()
+                    .row
+            });
+            (title, row)
+        })
+        .expect("the window is open");
+    assert_eq!(title, "main.rs");
+    assert_eq!(row, 2, "the third line");
+}
+
+#[gpui::test]
 async fn a_file_link_in_an_answer_opens_the_editor_at_its_line(cx: &mut TestAppContext) {
     let app_state = init(cx);
     cx.update(|cx| workspace::init(app_state.clone(), cx));
@@ -849,6 +979,19 @@ async fn the_model_list_opens_on_the_model_in_use(cx: &mut TestAppContext) {
         .map(|message| message["params"]["value"].clone())
         .collect::<Vec<_>>();
     assert_eq!(set, [json!("model-4")]);
+
+    open_popover(cx, "thread-model-picker");
+    cx.simulate_keystrokes("pagedown enter");
+    cx.run_until_parked();
+    let set = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/set_config_option"))
+        .map(|message| message["params"]["value"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(set, [json!("model-4"), json!("model-5")]);
 }
 
 #[gpui::test]

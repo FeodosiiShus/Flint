@@ -38,10 +38,10 @@ const STDERR_LINES_KEPT: usize = 40;
 
 /// How long the agent may take to answer a request before the request fails,
 /// so that an agent that hangs does not leave what waits on it stuck forever.
-/// Only a prompt waits as long as the agent works: a turn has no limit.
+/// A prompt and a message joining its turn wait as long as the turn lasts.
 fn request_timeout(method: &str) -> Option<Duration> {
     let seconds = match method {
-        "session/prompt" => return None,
+        "session/prompt" | "_session/steering" | "_session/steer" => return None,
         // The first prompt waits for the options chosen before it.
         "session/set_config_option"
         | "session/set_mode"
@@ -410,9 +410,11 @@ impl AcpConnection {
         client_version: String,
         client_meta: Option<serde_json::Map<String, Value>>,
     ) -> Result<schema::InitializeResponse> {
+        let mut meta = client_meta.unwrap_or_default();
+        meta.insert("terminal_output_delta".to_string(), Value::Bool(true));
         let request =
             schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
-                .client_capabilities(client_capabilities().meta(client_meta))
+                .client_capabilities(client_capabilities().meta(Some(meta)))
                 .client_info(schema::Implementation::new("flint", client_version).title("Flint"));
         self.request(AGENT_METHOD_NAMES.initialize, request).await
     }

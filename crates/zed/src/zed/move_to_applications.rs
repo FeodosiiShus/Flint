@@ -308,6 +308,12 @@ async fn restart_into(app_path: PathBuf, cx: &mut AsyncWindowContext) -> Result<
                 .collect::<Vec<_>>()
         })
         .context("collecting workspace windows before restarting")?;
+    let may_stop_agents = cx
+        .update(|_, cx| agents_window::confirm_stopping_agents(cx))
+        .context("confirming agents before restarting")?;
+    if !may_stop_agents.await {
+        return Ok(());
+    }
     if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
         return Ok(());
     }

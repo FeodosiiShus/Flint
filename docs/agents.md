@@ -71,7 +71,7 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | `⌃Tab`            | Switch between recent sessions        |
 | `F2`              | Rename the session                    |
 | `⇧⌘H`             | History                               |
-| `⇧⌘O`             | Open a folder                         |
+| `⇧⌘O`             | Open the session's folder in the editor |
 | `⌘Enter`          | Start the session                     |
 | `Enter`, `⇧Enter` | Send the message, or start a new line |
 | `⇧Tab`            | Change the mode                       |

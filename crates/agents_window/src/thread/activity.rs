@@ -35,6 +35,9 @@ pub(super) struct RunningTurn {
     pub cost_before: Option<f64>,
     /// What messages sent during the turn do.
     pub messages: MidTurnMessages,
+    pub message: Option<UserMessage>,
+    pub waiting: Duration,
+    pub waiting_since: Option<Instant>,
     stop: StopRequest,
 }
 
@@ -61,12 +64,40 @@ impl RunningTurn {
             started: Instant::now(),
             cost_before: cost.map(|cost| cost.amount),
             messages,
+            message: None,
+            waiting: Duration::ZERO,
+            waiting_since: None,
             stop: StopRequest::None,
         }
     }
 
     pub(super) fn is_stopping(&self) -> bool {
         !matches!(self.stop, StopRequest::None)
+    }
+
+    pub(super) fn set_waiting(&mut self, waiting: bool, now: Instant) {
+        if waiting {
+            if self.waiting_since.is_none() {
+                self.waiting_since = Some(now);
+            }
+        } else if let Some(since) = self.waiting_since.take() {
+            self.waiting = self
+                .waiting
+                .saturating_add(now.saturating_duration_since(since));
+        }
+    }
+
+    pub(super) fn active_since(&self) -> Instant {
+        self.started + self.waiting
+    }
+
+    pub(super) fn active_duration(&self, now: Instant) -> Duration {
+        let waiting = self.waiting
+            + self
+                .waiting_since
+                .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        now.saturating_duration_since(self.started)
+            .saturating_sub(waiting)
     }
 }
 
@@ -104,6 +135,7 @@ pub(super) struct PreviousSession {
     pub options: Vec<ThreadOption>,
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
+    pub session_is_new: bool,
     /// What it means for this session when the switch succeeds.
     pub change: SessionChange,
 }
@@ -133,7 +165,7 @@ impl AgentThread {
             ThreadStatus::Starting
         } else if let Some(turn) = &self.turn {
             ThreadStatus::Working {
-                since: turn.started,
+                since: turn.active_since(),
             }
         } else {
             ThreadStatus::Idle
@@ -147,6 +179,11 @@ impl AgentThread {
             ThreadStatus::Failed(_) | ThreadStatus::Closed(_)
         ) {
             return;
+        }
+        let waiting = !self.permissions.is_empty() || !self.elicitations.is_empty();
+        let now = Instant::now();
+        if let Some(turn) = self.turn.as_mut() {
+            turn.set_waiting(waiting, now);
         }
         let status = self.derived_status();
         if self.status != status {
@@ -219,10 +256,7 @@ impl AgentThread {
     }
 
     pub(super) fn show_user_message(&mut self, message: &UserMessage, cx: &mut Context<Self>) {
-        if !self.has_conversation() {
-            self.first_message = Some(message.clone());
-        }
-        self.push_user_entry(message.text.clone());
+        self.push_user_message(message);
         if !self.has_agent_title && self.title == UNTITLED {
             self.title = crate::harness::session_title(Some(message.text.as_ref()));
             cx.emit(ThreadEvent::TitleChanged);
@@ -262,6 +296,11 @@ impl AgentThread {
     /// Shows a user message the agent reports: replayed, sent from
     /// elsewhere, or an echo of one that shows already.
     pub(super) fn apply_user_message(&mut self, chunk: schema::ContentChunk) {
+        if let Some(text) = text_of(&chunk.content)
+            && text.trim().is_empty()
+        {
+            return;
+        }
         let id = chunk
             .message_id
             .as_ref()
@@ -481,8 +520,15 @@ impl AgentThread {
 
     /// Ends everything that waited on the agent.
     pub(super) fn close(&mut self, status: ThreadStatus, cx: &mut Context<Self>) {
-        if let Some(Loading::Switch(previous) | Loading::Reload(previous)) = self.loading.take() {
-            self.return_to(*previous, cx);
+        match self.loading.take() {
+            Some(Loading::Switch(previous) | Loading::Reload(previous)) => {
+                self.return_to(*previous, cx);
+            }
+            Some(Loading::Restored) => {
+                self.session_id = None;
+                drop(self.reset_transcript());
+            }
+            Some(Loading::First | Loading::Fork) | None => {}
         }
         self.loading_id += 1;
         self.turn = None;
@@ -549,6 +595,10 @@ impl AgentThread {
             (_, _, end) => end,
         };
         let succeeded = matches!(end, LoadingEnd::Opened);
+        let replayed = matches!(
+            &loading,
+            Loading::Restored | Loading::Switch(_) | Loading::Reload(_)
+        );
         let change = match &loading {
             Loading::First | Loading::Restored => Some(SessionChange::Started),
             Loading::Fork => Some(SessionChange::Switched),
@@ -580,6 +630,11 @@ impl AgentThread {
                     {
                         self.close_session(id, cx);
                     }
+                    let had_waiting = !previous.queue.is_empty();
+                    self.queue.put_back(previous.queue);
+                    if had_waiting {
+                        self.queue.pause();
+                    }
                 }
                 None
             }
@@ -594,7 +649,7 @@ impl AgentThread {
             });
         }
         self.flush_streamed_text(cx);
-        self.end_thoughts();
+        self.end_thoughts_for(replayed);
         match &end {
             LoadingEnd::Opened => {}
             LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),
@@ -627,6 +682,7 @@ impl AgentThread {
         self.restore_transcript(previous.transcript);
         self.flush_streamed_text(cx);
         self.queue.put_back(previous.queue);
+        self.session_is_new = previous.session_is_new;
         self.cost = previous.cost;
         self.credits = previous.credits;
         cx.emit(ThreadEvent::TitleChanged);

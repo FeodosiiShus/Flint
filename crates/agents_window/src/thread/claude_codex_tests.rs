@@ -9,7 +9,7 @@ use super::{
     *,
 };
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
-use gpui::TestAppContext;
+use gpui::{ImageFormat, TestAppContext};
 use parking_lot::Mutex;
 use serde_json::json;
 
@@ -1006,7 +1006,7 @@ async fn claude_signs_in_from_a_terminal(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         requests(&launcher, "initialize")[0]["clientCapabilities"]["_meta"],
-        json!({"terminal-auth": true}),
+        json!({"terminal-auth": true, "terminal_output_delta": true}),
         "claude-agent-acp lists its logins only to clients that run them"
     );
     thread.read_with(cx, |thread, _| {
@@ -1029,6 +1029,74 @@ async fn claude_signs_in_from_a_terminal(cx: &mut TestAppContext) {
     assert_eq!(requests(&launcher, "session/prompt").len(), 1);
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn claude_signs_in_from_a_terminal_after_a_prompt_fails(cx: &mut TestAppContext) {
+    let mut claude = adapter(CLAUDE_SESSION);
+    claude.initialize["authMethods"] = json!([
+        {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal",
+         "args": ["--cli", "auth", "login", "--claudeai"],
+         "_meta": {"terminal-auth": {"command": "node",
+            "args": ["claude-agent-acp.js", "--cli", "auth", "login", "--claudeai"],
+            "label": "Claude Login"}}},
+    ]);
+    let logged_in = Mutex::new(false);
+    let launcher = replaying_agent(claude, turn(""), move |message, agent| {
+        match method(message) {
+            Some("session/prompt") if !*logged_in.lock() => {
+                *logged_in.lock() = true;
+                agent.fail(&message["id"], "Authentication required (-32000)");
+                true
+            }
+            Some("authenticate") => {
+                agent.fail(&message["id"], "Unsupported authentication method");
+                true
+            }
+            _ => false,
+        }
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    let image = Arc::new(Image::from_bytes(ImageFormat::Png, b"pixels".to_vec()));
+    thread.update(cx, |thread, cx| {
+        thread.attach_images(vec![image]);
+        thread.send("Hello".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert_eq!(thread.session_id(), Some("session-1"));
+        assert_eq!(root_entries(thread), ["user: Hello"]);
+        assert_eq!(
+            thread.features.auth_methods[0].terminal_command.as_deref(),
+            Some("node claude-agent-acp.js --cli auth login --claudeai")
+        );
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.sign_in("claude-ai-login".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(requests(&launcher, "authenticate").is_empty());
+    assert_eq!(requests(&launcher, "session/new").len(), 1);
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["prompt"], prompts[1]["prompt"]);
+    assert_eq!(
+        prompts[1]["prompt"],
+        json!([
+            {"type": "text", "text": "Hello"},
+            {"type": "image", "data": "cGl4ZWxz", "mimeType": "image/png"},
+        ])
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.needs_sign_in());
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(thread.session_id(), Some("session-1"));
+        assert_eq!(root_entries(thread), ["user: Hello"]);
     });
 }
 

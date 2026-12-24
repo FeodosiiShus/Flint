@@ -3036,18 +3036,28 @@ macro_rules! usage_lines_cases {
 
 usage_lines_cases! {
     usage_lines_empty_object: json!({}) => "";
-    usage_lines_root_string: json!("bare") => ": bare";
-    usage_lines_root_number: json!(5) => ": 5";
-    usage_lines_root_bool: json!(true) => ": true";
+    usage_lines_root_string: json!("bare") => "";
+    usage_lines_root_number: json!(5) => "";
+    usage_lines_root_bool: json!(true) => "";
     usage_lines_root_null: json!(null) => "";
-    usage_lines_single_field: json!({"plan": "Pro"}) => "plan: Pro";
-    usage_lines_nested_field: json!({"limits": {"used": 12}}) => "limits used: 12";
-    usage_lines_deep_nested: json!({"a": {"b": {"c": "d"}}}) => "a b c: d";
-    usage_lines_array_field: json!({"items": [{"kind": "chat"}, {"kind": "agent"}]}) => "items kind: chat\nitems kind: agent";
-    usage_lines_root_array: json!(["a", "b"]) => ": a\n: b";
+    usage_lines_single_field: json!({"plan": "Pro"}) => "";
+    usage_lines_nested_field: json!({"limits": {"used": 12}}) => "";
+    usage_lines_deep_nested: json!({"a": {"b": {"c": "d"}}}) => "";
+    usage_lines_array_field: json!({"items": [{"kind": "chat"}, {"kind": "agent"}]}) => "";
+    usage_lines_root_array: json!(["a", "b"]) => "";
     usage_lines_skips_nulls: json!({"a": null}) => "";
     usage_lines_empty_nested_object: json!({"a": {}}) => "";
-    usage_lines_negative_number: json!({"n": -3}) => "n: -3";
+    usage_lines_negative_number: json!({"n": -3}) => "";
+    usage_lines_plan_name: json!({"planName": "KIRO PRO", "unknown": true}) => "Plan: KIRO PRO";
+    usage_lines_credit_breakdown: json!({"usageBreakdowns": [
+        {"resourceType": "TOKEN", "used": 10, "limit": 50},
+        {"resourceType": "CREDIT", "displayName": "Credits", "used": 425, "limit": 1000, "percentage": 42.5},
+    ]}) => "Credits: 425 used of 1000 included (42.5%)";
+    usage_lines_reset_date: json!({"billingCycleReset": "2027-01-01"}) => "Resets: 2027-01-01";
+    usage_lines_bonus_credits: json!({"bonusCredits": [
+        {"name": "Trial credits", "used": 0, "total": 500, "daysUntilExpiry": 364},
+    ]}) => "Bonus credits: Trial credits — 0 used of 500 (364 days left)";
+    usage_lines_overage: json!({"overagesEnabled": true, "overageCapable": false, "userInfo": {"email": "hidden"}}) => "Overages: enabled\nOverage capable: no";
 }
 
 #[test]

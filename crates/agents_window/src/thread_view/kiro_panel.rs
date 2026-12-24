@@ -5,7 +5,8 @@
 use gpui::{AnyElement, App, Context, Focusable as _, SharedString, Window};
 use serde_json::json;
 use ui::{
-    CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, ToggleState, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, SwitchLabelPosition, ToggleState,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -191,7 +192,8 @@ impl ComposerArea {
                 .child(
                     v_flex()
                         .id("kiro-panel-body")
-                        .max_h(rems(18.))
+                        .debug_selector(|| "kiro-panel-body".into())
+                        .h(rems(18.))
                         .overflow_y_scroll()
                         .track_scroll(&self.harness_panel_scroll)
                         .gap_1()
@@ -469,6 +471,7 @@ impl ComposerArea {
                     },
                 )
                 .label("Trust all tools for this session (/tools trust-all)")
+                .label_position(SwitchLabelPosition::End)
                 .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
                     let trust = *state == ToggleState::Selected;
                     this.thread
@@ -527,6 +530,7 @@ impl ComposerArea {
                         },
                     )
                     .label(name)
+                    .label_position(SwitchLabelPosition::End)
                     .on_click(cx.listener(
                         move |this, _: &ToggleState, _, cx| {
                             let option_id = option_id.clone();

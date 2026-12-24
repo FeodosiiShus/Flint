@@ -17,12 +17,12 @@ use gpui::{
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, ScrollableHandle,
-    VisibleOnHover as _, WithScrollbar as _, prelude::*, right_click_menu,
+    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
+    ScrollableHandle, VisibleOnHover as _, WithScrollbar as _, prelude::*, right_click_menu,
 };
 
 use super::{
-    TIMELINE_WIDTH,
+    TIMELINE_WIDTH, TextMetrics,
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
     format::{format_duration, subagent_model_line, subagent_stats},
     links, named,
@@ -46,6 +46,7 @@ use crate::{
 const TIMELINE_OVERDRAW: f32 = 1000.;
 /// Room for the scrollbar's track, over the margin beside the rows.
 const SCROLLBAR_WIDTH: Pixels = px(14.);
+const SHORTEST_SHOWN_THOUGHT: Duration = Duration::from_secs(1);
 /// How much of a thought shows while it is being written.
 const THOUGHT_PREVIEW_HEIGHT: Rems = rems(12.);
 /// How much of the end of a running thought is laid out, which is more than its preview shows.
@@ -103,6 +104,7 @@ pub(crate) struct Timeline {
     /// The style of the answers, worked out once per drawing of the timeline.
     markdown_style: MarkdownStyle,
     thought_style: MarkdownStyle,
+    text_metrics: Option<TextMetrics>,
     parsed_texts: HashMap<EntityId, ParsedText>,
     /// The status the last row shows.
     shown_status: ThreadStatus,
@@ -151,6 +153,7 @@ impl Timeline {
             bottom_inset,
             markdown_style: MarkdownStyle::default(),
             thought_style: MarkdownStyle::default(),
+            text_metrics: None,
             parsed_texts: HashMap::default(),
             shown_status,
             #[cfg(test)]
@@ -494,7 +497,7 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .max_w(px(TIMELINE_WIDTH))
-            .px_6()
+            .px_4()
             .debug_selector(|| format!("timeline-row-content-{index}"))
             .map(|this| if index == 0 { this.pt_2() } else { this.pt_1() })
             .child(row);
@@ -534,7 +537,7 @@ impl Timeline {
                     .mt_3()
                     .px_3()
                     .py_2()
-                    .rounded_lg()
+                    .rounded(GLASS_RADIUS_LARGE)
                     .border_1()
                     .border_color(colors.border_variant.opacity(0.7))
                     .bg(colors.element_background.opacity(0.6))
@@ -656,6 +659,7 @@ impl Timeline {
         let expanded = opened_by_user.unwrap_or(running);
         let is_preview = running && opened_by_user.is_none();
         let label: SharedString = match duration {
+            Some(duration) if duration < SHORTEST_SHOWN_THOUGHT => "Thought".into(),
             Some(duration) => format!("Thought for {}", format_duration(duration)).into(),
             None => format!("Thinking… {}", format_duration(started.elapsed())).into(),
         };
@@ -676,7 +680,11 @@ impl Timeline {
                 .filter(|markdown| !markdown.read(cx).is_parsing());
             let thought = match parsed {
                 Some(markdown) => {
+                    let directory = self.thread.read(cx).directory.clone();
                     MarkdownElement::new(markdown.clone(), self.thought_style.clone())
+                        .on_url_click(move |url, window, cx| {
+                            links::open(&url, &directory, window, cx)
+                        })
                         .into_any_element()
                 }
                 None => div()
@@ -906,7 +914,7 @@ impl Timeline {
             .debug_selector(move || card_selector)
             .px_2()
             .py_1p5()
-            .rounded_md()
+            .rounded(GLASS_RADIUS_MEDIUM)
             .border_1()
             .border_color(colors.border_variant.opacity(0.5))
             .bg(colors.element_background.opacity(0.35))
@@ -1089,6 +1097,14 @@ impl Render for Timeline {
         }
         self.pulses.clear();
         self.permission_prompts.read(cx).forget_places();
+        let text_metrics = TextMetrics::current(window, cx);
+        let text_size_changed = self
+            .text_metrics
+            .is_some_and(|previous| previous != text_metrics);
+        self.text_metrics = Some(text_metrics);
+        if text_size_changed {
+            self.list.remeasure();
+        }
         self.markdown_style = markdown_style(AgentText::Body, window, cx);
         self.thought_style = thought_style(window, cx);
         div()
@@ -1282,7 +1298,7 @@ pub(super) fn activity_line(
         .min_w_0()
         .py_1()
         .gap_2()
-        .rounded_md()
+        .rounded(GLASS_RADIUS_SMALL)
         .when(expanded.is_some(), |this| {
             this.cursor_pointer().on_click(on_click)
         })

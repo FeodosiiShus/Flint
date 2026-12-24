@@ -9,13 +9,11 @@ use gpui::{
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
-use ui::{
-    GLASS_RADIUS_MEDIUM, IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*,
-};
+use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
 use workspace::AppState;
 
 use crate::{
-    SESSION_HEADER_HEIGHT, StopTurn, ToggleReview, composer_card,
+    StopTurn, ToggleReview, composer_card,
     inspector::{self, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
@@ -89,6 +87,24 @@ const JUMP_TO_LATEST_GAP: Pixels = px(8.);
 const COMPOSER_MAX_FRACTION: f32 = 0.7;
 /// Room for the composer and its footer, which a low window must not cut.
 const COMPOSER_MIN_MAX_HEIGHT: Pixels = px(240.);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextMetrics {
+    rem_size: Pixels,
+    ui_font_size: Pixels,
+    buffer_font_size: Pixels,
+}
+
+impl TextMetrics {
+    pub(crate) fn current(window: &Window, cx: &App) -> Self {
+        let settings = ThemeSettings::get_global(cx);
+        Self {
+            rem_size: window.rem_size(),
+            ui_font_size: settings.ui_font_size(cx),
+            buffer_font_size: settings.buffer_font_size(cx),
+        }
+    }
+}
 
 /// `element` under a name tests find it by, for controls that have none of their own.
 pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> Div {
@@ -550,7 +566,7 @@ impl Conversation {
         composer_card(cx)
             .debug_selector(|| "thread-jump-to-latest".into())
             .w_auto()
-            .rounded(GLASS_RADIUS_MEDIUM)
+            .rounded(px(JUMP_TO_LATEST_HEIGHT / 2.))
             .h(px(JUMP_TO_LATEST_HEIGHT))
             .justify_center()
             .px_1()
@@ -608,11 +624,7 @@ impl Element for Conversation {
         window: &mut Window,
         cx: &mut App,
     ) -> PlacedConversation {
-        let header_height = px(SESSION_HEADER_HEIGHT);
-        let available = size(
-            bounds.size.width,
-            (bounds.size.height - header_height).max(px(0.)),
-        );
+        let available = bounds.size;
         let (mut composer_area, composer_resized) = self.lay_out_composer(available, window, cx);
         let composer_top = bounds.bottom() - self.layout.composer_height.get();
 
@@ -628,15 +640,11 @@ impl Element for Conversation {
                 .into_any_element()
         };
         timeline.layout_as_root(available.map(AvailableSpace::Definite), window, cx);
-        timeline.prepaint_at(
-            point(bounds.left(), bounds.top() + header_height),
-            window,
-            cx,
-        );
+        timeline.prepaint_at(bounds.origin, window, cx);
 
         PermissionPrompts::transcript_was_placed(
             &self.permission_prompts,
-            bounds.top() + header_height..composer_top,
+            bounds.top()..composer_top,
             cx,
         );
 

@@ -1117,6 +1117,10 @@ impl NewWorktreeForm {
         matches!(self.refs, RefsState::Loading)
     }
 
+    pub fn is_settled(&self) -> bool {
+        !self.is_loading() && self.path_status != PathStatus::Checking
+    }
+
     pub fn load_error(&self) -> Option<&SharedString> {
         match &self.refs {
             RefsState::Failed(error) => Some(error),

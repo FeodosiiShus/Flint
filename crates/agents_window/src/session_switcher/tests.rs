@@ -72,7 +72,7 @@ fn activity(window: &TestWindow, id: ThreadId) -> Option<ActivityIndicatorKind> 
 #[gpui::test]
 async fn tapping_ctrl_tab_flips_between_the_last_two_sessions(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    window.add("/code/app", "one");
+    let first = window.add("/code/app", "one");
     let second = window.add("/code/app", "two");
     let third = window.add("/code/app", "three");
 
@@ -85,6 +85,20 @@ async fn tapping_ctrl_tab_flips_between_the_last_two_sessions(cx: &mut TestAppCo
         assert_eq!(window.active(), Some(expected));
         assert!(session_is_focused(&mut window, expected));
     }
+
+    window.finish_turn(1);
+    window.click(&format!("agent-session-row-{second}"));
+    window.press("cmd-shift-h");
+    window.hover(&format!("agents-history-row-{second}"));
+    window.click(&format!("agents-history-archive-{second}"));
+    assert_eq!(window.active(), Some(first));
+    window.click("toggle-agents-history");
+    hold_control(&mut window);
+    window.press("ctrl-tab");
+    assert!(is_open(&mut window));
+    release(&mut window);
+    assert_eq!(window.active(), Some(third));
+    assert!(session_is_focused(&mut window, third));
 }
 
 #[gpui::test]

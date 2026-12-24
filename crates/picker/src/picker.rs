@@ -2,8 +2,9 @@ use anyhow::Result;
 use gpui::Action;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle,
-    Focusable, ListSizingBehavior, ListState, MouseButton, MouseUpEvent, Pixels, ScrollStrategy,
-    Task, UniformListScrollHandle, Window, actions, canvas, div, list, prelude::*, uniform_list,
+    Focusable, ListOffset, ListSizingBehavior, ListState, MouseButton, MouseUpEvent, Pixels,
+    ScrollStrategy, Task, UniformListScrollHandle, Window, actions, canvas, div, list, prelude::*,
+    uniform_list,
 };
 use head::Head;
 use schemars::JsonSchema;
@@ -45,6 +46,7 @@ pub use ui_input::ErasedEditor;
 
 pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
 pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
+const ITEMS_SHOWN_ABOVE_SELECTION: usize = 3;
 
 enum ElementContainer {
     List(ListState),
@@ -1336,8 +1338,11 @@ impl<D: PickerDelegate> Picker<D> {
             ElementContainer::List(state) => match scroll_behavior {
                 ScrollBehavior::RevealSelected => {
                     state.reset(match_count);
-                    let index = self.delegate.selected_index();
-                    self.scroll_to_item_index(index);
+                    let selected_index = self.delegate.selected_index();
+                    state.scroll_to(ListOffset {
+                        item_ix: selected_index.saturating_sub(ITEMS_SHOWN_ABOVE_SELECTION),
+                        offset_in_item: Pixels::ZERO,
+                    });
                 }
                 ScrollBehavior::PreserveOffset => {
                     let offset = state.logical_scroll_top();

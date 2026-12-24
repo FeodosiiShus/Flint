@@ -271,6 +271,52 @@ async fn omps_tools_draw_their_own_bodies(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn an_omp_role_button_names_the_provider_when_names_alike(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": SESSION, "configOptions": [{
+                    "id": "model", "name": "Model", "category": "model", "type": "select",
+                    "currentValue": "fakeco/fake-small",
+                    "options": [
+                        {"value": "fakeco/fake-small", "name": "Fake Small",
+                            "description": "fakeco/fake-small"},
+                        {"value": "otherco/fake-small", "name": "Fake Small",
+                            "description": "otherco/fake-small"},
+                    ],
+                }]}),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(&launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, _| thread.set_omp_cli(Arc::new(StaticCli)));
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.open_omp_tab(OmpTab::Roles, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let button = cx
+        .debug_bounds("omp-role-smol")
+        .expect("the smol role has a model button");
+    let provider = cx
+        .debug_bounds("omp-role-smol-provider")
+        .expect("alike model names show their provider");
+    assert!(button.contains(&provider.center()));
+}
+
+#[gpui::test]
 async fn the_omp_menu_opens_roles_from_omps_settings(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher =

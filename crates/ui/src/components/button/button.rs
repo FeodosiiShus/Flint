@@ -261,7 +261,7 @@ impl Button {
         self
     }
 
-    pub(crate) fn corner_radius(mut self, radius: Pixels) -> Self {
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
         self.base = self.base.corner_radius(radius);
         self
     }

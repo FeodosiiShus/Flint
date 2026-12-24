@@ -3,19 +3,20 @@
 
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
-    AbsoluteLength, App, DefiniteLength, Entity, Font, Hsla, Pixels, Styled, TextStyle,
-    TextStyleRefinement, Window, px, relative,
+    AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, Hsla, Pixels, Styled,
+    TextStyle, TextStyleRefinement, Window, px, relative,
 };
 use markdown::{MarkdownFont, MarkdownStyle};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use theme_settings::ThemeSettings;
-use ui::TextSize;
+use ui::{GLASS_RADIUS_MEDIUM, TextSize};
 
 /// The line height of running text: messages, answers, thoughts and what is typed.
 const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
+pub(crate) const CODE_BLOCK_FILL: f32 = 0.7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentText {
@@ -136,6 +137,19 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);
     style.code_block.text = AgentText::Code.refinement(cx);
+    style.code_block.background = Some(
+        cx.theme()
+            .colors()
+            .editor_background
+            .opacity(CODE_BLOCK_FILL)
+            .into(),
+    );
+    style.code_block.corner_radii = CornersRefinement {
+        top_left: Some(GLASS_RADIUS_MEDIUM.into()),
+        top_right: Some(GLASS_RADIUS_MEDIUM.into()),
+        bottom_right: Some(GLASS_RADIUS_MEDIUM.into()),
+        bottom_left: Some(GLASS_RADIUS_MEDIUM.into()),
+    };
     let inline_code = AgentText::Code.refinement(cx);
     style.inline_code.font_family = inline_code.font_family;
     style.inline_code.font_features = inline_code.font_features;

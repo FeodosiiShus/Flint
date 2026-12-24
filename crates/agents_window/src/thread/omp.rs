@@ -1857,5 +1857,6 @@ pub mod extension;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub mod scheduling;
+pub use scheduling::ScheduledPrompt;
 #[cfg(test)]
 mod tests;

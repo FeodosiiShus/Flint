@@ -506,6 +506,7 @@ impl AgentThread {
         let loading = if is_same {
             Loading::Reload(previous)
         } else {
+            self.session_is_new = false;
             Loading::Switch(previous)
         };
         self.session_id = Some(session_id);
@@ -547,6 +548,7 @@ impl AgentThread {
             request_new_session(connection, &self.directory, self.kiro_new_session_meta());
         let kept = self.choices_to_keep(SessionOrigin::New);
         let previous = Box::new(self.leave_session(false, SessionChange::Switched));
+        self.session_is_new = true;
         self.title = UNTITLED.into();
         self.has_agent_title = false;
         cx.emit(ThreadEvent::TitleChanged);
@@ -576,6 +578,7 @@ impl AgentThread {
             options: self.options.clone(),
             transcript: self.reset_transcript(),
             id: self.session_id.take(),
+            session_is_new: self.session_is_new,
         }
     }
 
@@ -724,32 +727,41 @@ impl AgentThread {
         let sets_approval = is_first || !kept.is_empty() && !keeps_approval;
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         cx.spawn(async move |this, cx| {
+            let (done, finished) = futures::channel::oneshot::channel();
+            let set_up_this = this.clone();
+            let set_up = cx.spawn(async move |cx| {
+                let result: anyhow::Result<()> = async {
+                    if let Some(model) = startup_model {
+                        let change =
+                            set_up_this.update(cx, |this, cx| this.model_request(&model, cx))?;
+                        if let Some(change) = change {
+                            change.await;
+                        }
+                    }
+                    for choice in kept {
+                        let change =
+                            set_up_this.update(cx, |this, cx| this.keep_choice(choice, cx))?;
+                        if let Some(change) = change {
+                            change.await;
+                        }
+                    }
+                    if sets_approval {
+                        let change =
+                            set_up_this.update(cx, |this, cx| this.auto_approval_request(cx))?;
+                        if let Some(change) = change {
+                            change.await;
+                        }
+                    }
+                    anyhow::Ok(())
+                }
+                .await;
+                result.log_err();
+                if done.send(()).is_err() {}
+            });
+            set_up.detach();
             let timer = cx.background_executor().timer(SET_UP_TIME);
-            let set_up = async {
-                if let Some(model) = startup_model {
-                    let change = this.update(cx, |this, cx| this.model_request(&model, cx))?;
-                    if let Some(change) = change {
-                        change.await;
-                    }
-                }
-                for choice in kept {
-                    let change = this.update(cx, |this, cx| this.keep_choice(choice, cx))?;
-                    if let Some(change) = change {
-                        change.await;
-                    }
-                }
-                if sets_approval {
-                    let change = this.update(cx, |this, cx| this.auto_approval_request(cx))?;
-                    if let Some(change) = change {
-                        change.await;
-                    }
-                }
-                anyhow::Ok(())
-            };
-            let ended = futures::future::select(Box::pin(set_up), timer).await;
-            let is_late = matches!(ended, Either::Right(_));
-            drop(ended);
-            if is_late {
+            let ended = futures::future::select(finished, timer).await;
+            if matches!(ended, Either::Right(_)) {
                 this.update(cx, |this, _| {
                     this.push_notice(
                         "The agent did not confirm the session's options in time.",
@@ -821,7 +833,16 @@ impl AgentThread {
                     updated_at: None,
                 })
             }
-            _ => self.restored_session.clone(),
+            Some(id)
+                if self
+                    .restored_session
+                    .as_ref()
+                    .is_some_and(|restored| id.0.as_ref() == restored.id.as_ref()) =>
+            {
+                self.restored_session.clone()
+            }
+            Some(_) => None,
+            None => self.restored_session.clone(),
         }
     }
 
@@ -834,10 +855,28 @@ impl AgentThread {
 
     /// The first message as it was sent, which the transcript shows as `text`.
     pub fn first_message(&self, text: String) -> UserMessage {
-        self.first_message
-            .clone()
-            .filter(|message| message.text == text)
-            .unwrap_or_else(|| text.into())
+        let images = self
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                ThreadEntry::User { text: entry_text } if entry_text.as_ref() == text.as_str() => {
+                    self.entries.user_images(index)
+                }
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            })
+            .map(|images| images.to_vec())
+            .unwrap_or_default();
+        UserMessage {
+            text: text.into(),
+            images,
+        }
     }
 
     /// Calls the session `title`, and tells the agent if it keeps titles. The task ends once the
@@ -909,13 +948,13 @@ impl AgentThread {
         Some(Box::pin(request_delete(connection, session_id)))
     }
 
-    /// Signs the agent in with `method`, then starts the session that failed
-    /// for want of a login.
+    /// Signs the agent in with `method`, then goes on with the session that
+    /// failed for want of a login.
     pub fn sign_in(&mut self, method: SharedString, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        if self.session_id.is_some() || self.status == ThreadStatus::Starting {
+        if self.status == ThreadStatus::Starting {
             return;
         }
         let in_terminal = self
@@ -923,6 +962,34 @@ impl AgentThread {
             .auth_methods
             .iter()
             .any(|sign_in| sign_in.id == method && sign_in.terminal_command.is_some());
+        if self.session_id.is_some() {
+            if in_terminal {
+                self.resume_after_sign_in(cx);
+                return;
+            }
+            self.status = ThreadStatus::Starting;
+            cx.emit(ThreadEvent::StatusChanged);
+            cx.notify();
+            self._turn = cx.spawn(async move |this, cx| {
+                let result = connection
+                    .request::<_, Value>(
+                        AGENT_METHOD_NAMES.authenticate,
+                        json!({"methodId": method.as_ref()}),
+                    )
+                    .await;
+                this.update(cx, |this, cx| match result {
+                    Ok(_) => this.resume_after_sign_in(cx),
+                    Err(error) => {
+                        this.status =
+                            ThreadStatus::Failed(format!("{SIGN_IN_FAILED}: {error:#}").into());
+                        cx.emit(ThreadEvent::StatusChanged);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+            return;
+        }
         let loading = if self.restored_session.is_some() {
             Loading::Restored
         } else {
@@ -957,16 +1024,21 @@ impl AgentThread {
         });
     }
 
+    fn resume_after_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.status = ThreadStatus::Idle;
+        cx.emit(ThreadEvent::StatusChanged);
+        self.settle_status(cx);
+        self.run_waiting_work(cx);
+        cx.notify();
+    }
+
     /// Whether the session failed because the agent is not signed in, and
     /// the agent offers a way to sign in.
     pub fn needs_sign_in(&self) -> bool {
         let ThreadStatus::Failed(reason) = &self.status else {
             return false;
         };
-        self.session_id.is_none()
-            && self.connection.is_some()
-            && !self.features.auth_methods.is_empty()
-            && is_auth_error(reason)
+        self.connection.is_some() && !self.features.auth_methods.is_empty() && is_auth_error(reason)
     }
 
     fn adopt_options(
@@ -1008,8 +1080,10 @@ impl AgentThread {
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
+        let user_images = self.entries.take_user_images();
         super::TranscriptState {
             entries: self.entries.take(),
+            user_images,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
@@ -1018,6 +1092,7 @@ impl AgentThread {
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
+            last_turn_failed: std::mem::replace(&mut self.last_turn_failed, false),
             changed_file_sources: std::mem::take(&mut self.changed_file_sources),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
             streaming_text: self.streaming_text.take(),
@@ -1030,6 +1105,7 @@ impl AgentThread {
 
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
         self.entries.replace(state.entries);
+        self.entries.replace_user_images(state.user_images);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;
@@ -1038,6 +1114,7 @@ impl AgentThread {
         self.context = state.context;
         self.context_percent = state.context_percent;
         self.last_turn = state.last_turn;
+        self.last_turn_failed = state.last_turn_failed;
         self.changed_file_sources = state.changed_file_sources;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
         self.streaming_text = state.streaming_text;

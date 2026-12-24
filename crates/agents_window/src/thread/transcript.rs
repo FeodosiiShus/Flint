@@ -8,9 +8,10 @@
 use std::{
     collections::{BTreeSet, HashMap},
     ops::{Deref, Range},
+    sync::Arc,
 };
 
-use gpui::SharedString;
+use gpui::{Image, SharedString};
 
 use super::{ThreadEntry, ThreadEvent, ToolEntry};
 
@@ -19,6 +20,7 @@ pub struct Transcript {
     entries: Vec<ThreadEntry>,
     tools: HashMap<SharedString, usize>,
     subagents: HashMap<SharedString, usize>,
+    user_images: HashMap<usize, Vec<Arc<Image>>>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -53,8 +55,37 @@ impl Extend<ThreadEntry> for Transcript {
 
 impl Transcript {
     pub fn push(&mut self, entry: ThreadEntry) {
+        if matches!(
+            entry,
+            ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Subagent(_)
+                | ThreadEntry::TurnEnd(_)
+        ) {
+            self.user_images.clear();
+        }
         self.index(self.entries.len(), &entry);
         self.entries.push(entry);
+    }
+
+    pub fn set_user_images(&mut self, index: usize, images: Vec<Arc<Image>>) {
+        if images.is_empty() || !matches!(self.entries.get(index), Some(ThreadEntry::User { .. })) {
+            return;
+        }
+        self.user_images.insert(index, images);
+    }
+
+    pub fn user_images(&self, index: usize) -> Option<&[Arc<Image>]> {
+        self.user_images.get(&index).map(Vec::as_slice)
+    }
+
+    pub fn take_user_images(&mut self) -> HashMap<usize, Vec<Arc<Image>>> {
+        std::mem::take(&mut self.user_images)
+    }
+
+    pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<Arc<Image>>>) {
+        self.user_images = images;
     }
 
     fn index(&mut self, index: usize, entry: &ThreadEntry) {
@@ -155,6 +186,11 @@ impl Transcript {
         }
         self.entries.remove(index);
         self.index_all();
+        self.user_images = std::mem::take(&mut self.user_images)
+            .into_iter()
+            .filter(|(entry, _)| *entry != index)
+            .map(|(entry, images)| (if entry > index { entry - 1 } else { entry }, images))
+            .collect();
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -180,6 +216,7 @@ impl Transcript {
     pub fn replace(&mut self, entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
+        self.user_images.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();

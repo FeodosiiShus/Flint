@@ -6,7 +6,7 @@ use std::path::Path;
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{GLASS_RADIUS_LARGE, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -118,7 +118,7 @@ impl Timeline {
             .when(is_card, |this| {
                 this.my_1()
                     .overflow_hidden()
-                    .rounded(GLASS_RADIUS_MEDIUM)
+                    .rounded(GLASS_RADIUS_LARGE)
                     .border_1()
                     .when(failed, |this| this.border_dashed())
                     .border_color(if needs_answer {

@@ -1063,6 +1063,31 @@ impl AgentThread {
         });
     }
 
+    pub fn take_schedule(&mut self, cx: &mut Context<Self>) -> Vec<ScheduledPrompt> {
+        self.omp.scheduling._schedule_timer = Task::ready(());
+        let schedule = std::mem::take(&mut self.omp.scheduling.scheduled);
+        self.publish(cx);
+        schedule
+    }
+
+    pub fn inherit_schedule(&mut self, schedule: Vec<ScheduledPrompt>, cx: &mut Context<Self>) {
+        if schedule.is_empty() {
+            return;
+        }
+        let scheduling = &mut self.omp.scheduling;
+        if let Some(largest) = schedule.iter().map(|prompt| prompt.id).max() {
+            scheduling.next_scheduled_id =
+                scheduling.next_scheduled_id.max(largest.saturating_add(1));
+        }
+        scheduling.scheduled.extend(schedule);
+        scheduling
+            .scheduled
+            .sort_by(|a, b| a.due.cmp(&b.due).then(a.id.cmp(&b.id)));
+        self.arm_schedule(cx);
+        self.publish(cx);
+        cx.notify();
+    }
+
     /// A message for after the agent yields, as Ctrl+Enter sends it in the
     /// terminal: omp holds it as a follow-up, other agents get it once the
     /// turn ends.

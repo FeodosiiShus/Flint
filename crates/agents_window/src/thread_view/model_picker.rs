@@ -16,6 +16,23 @@ use crate::thread::{AgentThread, OptionChoice, ThreadOption};
 /// Enough rows for any filter; the list renders only the visible ones.
 const MAX_MATCHES: usize = 1000;
 
+const LOADING_MODELS: &str = "Loading models…";
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModelButtonLabel {
+    pub(crate) name: SharedString,
+    pub(crate) provider: Option<SharedString>,
+}
+
+impl ModelButtonLabel {
+    pub(crate) fn text(self) -> SharedString {
+        match self.provider {
+            Some(provider) => format!("{} · {provider}", self.name).into(),
+            None => self.name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ModelEntry {
     Header(SharedString),
@@ -35,6 +52,7 @@ pub(crate) struct ModelPickerDelegate {
     candidates: Arc<Vec<StringMatchCandidate>>,
     pub(crate) entries: Vec<ModelEntry>,
     selected_index: usize,
+    loading: bool,
 }
 
 impl ModelPickerDelegate {
@@ -56,6 +74,7 @@ impl ModelPickerDelegate {
             candidates: Arc::new(candidates),
             entries: Vec::new(),
             selected_index: 0,
+            loading: false,
         };
         delegate.entries = grouped_entries(&delegate.choices);
         delegate.selected_index =
@@ -74,6 +93,16 @@ impl ModelPickerDelegate {
         delegate
     }
 
+    pub(crate) fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    fn matched_entries_for_current(&self, matches: Vec<StringMatch>) -> Vec<ModelEntry> {
+        let preferred = provider_for_value(&self.choices, &self.current);
+        matched_entries_ranked(&self.choices, matches, preferred.as_deref())
+    }
+
     fn choice(&self, entry: &ModelEntry) -> Option<&OptionChoice> {
         match entry {
             ModelEntry::Choice { index, .. } => self.choices.get(*index),
@@ -87,6 +116,53 @@ impl ModelPickerDelegate {
 fn candidate_text(choice: &OptionChoice) -> String {
     let group = choice.group.as_deref().unwrap_or_default();
     format!("{} {group} {}", choice.name, choice.value)
+}
+
+fn choice_provider(choice: &OptionChoice) -> Option<&str> {
+    choice
+        .group
+        .as_deref()
+        .filter(|group| !group.is_empty())
+        .or_else(|| {
+            choice
+                .value
+                .split_once('/')
+                .map(|(provider, _)| provider)
+                .filter(|provider| !provider.is_empty())
+        })
+}
+
+fn provider_for_value(choices: &[OptionChoice], value: &str) -> Option<SharedString> {
+    let provider = choices
+        .iter()
+        .find(|choice| choice.value == value)
+        .and_then(choice_provider);
+    provider.map(SharedString::from).or_else(|| {
+        value
+            .split_once('/')
+            .map(|(provider, _)| provider)
+            .filter(|provider| !provider.is_empty())
+            .map(SharedString::from)
+    })
+}
+
+pub(crate) fn model_button_label(choices: &[OptionChoice], value: &str) -> ModelButtonLabel {
+    let Some(choice) = choices.iter().find(|choice| choice.value == value) else {
+        return ModelButtonLabel {
+            name: value.to_string().into(),
+            provider: None,
+        };
+    };
+    let provider = choice_provider(choice).filter(|provider| {
+        choices.iter().any(|other| {
+            other.name == choice.name
+                && choice_provider(other).is_some_and(|other| other != *provider)
+        })
+    });
+    ModelButtonLabel {
+        name: choice.name.clone(),
+        provider: provider.map(SharedString::from),
+    }
 }
 
 /// The row of the `current` model, else the first model's row.
@@ -124,20 +200,46 @@ fn grouped_entries(choices: &[OptionChoice]) -> Vec<ModelEntry> {
 /// The best matches first; positions only cover the model's name, which is
 /// the part shown highlighted.
 fn matched_entries(choices: &[OptionChoice], matches: Vec<StringMatch>) -> Vec<ModelEntry> {
-    matches
-        .into_iter()
-        .filter_map(|found| {
-            let name_length = choices.get(found.candidate_id)?.name.len();
-            Some(ModelEntry::Choice {
-                index: found.candidate_id,
-                positions: found
-                    .positions
-                    .into_iter()
-                    .filter(|position| *position < name_length)
-                    .collect(),
-            })
+    matched_entries_ranked(choices, matches, None)
+}
+
+fn matched_entries_ranked(
+    choices: &[OptionChoice],
+    matches: Vec<StringMatch>,
+    preferred_provider: Option<&str>,
+) -> Vec<ModelEntry> {
+    let entries = matches.into_iter().filter_map(|found| {
+        let name_length = choices.get(found.candidate_id)?.name.len();
+        Some(ModelEntry::Choice {
+            index: found.candidate_id,
+            positions: found
+                .positions
+                .into_iter()
+                .filter(|position| *position < name_length)
+                .collect(),
         })
-        .collect()
+    });
+    let Some(preferred_provider) = preferred_provider else {
+        return entries.collect();
+    };
+    let mut preferred = Vec::new();
+    let mut others = Vec::new();
+    for entry in entries {
+        let is_preferred = match &entry {
+            ModelEntry::Choice { index, .. } => choices
+                .get(*index)
+                .and_then(choice_provider)
+                .is_some_and(|provider| provider == preferred_provider),
+            ModelEntry::Header(_) => false,
+        };
+        if is_preferred {
+            preferred.push(entry);
+        } else {
+            others.push(entry);
+        }
+    }
+    preferred.extend(others);
+    preferred
 }
 
 fn first_choice(entries: &[ModelEntry]) -> Option<usize> {
@@ -154,11 +256,11 @@ impl PickerDelegate for ModelPickerDelegate {
     }
 
     fn match_count(&self) -> usize {
-        self.entries.len()
+        if self.loading { 1 } else { self.entries.len() }
     }
 
     fn selected_index(&self) -> usize {
-        self.selected_index
+        if self.loading { 0 } else { self.selected_index }
     }
 
     fn set_selected_index(
@@ -167,6 +269,9 @@ impl PickerDelegate for ModelPickerDelegate {
         _window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
+        if self.loading {
+            return;
+        }
         self.selected_index = index.min(self.entries.len().saturating_sub(1));
         cx.notify();
     }
@@ -177,7 +282,7 @@ impl PickerDelegate for ModelPickerDelegate {
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
     ) -> bool {
-        matches!(self.entries.get(index), Some(ModelEntry::Choice { .. }))
+        !self.loading && matches!(self.entries.get(index), Some(ModelEntry::Choice { .. }))
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
@@ -190,6 +295,11 @@ impl PickerDelegate for ModelPickerDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
+        if self.loading {
+            self.selected_index = 0;
+            cx.notify();
+            return Task::ready(());
+        }
         if query.trim().is_empty() {
             self.entries = grouped_entries(&self.choices);
             self.selected_index = current_entry(&self.entries, &self.choices, &self.current);
@@ -213,7 +323,8 @@ impl PickerDelegate for ModelPickerDelegate {
             picker
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
-                    delegate.entries = matched_entries(&delegate.choices, matches);
+                    let entries = delegate.matched_entries_for_current(matches);
+                    delegate.entries = entries;
                     delegate.selected_index = 0;
                     cx.notify();
                 })
@@ -222,6 +333,9 @@ impl PickerDelegate for ModelPickerDelegate {
     }
 
     fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if self.loading {
+            return;
+        }
         let Some(choice) = self
             .entries
             .get(self.selected_index)
@@ -252,6 +366,23 @@ impl PickerDelegate for ModelPickerDelegate {
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
+        if self.loading {
+            return Some(
+                ListItem::new(index)
+                    .inset(true)
+                    .selectable(false)
+                    .child(
+                        div()
+                            .debug_selector(|| "model-picker-loading".into())
+                            .child(
+                                Label::new(LOADING_MODELS)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
         let entry = self.entries.get(index)?;
         let (choice, positions) = match entry {
             ModelEntry::Header(group) => {
@@ -264,6 +395,7 @@ impl PickerDelegate for ModelPickerDelegate {
             ModelEntry::Choice { index, positions } => (self.choices.get(*index)?, positions),
         };
         let is_current = choice.value == self.current;
+        let row_selector = format!("model-choice-{}", choice.value);
         let detail = choice
             .description
             .clone()
@@ -290,6 +422,7 @@ impl PickerDelegate for ModelPickerDelegate {
                         .w_full()
                         .min_w_0()
                         .gap_2()
+                        .debug_selector(move || row_selector)
                         .child(HighlightedLabel::new(
                             choice.name.clone(),
                             positions.clone(),
@@ -310,6 +443,9 @@ impl PickerDelegate for ModelPickerDelegate {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+    use workspace::AppState;
+
     use super::*;
 
     fn choice(value: &str, name: &str, group: Option<&str>) -> OptionChoice {
@@ -1092,5 +1228,154 @@ mod tests {
             ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("c/3", choices));
         assert_eq!(delegate.candidates.len(), 3);
         assert_eq!(delegate.choices.len(), 3);
+    }
+
+    #[test]
+    fn the_button_names_the_provider_only_when_names_alike() {
+        let choices = vec![
+            choice(
+                "anthropic/claude-haiku-5-5",
+                "Claude Haiku 5.5",
+                Some("anthropic"),
+            ),
+            choice(
+                "opencode-go/claude-haiku-5-5",
+                "Claude Haiku 5.5",
+                Some("opencode-go"),
+            ),
+            choice("openai/gpt", "GPT", Some("openai")),
+        ];
+        assert_eq!(
+            model_button_label(&choices, "anthropic/claude-haiku-5-5"),
+            ModelButtonLabel {
+                name: "Claude Haiku 5.5".into(),
+                provider: Some("anthropic".into()),
+            }
+        );
+        assert_eq!(
+            model_button_label(&choices, "opencode-go/claude-haiku-5-5"),
+            ModelButtonLabel {
+                name: "Claude Haiku 5.5".into(),
+                provider: Some("opencode-go".into()),
+            }
+        );
+        assert_eq!(
+            model_button_label(&choices, "openai/gpt"),
+            ModelButtonLabel {
+                name: "GPT".into(),
+                provider: None,
+            }
+        );
+        assert_eq!(
+            model_button_label(&choices, "removed/model"),
+            ModelButtonLabel {
+                name: "removed/model".into(),
+                provider: None,
+            }
+        );
+    }
+
+    #[test]
+    fn search_ranks_the_current_or_remembered_provider_first() {
+        let choices = vec![
+            choice(
+                "anthropic/claude-haiku-5-5",
+                "Claude Haiku 5.5",
+                Some("anthropic"),
+            ),
+            choice(
+                "opencode-go/claude-haiku-5-5",
+                "Claude Haiku 5.5",
+                Some("opencode-go"),
+            ),
+        ];
+        let found = |candidate_id: usize| StringMatch {
+            candidate_id,
+            score: 1.,
+            positions: Vec::new(),
+            string: String::new(),
+        };
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option("opencode-go/claude-haiku-5-5", choices.clone()),
+        );
+        assert_eq!(
+            delegate.matched_entries_for_current(vec![found(0), found(1)]),
+            [
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new(),
+                },
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new(),
+                },
+            ]
+        );
+        let picking = ModelPickerDelegate::picking(
+            &model_option("anthropic/claude-haiku-5-5", choices),
+            "opencode-go/claude-haiku-5-5".into(),
+            Rc::new(|_, _, _| {}),
+        );
+        assert_eq!(
+            picking.matched_entries_for_current(vec![found(0), found(1)]),
+            [
+                ModelEntry::Choice {
+                    index: 1,
+                    positions: Vec::new(),
+                },
+                ModelEntry::Choice {
+                    index: 0,
+                    positions: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn loading_models_shows_one_muted_row(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            editor::init(cx);
+            AppState::set_global(app_state, cx);
+        });
+        let option = model_option(
+            "auto",
+            vec![
+                choice("auto", "Auto", None),
+                choice("a/1", "One", Some("a")),
+            ],
+        );
+        let picked = Rc::new(std::cell::Cell::new(false));
+        let picked_flag = picked.clone();
+        let on_pick: OnPick = Rc::new(move |_, _, _| picked_flag.set(true));
+        let (picker, cx) = cx.add_window_view(move |window, cx| {
+            let delegate =
+                ModelPickerDelegate::picking(&option, "auto".into(), on_pick).loading(true);
+            Picker::list(delegate, window, cx).max_height(rems(24.))
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            picker.read_with(cx, |picker, _| picker.delegate.match_count()),
+            1
+        );
+        assert!(
+            cx.debug_bounds("model-picker-loading").is_some(),
+            "the only row says the models are loading"
+        );
+        assert!(
+            cx.debug_bounds("model-choice-auto").is_none(),
+            "the default model row does not stand in for the loading one"
+        );
+        picker.update_in(cx, |picker, window, cx| {
+            assert!(!picker.delegate.can_select(0, window, cx));
+            picker.delegate.confirm(false, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!picked.get());
     }
 }

@@ -8212,7 +8212,7 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
             }
         }
         Some("_session/steering") => {
-            agent.respond(&message["id"], json!({"outcome": "queued"}));
+            agent.respond(&message["id"], json!({"outcome": "promptRequired"}));
         }
         _ => {}
     });
@@ -8222,6 +8222,12 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
     thread.update(cx, |thread, cx| thread.send("/queue later".into(), cx));
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["work"]);
+    let steering = requests(&launcher, "_session/steering");
+    assert_eq!(steering.len(), 1);
+    assert_eq!(
+        steering[0]["_meta"],
+        json!({"steering": {"idleBehavior": "promptRequired", "queue": "followUp"}})
+    );
     thread.read_with(cx, |thread, _| {
         assert!(thread.status.is_running());
         assert_eq!(super::super::tests::queued_texts(thread), ["later"]);
@@ -9192,6 +9198,43 @@ async fn omp_settings_are_written_in_the_order_they_were_chosen(cx: &mut TestApp
     done.send(()).unwrap();
     cx.run_until_parked();
     assert!(cli.writes.lock().is_empty());
+}
+
+#[gpui::test]
+async fn a_schedule_follows_a_thread_and_keeps_its_next_id(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.send("/schedule 10m first".into(), cx)
+    });
+    cx.run_until_parked();
+    let schedule = thread.update(cx, |thread, cx| thread.take_schedule(cx));
+    assert_eq!(schedule.len(), 1);
+    assert_eq!(schedule[0].text, "first");
+    assert_eq!(schedule[0].id, 1);
+    assert!(
+        thread
+            .update(cx, |thread, cx| thread.take_schedule(cx))
+            .is_empty()
+    );
+    let next = start_omp(&launcher, cx);
+    next.update(cx, |thread, cx| thread.inherit_schedule(schedule, cx));
+    cx.run_until_parked();
+    next.update(cx, |thread, cx| {
+        thread.send("/schedule 10m second".into(), cx)
+    });
+    cx.run_until_parked();
+    let all = next.update(cx, |thread, cx| thread.take_schedule(cx));
+    assert_eq!(
+        all.iter()
+            .map(|prompt| prompt.text.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    assert_eq!(
+        all.iter().map(|prompt| prompt.id).collect::<Vec<_>>(),
+        [1, 2]
+    );
 }
 
 #[gpui::test]

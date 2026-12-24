@@ -20,7 +20,7 @@ use gpui::{BackgroundExecutor, Context, SharedString, Task};
 use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
-use super::{KiroTab, text};
+use super::{KiroTab, permission_presets, text};
 use crate::{
     acp::AgentCommand,
     thread::{
@@ -30,6 +30,18 @@ use crate::{
 
 /// What Kiro's terminal names the agent that writes workflow recipes.
 const WORKFLOW_CREATOR: &str = "wf-workflow-creator";
+
+fn kiro_preset_id(presets: &[(SharedString, SharedString)], typed: &str) -> String {
+    let wanted = typed.trim().to_lowercase();
+    presets
+        .iter()
+        .find(|(id, name)| {
+            id.as_ref().to_lowercase() == wanted || name.as_ref().to_lowercase() == wanted
+        })
+        .map(|(id, _)| id.to_string())
+        .unwrap_or_else(|| typed.to_string())
+}
+
 /// How long `kiro-cli` may take: it reads and writes files, or signs a
 /// server out.
 pub(crate) const CLI_TIMEOUT: Duration = Duration::from_secs(120);
@@ -2190,14 +2202,20 @@ impl AgentThread {
                 } else {
                     "workspace"
                 };
-                let Some(preset) = words.iter().skip(1).find(|word| !word.starts_with("--"))
-                else {
+                let preset = words
+                    .iter()
+                    .skip(1)
+                    .filter(|word| !word.starts_with("--"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if preset.is_empty() {
                     self.push_notice(
                         format!("Usage: /permissions {subcommand} <preset> [--user]"),
                         true,
                     );
                     return true;
-                };
+                }
                 let messages = if subcommand == "add" {
                     (
                         format!("Turned on the {preset} preset for the {scope}"),
@@ -2214,11 +2232,51 @@ impl AgentThread {
                 } else {
                     "_kiro/permissions/presets/remove"
                 };
-                self.change_kiro_preset(method, scope, preset.clone(), messages, cx);
+                self.resolve_kiro_preset(preset.clone(), cx, move |this, preset_id, cx| {
+                    this.change_kiro_preset(method, scope, preset_id, messages, cx);
+                });
             }
             other => self.push_notice(format!("Unknown /permissions option: {other}"), true),
         }
         true
+    }
+
+    fn resolve_kiro_preset(
+        &mut self,
+        typed: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    ) {
+        let known = self
+            .kiro
+            .as_ref()
+            .map(|kiro| kiro.permission_presets.clone())
+            .unwrap_or_default();
+        if !known.is_empty() {
+            let preset = kiro_preset_id(&known, &typed);
+            then(self, preset, cx);
+            return;
+        }
+        let fallback = typed;
+        self.kiro_request(
+            "_kiro/permissions/presets/list",
+            json!({}),
+            cx,
+            move |this, result, cx| {
+                let preset = match result {
+                    Ok(response) => {
+                        let presets = permission_presets(&response);
+                        let resolved = kiro_preset_id(&presets, &fallback);
+                        if let Some(kiro) = this.kiro.as_mut() {
+                            kiro.permission_presets = presets;
+                        }
+                        resolved
+                    }
+                    Err(_) => fallback,
+                };
+                then(this, preset, cx);
+            },
+        );
     }
 
     fn change_kiro_preset(

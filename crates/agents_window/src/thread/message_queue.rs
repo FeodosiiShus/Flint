@@ -4,7 +4,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use gpui::{Context, Image, SharedString};
 
-use super::AgentThread;
+use super::{AgentThread, ThreadEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueuedMessageId(usize);
@@ -70,6 +70,13 @@ impl MessageQueue {
         let id = QueuedMessageId(self.next_id);
         self.next_id += 1;
         self.messages.push_back(QueuedMessage { id, message });
+        self.has_changed = true;
+    }
+
+    pub(super) fn push_front(&mut self, message: UserMessage) {
+        let id = QueuedMessageId(self.next_id);
+        self.next_id += 1;
+        self.messages.push_front(QueuedMessage { id, message });
         self.has_changed = true;
     }
 
@@ -227,7 +234,7 @@ impl AgentThread {
                 .is_some_and(|queued| self.turn_can_take(&queued.message));
             if joins {
                 if let Some(message) = self.queue.pop() {
-                    self.join_turn(message, cx);
+                    self.join_turn_now(message, cx);
                 }
             } else {
                 self.stop_turn(cx);
@@ -249,5 +256,50 @@ impl AgentThread {
         self.queue.resume();
         self.run_waiting_work(cx);
         self.publish(cx);
+    }
+
+    pub fn restore_paused_messages(&mut self, messages: Vec<UserMessage>, cx: &mut Context<Self>) {
+        for message in messages {
+            self.queue.push(message);
+        }
+        self.queue.pause();
+        self.publish(cx);
+        cx.notify();
+    }
+
+    pub fn unanswered_messages(&self) -> Vec<UserMessage> {
+        let answered = self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                ThreadEntry::Assistant { .. }
+                    | ThreadEntry::Thought { .. }
+                    | ThreadEntry::Tool(_)
+                    | ThreadEntry::Subagent(_)
+                    | ThreadEntry::TurnEnd(_)
+            )
+        });
+        if answered {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                ThreadEntry::User { text } => Some(UserMessage {
+                    text: text.clone(),
+                    images: self
+                        .entries
+                        .user_images(index)
+                        .map(|images| images.to_vec())
+                        .unwrap_or_default(),
+                }),
+                ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            })
+            .collect()
     }
 }

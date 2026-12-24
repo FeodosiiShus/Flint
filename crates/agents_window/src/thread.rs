@@ -154,7 +154,10 @@ pub struct ToolEntry {
 /// What was read out of a tool's raw data, kept until the tool changes. A
 /// transcript draws its tools far more often than they change.
 #[derive(Default)]
-pub struct ToolReadings(RefCell<Vec<(TypeId, Rc<dyn Any>)>>);
+pub struct ToolReadings {
+    readings: RefCell<Vec<(TypeId, Rc<dyn Any>)>>,
+    streamed_output: RefCell<String>,
+}
 
 impl std::fmt::Debug for ToolReadings {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -195,7 +198,7 @@ impl ToolEntry {
         let key = TypeId::of::<Read>();
         let known = self
             .readings
-            .0
+            .readings
             .borrow()
             .iter()
             .find(|(known, _)| *known == key)
@@ -204,12 +207,40 @@ impl ToolEntry {
             return reading;
         }
         let reading = Rc::new(read(self));
-        self.readings.0.borrow_mut().push((key, reading.clone()));
+        self.readings
+            .readings
+            .borrow_mut()
+            .push((key, reading.clone()));
         reading
     }
 
     fn forget_readings(&mut self) {
+        let streamed = std::mem::take(&mut *self.readings.streamed_output.borrow_mut());
         self.readings = ToolReadings::default();
+        *self.readings.streamed_output.borrow_mut() = streamed;
+    }
+
+    fn replace_streamed_output(&mut self, text: &str) {
+        let mut buffer = self.readings.streamed_output.borrow_mut();
+        buffer.clear();
+        buffer.push_str(text);
+        trim_tool_output(&mut buffer);
+        self.output = (!buffer.trim().is_empty()).then(|| SharedString::from(buffer.as_str()));
+    }
+
+    fn append_streamed_output(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        let mut buffer = self.readings.streamed_output.borrow_mut();
+        if buffer.is_empty()
+            && let Some(output) = &self.output
+        {
+            buffer.push_str(output);
+        }
+        buffer.push_str(delta);
+        trim_tool_output(&mut buffer);
+        self.output = (!buffer.trim().is_empty()).then(|| SharedString::from(buffer.as_str()));
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -869,6 +900,7 @@ pub(crate) async fn probe_model_option(
         .await?;
     let session: schema::NewSessionResponse =
         serde_json::from_value(raw_session.clone()).context("reading the session/new response")?;
+    let session_id = session.session_id.clone();
     let config_options = session.config_options.as_deref().unwrap_or_default();
     let mut options = thread_options(config_options, session.modes.as_ref());
     if options
@@ -887,6 +919,33 @@ pub(crate) async fn probe_model_option(
     let model = options
         .into_iter()
         .find(|option| option.category == OptionCategory::Model);
+    let features = AgentFeatures::from_initialize(&agent.initialize);
+    let cleanup = async {
+        if features.delete {
+            sessions::request_delete(connection, session_id.0.as_ref()).await
+        } else if features.close {
+            connection
+                .request::<_, Value>(
+                    AGENT_METHOD_NAMES.session_close,
+                    serde_json::json!({"sessionId": session_id.0.as_ref()}),
+                )
+                .await
+                .map(|_| ())
+        } else {
+            Ok(())
+        }
+    };
+    let mut cleanup = Box::pin(cleanup);
+    for _ in 0..16 {
+        match futures::future::select(cleanup.as_mut(), Box::pin(smol::future::yield_now())).await {
+            futures::future::Either::Left((result, _)) => {
+                result.log_err();
+                break;
+            }
+            futures::future::Either::Right((_, _)) => {}
+        }
+    }
+    drop(cleanup);
     Ok(model)
 }
 
@@ -907,6 +966,7 @@ const LIVE_RATE_MIN_CHARS: u64 = 4;
 
 pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
+    user_images: HashMap<usize, Vec<Arc<Image>>>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -916,6 +976,7 @@ pub(in crate::thread) struct TranscriptState {
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
+    last_turn_failed: bool,
     thoughts_may_be_open: bool,
     streaming_text: Option<StreamingText>,
     assistant_message_id: Option<String>,
@@ -935,6 +996,7 @@ struct ChangedFileSource {
 struct JoiningMessage {
     id: usize,
     entry: usize,
+    send_now: bool,
 }
 
 /// Diffs a background task works on.
@@ -964,6 +1026,7 @@ pub struct AgentThread {
     /// What the agent has spent in this session, subagents included.
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
+    last_turn_failed: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
@@ -1015,6 +1078,7 @@ pub struct AgentThread {
     startup_model: Option<SharedString>,
     /// The stored session the thread starts with instead of a new one.
     restored_session: Option<PastSession>,
+    session_is_new: bool,
     show_running_session: Option<ShowRunningSession>,
     pub accepts_images: bool,
     /// Whether mentioned files can travel inside the prompt.
@@ -1036,11 +1100,10 @@ pub struct AgentThread {
     /// The message a new session starts with, which shows while the session is
     /// being opened.
     opening_prompt: Option<UserMessage>,
-    /// The first message of the conversation, whose images the transcript does not hold.
-    first_message: Option<UserMessage>,
     queue: MessageQueue,
     joining_messages: Vec<JoiningMessage>,
     next_joining_message: usize,
+    send_now_joining: bool,
     /// Images pasted for the next message, sent after its text.
     pending_images: Vec<Arc<Image>>,
     /// Subagents that run as child sessions, of this session or of each
@@ -1139,6 +1202,7 @@ impl AgentThread {
             .as_ref()
             .and_then(|session| session.title.clone());
         let has_agent_title = restored_title.is_some();
+        let has_restored_session = restored_session.is_some();
         let title = restored_title.unwrap_or_else(|| {
             crate::harness::session_title(prompt.as_ref().map(|prompt| prompt.text.as_ref()))
         });
@@ -1152,7 +1216,7 @@ impl AgentThread {
             has_agent_title,
             quota_unsupported: false,
             turn: None,
-            loading: Some(if restored_session.is_some() {
+            loading: Some(if has_restored_session {
                 Loading::Restored
             } else {
                 Loading::First
@@ -1173,6 +1237,7 @@ impl AgentThread {
             context: None,
             context_percent: None,
             credits: None,
+            last_turn_failed: false,
             turn_credits: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -1192,6 +1257,7 @@ impl AgentThread {
             client_version,
             startup_model: model,
             restored_session,
+            session_is_new: !has_restored_session,
             show_running_session: None,
             accepts_images: false,
             accepts_embedded_context: false,
@@ -1206,10 +1272,10 @@ impl AgentThread {
             thoughts_may_be_open: false,
             streaming_text: None,
             opening_prompt: None,
-            first_message: None,
             queue: MessageQueue::default(),
             joining_messages: Vec::new(),
             next_joining_message: 0,
+            send_now_joining: false,
             pending_images: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
@@ -1234,8 +1300,7 @@ impl AgentThread {
             _quota_timer: Task::ready(()),
         };
         if let Some(prompt) = prompt {
-            this.push_user_entry(prompt.text.clone());
-            this.first_message = Some(prompt.clone());
+            this.push_user_message(&prompt);
             this.opening_prompt = Some(prompt);
         }
         // Most changes are followed by a notification, which so tells of the
@@ -1362,7 +1427,7 @@ impl AgentThread {
         self.queue.resume();
         if self.can_start_turn() {
             self.start_turn(message, cx);
-        } else if self.turn_can_take(&message) {
+        } else if self.queue.is_empty() && self.turn_can_take(&message) {
             self.join_turn(message, cx);
         } else if self.awaits_opening_prompt() {
             self.show_user_message(&message, cx);
@@ -1385,6 +1450,16 @@ impl AgentThread {
         self.entries.push(ThreadEntry::User { text: text.into() });
     }
 
+    fn push_user_message(&mut self, message: &UserMessage) {
+        self.push_user_entry(message.text.clone());
+        let index = self.entries.len().saturating_sub(1);
+        self.entries.set_user_images(index, message.images.clone());
+    }
+
+    pub fn last_turn_failed(&self) -> bool {
+        self.last_turn_failed
+    }
+
     /// Shows a message and starts a turn with it.
     fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.show_user_message(&message, cx);
@@ -1398,7 +1473,17 @@ impl AgentThread {
         if self.supports_steering {
             self.steer(message, "promptRequired", cx);
         } else {
-            self.kiro_steer(message.text, cx);
+            self.kiro_steer(message, cx);
+        }
+    }
+
+    fn join_turn_now(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        self.show_user_message(&message, cx);
+        self.send_now_joining = true;
+        if self.supports_steering {
+            self.steer(message, "promptRequired", cx);
+        } else {
+            self.kiro_steer(message, cx);
         }
     }
 
@@ -1421,6 +1506,11 @@ impl AgentThread {
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         let prompt = self.prompt_blocks(&message, cx);
+        let steering = if idle_behavior == "followUp" {
+            serde_json::json!({"idleBehavior": "promptRequired", "queue": "followUp"})
+        } else {
+            serde_json::json!({"idleBehavior": idle_behavior})
+        };
         // Detached, so it holds the connection only while sending: an agent
         // that never answers must not stay running after its thread is gone.
         cx.spawn(async move |this, cx| {
@@ -1433,7 +1523,7 @@ impl AgentThread {
                 serde_json::json!({
                     "sessionId": session_id.0.as_ref(),
                     "prompt": prompt,
-                    "_meta": {"steering": {"idleBehavior": idle_behavior}},
+                    "_meta": {"steering": steering},
                 }),
             );
             drop(connection);
@@ -1465,9 +1555,11 @@ impl AgentThread {
     /// it or not.
     fn note_joining_message(&mut self) -> usize {
         self.next_joining_message += 1;
+        let send_now = std::mem::take(&mut self.send_now_joining);
         self.joining_messages.push(JoiningMessage {
             id: self.next_joining_message,
             entry: self.entries.len().saturating_sub(1),
+            send_now,
         });
         self.next_joining_message
     }
@@ -1490,12 +1582,26 @@ impl AgentThread {
         message: UserMessage,
         cx: &mut Context<Self>,
     ) {
+        let send_now = self
+            .joining_messages
+            .iter()
+            .any(|joining_message| joining_message.id == joining && joining_message.send_now);
         let Some(entry) = self.take_joining_message(joining) else {
             return;
         };
         self.remove_entry(entry);
-        self.queue.push(message);
-        self.run_waiting_work(cx);
+        if send_now {
+            self.queue.push_front(message);
+            self.queue.resume();
+            if self.can_start_turn() {
+                self.run_waiting_work(cx);
+            } else {
+                self.stop_turn(cx);
+            }
+        } else {
+            self.queue.push(message);
+            self.run_waiting_work(cx);
+        }
         cx.notify();
     }
 
@@ -1546,7 +1652,10 @@ impl AgentThread {
         else {
             return;
         };
-        self.turn = Some(RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join));
+        self.last_turn_failed = false;
+        let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
+        turn.message = Some(message.clone());
+        self.turn = Some(turn);
         self.streamed_output_chars = 0;
         self.turn_credits = None;
         self.note_sent_message(&message.text);
@@ -1605,11 +1714,21 @@ impl AgentThread {
             // The connection's end follows, which says why and ends the rest.
             return;
         }
-        let Some(turn) = self.turn.take() else {
+        let Some(mut turn) = self.turn.take() else {
             return;
         };
+        let failed = response.is_err();
+        self.last_turn_failed = failed;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.sent_messages.clear();
+        let visible = self.kiro_flush_visible_text();
+        if !visible.is_empty() {
+            self.end_open_thoughts();
+            self.streamed_output_chars = self
+                .streamed_output_chars
+                .saturating_add(visible.chars().count() as u64);
+            self.append_assistant_text(&visible, cx);
+        }
         self.flush_streamed_text(cx);
         self.end_thoughts();
         self.restore_effort(cx);
@@ -1647,6 +1766,7 @@ impl AgentThread {
             Ok(_) => kiro::commands::TurnOutcome::Finished,
             Err(_) => kiro::commands::TurnOutcome::Failed,
         };
+        let mut auth_failure = None;
         match response {
             Ok(response) => {
                 let notice = match response.stop_reason {
@@ -1677,23 +1797,46 @@ impl AgentThread {
                 if !turn.is_stopping() {
                     self.queue.pause();
                 }
-                // Kiro already showed why the turn failed; its prompt error
-                // only repeats it as "Internal error".
-                if !kiro_error_shown {
+                let message = format!("{error:#}");
+                if sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty() {
+                    self.opening_prompt = turn.message.take();
+                    auth_failure = Some(message);
+                } else if !kiro_error_shown {
+                    // Kiro already showed why the turn failed; its prompt error
+                    // only repeats it as "Internal error".
                     self.entries.push(ThreadEntry::Notice {
-                        text: format!("{error:#}").into(),
+                        text: message.into(),
                         is_error: true,
                     });
                 }
             }
         }
-        self.settle_status(cx);
-        cx.emit(ThreadEvent::TurnFinished);
+        let previous_status = self.status.clone();
+        if let Some(reason) = auth_failure {
+            self.status = ThreadStatus::Failed(reason.into());
+            cx.emit(ThreadEvent::StatusChanged);
+            cx.notify();
+        } else {
+            self.settle_status(cx);
+        }
+        if failed {
+            if self.status == previous_status {
+                cx.emit(ThreadEvent::StatusChanged);
+            }
+        } else {
+            cx.emit(ThreadEvent::TurnFinished);
+        }
         self.refresh_quota(cx);
         self.finish_kiro_turn(merge_outcome, prompt_entry, cx);
         self.run_waiting_work(cx);
         if self.harness == Harness::Omp {
-            self.schedule_omp_loop(cx);
+            if failed {
+                if self.pause_omp_loop() {
+                    cx.notify();
+                }
+            } else {
+                self.schedule_omp_loop(cx);
+            }
         }
     }
 
@@ -1703,18 +1846,22 @@ impl AgentThread {
         usage: Option<&schema::Usage>,
     ) -> Option<TurnStats> {
         let credits = self.turn_credits.take();
-        let cost = self
-            .cost
-            .as_ref()
-            .map(|cost| cost.amount - turn.cost_before.unwrap_or(0.))
-            .filter(|cost| *cost > 0.);
+        let cost = self.cost.as_ref().and_then(|cost| {
+            let before = match turn.cost_before {
+                Some(before) => before,
+                None if self.session_is_new => 0.,
+                None => return None,
+            };
+            let cost = cost.amount - before;
+            (cost > 0.).then_some(cost)
+        });
         // An agent that reports none of them would only add a line with the
         // time.
         if usage.is_none() && cost.is_none() && credits.is_none() {
             return None;
         }
         Some(TurnStats {
-            duration: turn.started.elapsed(),
+            duration: turn.active_duration(Instant::now()),
             input_tokens: usage.map(|usage| usage.input_tokens),
             output_tokens: usage.map(|usage| usage.output_tokens),
             cached_read_tokens: usage.and_then(|usage| usage.cached_read_tokens),
@@ -1841,16 +1988,15 @@ impl AgentThread {
         option_id: &str,
         value: SharedString,
         cx: &mut Context<Self>,
-        after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        after: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
         let Some(change) = self.change_option(option_id, value, None, cx) else {
-            after(self, cx);
+            after(self, true, cx);
             return;
         };
         cx.spawn(async move |this, cx| {
-            if change.await {
-                this.update(cx, after).ok();
-            }
+            let changed = change.await;
+            this.update(cx, |this, cx| after(this, changed, cx)).ok();
         })
         .detach();
     }
@@ -1983,7 +2129,10 @@ impl AgentThread {
             }
         }
         match result {
-            Ok(Some(config_options)) => self.replace_config_options(&config_options),
+            Ok(Some(config_options)) => {
+                self.replace_config_options(&config_options);
+                self.kiro_auto_approve(cx);
+            }
             Ok(None) => {}
             Err(error) => {
                 match self
@@ -2307,17 +2456,20 @@ impl AgentThread {
                 }
                 self.end_open_thoughts();
                 if let Some(text) = text_of(&chunk.content) {
-                    self.streamed_output_chars = self
-                        .streamed_output_chars
-                        .saturating_add(text.chars().count() as u64);
-                    // omp writes several messages in one turn, such as when
-                    // its background agents report back.
-                    let message_id = chunk.message_id.map(|id| id.0.to_string());
-                    if message_id.is_some() && message_id != self.assistant_message_id {
-                        self.assistant_message_id = message_id;
-                        self.push_assistant_text(&text, cx);
-                    } else {
-                        self.append_assistant_text(&text, cx);
+                    let text = self.kiro_visible_text(&text);
+                    if !text.is_empty() {
+                        self.streamed_output_chars = self
+                            .streamed_output_chars
+                            .saturating_add(text.chars().count() as u64);
+                        // omp writes several messages in one turn, such as when
+                        // its background agents report back.
+                        let message_id = chunk.message_id.map(|id| id.0.to_string());
+                        if message_id.is_some() && message_id != self.assistant_message_id {
+                            self.assistant_message_id = message_id;
+                            self.push_assistant_text(&text, cx);
+                        } else {
+                            self.append_assistant_text(&text, cx);
+                        }
                     }
                 }
             }
@@ -2463,6 +2615,7 @@ impl AgentThread {
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
                 self.replace_config_options(&update.config_options);
+                self.kiro_auto_approve(cx);
                 cx.notify();
             }
             SessionUpdate::SessionInfoUpdate(update) => {
@@ -2652,6 +2805,14 @@ impl AgentThread {
     }
 
     fn end_thoughts(&mut self) {
+        let replayed = matches!(
+            self.loading,
+            Some(Loading::Restored | Loading::Switch(_) | Loading::Reload(_))
+        );
+        self.end_thoughts_for(replayed);
+    }
+
+    pub(super) fn end_thoughts_for(&mut self, replayed: bool) {
         self.thoughts_may_be_open = false;
         self.entries.update_each(|entry| {
             let ThreadEntry::Thought {
@@ -2662,7 +2823,11 @@ impl AgentThread {
             else {
                 return false;
             };
-            *duration = Some(started.elapsed());
+            *duration = Some(if replayed {
+                Duration::ZERO
+            } else {
+                started.elapsed()
+            });
             true
         });
     }
@@ -2992,7 +3157,8 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
     );
     let tool_name = tool_name_of(tool_call.name.as_deref(), tool_call.meta.as_ref())
         .or_else(|| previous.and_then(|tool| tool.tool_name.clone()));
-    ToolEntry {
+    let output = output_of(&tool_call.content);
+    let mut tool = ToolEntry {
         id: tool_call.tool_call_id.0.to_string().into(),
         title: tool_call.title.into(),
         kind: tool_call.kind,
@@ -3003,13 +3169,18 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
             .map(|location| filesystem_path(location.path))
             .collect(),
         diffs,
-        output: output_of(&tool_call.content),
+        output: None,
         raw_output: tool_call.raw_output,
         raw_input: tool_call.raw_input,
         tool_name,
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
         readings: ToolReadings::default(),
+    };
+    if let Some(output) = output {
+        tool.replace_streamed_output(&output);
     }
+    apply_tool_output_meta(&mut tool, tool_call.meta.as_ref());
+    tool
 }
 
 /// A tool first heard of in a `tool_call_update`.
@@ -3051,7 +3222,14 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     if let Some(content) = &fields.content {
         tool.diffs = diffs_of(content, &tool.diffs);
-        tool.output = output_of(content);
+        if let Some(output) = output_of(content) {
+            tool.replace_streamed_output(&output);
+        } else if !content
+            .iter()
+            .any(|content| matches!(content, ToolCallContent::Terminal(_)))
+        {
+            tool.replace_streamed_output("");
+        }
     }
     if let Some(raw_output) = &fields.raw_output {
         tool.raw_output = Some(raw_output.clone());
@@ -3062,6 +3240,41 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     if let Some(name) = tool_name_of(fields.name.as_deref(), update.meta.as_ref()) {
         tool.tool_name = Some(name);
     }
+    apply_tool_output_meta(tool, update.meta.as_ref());
+}
+
+fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
+    let Some(meta) = meta else {
+        return;
+    };
+    let data = |key: &str| {
+        let value = meta.get(key)?;
+        value
+            .get("data")
+            .and_then(Value::as_str)
+            .or_else(|| value.as_str())
+    };
+    if let Some(output) = data("terminal_output") {
+        tool.replace_streamed_output(output);
+    } else if let Some(delta) = data("terminal_output_delta") {
+        tool.append_streamed_output(delta);
+    }
+    if let Some(delta) = data("mcp_output_delta") {
+        tool.append_streamed_output(delta);
+    }
+}
+
+const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+fn trim_tool_output(output: &mut String) {
+    if output.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return;
+    }
+    let mut start = output.len() - MAX_TOOL_OUTPUT_BYTES;
+    while !output.is_char_boundary(start) {
+        start += 1;
+    }
+    output.drain(..start);
 }
 
 /// Agents send a tool's whole content with every update, so a diff whose

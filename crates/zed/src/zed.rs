@@ -151,6 +151,9 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    cx.set_global(workspace::ConfirmStoppingAgents(
+        agents_window::confirm_stopping_agents,
+    ));
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]
@@ -6080,6 +6083,35 @@ mod tests {
             !cx.has_pending_prompt(),
             "it is asked once and goes no further"
         );
+
+        let mut will_restart = cx.expect_restart();
+        cx.update(|cx| cx.dispatch_action(&workspace::Reload));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?")
+        );
+        assert!(cx.is_window_on_screen(agents), "the question shows");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            will_restart.try_recv(),
+            Ok(None),
+            "reload does not restart while the agent runs"
+        );
+        assert_eq!(cx.windows().len(), 2, "the app stays open");
+        assert!(cx.is_window_on_screen(agents), "the agent stays");
+
+        cx.update(|cx| cx.dispatch_action(&workspace::Reload));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?"),
+            "the agent still runs"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
 
         cx.update(|cx| cx.dispatch_action(&Quit));
         cx.run_until_parked();

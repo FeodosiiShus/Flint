@@ -819,6 +819,42 @@ async fn a_turns_footer_copies_its_answer_and_leads_to_its_prompt(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn the_transcript_does_not_jump_when_the_font_size_changes(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let entries = (0..6)
+        .flat_map(|index| {
+            [
+                user(&format!("prompt {index}")),
+                answer(&"Some text.\n\n".repeat(30), cx),
+            ]
+        })
+        .collect();
+    push_entries(&view, cx, entries);
+    draw(cx);
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(2, cx));
+    });
+    draw(cx);
+    draw(cx);
+
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size + px(4.)));
+    draw(cx);
+    draw(cx);
+    let top_row = assert_bounds(cx, "timeline-row-2");
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., 10.);
+    draw(cx);
+    let moved = assert_bounds(cx, "timeline-row-2");
+    assert_eq!(
+        moved.top(),
+        top_row.top() + px(10.),
+        "the row at the top moved by 10 px"
+    );
+}
+
+#[gpui::test]
 async fn keys_scroll_the_transcript(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
@@ -985,6 +1021,23 @@ async fn the_rows_menu_copies_and_scrolls(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         assert!(view.timeline.read(cx).list.is_following_tail())
     });
+
+    let edit = edit_tool("edit-diff", "/code/app/a.rs", 2);
+    push_entries(&view, cx, vec![edit]);
+    draw(cx);
+    right_click(cx, "timeline-row-content-5");
+    click_at(cx, "MENU_ITEM-Copy Output");
+    let diff = copied(cx).expect("the diff is copied");
+    assert!(diff.contains("+line 0\n+line 1\n"), "{diff}");
+
+    let no_body = read_tool(99, ToolCallStatus::Completed);
+    push_entries(&view, cx, vec![no_body]);
+    draw(cx);
+    right_click(cx, "timeline-row-content-6");
+    assert!(
+        !has_bounds(cx, "MENU_ITEM-Copy Output"),
+        "a tool with no body offers no Copy Output"
+    );
 }
 
 // Tool calls, notices and failures
@@ -1038,6 +1091,82 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
         })
         .expect("the window is open");
     assert_eq!(title, "/code/app/b.rs");
+}
+
+#[gpui::test]
+async fn a_permission_card_for_an_edit_names_the_file_before_it_is_allowed(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "edit", "title": "Edit files", "kind": "edit",
+                        "status": "pending", "content": [
+                            {"type": "diff", "path": "/code/app/src/main.rs",
+                                "oldText": "old\n", "newText": "new\n"}]},
+                    "options": permission_options(),
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "permission-card-0"));
+    assert_bounds(cx, "tool-edit-0-file");
+
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let card = assert_bounds(cx, "permission-card-0");
+    let path = assert_bounds(cx, "permission-\"ask-1\"-0-file");
+    assert!(card.contains(&path.center()));
+}
+
+#[gpui::test]
+async fn an_expanded_edit_card_leaves_out_redundant_output(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let mut repeated = edit_tool("repeat", "/code/app/a.rs", 2);
+    if let ThreadEntry::Tool(tool) = &mut repeated {
+        tool.output = Some("[a.rs]\n1:line 0\n2:line 1".into());
+    }
+    let mut succeeded = edit_tool("success", "/code/app/b.rs", 2);
+    if let ThreadEntry::Tool(tool) = &mut succeeded {
+        tool.output = Some("Replaced text in /code/app/b.rs".into());
+    }
+    push_entries(&view, cx, vec![repeated, succeeded]);
+    draw(cx);
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "diff-card");
+    assert!(
+        !has_bounds(cx, "thread-output"),
+        "the diff already shows the new content"
+    );
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
+    assert_bounds(cx, "diff-card");
+    assert!(
+        !has_bounds(cx, "thread-output"),
+        "the diff already says the edit succeeded"
+    );
 }
 
 #[gpui::test]
@@ -1119,6 +1248,30 @@ fn session_options() -> Value {
          "currentValue": "low",
          "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
     ])
+}
+
+#[gpui::test]
+async fn the_model_list_scrolls_to_a_current_model_far_down(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = (0..60)
+        .map(|index| {
+            json!({
+                "value": format!("anthropic/model-{index}"),
+                "name": format!("Model {index}"),
+            })
+        })
+        .collect::<Vec<_>>();
+    let launcher = agent(
+        json!([]),
+        json!([{
+            "id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "anthropic/model-55", "options": options,
+        }]),
+    );
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_popover(cx, "thread-model-picker");
+    draw(cx);
+    assert_bounds(cx, "model-choice-anthropic/model-55");
 }
 
 #[gpui::test]
@@ -1249,11 +1402,22 @@ async fn the_context_ring_tells_its_numbers(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn cmd_period_stops_the_turn(cx: &mut TestAppContext) {
     let app_state = init(cx);
+    {
+        let launcher = careful_agent(Value::Null);
+        let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("cmd-.");
+        cx.run_until_parked();
+        assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    }
+
     let launcher = careful_agent(Value::Null);
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
-    cx.simulate_keystrokes("cmd-.");
+    focus_transcript(cx);
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(requests(&launcher, "session/cancel").len(), 1);
 }
@@ -1557,9 +1721,32 @@ async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     click_at(cx, "kiro-panel-toggle");
     assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
+    let mut tab_bar = None;
+    let mut body_height = None;
     for tab in KiroTab::ALL.into_iter().rev() {
         click_at(cx, &format!("kiro-tab-{}", tab.label()));
         assert_eq!(kiro_tab(&view, cx), Some(tab));
+        draw(cx);
+        let bar = assert_bounds(cx, "kiro-tab-Context");
+        let body = assert_bounds(cx, "kiro-panel-body");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            body.top() >= px(0.) && body.bottom() <= viewport.height,
+            "the body stays in the window on {tab:?}"
+        );
+        if let Some(previous) = &tab_bar {
+            assert_eq!(&bar, previous, "the tab bar stays put on {tab:?}");
+        } else {
+            tab_bar = Some(bar);
+        }
+        if let Some(previous) = &body_height {
+            assert_eq!(
+                &body.size.height, previous,
+                "the body keeps one height on {tab:?}"
+            );
+        } else {
+            body_height = Some(body.size.height);
+        }
     }
     let shown = requests(&launcher, "_kiro/session/context");
     assert_eq!(shown.len(), 2, "each visit reads the context again");
@@ -1708,6 +1895,14 @@ async fn kiros_tools_tab_switches_trust_and_settings(cx: &mut TestAppContext) {
     let launcher = kiro();
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     open_kiro(KiroTab::Tools, cx);
+    draw(cx);
+    for selector in ["kiro-trust-all", "kiro-setting-memoryReflection"] {
+        let row = assert_bounds(cx, selector);
+        assert!(
+            row.size.width > px(80.),
+            "{selector} draws its label beside the switch"
+        );
+    }
     let trusts = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, cx| {
             view.thread

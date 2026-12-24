@@ -36,6 +36,7 @@ pub use autosave::AutosaveTrigger;
 use autosave::IdleAutosave;
 pub use background_image::{
     ClearBackgroundImage, SelectBackgroundImage, SelectEmptyFrameBackgroundImage,
+    release_background_images_of, show_background_images_of,
 };
 pub use background_tasks::BackgroundTaskProgress;
 use background_tasks::BackgroundTasks;
@@ -9622,6 +9623,10 @@ pub struct AgentsWindowHandle(pub AnyWindowHandle);
 
 impl Global for AgentsWindowHandle {}
 
+pub struct ConfirmStoppingAgents(pub fn(&mut App) -> Task<bool>);
+
+impl Global for ConfirmStoppingAgents {}
+
 /// The [`OpenOptions::replace_window`] for a window the user opens from the active one.
 pub fn window_to_replace(cx: &App) -> Option<AnyWindowHandle> {
     let AgentsWindowHandle(agents_window) = cx.try_global()?;
@@ -10267,6 +10272,16 @@ pub fn reload(cx: &mut App) {
             if answer != 0 {
                 return anyhow::Ok(());
             }
+        }
+
+        let confirm_stopping_agents = cx.update(|cx| {
+            cx.try_global::<ConfirmStoppingAgents>()
+                .map(|confirmation| confirmation.0)
+        });
+        if let Some(confirm_stopping_agents) = confirm_stopping_agents
+            && !cx.update(confirm_stopping_agents).await
+        {
+            return anyhow::Ok(());
         }
 
         if !prepare_windows_to_quit(&workspace_windows, cx).await {
@@ -15187,7 +15202,12 @@ mod tests {
                 workspace.close_panel::<TestPanel>(window, cx)
             });
         };
-        let ways_to_close: [&dyn Fn(&mut VisualTestContext); 2] = [&press_key, &close_panel];
+        let panel = panels[0].clone();
+        let emit_close = move |cx: &mut VisualTestContext| {
+            panel.update(cx, |_, cx| cx.emit(PanelEvent::Close));
+        };
+        let ways_to_close: [&dyn Fn(&mut VisualTestContext); 3] =
+            [&press_key, &close_panel, &emit_close];
         for close in ways_to_close {
             cx.dispatch_action(ToggleLeftDock);
             draw_after(Duration::from_millis(400), cx);

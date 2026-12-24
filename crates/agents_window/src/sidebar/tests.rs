@@ -6,7 +6,7 @@ use workspace::AppState;
 
 use super::*;
 use crate::{
-    AgentsWindow, NewAgentSession, SESSION_HEADER_HEIGHT, SIDEBAR_WIDTH_SAVE_DELAY,
+    AgentsWindow, NewAgentSession, SIDEBAR_WIDTH_SAVE_DELAY,
     acp::{
         AgentCommand,
         tests::{FakeAgentHandle, FakeLauncher, method},
@@ -353,10 +353,14 @@ async fn hovering_a_working_row_offers_stop_and_an_idle_one_archive(cx: &mut Tes
 #[gpui::test]
 async fn resting_on_a_row_shows_its_whole_title(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    let id = window.add(
-        "/code/app",
-        "explain how the renderer batches glyphs across every window",
-    );
+    let prompt = "explain how the renderer batches glyphs across every window and keeps every word of the title";
+    let id = window.add("/code/app", prompt);
+    window.sidebar().read_with(&window.cx, |sidebar, _| {
+        assert_eq!(
+            sidebar.summary(id).expect("summarised").title.as_ref(),
+            prompt
+        );
+    });
     window.hover(&format!("agent-session-row-{id}"));
     window
         .cx
@@ -637,9 +641,9 @@ async fn the_sidebar_hides_and_comes_back(cx: &mut TestAppContext) {
     window.click("hide-agents-sidebar");
     assert_eq!(window.bounds("agents-window-sidebar"), None);
     assert!(window.stored(crate::SIDEBAR_HIDDEN_KEY).is_some());
-    let content = window.expect_bounds("agents-window-content");
+    let title_row = window.expect_bounds("agents-title-row");
     let button = window.expect_bounds("show-agents-sidebar");
-    assert!(content.contains(&button.center()));
+    assert!(title_row.contains(&button.center()));
     window.view.read_with(&window.cx, |this, _| {
         assert!(!this.hidden_sidebar_wants_attention);
     });
@@ -895,20 +899,24 @@ async fn times_redraw_the_sidebar_only_when_one_reads_differently(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn the_title_strip_is_level_with_the_editors_title_bar(cx: &mut TestAppContext) {
+async fn the_title_row_is_level_with_the_editors_title_bar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.add("/code/app", "work");
     window.draw();
-    let (extent, gap) = window.cx.update(|window, cx| {
-        (
-            platform_title_bar::title_bar_extent(window, cx),
-            ui::IslandMetrics::current(cx).gap,
-        )
-    });
-    let header = window.expect_bounds("agents-session-header");
-    assert_eq!(header.bottom(), extent);
-    assert_eq!(header.bottom(), gap + px(SESSION_HEADER_HEIGHT));
-    for selector in ["new-agent-session", "hide-agents-sidebar", "toggle-review"] {
+    let extent = window
+        .cx
+        .update(|window, cx| platform_title_bar::title_bar_extent(window, cx));
+    let title_row = window.expect_bounds("agents-title-row");
+    assert_eq!(title_row.bottom(), extent);
+    for island in ["agents-window-sidebar", "thread-island"] {
+        assert_eq!(window.expect_bounds(island).top(), extent, "{island}");
+    }
+    for selector in [
+        "new-agent-session",
+        "hide-agents-sidebar",
+        "agents-session-header",
+        "toggle-review",
+    ] {
         let center = window.expect_bounds(selector).center();
         assert!(
             (center.y - extent / 2.).abs() <= px(1.),

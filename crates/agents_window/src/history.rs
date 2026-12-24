@@ -6,7 +6,8 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
-    CloseButton, CloseButtonSize, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _,
+    prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -430,6 +431,35 @@ impl HistoryView {
         }
     }
 
+    fn row_menu(
+        &self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let history = cx.weak_entity();
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let open = history.clone();
+            let restore = history.clone();
+            let delete = history.clone();
+            menu.entry("Open", None, move |_, cx| {
+                open.update(cx, |this, cx| this.request(HistoryEvent::Open(id), cx))
+                    .ok();
+            })
+            .entry("Restore", None, move |_, cx| {
+                restore
+                    .update(cx, |this, cx| this.request(HistoryEvent::Restore(id), cx))
+                    .ok();
+            })
+            .separator()
+            .entry("Delete", None, move |_, cx| {
+                delete
+                    .update(cx, |this, cx| this.request(HistoryEvent::Delete(id), cx))
+                    .ok();
+            })
+        })
+    }
+
     fn render_session(
         &self,
         row: &HistoryRow,
@@ -462,13 +492,22 @@ impl HistoryView {
                 this.action_slot(self.render_actions(id, row.is_archived, cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.request(HistoryEvent::Open(id), cx)));
+        let history = cx.weak_entity();
         div()
             .px_2()
             .pb_px()
             .child(
-                div()
-                    .debug_selector(move || format!("agents-history-row-{id}"))
-                    .child(item),
+                right_click_menu(SharedString::from(format!("agents-history-row-menu-{id}")))
+                    .trigger(move |_, _, _| {
+                        div()
+                            .debug_selector(move || format!("agents-history-row-{id}"))
+                            .child(item)
+                    })
+                    .maybe_menu(move |window, cx| {
+                        history
+                            .update(cx, |this, cx| this.row_menu(id, window, cx))
+                            .ok()
+                    }),
             )
             .into_any_element()
     }

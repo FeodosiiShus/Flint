@@ -97,7 +97,7 @@ enum Step {
         #[serde(default)]
         frames: Option<u32>,
     },
-    /// Saves every window of the app as `<name>.png`, or `<name>-<n>.png` when there are several,
+    /// Saves every shown window of the app as `<name>.png`, or `<name>-<n>.png` when there are several,
     /// after drawing `frames` frames (3 by default). Consecutive captures with `frames: 1` record
     /// a transition frame by frame, which shows flicker.
     Capture {
@@ -456,7 +456,12 @@ async fn capture_windows(name: &str, frames: u32, output: &Path, cx: &mut AsyncA
     // The last frame reaches the window server when Core Animation commits it at the end of this
     // run loop pass, so the capture waits for the next one.
     cx.background_executor().timer(FRAME_INTERVAL).await;
-    let windows = cx.update(|cx| cx.windows());
+    let mut windows = cx.update(|cx| cx.windows());
+    windows.retain(|window| {
+        window
+            .update(cx, |_, window, _| window.displaced_by().is_none())
+            .unwrap_or(false)
+    });
     for (index, window) in windows.iter().enumerate() {
         let image = window.update(cx, |_, window, _| window.capture_composited_image())??;
         let file_name = if windows.len() == 1 {

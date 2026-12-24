@@ -947,6 +947,44 @@ async fn choosing_another_base_forgets_a_failed_fetch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_worktree_form_problem_is_shown_once_and_clears_when_edited(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    let form = test.show_form().await;
+    form.update_in(&mut test.cx, |form, window, cx| {
+        form.branch_name_editor()
+            .update(cx, |editor, cx| editor.set_text("main", window, cx));
+    });
+    test.cx.run_until_parked();
+    form.read_with(&test.cx, |form, cx| {
+        assert!(
+            form.shown_branch_problem(cx)
+                .as_deref()
+                .is_some_and(|problem| problem.contains("already exists"))
+        );
+    });
+    test.view.update_in(&mut test.cx, |this, window, cx| {
+        this.start_session(&StartSession, window, cx);
+    });
+    test.cx.run_until_parked();
+    assert!(
+        test.error()
+            .as_deref()
+            .is_some_and(|error| error.contains("already exists")),
+        "the form keeps the problem until the field changes"
+    );
+    form.update_in(&mut test.cx, |form, window, cx| {
+        form.branch_name_editor()
+            .update(cx, |editor, cx| editor.set_text("agent", window, cx));
+    });
+    test.wait("the error clears", |this, _| this.error.is_none())
+        .await;
+    form.read_with(&test.cx, |form, cx| {
+        assert_eq!(form.shown_branch_problem(cx), None);
+    });
+}
+
+#[gpui::test]
 async fn switching_to_an_existing_branch_forgets_a_failed_fetch(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut test = failed_default_fetch(&fixture, cx).await;

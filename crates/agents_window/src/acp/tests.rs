@@ -812,6 +812,7 @@ fn every_request_but_a_prompt_has_a_time_limit() {
         "session/close",
         "authenticate",
         "_session/steering",
+        "_session/steer",
     ]
     .map(|method| (method, request_timeout(method).map(|limit| limit.as_secs())));
     assert_eq!(
@@ -830,7 +831,8 @@ fn every_request_but_a_prompt_has_a_time_limit() {
             ("session/set_mode", Some(20)),
             ("session/close", Some(60)),
             ("authenticate", Some(600)),
-            ("_session/steering", Some(60)),
+            ("_session/steering", None),
+            ("_session/steer", None),
         ]
     );
 }
@@ -892,6 +894,8 @@ acp_ext_timeout!(acp_ext_timeout_session_resume, "session/resume", Some(120));
 acp_ext_timeout!(acp_ext_timeout_session_list, "session/list", Some(20));
 acp_ext_timeout!(acp_ext_timeout_omp_usage, "_omp/usage", Some(20));
 acp_ext_timeout!(acp_ext_timeout_prompt, "session/prompt", None);
+acp_ext_timeout!(acp_ext_timeout_steering, "_session/steering", None);
+acp_ext_timeout!(acp_ext_timeout_steer, "_session/steer", None);
 acp_ext_timeout!(acp_ext_timeout_compact, "_kiro/session/compact", Some(600));
 acp_ext_timeout!(acp_ext_timeout_set_mode, "session/set_mode", Some(20));
 acp_ext_timeout!(acp_ext_timeout_set_model, "session/set_model", Some(20));
@@ -1266,13 +1270,13 @@ async fn acp_ext_initialize_sends_client_meta(cx: &mut TestAppContext) {
     let sent = launcher.agent().received.lock()[0].clone();
     assert_eq!(
         sent["params"]["clientCapabilities"]["_meta"],
-        json!({"custom": {"flag": true}})
+        json!({"custom": {"flag": true}, "terminal_output_delta": true})
     );
     assert_eq!(sent["params"]["clientInfo"]["title"], "Flint");
 }
 
 #[gpui::test]
-async fn acp_ext_initialize_without_meta_has_no_meta(cx: &mut TestAppContext) {
+async fn acp_ext_initialize_advertises_terminal_output_delta(cx: &mut TestAppContext) {
     let launcher = FakeLauncher::new(|message, agent| {
         if method(message) == Some("initialize") {
             agent.respond(&message["id"], json!({"protocolVersion": 1}));
@@ -1281,12 +1285,9 @@ async fn acp_ext_initialize_without_meta_has_no_meta(cx: &mut TestAppContext) {
     let (connection, _events) = connect(&launcher, cx);
     connection.initialize("1.0.0".into(), None).await.unwrap();
     let sent = launcher.agent().received.lock()[0].clone();
-    let capability = &sent["params"]["clientCapabilities"];
-    assert!(
-        capability
-            .get("_meta")
-            .map(|meta| meta.is_null())
-            .unwrap_or(true)
+    assert_eq!(
+        sent["params"]["clientCapabilities"]["_meta"],
+        json!({"terminal_output_delta": true})
     );
 }
 

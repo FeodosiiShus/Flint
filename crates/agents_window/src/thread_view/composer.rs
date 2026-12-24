@@ -16,9 +16,8 @@ use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, deferred, linear_color_stop, linear_gradient, px,
-    rems,
+    HighlightStyle, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -36,7 +35,7 @@ use super::{
         format_cost, format_credits, format_duration, format_rate, format_tokens, live_rate_label,
     },
     image_paste::PastedImage,
-    model_picker::ModelPickerDelegate,
+    model_picker::{ModelPickerDelegate, model_button_label},
     named,
     omp_panel::OmpTab,
     permission_prompts::{PermissionPrompts, is_in_transcript},
@@ -45,7 +44,7 @@ use super::{
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
-    SendMessage, StopTurn, composer_card,
+    COMPOSER_CONTROL_RADIUS, SendMessage, StopTurn, composer_card,
     harness::Harness,
     text_style::{AgentText, text_field},
     thread::{
@@ -60,6 +59,9 @@ use crate::{
 /// How high the details of a permission get above the composer before they scroll, so that its
 /// answers stay in sight.
 const MAX_PERMISSION_DETAILS_HEIGHT: Rems = rems(18.);
+
+const TRANSCRIPT_FADE_HEIGHT: Pixels = px(24.);
+const TRANSCRIPT_FADE_STEPS: usize = 12;
 
 const CONTEXT_RING_SIZE: Pixels = px(16.);
 /// From here on the agent soon has to forget something.
@@ -667,7 +669,10 @@ impl ComposerArea {
                         }))
                     })
                     .trigger_with_tooltip(
-                        option_trigger("model-picker-trigger", option.current_name()),
+                        option_trigger(
+                            "model-picker-trigger",
+                            model_button_label(&option.choices, &option.current).text(),
+                        ),
                         Tooltip::text(tooltip),
                     )
                     .anchor(gpui::Anchor::BottomLeft),
@@ -698,6 +703,7 @@ impl ComposerArea {
                 this.child(
                     IconButton::new("send-message", icon)
                         .style(ButtonStyle::Filled)
+                        .corner_radius(COMPOSER_CONTROL_RADIUS)
                         .disabled(!self.can_send(cx))
                         .aria_label(title)
                         .tooltip(Tooltip::for_action_title(title, &SendMessage))
@@ -710,6 +716,7 @@ impl ComposerArea {
                 this.child(
                     IconButton::new("stop-turn", IconName::Stop)
                         .style(ButtonStyle::Filled)
+                        .corner_radius(COMPOSER_CONTROL_RADIUS)
                         .icon_color(Color::Error)
                         .aria_label("Stop")
                         .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
@@ -850,6 +857,7 @@ impl ComposerArea {
         let thread = self.thread.read(cx);
         let status: SharedString = match &thread.status {
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
+            ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),
             ThreadStatus::Working { since } => {
                 format!("Working {}", format_duration(since.elapsed())).into()
@@ -1114,18 +1122,20 @@ impl Render for ComposerArea {
             .min_w_0()
             .max_h(self.max_height.get())
             .items_stretch()
+            .relative()
             .block_mouse_except_scroll()
-            .bg(scroll_edge(cx.theme().colors().editor_background))
+            .child(transcript_edge())
             .child(
                 v_flex()
+                    .relative()
                     .mx_auto()
                     .w_full()
                     .min_w_0()
                     .min_h_0()
                     .max_w(px(TIMELINE_WIDTH))
-                    .px_6()
-                    .pt_2()
-                    .pb_3()
+                    .px_4()
+                    .pt(TRANSCRIPT_FADE_HEIGHT)
+                    .pb_2()
                     .gap_2()
                     .debug_selector(|| "thread-composer-column".into())
                     .when(!cards.is_empty(), |this| {
@@ -1148,7 +1158,7 @@ impl Render for ComposerArea {
                                 ),
                         )
                     })
-                    .children(suggestions.map(|suggestions| div().flex_none().child(suggestions)))
+                    .children(suggestions.map(|suggestions| v_flex().min_h_0().child(suggestions)))
                     .child(div().relative().flex_none().child(composer).children(
                         leaving_panel.map(|panel| {
                             // Closed, it has no room of its own any more: it fades out where
@@ -1169,21 +1179,34 @@ impl Render for ComposerArea {
     }
 }
 
-/// The fade behind the composer: the timeline's last lines dissolve into the content's colour
-/// as they scroll under it, so the footer below the composer stays readable, as macOS 26 fades
-/// content under a bottom bar.
-fn scroll_edge(content_background: Hsla) -> gpui::Background {
-    linear_gradient(
-        180.,
-        linear_color_stop(
-            Hsla {
-                a: 0.,
-                ..content_background
-            },
-            0.,
-        ),
-        linear_color_stop(content_background, 1.),
-    )
+/// The fade behind the composer: the timeline's last lines dissolve into the island as they
+/// scroll under it, so the cards, the gaps between them and the footer stay readable, as
+/// macOS 26 fades content under a bottom bar.
+fn transcript_edge() -> impl IntoElement {
+    let step_height = TRANSCRIPT_FADE_HEIGHT / TRANSCRIPT_FADE_STEPS as f32;
+    div()
+        .absolute()
+        .inset_0()
+        .children((0..TRANSCRIPT_FADE_STEPS).map(move |step| {
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .top(step_height * step as f32)
+                .h(step_height)
+                .child(ui::fading_island_cover_layer(
+                    (step + 1) as f32 / (TRANSCRIPT_FADE_STEPS + 1) as f32,
+                ))
+        }))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .top(TRANSCRIPT_FADE_HEIGHT)
+                .bottom_0()
+                .child(ui::island_cover_layer()),
+        )
 }
 
 fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption> {

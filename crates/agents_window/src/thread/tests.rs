@@ -462,6 +462,66 @@ async fn messages_sent_during_a_turn_wait_for_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn messages_sent_while_a_session_starts_keep_their_order(cx: &mut TestAppContext) {
+    let pending_session = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_session = pending_session.clone();
+        move |message, agent| match method(message) {
+            Some("initialize") => agent.respond(
+                &message["id"],
+                json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+            ),
+            Some("session/new") => *pending_session.lock() = Some(message["id"].clone()),
+            Some("_session/steering") => {
+                agent.respond(&message["id"], json!({"outcome": "injected"}))
+            }
+            _ => {}
+        }
+    }));
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.send("one".into(), cx);
+        thread.send("two".into(), cx);
+    });
+    cx.run_until_parked();
+    let session_new = pending_session.lock().clone().expect("a session starts");
+    launcher
+        .agent()
+        .respond(&session_new, json!({"sessionId": "session-1"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+
+    thread.update(cx, |thread, cx| {
+        thread.send("three".into(), cx);
+        thread.send("four".into(), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        requests(&launcher, "_session/steering").is_empty(),
+        "messages behind the waiting one do not join the turn"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: one"]);
+    });
+
+    for expected in 0..4 {
+        let prompts = requests(&launcher, "session/prompt");
+        assert_eq!(prompts.len(), expected + 1);
+        launcher
+            .agent()
+            .respond(&prompts[expected]["id"], json!({"stopReason": "end_turn"}));
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            summary(thread),
+            ["user: one", "user: two", "user: three", "user: four"]
+        );
+    });
+}
+
+#[gpui::test]
 async fn options_change_through_the_agent_and_roll_back_on_failure(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| {});
     let thread = start(&launcher, None, None, cx);
@@ -665,24 +725,11 @@ fn omp_agent(
     Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
-            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
-            Some("session/new") => agent.respond(
+            Some("initialize") => agent.respond(
                 id,
-                json!({
-                    "sessionId": "session-1",
-                    "configOptions": [{
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": "openai-codex/gpt-6.3-astra",
-                        "options": [
-                            {"value": "openai-codex/gpt-6.3-astra", "name": "GPT-6.3 Astra"},
-                            {"value": "anthropic/claude-opus-4-5", "name": "Claude Opus 4.5"},
-                        ],
-                    }],
-                }),
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
             ),
+            Some("session/new" | "session/load") => agent.respond(id, omp_session()),
             Some("_omp/usage") => agent.respond(
                 id,
                 json!({"reports": [{
@@ -698,6 +745,23 @@ fn omp_agent(
             _ => {}
         }
     }))
+}
+
+fn omp_session() -> Value {
+    json!({
+        "sessionId": "session-1",
+        "configOptions": [{
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "openai-codex/gpt-6.3-astra",
+            "options": [
+                {"value": "openai-codex/gpt-6.3-astra", "name": "GPT-6.3 Astra"},
+                {"value": "anthropic/claude-opus-4-5", "name": "Claude Opus 4.5"},
+            ],
+        }],
+    })
 }
 
 #[gpui::test]
@@ -761,6 +825,84 @@ async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
         methods.iter().any(|method| method == "_omp/usage"),
         "{methods:?}"
     );
+
+    let restored_launcher = omp_agent(|message, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "usage_update", "used": 21000, "size": 272000,
+                "cost": {"amount": 0.21, "currency": "USD"}}),
+        );
+        agent.respond(
+            &message["id"],
+            json!({"stopReason": "end_turn", "usage": {
+                "inputTokens": 18000, "outputTokens": 70, "cachedReadTokens": 18000,
+                "totalTokens": 18070,
+            }}),
+        );
+    });
+    let restored = cx.new(|cx| {
+        AgentThread::restore(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                client_version: "0.0.0".into(),
+            },
+            PastSession {
+                id: "session-1".into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("explore".into()),
+                updated_at: None,
+            },
+            restored_launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    restored.update(cx, |thread, cx| thread.send("explore again".into(), cx));
+    cx.run_until_parked();
+    restored.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.cost,
+            Some(SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            })
+        );
+        let turn = thread.last_turn.clone().expect("the turn's numbers");
+        assert_eq!(turn.input_tokens, Some(18000));
+        assert_eq!(turn.cost, None);
+    });
+}
+
+#[gpui::test]
+async fn an_omp_loop_pauses_after_a_failed_turn(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.fail(&message["id"], "overloaded");
+        }
+    });
+    let thread = start_harness(Harness::Omp, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/loop 2 go".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.scheduling.loop_paused);
+        assert_eq!(
+            thread.omp.scheduling.loop_status().as_deref(),
+            Some("Loop paused · 2 of 2 iterations remaining")
+        );
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
 }
 
 #[gpui::test]
@@ -931,7 +1073,7 @@ async fn an_empty_todo_list_clears_the_plan(cx: &mut TestAppContext) {
 
 /// An agent whose `initialize` and `session/new` answers are given, and that
 /// hands every other request to `on_request`.
-fn scripted_agent(
+pub(super) fn scripted_agent(
     initialize: Value,
     session: Value,
     on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
@@ -979,6 +1121,72 @@ async fn flint_offers_to_show_notices(cx: &mut TestAppContext) {
             .get("terminal")
             .is_none_or(|terminal| terminal == false)
     );
+}
+
+#[gpui::test]
+async fn tool_output_streams_from_terminal_meta_once(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1"}),
+        |message, agent| {
+            if method(message) == Some("session/prompt") {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "cmd", "title": "Run",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+                for delta in ["one\n", "two\n"] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd",
+                            "_meta": {"terminal_output_delta": {"data": delta, "terminal_id": "cmd"}}}),
+                    );
+                }
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd",
+                        "status": "completed",
+                        "content": [{"type": "content",
+                            "content": {"type": "text", "text": "one\ntwo\n"}}],
+                        "_meta": {"terminal_exit": {"exit_code": 0, "signal": null, "terminal_id": "cmd"}}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "snap", "title": "Snap",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "snap",
+                        "_meta": {"terminal_output": {"data": "hello\n", "terminal_id": "snap"}}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "snap",
+                        "_meta": {"terminal_output_delta": {"data": "world\n", "terminal_id": "snap"}}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "snap",
+                        "status": "completed",
+                        "content": [{"type": "terminal", "terminalId": "snap"}]}),
+                );
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        },
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("run"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.tool("cmd").and_then(|tool| tool.output.as_deref()),
+            Some("one\ntwo\n")
+        );
+        assert_eq!(
+            thread.tool("snap").and_then(|tool| tool.output.as_deref()),
+            Some("hello\nworld\n")
+        );
+    });
 }
 
 #[gpui::test]
@@ -1358,6 +1566,46 @@ async fn messages_during_a_turn_join_it_when_the_agent_steers(cx: &mut TestAppCo
             summary(thread),
             ["user: first", "user: also check the tests"]
         );
+    });
+}
+
+#[gpui::test]
+async fn a_slow_steered_message_is_not_sent_again(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let pending_steer = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        {
+            let pending_steer = pending_steer.clone();
+            move |message, _| *pending_steer.lock() = Some(message["id"].clone())
+        },
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "_session/steering").len(), 1);
+
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    let steer = pending_steer.lock().clone().expect("the steer waits");
+    launcher
+        .agent()
+        .respond(&steer, json!({"outcome": "injected"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first", "user: second"]);
+        assert!(thread.queue().is_empty());
+    });
+
+    let first_turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&first_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first", "user: second"]);
     });
 }
 
@@ -2156,6 +2404,54 @@ async fn probing_reads_the_models_without_opening_a_session(cx: &mut TestAppCont
         ["initialize", "session/new"],
         "probing does not start a turn"
     );
+}
+
+#[gpui::test]
+async fn probing_cleans_up_its_session_when_the_agent_can(cx: &mut TestAppContext) {
+    for (capabilities, cleanup) in [
+        (json!({"delete": {}}), "session/delete"),
+        (json!({"close": {}}), "session/close"),
+    ] {
+        let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": capabilities.clone()}}),
+                ),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "auto",
+                        "options": [{"value": "auto", "name": "Auto"}],
+                    }]}),
+                ),
+                Some("session/delete" | "session/close") => agent.respond(id, json!({})),
+                _ => {}
+            }
+        }));
+        probe_model_option(
+            Harness::Codex,
+            probe_command(),
+            PathBuf::from("/code/app"),
+            "0.0.0".into(),
+            launcher.clone(),
+            &cx.executor(),
+        )
+        .await
+        .expect("the probe answers")
+        .expect("the models are listed");
+        assert_eq!(
+            launcher.agent().received_methods(),
+            ["initialize", "session/new", cleanup]
+        );
+    }
 }
 
 #[gpui::test]
@@ -3855,7 +4151,11 @@ fn thread_ext_legacy_models_trim_current_model_id() {
 }
 
 fn ask_to_run_tests(launcher: &FakeLauncher) {
-    launcher.agent().ask(
+    ask_agent_to_run_tests(&launcher.agent());
+}
+
+fn ask_agent_to_run_tests(agent: &FakeAgentHandle) {
+    agent.ask(
         "permission-1",
         "session/request_permission",
         json!({
@@ -3899,14 +4199,86 @@ async fn answering_a_request_does_not_restart_the_turn_timer(cx: &mut TestAppCon
     let launcher = agent(|_, _| {});
     let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
     cx.run_until_parked();
-    let working = thread.read_with(cx, |thread, _| thread.status.clone());
-    assert!(matches!(working, ThreadStatus::Working { .. }));
+    let ThreadStatus::Working { since: before } =
+        thread.read_with(cx, |thread, _| thread.status.clone())
+    else {
+        panic!("the turn runs");
+    };
 
     ask_to_run_tests(&launcher);
     cx.run_until_parked();
     allow_the_request(&thread, cx);
 
-    thread.read_with(cx, |thread, _| assert_eq!(thread.status, working));
+    thread.read_with(cx, |thread, _| {
+        let ThreadStatus::Working { since } = &thread.status else {
+            panic!("the turn runs again");
+        };
+        assert!(
+            *since >= before,
+            "the time waiting for the user is left out of the turn's time"
+        );
+        assert!(
+            since.duration_since(before) < Duration::from_secs(1),
+            "answering the request does not restart the turn timer"
+        );
+    });
+}
+
+#[gpui::test]
+async fn user_waiting_is_left_out_of_turn_time_and_rate(cx: &mut TestAppContext) {
+    let pending_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_prompt = pending_prompt.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => {
+                    *pending_prompt.lock() = Some(id.clone());
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "x".repeat(400)}}),
+                    );
+                    ask_agent_to_run_tests(agent);
+                }
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, _| {
+        let turn = thread.turn.as_mut().expect("the turn runs");
+        turn.started = Instant::now() - Duration::from_secs(10);
+        turn.waiting_since = Some(Instant::now() - Duration::from_secs(6));
+    });
+    allow_the_request(&thread, cx);
+
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
+        let rate = thread.live_tokens_per_second().expect("a live rate");
+        assert!((20.0..30.0).contains(&rate), "{rate}");
+    });
+
+    let prompt = pending_prompt.lock().clone().expect("a prompt waits");
+    launcher.agent().respond(
+        &prompt,
+        json!({"stopReason": "end_turn",
+            "usage": {"inputTokens": 10, "outputTokens": 50, "totalTokens": 60}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let stats = thread.last_turn.clone().expect("the turn's numbers");
+        assert!(
+            stats.duration >= Duration::from_secs(3) && stats.duration < Duration::from_secs(5),
+            "{:?}",
+            stats.duration
+        );
+        let rate = stats.tokens_per_second().expect("a turn rate");
+        assert!((10.0..15.0).contains(&rate), "{rate}");
+    });
 }
 
 #[gpui::test]

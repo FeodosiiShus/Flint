@@ -3,22 +3,77 @@
 use std::fmt::Write as _;
 
 use gpui::{App, ClipboardItem, Context, Entity, Window};
+use serde_json::Value;
 use ui::{ContextMenu, prelude::*};
 
-use super::timeline::Timeline;
-use crate::thread::{AgentThread, ThreadEntry};
+use super::{
+    timeline::Timeline,
+    tool_body::{ToolLook, ToolSection, tool_sections},
+};
+use crate::thread::{AgentThread, ThreadEntry, ToolEntry};
+
+fn append_part(text: &mut String, part: &str) {
+    if part.trim().is_empty() {
+        return;
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(part);
+}
+
+fn raw_output_text(raw: &Value) -> Option<String> {
+    match raw {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
+    let sections = tool_sections(look, tool);
+    if sections.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    for section in &sections {
+        match section {
+            ToolSection::Diff { diff, .. } => {
+                let part = diff.text();
+                append_part(&mut text, &part);
+            }
+            ToolSection::Output(output) => append_part(&mut text, &output.full),
+            ToolSection::Command {
+                command, output, ..
+            } => match output {
+                Some(output) => append_part(&mut text, &output.full),
+                None => append_part(&mut text, command),
+            },
+            ToolSection::Lines { lines, .. } => {
+                let part = lines.text();
+                append_part(&mut text, &part);
+            }
+            ToolSection::Todo(_) | ToolSection::Answers(_) | ToolSection::Sources(_) => {}
+        }
+    }
+    let has_raw_output = sections.iter().any(|section| {
+        matches!(
+            section,
+            ToolSection::Todo(_) | ToolSection::Answers(_) | ToolSection::Sources(_)
+        )
+    });
+    if has_raw_output && let Some(raw) = tool.raw_output.as_ref().and_then(raw_output_text) {
+        append_part(&mut text, &raw);
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
 
 /// What copying one row of the transcript copies.
-fn row_text(entry: &ThreadEntry) -> Option<String> {
+fn row_text(entry: &ThreadEntry, look: ToolLook) -> Option<String> {
     let text = match entry {
         ThreadEntry::User { text } | ThreadEntry::Notice { text, .. } => text.to_string(),
         ThreadEntry::Assistant { text, .. } | ThreadEntry::Thought { text, .. } => text.clone(),
-        ThreadEntry::Tool(tool) => tool
-            .output
-            .as_ref()
-            .filter(|output| !output.trim().is_empty())
-            .unwrap_or(&tool.title)
-            .to_string(),
+        ThreadEntry::Tool(tool) => return tool_text(tool, look),
         ThreadEntry::TurnEnd(_) | ThreadEntry::Subagent(_) => return None,
     };
     (!text.trim().is_empty()).then_some(text)
@@ -84,6 +139,7 @@ impl Timeline {
         let link = markdown
             .as_ref()
             .and_then(|markdown| markdown.read(cx).context_menu_link().cloned());
+        let look = ToolLook::of(thread.harness);
         let (copy_label, text) = match entry {
             Some(entry) => (
                 match entry {
@@ -95,7 +151,7 @@ impl Timeline {
                     | ThreadEntry::TurnEnd(_)
                     | ThreadEntry::Subagent(_) => "Copy Message",
                 },
-                row_text(entry),
+                row_text(entry, look),
             ),
             None => ("Copy Message", None),
         };

@@ -292,7 +292,7 @@ fn presets_are_listed_with_what_they_allow() {
             {"id": "read-only-shell"},
             {"description": "nameless"},
         ]})),
-        "Permission presets (turn one on with /permissions add <preset>):\nAllow all — Every tool\nread-only-shell"
+        "Permission presets (turn one on with /permissions add <preset>):\nAllow all (allow-all) — Every tool\nread-only-shell"
     );
     assert_eq!(
         presets_report(&json!({})),
@@ -390,6 +390,7 @@ fn context_breakdowns_read_both_shapes() {
             "tools": {"tokens": 900, "percent": 4.5},
             "contextFiles": {"tokens": 100, "percent": 0.5, "items": [
                 {"name": "AGENTS.md", "tokens": 100, "percent": 0.5},
+                {"name": "~/.kiro/skills/review/SKILL.md", "tokens": 0, "percent": 0, "progressivelyLoaded": true},
                 {"tokens": 3},
             ]},
             "sessionFiles": {"items": [{"name": "src/main.rs"}]},
@@ -420,6 +421,29 @@ fn context_breakdowns_read_both_shapes() {
     assert!(nested.parts.is_empty());
     assert!(parse_context_breakdown(&json!({"usagePercentage": "12"})).is_none());
     assert!(parse_context_breakdown(&json!({})).is_none());
+}
+
+#[test]
+fn usage_reports_readable_plan_credits_reset_bonus_and_overage() {
+    let data = json!({
+        "planName": "KIRO PRO",
+        "billingCycleReset": "2027-01-01",
+        "overagesEnabled": true,
+        "overageCapable": false,
+        "usageBreakdowns": [
+            {"resourceType": "TOKEN", "displayName": "Tokens", "used": 10, "limit": 50},
+            {"resourceType": "CREDIT", "displayName": "Credits", "used": 425, "limit": 1000, "percentage": 42.5, "overageRate": 0.04, "hasLimit": true},
+        ],
+        "bonusCredits": [
+            {"name": "Trial credits", "used": 0, "total": 500, "daysUntilExpiry": 364},
+        ],
+        "userInfo": {"email": "hidden@example.com"},
+        "unknown": true
+    });
+    assert_eq!(
+        super::super::usage_lines(&data),
+        "Plan: KIRO PRO\nCredits: 425 used of 1000 included (42.5%)\nResets: 2027-01-01\nBonus credits: Trial credits — 0 used of 500 (364 days left)\nOverages: enabled\nOverage capable: no"
+    );
 }
 
 #[test]
@@ -538,7 +562,7 @@ fn hooks_knowledge_and_code_intelligence_read_kiros_answers() {
 }
 
 #[test]
-fn usage_is_listed_field_by_field() {
+fn usage_leaves_unknown_fields_out() {
     assert_eq!(
         super::super::usage_lines(&json!({
             "plan": "Pro",
@@ -546,11 +570,10 @@ fn usage_is_listed_field_by_field() {
             "breakdown": [{"kind": "chat"}, {"kind": "agent"}],
             "active": true,
         })),
-        "plan: Pro\nlimits credits: 1000\nlimits used: 12.5\nbreakdown kind: chat\nbreakdown kind: agent\nactive: true",
-        "fields keep Kiro's order and nulls are left out"
+        ""
     );
     assert_eq!(super::super::usage_lines(&json!({})), "");
-    assert_eq!(super::super::usage_lines(&json!("bare")), ": bare");
+    assert_eq!(super::super::usage_lines(&json!("bare")), "");
 }
 
 #[test]

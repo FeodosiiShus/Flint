@@ -25,11 +25,11 @@ use ui::{
 use util::ResultExt as _;
 
 use crate::{
-    SESSION_HEADER_HEIGHT,
     text_style::{AgentText, text_field},
     thread::{AgentThread, DiffLine, DiffState, FileDiff},
     thread_view::{
-        PreparedDiff, copyable, files_changed_label, line_counts, named, relative_path, render_diff,
+        PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
+        relative_path, render_diff,
     },
 };
 
@@ -158,6 +158,7 @@ pub struct Inspector {
     loading: LoadingGate,
     focus_handle: FocusHandle,
     changes_list: ListState,
+    text_metrics: Option<TextMetrics>,
     /// The diffs drawn so far, ready to draw again.
     prepared_diffs: HashMap<PathBuf, Rc<PreparedDiff>>,
     tree_scroll: UniformListScrollHandle,
@@ -218,6 +219,7 @@ impl Inspector {
             loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
             changes_list: ListState::new(0, ListAlignment::Top, CHANGES_OVERDRAW).measure_all(),
+            text_metrics: None,
             prepared_diffs: HashMap::default(),
             tree_scroll: UniformListScrollHandle::new(),
             tree_requested: false,
@@ -1243,6 +1245,14 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
+        let text_metrics = TextMetrics::current(window, cx);
+        let text_size_changed = self
+            .text_metrics
+            .is_some_and(|previous| previous != text_metrics);
+        self.text_metrics = Some(text_metrics);
+        if text_size_changed {
+            self.changes_list.remeasure();
+        }
         self.loading.set_loading(self.is_loading(), cx);
         let width = panel_width(window.viewport_size().width);
         let show_tree = self.shows_tree(window);
@@ -1263,13 +1273,6 @@ impl Render for Inspector {
             .min_h_0()
             .overflow_hidden()
             .uncovered_surface(cx)
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(SESSION_HEADER_HEIGHT))
-                    .border_b_1()
-                    .border_color(ToolbarWidgetColors::on_frame(cx).hairline),
-            )
             .child(tab_strip)
             .child(
                 h_flex()
@@ -1382,7 +1385,7 @@ fn tree_row(path: &Path, depth: usize, cx: &App) -> Stateful<Div> {
         .pl(px(6. + depth as f32 * 12.))
         .pr_1p5()
         .gap_1()
-        .rounded_md()
+        .rounded(GLASS_RADIUS_SMALL)
         .cursor_pointer()
         .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
 }

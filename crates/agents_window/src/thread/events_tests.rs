@@ -11,11 +11,12 @@ use super::{
     },
     message_queue::QueuedMessageId,
     streaming_text::{REVEAL_INTERVAL, REVEAL_TIME},
-    tests::queued_texts,
+    tests::{queued_texts, scripted_agent},
     *,
 };
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
 use gpui::{ImageFormat, TestAppContext};
+use parking_lot::Mutex;
 use serde_json::json;
 
 /// What a listener of a thread hears.
@@ -532,6 +533,41 @@ async fn a_message_sent_now_ends_the_turn_and_goes_first(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn a_failed_turn_is_reported_as_an_error_not_a_finished_turn(cx: &mut TestAppContext) {
+    let turns = Arc::new(Mutex::new(0));
+    let launcher = agent({
+        let turns = turns.clone();
+        move |message, agent| {
+            if method(message) != Some("session/prompt") {
+                return false;
+            }
+            let mut turns = turns.lock();
+            *turns += 1;
+            if *turns == 1 {
+                agent.fail(&message["id"], "overloaded");
+            } else {
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+            true
+        }
+    });
+    let thread = start(&launcher, cx);
+    let listener = Listener::new(&thread, cx);
+    send(&thread, "one", cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.last_turn_failed());
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+    let events = listener.take();
+    assert!(!events.contains(&ThreadEvent::TurnFinished));
+    assert!(events.contains(&ThreadEvent::StatusChanged));
+
+    send(&thread, "two", cx);
+    thread.read_with(cx, |thread, _| assert!(!thread.last_turn_failed()));
+    assert!(listener.take().contains(&ThreadEvent::TurnFinished));
+}
+
+#[gpui::test]
 async fn a_message_sent_now_joins_a_turn_that_can_be_steered(cx: &mut TestAppContext) {
     let launcher = steering_agent("injected");
     let thread = start(&launcher, cx);
@@ -553,6 +589,32 @@ async fn a_message_sent_now_joins_a_turn_that_can_be_steered(cx: &mut TestAppCon
     });
     end_turn(&launcher, cx);
     assert_eq!(sent_texts(&launcher), ["first", "second"]);
+
+    let launcher = steering_agent("promptRequired");
+    let thread = start(&launcher, cx);
+    send(&thread, "first", cx);
+    thread.update(cx, |thread, cx| {
+        let mut queue = MessageQueue::default();
+        queue.push("second".to_string().into());
+        queue.push("third".to_string().into());
+        thread.inherit_queue(queue, cx);
+    });
+    let third = queued_ids(&thread, cx)[1];
+    thread.update(cx, |thread, cx| thread.send_queued_message_now(third, cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "_session/steering").len(), 1);
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    assert_eq!(queued(&thread, cx), ["third", "second"]);
+    thread.read_with(cx, |thread, _| assert_eq!(messages(thread), ["> first"]));
+    let first = requests(&launcher, "session/prompt")[0]["id"].clone();
+    launcher
+        .agent()
+        .respond(&first, json!({"stopReason": "cancelled"}));
+    cx.run_until_parked();
+    assert_eq!(sent_texts(&launcher), ["first", "third"]);
+    assert_eq!(queued(&thread, cx), ["second"]);
+    end_turn(&launcher, cx);
+    assert_eq!(sent_texts(&launcher), ["first", "third", "second"]);
 }
 
 #[gpui::test]
@@ -612,12 +674,111 @@ async fn queued_messages_wait_for_the_user_after_a_stop_or_a_failure(cx: &mut Te
 }
 
 #[gpui::test]
+async fn restore_paused_messages_keeps_them_for_the_user(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    let image = Arc::new(Image::from_bytes(ImageFormat::Png, b"pixels".to_vec()));
+    thread.update(cx, |thread, cx| {
+        thread.restore_paused_messages(
+            vec![
+                UserMessage::from("first".to_string()),
+                UserMessage {
+                    text: "second".into(),
+                    images: vec![image],
+                },
+            ],
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(sent_texts(&launcher).is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_paused());
+        let queued = thread.queue().iter().collect::<Vec<_>>();
+        assert_eq!(
+            queued
+                .iter()
+                .map(|queued| queued.message.text.to_string())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(queued[1].message.images.len(), 1);
+    });
+    send(&thread, "third", cx);
+    assert_eq!(sent_texts(&launcher), ["third"]);
+    end_turn(&launcher, cx);
+    assert_eq!(sent_texts(&launcher), ["third", "first"]);
+    end_turn(&launcher, cx);
+    assert_eq!(sent_texts(&launcher), ["third", "first", "second"]);
+}
+
+#[gpui::test]
+async fn unanswered_messages_keep_the_images_of_every_message(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1,
+            "agentCapabilities": {"promptCapabilities": {"image": true}},
+            "_meta": {"steering": {"supported": true}}}),
+        json!({"sessionId": "session-1"}),
+        |message, agent| {
+            if method(message) == Some("_session/steering") {
+                agent.respond(&message["id"], json!({"outcome": "injected"}));
+            }
+        },
+    );
+    let thread = start(&launcher, cx);
+    let image = Arc::new(Image::from_bytes(ImageFormat::Png, b"pixels".to_vec()));
+    thread.update(cx, |thread, cx| {
+        thread.attach_images(vec![image.clone()]);
+        thread.send("first".into(), cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let unanswered = thread.unanswered_messages();
+        assert_eq!(unanswered.len(), 1);
+        assert_eq!(unanswered[0].text, "first");
+        assert_eq!(unanswered[0].images.len(), 1);
+        assert_eq!(thread.first_message("first".to_string()).images.len(), 1);
+    });
+    thread.update(cx, |thread, cx| {
+        thread.attach_images(vec![image]);
+        thread.send("second".into(), cx);
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let unanswered = thread.unanswered_messages();
+        assert_eq!(
+            unanswered
+                .iter()
+                .map(|message| (message.text.to_string(), message.images.len()))
+                .collect::<Vec<_>>(),
+            [("first".to_string(), 1), ("second".to_string(), 1)]
+        );
+    });
+    let prompt = requests(&launcher, "session/prompt")[0]["id"].clone();
+    launcher.agent().respond(
+        &prompt,
+        json!({"stopReason": "end_turn",
+            "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.unanswered_messages().is_empty());
+        assert!(thread.first_message("first".to_string()).images.is_empty());
+    });
+}
+
+#[gpui::test]
 async fn another_session_does_not_get_the_queued_messages(cx: &mut TestAppContext) {
     for fails in [false, true] {
         let (launcher, finish) = held_load(fails);
         let thread = start(&launcher, cx);
         send(&thread, "first", cx);
-        send(&thread, "second", cx);
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, b"pixels".to_vec()));
+        thread.update(cx, |thread, cx| {
+            thread.attach_images(vec![image]);
+            thread.send("second".into(), cx);
+        });
+        cx.run_until_parked();
         thread.update(cx, |thread, cx| thread.cancel(cx));
         let id = requests(&launcher, "session/prompt")[0]["id"].clone();
         launcher
@@ -631,11 +792,18 @@ async fn another_session_does_not_get_the_queued_messages(cx: &mut TestAppContex
         assert!(queued(&thread, cx).is_empty());
         finish(&launcher);
         cx.run_until_parked();
-        if fails {
-            assert_eq!(queued(&thread, cx), ["second"], "it is the old session");
-        } else {
-            assert!(queued(&thread, cx).is_empty());
-        }
+        assert_eq!(queued(&thread, cx), ["second"]);
+        thread.read_with(cx, |thread, _| {
+            assert!(thread.queue().is_paused());
+            assert_eq!(
+                thread
+                    .queue()
+                    .iter()
+                    .map(|queued| queued.message.images.len())
+                    .collect::<Vec<_>>(),
+                [1]
+            );
+        });
         assert_eq!(sent_texts(&launcher), ["first"]);
     }
 }

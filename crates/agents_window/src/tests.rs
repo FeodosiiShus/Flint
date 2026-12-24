@@ -2171,6 +2171,9 @@ pub(crate) mod window {
                 let inspector = cx
                     .debug_bounds("agents-inspector")
                     .expect("the inspector is painted");
+                let title_row = cx
+                    .debug_bounds("agents-title-row")
+                    .expect("the title row is painted");
                 let header = cx
                     .debug_bounds("agents-session-header")
                     .expect("the session header shows");
@@ -2191,8 +2194,8 @@ pub(crate) mod window {
                 );
                 for island in [sidebar, conversation, inspector] {
                     assert!(
-                        nearly_equal(island.top(), metrics.gap),
-                        "{case}: {island:?}"
+                        nearly_equal(island.top(), title_row.bottom()),
+                        "{case}: {island:?} {title_row:?}"
                     );
                     assert!(
                         nearly_equal(island.bottom(), height - metrics.gap),
@@ -2200,8 +2203,8 @@ pub(crate) mod window {
                     );
                 }
                 assert!(
-                    lies_within(header, conversation),
-                    "{case}: {header:?} {conversation:?}"
+                    lies_within(header, title_row),
+                    "{case}: {header:?} {title_row:?}"
                 );
             }
         }
@@ -2366,6 +2369,9 @@ pub(crate) mod window {
     ) {
         draw_agents_window(cx);
         assert!(session_view.read_with(cx, |view, _| view.review_open));
+        let title_row = cx
+            .debug_bounds("agents-title-row")
+            .expect("the title row is painted");
         let inspector = cx
             .debug_bounds("agents-inspector")
             .expect("the inspector is painted");
@@ -2377,7 +2383,7 @@ pub(crate) mod window {
         ] {
             let button = cx.debug_bounds(selector).expect(selector);
             assert!(
-                lies_within(button, inspector),
+                lies_within(button, title_row) && button.bottom() <= inspector.top(),
                 "{selector} {button:?} stays visible above the tabs of {inspector:?}"
             );
         }
@@ -3325,8 +3331,8 @@ pub(crate) mod window {
             "timeline should clip below the header: {timeline:?} vs {header:?}"
         );
         assert!(
-            header.right() <= inspector.left(),
-            "the header floats over the timeline only: {header:?} vs {inspector:?}"
+            header.bottom() <= inspector.top(),
+            "the header lies above the islands: {header:?} vs {inspector:?}"
         );
         assert!(timeline.right() <= inspector.left());
         let changes_tab = cx
@@ -4789,7 +4795,7 @@ mod keyboard {
         // `press` would run until the project is loaded.
         agents_handle
             .update(cx, |_, window, cx| {
-                window.dispatch_action(Box::new(ToggleAgentsWindow), cx)
+                open_in_editor::show_in_editor(PathBuf::from("/code/worktree"), window, cx)
             })
             .expect("the agents window is open");
         while cx.window_stack().first() != Some(&code_window) {
@@ -5559,6 +5565,124 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn a_worktree_chosen_for_one_folder_is_not_kept_for_another(cx: &mut TestAppContext) {
+        let app_state = window::init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "a.rs": "a\n"}))
+            .await;
+        fs.insert_tree("/code/lib", json!({".git": {}, "lib.rs": "a\n"}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main"]);
+        fs.insert_branches(Path::new("/code/lib/.git"), &["trunk"]);
+        let mut window = TestWindow::open(app_state.clone(), cx);
+        window.view.update_in(&mut window.cx, |this, window, cx| {
+            this.set_checkout_mode(
+                CheckoutMode::ExistingWorktree,
+                Some(PathBuf::from("/code/app")),
+                window,
+                cx,
+            );
+            this.select_folder(PathBuf::from("/code/lib"), cx);
+        });
+        window.cx.run_until_parked();
+        window.view.read_with(&window.cx, |this, _| {
+            assert_eq!(this.checkout_mode, CheckoutMode::Local);
+            assert_eq!(this.selected_worktree, None);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_focused_harness_button_shows_a_ring_not_the_selection_fill(cx: &mut TestAppContext) {
+        use theme::ActiveTheme as _;
+
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        window.view.update(&mut window.cx, |this, cx| {
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        window.view.update_in(&mut window.cx, |this, window, cx| {
+            window.focus(&this.prompt_editor.focus_handle(cx), cx);
+        });
+        window.draw();
+        window.press("tab");
+        window.press("tab");
+        let bounds = window.expect_bounds("harness-pill-omp");
+        let center = bounds.center();
+        let (quads, scale_factor, focus_color, hover_color) = window.cx.update(|window, cx| {
+            let colors = cx.theme().colors();
+            (
+                window.painted_quads(),
+                window.scale_factor(),
+                colors.border_focused,
+                colors.ghost_element_hover,
+            )
+        });
+        let contains = |bounds: &gpui::Bounds<gpui::ScaledPixels>| {
+            let left = bounds.origin.x.as_f32();
+            let top = bounds.origin.y.as_f32();
+            let right = left + bounds.size.width.as_f32();
+            let bottom = top + bounds.size.height.as_f32();
+            let x = center.x.as_f32() * scale_factor;
+            let y = center.y.as_f32() * scale_factor;
+            left <= x && x <= right && top <= y && y <= bottom
+        };
+        assert!(
+            quads
+                .iter()
+                .any(|quad| quad.border_color == focus_color && contains(&quad.bounds)),
+            "focus draws a ring around the harness button"
+        );
+        assert!(
+            !quads.iter().any(|quad| {
+                quad.background.as_solid() == Some(hover_color) && contains(&quad.bounds)
+            }),
+            "focus does not fill the harness button like a selection"
+        );
+    }
+
+    #[gpui::test]
+    async fn existing_worktrees_leave_out_the_folder(cx: &mut TestAppContext) {
+        let app_state = window::init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        fs.insert_tree("/code/trees/topic", json!({"a.rs": ""}))
+            .await;
+        fs.insert_branches(Path::new("/code/app/.git"), &["main", "topic"]);
+        fs.add_linked_worktree_for_repo(
+            Path::new("/code/app/.git"),
+            true,
+            git::repository::Worktree {
+                path: PathBuf::from("/code/trees/topic"),
+                ref_name: Some("refs/heads/topic".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+            },
+        )
+        .await;
+        let mut window = TestWindow::open(app_state.clone(), cx);
+        window.draw();
+        window.click("agent-checkout");
+        window.draw();
+        let items = window.cx.debug_bounds_with_prefix("MENU_ITEM-");
+        let labels = items
+            .iter()
+            .map(|(label, _)| label.as_str().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("/code/trees/topic")),
+            "the other worktree is listed: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label.contains("/code/app")),
+            "the folder itself is not listed as an existing worktree: {labels:?}"
+        );
+    }
+
+    #[gpui::test]
     async fn cmd_enter_starts_only_from_the_start_page_itself(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         install_every_harness(&mut window);
@@ -5727,8 +5851,11 @@ pub(crate) mod shell {
             .cx
             .simulate_resize(gpui::size(gpui::px(720.), gpui::px(440.)));
         window.draw();
-        let content = window.expect_bounds("agents-window-content");
+        let title_row = window.expect_bounds("agents-title-row");
+        let title = window.expect_bounds("agents-session-header");
         for selector in [
+            "hide-agents-sidebar",
+            "new-agent-session",
             "toggle-review",
             "browse-session-files",
             "open-session-folder",
@@ -5736,8 +5863,12 @@ pub(crate) mod shell {
         ] {
             let bounds = window.expect_bounds(selector);
             assert!(
-                content.contains(&bounds.origin) && content.contains(&bounds.bottom_right()),
-                "{selector} at {bounds:?} is outside {content:?}"
+                title_row.contains(&bounds.origin) && title_row.contains(&bounds.bottom_right()),
+                "{selector} at {bounds:?} is outside {title_row:?}"
+            );
+            assert!(
+                !title.intersects(&bounds),
+                "{selector} at {bounds:?} is under the title {title:?}"
             );
         }
         window.click("new-agent-session");
@@ -5874,7 +6005,7 @@ fn unanswered_prompt_skips_leading_notices_for_the_user_message() {
 }
 
 #[test]
-fn unanswered_prompt_keeps_only_the_first_user_message() {
+fn unanswered_prompt_needs_exactly_one_user_message() {
     let entries = [
         thread::ThreadEntry::User {
             text: "first".into(),
@@ -5883,7 +6014,7 @@ fn unanswered_prompt_keeps_only_the_first_user_message() {
             text: "second".into(),
         },
     ];
-    assert_eq!(unanswered_prompt(&entries).as_deref(), Some("first"));
+    assert_eq!(unanswered_prompt(&entries), None);
 }
 
 #[test]

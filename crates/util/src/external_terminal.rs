@@ -6,6 +6,11 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 
 pub async fn open_in_external_terminal(directory: &Path) -> Result<()> {
+    anyhow::ensure!(
+        directory.is_dir(),
+        "{} is not a folder",
+        directory.display()
+    );
     // Elsewhere `open` is `xdg-open`, which takes no application.
     if !cfg!(target_os = "macos") {
         // Not finding Ghostty only means another terminal opens.

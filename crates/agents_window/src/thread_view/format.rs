@@ -67,7 +67,8 @@ pub(crate) fn tool_icon(kind: ToolKind) -> IconName {
 }
 
 /// Reads like Grok Build's activity lines: a past-tense verb once the step is
-/// done, and the agent's own title otherwise.
+/// done, a present-tense one while it runs on a file, and the agent's own
+/// title otherwise.
 pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
     let done = tool.status == ToolCallStatus::Completed;
     let files = tool
@@ -82,15 +83,23 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
             }
             names
         });
+    let running = matches!(
+        tool.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    );
     let verb = match tool.kind {
-        ToolKind::Read => Some("Read"),
-        ToolKind::Edit => Some("Edited"),
-        ToolKind::Delete => Some("Deleted"),
-        ToolKind::Move => Some("Moved"),
+        ToolKind::Read if done => Some("Read"),
+        ToolKind::Read if running => Some("Reading"),
+        ToolKind::Edit if done => Some("Edited"),
+        ToolKind::Edit if running => Some("Editing"),
+        ToolKind::Delete if done => Some("Deleted"),
+        ToolKind::Delete if running => Some("Deleting"),
+        ToolKind::Move if done => Some("Moved"),
+        ToolKind::Move if running => Some("Moving"),
         _ => None,
     };
     match verb {
-        Some(verb) if done && !files.is_empty() => format!("{verb} {}", files.join(", ")).into(),
+        Some(verb) if !files.is_empty() => format!("{verb} {}", files.join(", ")).into(),
         _ if done && tool.kind == ToolKind::Execute => format!("Ran {}", tool.title).into(),
         _ => tool.title.clone(),
     }
@@ -132,7 +141,9 @@ pub(crate) fn format_tokens(tokens: u64) -> String {
 }
 
 pub(crate) fn format_cost(amount: f64) -> String {
-    if amount < 0.01 {
+    if amount > 0. && amount < 0.001 {
+        "<$0.001".to_string()
+    } else if amount < 0.01 {
         format!("${amount:.3}")
     } else {
         format!("${amount:.2}")
@@ -186,7 +197,7 @@ pub(crate) fn turn_summary(stats: &TurnStats) -> String {
     if let Some(rate) = stats.tokens_per_second() {
         parts.push(format_rate(rate));
     }
-    if let Some(cost) = stats.cost {
+    if let Some(cost) = stats.cost.filter(|cost| *cost > 0.) {
         parts.push(format!("{} this turn", format_cost(cost)));
     }
     if let Some(credits) = stats.credits {

@@ -712,14 +712,167 @@ async fn messages_join_the_running_turn(cx: &mut TestAppContext) {
 
     let steering = fixture(fixtures::STEERING);
     launcher.agent().send(steering[1].clone());
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.kiro().unwrap().queued_steering.is_empty());
+        assert!(thread.queue().is_paused());
+        let queued = thread
+            .queue()
+            .iter()
+            .map(|queued| queued.message.text.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(queued, ["also check tests"]);
+        assert!(!thread.entries.iter().any(
+            |entry| matches!(entry, ThreadEntry::User { text } if text == "also check tests")
+        ));
+    });
     let turn = pending_turn.lock().take().unwrap();
     launcher
         .agent()
         .respond(&turn, json!({"stopReason": "end_turn"}));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert!(thread.kiro().unwrap().queued_steering.is_empty());
+        assert!(thread.queue().is_paused());
         assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn a_steered_message_kiro_delivered_stays_out_of_the_queue(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = kiro_agent({
+        let pending_turn = pending_turn.clone();
+        move |message, agent| match method(message) {
+            Some("session/prompt") => *pending_turn.lock() = Some(message["id"].clone()),
+            Some("_session/steer") => {
+                agent.respond(&message["id"], fixture(fixtures::STEER));
+                agent.send(fixture(fixtures::STEERING)[0].clone());
+            }
+            _ => {}
+        }
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "review the parser", cx);
+    send(&thread, "also check tests", cx);
+    launcher.agent().update(
+        &session_id(),
+        json!({
+            "sessionUpdate": "session_info_update",
+            "_meta": {"kiro": {
+                "kind": "steering_injected",
+                "messageId": "steer-6b0cbcfc-7c0e-4b5b-bc21-3657a1eca636",
+            }},
+        }),
+    );
+    launcher
+        .agent()
+        .send(fixture(fixtures::STEERING)[1].clone());
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_empty());
+        assert!(!thread.queue().is_paused());
+        assert!(thread.entries.iter().any(
+            |entry| matches!(entry, ThreadEntry::User { text } if text == "also check tests")
+        ));
+    });
+    let turn = pending_turn.lock().take().unwrap();
+    launcher
+        .agent()
+        .respond(&turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn kiro_hides_steering_markers_across_streamed_chunks(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = kiro_agent({
+        let pending_turn = pending_turn.clone();
+        move |message, agent| match method(message) {
+            Some("session/prompt") => *pending_turn.lock() = Some(message["id"].clone()),
+            _ => {}
+        }
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "work", cx);
+    let agent = launcher.agent();
+    let session = session_id();
+    for text in [
+        "Before [STEE",
+        "RING steer-70748cdf: fixed [the link](https://example.com)] after",
+        " tail [STEE",
+    ] {
+        agent.update(
+            &session,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            }),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let answer = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(answer, "Before  after tail ");
+    });
+    let turn = pending_turn.lock().take().unwrap();
+    agent.respond(&turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let answer = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(answer, "Before  after tail [STEE");
+    });
+}
+
+#[gpui::test]
+async fn kiro_replayed_edits_get_their_diff_from_raw_input(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "edit-call",
+            "title": "Edit File",
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {"path": "/code/app/src/main.rs", "oldStr": "one\ntwo\n", "newStr": "one\nthree\n"},
+        }),
+    );
+    agent.update(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "edit-call",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Replaced text in /code/app/src/main.rs"}}],
+            "rawInput": {"path": "/code/app/src/main.rs", "oldStr": "one\ntwo\n", "newStr": "one\nthree\n"},
+        }),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("edit-call").expect("the edit tool");
+        assert_eq!(tool.diffs.len(), 1);
+        let diff = &tool.diffs[0];
+        assert_eq!(diff.path(), std::path::Path::new("/code/app/src/main.rs"));
+        assert_eq!(diff.file.old_text.as_deref(), Some("one\ntwo\n"));
+        assert_eq!(diff.file.new_text, "one\nthree\n");
+        assert_eq!((diff.added, diff.removed), (1, 1));
     });
 }
 
@@ -1030,6 +1183,20 @@ async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &m
     let launcher = kiro_agent(|message, agent| {
         let id = &message["id"];
         match method(message) {
+            Some("session/set_config_option") => {
+                let mut session = fixture(fixtures::SESSION_NEW);
+                if let Some(option) = session["configOptions"].as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["id"] == message["params"]["configId"])
+                }) {
+                    option["currentValue"] = message["params"]["value"].clone();
+                }
+                agent.respond(
+                    id,
+                    json!({"configOptions": session["configOptions"].clone()}),
+                );
+            }
             Some("_kiro/permissions/presets/remove") => {
                 agent.respond(id, fixture(fixtures::PRESET_REMOVED))
             }
@@ -1097,6 +1264,30 @@ async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &m
     ask("auto-2", "tool-auto-2");
     cx.run_until_parked();
     let answer = answer_to(&launcher, "auto-2").expect("approve-for-me answers again");
+    assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
+    thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option(AUTOPILOT_OPTION, "off".into(), cx);
+    });
+    cx.run_until_parked();
+    ask("supervised-1", "tool-supervised-1");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.permissions.len(), 1);
+        assert_eq!(
+            thread.permissions[0].tool_call_id.as_ref(),
+            "tool-supervised-1"
+        );
+    });
+    assert!(answer_to(&launcher, "supervised-1").is_none());
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option(AUTOPILOT_OPTION, "on".into(), cx);
+    });
+    cx.run_until_parked();
+    let answer = answer_to(&launcher, "supervised-1")
+        .expect("turning Autopilot on answers the waiting permission");
     assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
     thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
 }

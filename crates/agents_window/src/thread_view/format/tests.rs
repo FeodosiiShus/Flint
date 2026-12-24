@@ -178,6 +178,30 @@ fn a_turn_without_usage_shows_only_its_time() {
 }
 
 #[test]
+fn a_turn_with_a_zero_cost_shows_no_cost() {
+    assert_eq!(
+        turn_summary(&TurnStats {
+            duration: Duration::from_secs(2),
+            cost: Some(0.),
+            ..TurnStats::default()
+        }),
+        "2.0s"
+    );
+}
+
+#[test]
+fn a_cheap_turn_says_its_cost_is_below_a_tenth_of_a_cent() {
+    assert_eq!(
+        turn_summary(&TurnStats {
+            duration: Duration::from_secs(2),
+            cost: Some(0.0004),
+            ..TurnStats::default()
+        }),
+        "2.0s · <$0.001 this turn"
+    );
+}
+
+#[test]
 fn a_turn_shows_tokens_only_with_both_directions() {
     let stats = TurnStats {
         duration: Duration::from_secs(2),
@@ -378,15 +402,15 @@ fn a_diff_names_its_file_too() {
 }
 
 #[test]
-fn unfinished_or_fileless_tools_keep_the_agents_title() {
-    for status in [
-        ToolCallStatus::Pending,
-        ToolCallStatus::InProgress,
-        ToolCallStatus::Failed,
-    ] {
+fn running_and_finished_file_tools_name_their_files() {
+    for status in [ToolCallStatus::Pending, ToolCallStatus::InProgress] {
         let tool = labelled_tool(ToolKind::Read, status, &["/a/x.rs"]);
-        assert_eq!(tool_label(&tool).as_ref(), "Agent title", "{status:?}");
+        assert_eq!(tool_label(&tool).as_ref(), "Reading x.rs", "{status:?}");
+        let edit = labelled_tool(ToolKind::Edit, status, &["/a/x.rs"]);
+        assert_eq!(tool_label(&edit).as_ref(), "Editing x.rs", "{status:?}");
     }
+    let failed = labelled_tool(ToolKind::Read, ToolCallStatus::Failed, &["/a/x.rs"]);
+    assert_eq!(tool_label(&failed).as_ref(), "Agent title");
     let fileless = labelled_tool(ToolKind::Read, ToolCallStatus::Completed, &[]);
     assert_eq!(tool_label(&fileless).as_ref(), "Agent title");
     let search = labelled_tool(ToolKind::Search, ToolCallStatus::Completed, &["/a/x.rs"]);
@@ -489,6 +513,13 @@ fn format_tokens_u64_max_does_not_overflow() {
 #[test]
 fn format_cost_zero_has_three_places() {
     assert_eq!(format_cost(0.), "$0.000");
+}
+
+#[test]
+fn format_cost_below_a_tenth_of_a_cent_is_a_ceiling() {
+    assert_eq!(format_cost(0.0004), "<$0.001");
+    assert_eq!(format_cost(0.000999), "<$0.001");
+    assert_eq!(format_cost(0.001), "$0.001");
 }
 
 #[test]
@@ -1101,9 +1132,9 @@ fn tool_label_unicode_file_names() {
 }
 
 #[test]
-fn tool_label_pending_keeps_title_even_with_files() {
+fn tool_label_pending_names_its_files() {
     let tool = labelled_tool(ToolKind::Edit, ToolCallStatus::Pending, &["/a/x.rs"]);
-    assert_eq!(tool_label(&tool).as_ref(), "Agent title");
+    assert_eq!(tool_label(&tool).as_ref(), "Editing x.rs");
 }
 
 #[test]

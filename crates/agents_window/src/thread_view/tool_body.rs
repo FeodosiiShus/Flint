@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use agent_client_protocol_schema::v1::ToolKind;
+use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::AnyElement;
 use ui::{Tooltip, prelude::*};
 use util::paths::PathWithPosition;
@@ -27,7 +27,7 @@ use super::{
 use crate::{
     harness::Harness,
     thread::{
-        Subagent, ToolEntry,
+        ComputedDiff, Subagent, ToolEntry,
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },
 };
@@ -156,15 +156,97 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
             .and_then(|view| omp_section(view.body))
             .map(|section| vec![section]),
     };
-    special.unwrap_or_else(|| diff_sections(tool).chain(output_section(tool)).collect())
+    let sections = special.unwrap_or_else(|| {
+        diff_sections(tool)
+            .chain(output_section(tool))
+            .collect::<Vec<_>>()
+    });
+    without_redundant_edit_output(sections, tool)
 }
 
 fn diff_sections(tool: &ToolEntry) -> impl Iterator<Item = ToolSection> {
-    let names_files = tool.diffs.len() > 1;
+    let names_files = tool.diffs.len() > 1 || tool.status != ToolCallStatus::Completed;
     tool.diffs.iter().map(move |diff| ToolSection::Diff {
         path: names_files.then(|| diff.file.path.clone()),
         diff: PreparedDiff::new(diff.lines.clone()),
     })
+}
+
+fn without_redundant_edit_output(sections: Vec<ToolSection>, tool: &ToolEntry) -> Vec<ToolSection> {
+    if tool.diffs.is_empty() {
+        return sections;
+    }
+    let Some(output) = shown_output(tool).map(SharedString::as_str) else {
+        return sections;
+    };
+    let redundant = tool.diffs.iter().any(|diff| {
+        repeats_new_content(output, diff)
+            || (tool.status == ToolCallStatus::Completed && only_names_the_file(output, diff))
+    });
+    if !redundant {
+        return sections;
+    }
+    sections
+        .into_iter()
+        .filter(|section| !matches!(section, ToolSection::Output(_)))
+        .collect()
+}
+
+fn only_names_the_file(output: &str, diff: &ComputedDiff) -> bool {
+    const WORDS_BESIDE_THE_NAME: usize = 8;
+    let output = output.trim();
+    let Some(name) = diff.file.path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = output.to_ascii_lowercase();
+    output.lines().count() == 1
+        && output.contains(name)
+        && output.split_whitespace().count() <= WORDS_BESIDE_THE_NAME
+        && !["fail", "error", "warn", "not "]
+            .iter()
+            .any(|problem| lower.contains(problem))
+}
+
+fn repeats_new_content(output: &str, diff: &ComputedDiff) -> bool {
+    let expected = diff.file.new_text.replace("\r\n", "\n").trim().to_string();
+    if expected.is_empty() {
+        return false;
+    }
+    let output = output.replace("\r\n", "\n");
+    output.trim() == expected.as_str() || content_without_line_numbers(&output) == expected
+}
+
+fn content_without_line_numbers(output: &str) -> String {
+    let mut lines = output.lines().peekable();
+    if lines.peek().is_some_and(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with('[') && trimmed.ends_with(']')
+    }) {
+        lines.next();
+    }
+    lines
+        .map(strip_line_number)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn strip_line_number(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    if let Some((prefix, rest)) = trimmed.split_once(':')
+        && !prefix.is_empty()
+        && prefix.chars().all(|character| character.is_ascii_digit())
+    {
+        return rest.strip_prefix(' ').unwrap_or(rest);
+    }
+    if let Some((prefix, rest)) = trimmed.split_once('|') {
+        let prefix = prefix.trim();
+        if !prefix.is_empty() && prefix.chars().all(|character| character.is_ascii_digit()) {
+            return rest.strip_prefix(' ').unwrap_or(rest);
+        }
+    }
+    line
 }
 
 fn output_section(tool: &ToolEntry) -> Option<ToolSection> {

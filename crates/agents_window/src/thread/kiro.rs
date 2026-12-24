@@ -28,6 +28,7 @@ use super::{
 /// Kiro's steering request: a message sent during a turn joins it. It keeps
 /// its V2 name in V3, and V3 does not list it among its extension methods.
 const STEER_METHOD: &str = "_session/steer";
+const STEERING_MARKER_START: &str = "[STEERING ";
 const OPEN_URL_METHOD: &str = "_kiro/openExternalUrl";
 const FORK_METHOD: &str = "session/fork";
 /// The sign-in Kiro lists when no one is logged in.
@@ -494,7 +495,8 @@ pub struct KiroState {
     /// What Kiro listed last, or why it could not. `None` until it answers.
     pub knowledge: Option<Result<Vec<KnowledgeEntry>, SharedString>>,
     pub prompts: Vec<SlashCommand>,
-    /// `/tools trust-all`: every tool call is allowed once without asking.
+    /// `/tools trust-all`, while Autopilot is on: every tool call is allowed
+    /// once without asking.
     pub trust_all_tools: bool,
     pub subtask_tools: HashMap<SharedString, SharedString>,
     pub external_urls: Vec<ExternalUrl>,
@@ -503,6 +505,9 @@ pub struct KiroState {
     message_ids: Vec<(usize, SharedString)>,
     /// Messages waiting to join the running turn.
     pub queued_steering: Vec<(SharedString, SharedString)>,
+    steering_messages: Vec<SteeringMessage>,
+    visible_tail: String,
+    permission_presets: Vec<(SharedString, SharedString)>,
     turn_error_shown: bool,
     turn_usage: Option<schema::Usage>,
     /// The panel tab a command asked the view to show.
@@ -550,6 +555,9 @@ impl Default for KiroState {
             external_urls: Vec::new(),
             message_ids: Vec::new(),
             queued_steering: Vec::new(),
+            steering_messages: Vec::new(),
+            visible_tail: String::new(),
+            permission_presets: Vec::new(),
             turn_error_shown: false,
             turn_usage: None,
             requested_tab: None,
@@ -569,6 +577,13 @@ impl Default for KiroState {
 }
 
 #[derive(Debug, Clone)]
+struct SteeringMessage {
+    id: Option<SharedString>,
+    entry: usize,
+    message: UserMessage,
+}
+
+#[derive(Debug, Clone)]
 pub(in crate::thread) struct KiroSessionSnapshot {
     breakdown: Option<ContextBreakdown>,
     context_rules: Vec<ContextRule>,
@@ -576,6 +591,8 @@ pub(in crate::thread) struct KiroSessionSnapshot {
     last_turn_credits: Vec<Credits>,
     message_ids: Vec<(usize, SharedString)>,
     queued_steering: Vec<(SharedString, SharedString)>,
+    steering_messages: Vec<SteeringMessage>,
+    visible_tail: String,
     turn_error_shown: bool,
     turn_usage: Option<schema::Usage>,
     compacting: bool,
@@ -624,6 +641,13 @@ impl KiroState {
         for entry in entries {
             if *entry > index {
                 *entry -= 1;
+            }
+        }
+        self.steering_messages
+            .retain(|steering| steering.entry != index);
+        for steering in &mut self.steering_messages {
+            if steering.entry > index {
+                steering.entry -= 1;
             }
         }
     }
@@ -681,6 +705,8 @@ impl KiroState {
             last_turn_credits: self.last_turn_credits.clone(),
             message_ids: self.message_ids.clone(),
             queued_steering: self.queued_steering.clone(),
+            steering_messages: self.steering_messages.clone(),
+            visible_tail: self.visible_tail.clone(),
             turn_error_shown: self.turn_error_shown,
             turn_usage: self.turn_usage.clone(),
             compacting: self.compacting,
@@ -701,6 +727,8 @@ impl KiroState {
         self.last_turn_credits = snapshot.last_turn_credits;
         self.message_ids = snapshot.message_ids;
         self.queued_steering = snapshot.queued_steering;
+        self.steering_messages = snapshot.steering_messages;
+        self.visible_tail = snapshot.visible_tail;
         self.turn_error_shown = snapshot.turn_error_shown;
         self.turn_usage = snapshot.turn_usage;
         self.compacting = snapshot.compacting;
@@ -720,6 +748,8 @@ impl KiroState {
         self.last_turn_credits.clear();
         self.message_ids.clear();
         self.queued_steering.clear();
+        self.steering_messages.clear();
+        self.visible_tail.clear();
         self.turn_error_shown = false;
         self.turn_usage = None;
         self.compacting = false;
@@ -858,10 +888,15 @@ pub fn presets_report(response: &Value) -> String {
         .into_iter()
         .flatten()
         .filter_map(|preset| {
-            let name = text(preset, "name").or_else(|| text(preset, "id"))?;
+            let id = text(preset, "id");
+            let name = text(preset, "name").or_else(|| id.clone())?;
+            let label = match id {
+                Some(id) if id != name => format!("{name} ({id})"),
+                _ => name.to_string(),
+            };
             Some(match text(preset, "description") {
-                Some(description) => format!("{name} — {description}"),
-                None => name.to_string(),
+                Some(description) => format!("{label} — {description}"),
+                None => label,
             })
         })
         .collect::<Vec<_>>();
@@ -873,6 +908,20 @@ pub fn presets_report(response: &Value) -> String {
             presets.join("\n")
         )
     }
+}
+
+pub(super) fn permission_presets(response: &Value) -> Vec<(SharedString, SharedString)> {
+    response
+        .get("presets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|preset| {
+            let id = text(preset, "id")?;
+            let name = text(preset, "name").unwrap_or_else(|| id.clone());
+            Some((id, name))
+        })
+        .collect()
 }
 
 /// An option's choices as `/model`, `/effort` and `/agent` list them, the
@@ -1114,6 +1163,7 @@ pub fn parse_context_breakdown(kiro: &Value) -> Option<ContextBreakdown> {
         .into_iter()
         .filter_map(|key| breakdown?.get(key)?.get("items")?.as_array())
         .flatten()
+        .filter(|item| item.get("progressivelyLoaded").and_then(Value::as_bool) != Some(true))
         .filter_map(|item| {
             Some(ContextPart {
                 name: text(item, "name")?,
@@ -1406,6 +1456,7 @@ impl AgentThread {
             }
         }
         let mut notice: Option<(String, bool)> = None;
+        let mut dropped_steering: Vec<(usize, UserMessage)> = Vec::new();
         match kind {
             "turn_completion" => {
                 kiro.turn_usage = parse_turn_usage(&info);
@@ -1462,30 +1513,54 @@ impl AgentThread {
             "steering_queued" => {
                 if let (Some(id), Some(content)) =
                     (text(&info, "messageId"), text(&info, "content"))
-                    && !kiro.queued_steering.iter().any(|(queued, _)| *queued == id)
                 {
-                    kiro.queued_steering.push((id, content));
+                    if !kiro.queued_steering.iter().any(|(queued, _)| *queued == id) {
+                        kiro.queued_steering.push((id.clone(), content.clone()));
+                    }
+                    if let Some(steering) = kiro.steering_messages.iter_mut().find(|steering| {
+                        steering.id.as_deref() == Some(id.as_ref())
+                            || steering.id.is_none() && steering.message.text == content
+                    }) {
+                        steering.id = Some(id);
+                    }
                 }
             }
             "steering_injected" => {
                 let id = text(&info, "messageId");
                 kiro.queued_steering
                     .retain(|(queued, _)| Some(queued) != id.as_ref());
+                kiro.steering_messages
+                    .retain(|steering| steering.id.as_deref() != id.as_deref());
             }
             "steering_cleared" => {
-                let ids: Vec<&str> = info
+                let ids: Vec<SharedString> = info
                     .get("messageIds")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
+                    .map(SharedString::from)
                     .collect();
-                if ids.is_empty() {
+                let clears_all = ids.is_empty();
+                if clears_all {
                     kiro.queued_steering.clear();
                 } else {
                     kiro.queued_steering
-                        .retain(|(queued, _)| !ids.contains(&queued.as_ref()));
+                        .retain(|(queued, _)| !ids.contains(queued));
                 }
+                let mut remaining = Vec::new();
+                for steering in kiro.steering_messages.drain(..) {
+                    let dropped = match &steering.id {
+                        Some(id) => clears_all || ids.contains(id),
+                        None => clears_all,
+                    };
+                    if dropped {
+                        dropped_steering.push((steering.entry, steering.message));
+                    } else {
+                        remaining.push(steering);
+                    }
+                }
+                kiro.steering_messages = remaining;
             }
             "user_message_id_assigned" => {
                 if let Some(id) = text(&info, "userMessageId") {
@@ -1512,6 +1587,17 @@ impl AgentThread {
         }
         if let Some((text, is_error)) = notice {
             self.push_notice(text, is_error);
+        }
+        if !dropped_steering.is_empty() {
+            dropped_steering.sort_by_key(|(entry, _)| *entry);
+            for (entry, _) in dropped_steering.iter().rev() {
+                self.remove_entry(*entry);
+            }
+            for (_, message) in dropped_steering {
+                self.queue.push(message);
+            }
+            self.queue.pause();
+            self.publish(cx);
         }
         cx.notify();
     }
@@ -1578,10 +1664,12 @@ impl AgentThread {
         }
     }
 
-    /// Answers a permission request on its own while `/tools trust-all` is
-    /// on, the way Kiro's terminal does: with the one-time allow option.
+    /// Answers a permission request on its own while `/tools trust-all` and
+    /// Autopilot are on, the way Kiro's terminal does: with the one-time
+    /// allow option.
     pub(super) fn kiro_auto_approve(&mut self, cx: &mut Context<Self>) {
-        if !self.kiro.as_ref().is_some_and(|kiro| kiro.trust_all_tools) {
+        if !self.kiro.as_ref().is_some_and(|kiro| kiro.trust_all_tools) || self.kiro_autopilot_off()
+        {
             return;
         }
         let approvals: Vec<(Value, schema::PermissionOptionId)> = self
@@ -1598,6 +1686,13 @@ impl AgentThread {
         for (request_id, option_id) in approvals {
             self.answer_permission_in_scope(&request_id, option_id, ConsentScope::Session, cx);
         }
+    }
+
+    fn kiro_autopilot_off(&self) -> bool {
+        self.options
+            .iter()
+            .find(|option| option.id == AUTOPILOT_OPTION)
+            .is_some_and(|option| option.current.as_ref() == "off")
     }
 
     /// Answers a permission; Kiro's carry the consent `_meta` it asks for,
@@ -1704,6 +1799,14 @@ impl AgentThread {
             return true;
         }
         let Some(subtask_id) = tool_subtask_id(tool_call.meta.as_ref()) else {
+            if let Some(content) =
+                kiro_edit_content(tool_call.content.clone(), tool_call.raw_input.as_ref())
+            {
+                let mut tool_call = tool_call.clone();
+                tool_call.content = content;
+                self.apply_kiro_replayed_tool_call(tool_call);
+                return true;
+            }
             return false;
         };
         self.apply_kiro_child_update(
@@ -1776,6 +1879,10 @@ impl AgentThread {
             return true;
         }
         let Some(subtask_id) = meta_id else {
+            if let Some(update) = kiro_edit_tool_update(update) {
+                self.apply_kiro_replayed_tool_update(update, cx);
+                return true;
+            }
             return false;
         };
         self.apply_kiro_child_update(
@@ -1786,14 +1893,43 @@ impl AgentThread {
         true
     }
 
-    /// Hands a message, which the last entry shows, to the running turn through
-    /// `_session/steer`; one the agent drops waits for a turn of its own.
-    pub(super) fn kiro_steer(&mut self, text: SharedString, cx: &mut Context<Self>) {
-        let joining = self.note_joining_message();
-        let message = UserMessage {
-            text: text.clone(),
-            images: Vec::new(),
+    fn apply_kiro_replayed_tool_call(&mut self, tool_call: schema::ToolCall) {
+        let id = tool_call.tool_call_id.0.to_string();
+        let entry = super::tool_from_call(tool_call, self.tool(&id));
+        let changes_files = !entry.diffs.is_empty();
+        let changed_files = match self.entries.tool_mut(&id) {
+            Some(existing) => !std::mem::replace(existing, entry).diffs.is_empty(),
+            None => {
+                self.entries.push(ThreadEntry::Tool(entry));
+                false
+            }
         };
+        self.changed_files_are_stale |= changes_files || changed_files;
+    }
+
+    fn apply_kiro_replayed_tool_update(
+        &mut self,
+        update: schema::ToolCallUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        let id = update.tool_call_id.0.to_string();
+        if self.tool(&id).is_none() {
+            self.entries
+                .push(ThreadEntry::Tool(super::new_tool(&update)));
+        }
+        if let Some(tool) = self.entries.tool_mut(&id) {
+            let changed_files = !tool.diffs.is_empty();
+            super::update_tool(tool, &update);
+            self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
+        }
+        self.note_kiro_tool(&id, cx);
+    }
+
+    /// Hands a message, which the last entry shows, to the running turn through
+    /// `_session/steer`; one the agent drops waits to be sent again.
+    pub(super) fn kiro_steer(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        let joining = self.note_joining_message();
+        let text = message.text.clone();
         let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             self.queue_refused_message(joining, message, cx);
             return;
@@ -1807,15 +1943,37 @@ impl AgentThread {
         cx.spawn(async move |this, cx| {
             let response = response.await;
             this.update(cx, |this, cx| {
-                let queued = match &response {
-                    Ok(response) => response.get("queued").and_then(Value::as_bool) != Some(false),
+                let (queued, message_id) = match &response {
+                    Ok(response) => (
+                        response.get("queued").and_then(Value::as_bool) != Some(false),
+                        response
+                            .get("messageId")
+                            .and_then(Value::as_str)
+                            .map(SharedString::from),
+                    ),
                     Err(error) => {
                         log::info!("Kiro did not take a message mid-turn: {error:#}");
-                        false
+                        (false, None)
                     }
                 };
                 if queued {
-                    this.take_joining_message(joining);
+                    let Some(entry) = this.take_joining_message(joining) else {
+                        return;
+                    };
+                    let mut id = message_id;
+                    if id.is_none()
+                        && let Some(kiro) = this.kiro.as_ref()
+                    {
+                        id = kiro
+                            .queued_steering
+                            .iter()
+                            .find(|(_, content)| *content == message.text)
+                            .map(|(id, _)| id.clone());
+                    }
+                    if let Some(kiro) = this.kiro.as_mut() {
+                        kiro.steering_messages
+                            .push(SteeringMessage { id, entry, message });
+                    }
                 } else {
                     this.queue_refused_message(joining, message, cx);
                 }
@@ -1823,6 +1981,39 @@ impl AgentThread {
             .log_err();
         })
         .detach();
+    }
+
+    pub(super) fn kiro_visible_text(&mut self, chunk: &str) -> String {
+        let Some(kiro) = self.kiro.as_mut() else {
+            return chunk.to_string();
+        };
+        let mut buffer = std::mem::take(&mut kiro.visible_tail);
+        buffer.push_str(chunk);
+        let mut visible = String::new();
+        loop {
+            let Some(start) = buffer.find(STEERING_MARKER_START) else {
+                let hold = trailing_steering_prefix(&buffer);
+                let split = buffer.len() - hold;
+                visible.push_str(&buffer[..split]);
+                kiro.visible_tail = buffer[split..].to_string();
+                return visible;
+            };
+            visible.push_str(&buffer[..start]);
+            if let Some(close) = steering_marker_close(&buffer, start) {
+                buffer = buffer[close + 1..].to_string();
+                continue;
+            }
+            kiro.visible_tail = buffer[start..].to_string();
+            return visible;
+        }
+    }
+
+    pub(super) fn kiro_flush_visible_text(&mut self) -> String {
+        let Some(kiro) = self.kiro.as_mut() else {
+            return String::new();
+        };
+        let tail = std::mem::take(&mut kiro.visible_tail);
+        strip_final_steering_markers(&tail)
     }
 
     /// An `_kiro/openExternalUrl` request: the page is shown for the user to
@@ -2040,9 +2231,21 @@ impl AgentThread {
                     self.set_option("mode", PLAN_AGENT.into(), cx);
                 } else {
                     let message = self.message_with_images(args);
-                    self.set_option_then("mode", PLAN_AGENT.into(), cx, move |this, cx| {
-                        this.send_to_agent(message, cx);
-                    });
+                    self.set_option_then(
+                        "mode",
+                        PLAN_AGENT.into(),
+                        cx,
+                        move |this, changed, cx| {
+                            if changed {
+                                this.send_to_agent(message, cx);
+                            } else {
+                                this.queue.push(message);
+                                this.queue.pause();
+                                this.publish(cx);
+                                cx.notify();
+                            }
+                        },
+                    );
                 }
             }
             "autonomous" => self.set_autonomous(&args, cx),
@@ -2095,7 +2298,12 @@ impl AgentThread {
                         "_kiro/permissions/presets/list",
                         json!({}),
                         cx,
-                        |this, response, _| this.push_notice(presets_report(&response), false),
+                        |this, response, _| {
+                            if let Some(kiro) = this.kiro.as_mut() {
+                                kiro.permission_presets = permission_presets(&response);
+                            }
+                            this.push_notice(presets_report(&response), false);
+                        },
                     );
                 }
             }
@@ -2739,34 +2947,203 @@ fn code_intelligence_report(response: &Value) -> String {
     lines.join("\n")
 }
 
-/// `/usage`'s data, one `name: value` line per field it holds.
 fn usage_lines(data: &Value) -> String {
     let mut lines = Vec::new();
-    collect_usage_lines(data, "", &mut lines);
+    if let Some(plan) = text(data, "planName") {
+        lines.push(format!("Plan: {plan}"));
+    }
+    let breakdown = data
+        .get("usageBreakdowns")
+        .and_then(Value::as_array)
+        .and_then(|breakdowns| {
+            breakdowns
+                .iter()
+                .find(|breakdown| {
+                    breakdown
+                        .get("resourceType")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("CREDIT"))
+                })
+                .or_else(|| breakdowns.first())
+        });
+    if let Some(breakdown) = breakdown {
+        let label = text(breakdown, "displayName").unwrap_or_else(|| "Credits".into());
+        let used = usage_amount(breakdown.get("used"));
+        let limit = usage_amount(breakdown.get("limit"));
+        let percent = breakdown.get("percentage").and_then(Value::as_f64);
+        let line = match (used, limit) {
+            (Some(used), Some(limit)) => Some(format!(
+                "{label}: {used} used of {limit} included{}",
+                percent
+                    .map(|percent| format!(" ({})", usage_percent(percent)))
+                    .unwrap_or_default()
+            )),
+            (Some(used), None) => Some(format!("{label}: {used} used")),
+            (None, Some(limit)) => Some(format!("{label}: {limit} included")),
+            (None, None) => None,
+        };
+        if let Some(line) = line {
+            lines.push(line);
+        }
+    }
+    if let Some(reset) = text(data, "billingCycleReset") {
+        lines.push(format!("Resets: {reset}"));
+    }
+    if let Some(bonuses) = data.get("bonusCredits").and_then(Value::as_array) {
+        for bonus in bonuses {
+            let name = text(bonus, "name");
+            let used = usage_amount(bonus.get("used"));
+            let total = usage_amount(bonus.get("total"));
+            let quantity = match (used, total) {
+                (Some(used), Some(total)) => Some(format!("{used} used of {total}")),
+                (Some(used), None) => Some(format!("{used} used")),
+                (None, Some(total)) => Some(format!("{total} total")),
+                (None, None) => None,
+            };
+            let days = bonus.get("daysUntilExpiry").and_then(Value::as_u64);
+            let mut line = match name {
+                Some(name) => format!("Bonus credits: {name}"),
+                None => "Bonus credits".to_string(),
+            };
+            if let Some(quantity) = &quantity {
+                line.push_str(&format!(" — {quantity}"));
+            }
+            if let Some(days) = days {
+                line.push_str(&format!(
+                    " ({} left)",
+                    if days == 1 {
+                        "1 day".to_string()
+                    } else {
+                        format!("{days} days")
+                    }
+                ));
+            }
+            if quantity.is_some() || days.is_some() {
+                lines.push(line);
+            }
+        }
+    }
+    if let Some(enabled) = data.get("overagesEnabled").and_then(Value::as_bool) {
+        lines.push(format!(
+            "Overages: {}",
+            if enabled { "enabled" } else { "disabled" }
+        ));
+    }
+    if let Some(capable) = data.get("overageCapable").and_then(Value::as_bool) {
+        lines.push(format!(
+            "Overage capable: {}",
+            if capable { "yes" } else { "no" }
+        ));
+    }
     lines.join("\n")
 }
 
-fn collect_usage_lines(value: &Value, prefix: &str, lines: &mut Vec<String>) {
-    match value {
-        Value::Object(fields) => {
-            for (key, value) in fields {
-                let name = if prefix.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{prefix} {key}")
-                };
-                collect_usage_lines(value, &name, lines);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_usage_lines(item, prefix, lines);
-            }
-        }
-        Value::Null => {}
-        Value::String(text) => lines.push(format!("{prefix}: {text}")),
-        other => lines.push(format!("{prefix}: {other}")),
+fn usage_amount(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if let Some(integer) = value.as_i64() {
+        return Some(integer.to_string());
     }
+    let number = value.as_f64()?;
+    Some(if number.fract() == 0. {
+        format!("{number:.0}")
+    } else {
+        format!("{number}")
+    })
+}
+
+fn usage_percent(percent: f64) -> String {
+    if percent.fract() == 0. {
+        format!("{percent:.0}%")
+    } else {
+        format!("{percent}%")
+    }
+}
+
+fn kiro_edit_diff(raw_input: Option<&Value>) -> Option<schema::Diff> {
+    let input = raw_input?;
+    let path = input
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())?;
+    let new_text = input.get("newStr").and_then(Value::as_str)?;
+    let old_text = input.get("oldStr").and_then(Value::as_str);
+    Some(
+        schema::Diff::new(path.to_string(), new_text.to_string())
+            .old_text(old_text.map(str::to_string)),
+    )
+}
+
+fn kiro_edit_content(
+    content: Vec<schema::ToolCallContent>,
+    raw_input: Option<&Value>,
+) -> Option<Vec<schema::ToolCallContent>> {
+    if content
+        .iter()
+        .any(|content| matches!(content, schema::ToolCallContent::Diff(_)))
+    {
+        return None;
+    }
+    let mut content = content;
+    content.push(schema::ToolCallContent::Diff(kiro_edit_diff(raw_input)?));
+    Some(content)
+}
+
+fn kiro_edit_tool_update(update: &schema::ToolCallUpdate) -> Option<schema::ToolCallUpdate> {
+    let content = kiro_edit_content(
+        update.fields.content.clone().unwrap_or_default(),
+        update.fields.raw_input.as_ref(),
+    )?;
+    let mut update = update.clone();
+    update.fields.content = Some(content);
+    Some(update)
+}
+
+fn steering_marker_close(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, character) in text[start..].char_indices() {
+        match character {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(start + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn trailing_steering_prefix(text: &str) -> usize {
+    let mut hold = 0;
+    for length in 1..=STEERING_MARKER_START.len().min(text.len()) {
+        let start = text.len() - length;
+        if text.is_char_boundary(start) && &text[start..] == &STEERING_MARKER_START[..length] {
+            hold = length;
+        }
+    }
+    hold
+}
+
+fn strip_final_steering_markers(text: &str) -> String {
+    let mut visible = String::new();
+    let mut position = 0;
+    while let Some(relative) = text[position..].find(STEERING_MARKER_START) {
+        let start = position + relative;
+        visible.push_str(&text[position..start]);
+        let close = steering_marker_close(text, start)
+            .or_else(|| text[start..].find(']').map(|offset| start + offset));
+        match close {
+            Some(close) => position = close + 1,
+            None => {
+                visible.push_str(&text[start..]);
+                return visible;
+            }
+        }
+    }
+    visible.push_str(&text[position..]);
+    visible
 }
 
 pub mod checkpoints;

@@ -2594,12 +2594,8 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
 
     let viewport = cx.update(|window, _| window.viewport_size());
     let timeline = assert_bounds(cx, "thread-timeline");
-    assert!(
-        timeline.top() >= px(SESSION_HEADER_HEIGHT),
-        "timeline starts under the session header: {timeline:?}"
-    );
+    assert_eq!(timeline.top(), assert_bounds(cx, "thread-island").top());
     assert!(timeline.bottom() <= viewport.height);
-    assert!(timeline.size.height <= viewport.height - px(SESSION_HEADER_HEIGHT));
 
     let before = scroll_top(&view, cx);
     scroll_wheel(
@@ -2615,27 +2611,16 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
     assert_eq!(timeline_after.top(), timeline.top());
     assert_eq!(timeline_after.bottom(), timeline.bottom());
 
-    let before_header_scroll = scroll_top(&view, cx);
-    scroll_wheel(cx, gpui::point(timeline.center().x, px(8.)), 0., -240.);
-    draw(cx);
-    assert_eq!(
-        scroll_top(&view, cx),
-        before_header_scroll,
-        "the header strip above the timeline does not scroll it"
-    );
-
     view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
     cx.run_until_parked();
     draw(cx);
-    let timeline_open = assert_bounds(cx, "thread-timeline");
-    assert!(timeline_open.top() >= px(SESSION_HEADER_HEIGHT));
     let inspector = assert_bounds(cx, "agents-inspector");
     let conversation = assert_bounds(cx, "thread-island");
     let column_gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).column_gap);
     assert_eq!(inspector.top(), conversation.top());
     assert_eq!(inspector.bottom(), conversation.bottom());
     assert!((inspector.left() - conversation.right() - column_gap).abs() < px(1.));
-    assert!(assert_bounds(cx, "inspector-changes-tab").top() >= px(SESSION_HEADER_HEIGHT));
+    assert!(inspector.contains(&assert_bounds(cx, "inspector-changes-tab").center()));
 }
 
 #[gpui::test]

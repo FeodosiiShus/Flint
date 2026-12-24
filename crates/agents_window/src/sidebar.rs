@@ -8,8 +8,9 @@ use std::{
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, ClickEvent, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
-    ListAlignment, ListState, MouseButton, Render, SharedString, Subscription, Task, Window, list,
+    App, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyContext, ListAlignment, ListState, MouseButton, MouseDownEvent, Render, SharedString,
+    Subscription, Task, Window, list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -17,19 +18,18 @@ use menu::{
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    HighlightedLabel, ScrollAxes, Scrollbars, SurfaceMotion, SurfacePresence, ThreadItem,
-    ThreadItemWorktreeInfo, TintColor, ToolbarWidgetColors, Tooltip, WithScrollbar as _,
-    WorktreeKind, component_corner_radii, prelude::*,
+    ContextMenu, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars,
+    SurfaceMotion, SurfacePresence, ThreadItem, ThreadItemWorktreeInfo, TintColor,
+    ToolbarWidgetColors, Tooltip, WithScrollbar as _, WorktreeKind, prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    ArchiveSelectedSession, NewSession, RenameSelectedSession, ToggleHistory, ToggleSidebar,
+    ArchiveSelectedSession, RenameSelectedSession, ToggleHistory,
     harness::Harness,
     history::{HistoryEvent, HistoryView},
     session_worktree,
     thread_store::{ThreadId, ThreadMetadata, ThreadStore},
-    title_strip, window_controls_inset,
 };
 
 /// How long a row that joined the list may still fade in when it is drawn.
@@ -127,9 +127,9 @@ pub(crate) enum AgentsSidebarEvent {
     Restore(ThreadId),
     Delete(ThreadId),
     Rename { id: ThreadId, title: SharedString },
+    OpenFolder(ThreadId),
     NewSession { project: Option<Arc<Path>> },
     ToggleHistory,
-    Hide,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,11 +189,13 @@ pub(crate) struct AgentsSidebar {
     snapshot: SidebarSnapshot,
     entries: Vec<ListEntry>,
     selection: Option<EntryId>,
+    last_clicked: Option<EntryId>,
     hovered_session: Option<ThreadId>,
     collapsed_projects: HashSet<Arc<Path>>,
     renaming: Option<Renaming>,
     /// The past sessions, while they are shown in place of the list.
     history: Option<(Entity<HistoryView>, Subscription)>,
+    problem: Option<SharedString>,
     /// How far the row of each session that joined an already filled list has come in.
     joined: HashMap<ThreadId, SurfacePresence>,
     _settle_joined: Task<()>,
@@ -239,10 +241,12 @@ impl AgentsSidebar {
             snapshot: SidebarSnapshot::default(),
             entries: Vec::new(),
             selection: None,
+            last_clicked: None,
             hovered_session: None,
             collapsed_projects: HashSet::new(),
             renaming: None,
             history: None,
+            problem: None,
             joined: HashMap::new(),
             _settle_joined: Task::ready(()),
             reveal_active_session: false,
@@ -257,6 +261,62 @@ impl AgentsSidebar {
             .sessions
             .iter()
             .find(|session| session.id == id)
+    }
+
+    pub(crate) fn shows_history(&self) -> bool {
+        self.history.is_some()
+    }
+
+    pub(crate) fn selected_session(&self) -> Option<ThreadId> {
+        match &self.selection {
+            Some(EntryId::Session(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rename_session(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_renaming(id, window, cx);
+    }
+
+    fn session_menu(
+        &self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let title = self
+            .summary(id)
+            .map(|session| session.title.clone())
+            .unwrap_or_default();
+        let sidebar = cx.weak_entity();
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let rename = sidebar.clone();
+            let open = sidebar.clone();
+            let close = sidebar.clone();
+            menu.entry("Rename", None, move |window, cx| {
+                rename
+                    .update(cx, |this, cx| this.start_renaming(id, window, cx))
+                    .ok();
+            })
+            .entry("Open Folder in Editor", None, move |_, cx| {
+                open.update(cx, |_, cx| cx.emit(AgentsSidebarEvent::OpenFolder(id)))
+                    .ok();
+            })
+            .entry("Copy Title", None, move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(title.to_string()));
+            })
+            .separator()
+            .entry("Close Session", None, move |_, cx| {
+                close
+                    .update(cx, |_, cx| cx.emit(AgentsSidebarEvent::Archive(id)))
+                    .ok();
+            })
+        })
     }
 
     pub(crate) fn set_snapshot(&mut self, snapshot: SidebarSnapshot, cx: &mut Context<Self>) {
@@ -707,12 +767,17 @@ impl AgentsSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.last_clicked = None;
         cx.notify();
         if self.history.take().is_some() {
             return false;
         }
         self.finish_renaming(true, window, cx);
+        let problem = self.problem.take();
         let history = cx.new(|cx| HistoryView::new(store, window, cx));
+        if let Some(problem) = problem {
+            history.update(cx, |history, cx| history.report_problem(problem, cx));
+        }
         history.update(cx, |history, cx| history.focus_filter(window, cx));
         let subscription = cx.subscribe(&history, |_, _, event: &HistoryEvent, cx| {
             cx.emit(match event {
@@ -729,6 +794,7 @@ impl AgentsSidebar {
 
     pub(crate) fn close_history(&mut self, cx: &mut Context<Self>) {
         if self.history.take().is_some() {
+            self.last_clicked = None;
             cx.notify();
         }
     }
@@ -737,6 +803,9 @@ impl AgentsSidebar {
     pub(crate) fn report_history_problem(&mut self, problem: SharedString, cx: &mut Context<Self>) {
         if let Some((history, _)) = &self.history {
             history.update(cx, |history, cx| history.report_problem(problem, cx));
+        } else {
+            self.problem = Some(problem);
+            cx.notify();
         }
     }
 
@@ -868,7 +937,7 @@ impl AgentsSidebar {
             .pl_2()
             .pr_1()
             .gap_1()
-            .rounded(component_corner_radii(cx).selection)
+            .rounded(GLASS_RADIUS_SMALL)
             .border_1()
             .border_color(if has_keyboard_cursor {
                 focus_border
@@ -931,7 +1000,13 @@ impl AgentsSidebar {
             .when(!has_filter, |this| {
                 this.on_click(cx.listener({
                     let project = header.project.clone();
-                    move |this, _, _, cx| {
+                    move |this, event: &ClickEvent, _, cx| {
+                        let clicked = EntryId::Project(project.clone());
+                        let same = this.last_clicked.as_ref() == Some(&clicked);
+                        this.last_clicked = Some(clicked);
+                        if event.click_count() == 2 && !same {
+                            return;
+                        }
                         this.selection = None;
                         this.toggle_project(&project, cx);
                     }
@@ -1038,17 +1113,31 @@ impl AgentsSidebar {
             this.title_slot(self.render_title_editor(&renaming.editor, cx))
         })
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let clicked = EntryId::Session(id);
+            let paired = this.last_clicked.as_ref() == Some(&clicked);
+            this.last_clicked = Some(clicked);
             if event.click_count() == 2 {
-                this.start_renaming(id, window, cx);
+                if paired {
+                    this.start_renaming(id, window, cx);
+                }
             } else {
                 this.activate(id, cx);
             }
         }));
 
+        let sidebar = cx.weak_entity();
         let row = div().px_2().pb_px().child(
-            div()
-                .debug_selector(move || format!("agent-session-row-{id}"))
-                .child(item),
+            right_click_menu(SharedString::from(format!("agent-session-row-menu-{id}")))
+                .trigger(move |_, _, _| {
+                    div()
+                        .debug_selector(move || format!("agent-session-row-{id}"))
+                        .child(item)
+                })
+                .maybe_menu(move |window, cx| {
+                    sidebar
+                        .update(cx, |this, cx| this.session_menu(id, window, cx))
+                        .ok()
+                }),
         );
         match self.joined.get(&id) {
             Some(presence) => {
@@ -1116,30 +1205,6 @@ impl AgentsSidebar {
                     .into_any_element()
             }
         }
-    }
-
-    fn render_title_strip(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        title_strip(window, cx)
-            .pl(window_controls_inset(window, cx))
-            .justify_end()
-            .child(
-                div().debug_selector(|| "hide-agents-sidebar".into()).child(
-                    IconButton::new("hide-agents-sidebar", IconName::ThreadsSidebarLeftOpen)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::for_action_title("Hide Sidebar", &ToggleSidebar))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentsSidebarEvent::Hide))),
-                ),
-            )
-            .child(
-                div().debug_selector(|| "new-agent-session".into()).child(
-                    IconButton::new("new-agent-session", IconName::Plus)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::for_action_title("New Session", &NewSession))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(AgentsSidebarEvent::NewSession { project: None })
-                        })),
-                ),
-            )
     }
 
     fn render_filter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1210,6 +1275,38 @@ impl AgentsSidebar {
             )
     }
 
+    fn render_problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let problem = self.problem.clone()?;
+        Some(
+            h_flex()
+                .debug_selector(|| "agents-sidebar-problem".into())
+                .flex_none()
+                .items_start()
+                .px_3()
+                .py_2()
+                .gap_1p5()
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(problem).size(LabelSize::Small)),
+                )
+                .child(
+                    CloseButton::new("dismiss-sidebar-problem", CloseButtonSize::Inline)
+                        .aria_label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.problem = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     fn render_message(&self, cx: &App) -> Option<AnyElement> {
         if !self.entries.is_empty() {
             return None;
@@ -1262,12 +1359,20 @@ impl Render for AgentsSidebar {
         let content = v_flex()
             .size_full()
             .uncovered_surface(cx)
-            .child(self.render_title_strip(window, cx))
-            // Leaves out the title strip: a click there moves the window, which a focusable
-            // element under the pointer would prevent.
             .child(
                 v_flex()
                     .id("agents-sidebar")
+                    .pt_2()
+                    .capture_any_mouse_down(cx.listener(
+                        |this, event: &MouseDownEvent, window, _| {
+                            let ends_a_double_click_begun_in_the_history = event.click_count == 2
+                                && this.history.is_none()
+                                && this.last_clicked.is_none();
+                            if ends_a_double_click_begun_in_the_history {
+                                window.prevent_default();
+                            }
+                        },
+                    ))
                     .track_focus(&self.focus_handle)
                     .when(self.history.is_none(), |this| {
                         this.key_context(self.dispatch_context(window, cx))
@@ -1289,7 +1394,8 @@ impl Render for AgentsSidebar {
                     .min_h_0()
                     .child(list)
                     .child(self.render_bottom_bar(cx)),
-            );
+            )
+            .children(self.render_problem(cx));
         ui::island(content, cx)
     }
 }
@@ -1329,22 +1435,23 @@ pub(crate) fn search_field(
     window: &Window,
     cx: &App,
 ) -> Div {
-    let colors = cx.theme().colors();
     let is_focused = editor.focus_handle(cx).is_focused(window);
+    let fills = row_fills(cx);
     h_flex()
         .flex_none()
         .h_7()
         .mx_2()
         .mb_1()
-        .px_1p5()
+        .px_2()
         .gap_1p5()
-        .rounded(component_corner_radii(cx).input)
+        .rounded(GLASS_RADIUS_MEDIUM)
         .border_1()
         .border_color(if is_focused {
-            colors.border_focused
+            cx.theme().colors().border_focused
         } else {
-            colors.border_variant
+            fills.hairline
         })
+        .bg(fills.rest)
         .child(
             Icon::new(IconName::MagnifyingGlass)
                 .size(IconSize::Small)

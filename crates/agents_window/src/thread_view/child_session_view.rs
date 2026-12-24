@@ -205,7 +205,7 @@ impl Timeline {
             .px_3()
             .py_2()
             .gap_1p5()
-            .rounded_md()
+            .rounded(ui::GLASS_RADIUS_MEDIUM)
             .border_1()
             .border_color(colors.border_variant.opacity(0.5))
             .bg(colors.element_background.opacity(0.35))

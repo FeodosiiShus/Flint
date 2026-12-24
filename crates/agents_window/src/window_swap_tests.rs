@@ -403,6 +403,25 @@ async fn opening_a_folder_or_file_swaps_to_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn cmd_i_swaps_back_without_opening_the_sessions_folder(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    let editor_frame = cx.window_bounds(editor);
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/elsewhere", "quick fix", cx);
+    press(agents.into(), "cmd-i", cx);
+    assert_swapped(editor, agents.into(), editor_frame, cx);
+    let folders = read_workspace(editor, cx, |workspace, cx| {
+        workspace
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(folders, [PathBuf::from("/code/app")]);
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
 async fn files_an_agent_opens_change_nothing_on_screen(cx: &mut TestAppContext) {
     let Setup { editor, .. } = setup(cx).await;
     let editor_frame = cx.window_bounds(editor);

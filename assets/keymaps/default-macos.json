@@ -1706,8 +1706,14 @@
       "cmd-alt-;": "agents_window::FocusSessionFilter",
       "cmd-f": "agents_window::FocusSessionFilter",
       "cmd-shift-h": "agents_window::ToggleHistory",
+      "f2": "agents_window::RenameSelectedSession",
       "ctrl-tab": "agents_window::ToggleSessionSwitcher",
-      "ctrl-shift-tab": ["agents_window::ToggleSessionSwitcher", { "select_last": true }]
+      "ctrl-shift-tab": [
+        "agents_window::ToggleSessionSwitcher",
+        {
+          "select_last": true
+        }
+      ]
     }
   },
   {
@@ -1789,23 +1795,12 @@
     }
   },
   {
-    // The lists the composer opens, such as its model and history pickers,
-    // keep the keys of a list.
-    "context": "AgentComposer > Picker > Editor",
-    "use_key_equivalents": true,
-    "bindings": {
-      "enter": "menu::Confirm",
-      "cmd-enter": "menu::SecondaryConfirm",
-      "shift-tab": "menu::SelectPrevious",
-      "escape": "menu::Cancel"
-    }
-  },
-  {
     // Editors take this key for code actions.
     "context": "AgentsWindow > Editor",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-.": "agents_window::StopTurn"
+      "cmd-.": "agents_window::StopTurn",
+      "f2": "agents_window::RenameSelectedSession"
     }
   },
   {
@@ -1834,6 +1829,13 @@
     }
   },
   {
+    "context": "AgentThread && !Elicitation",
+    "use_key_equivalents": true,
+    "bindings": {
+      "escape": "agents_window::StopTurn"
+    }
+  },
+  {
     // The composer is too low to need its own page keys.
     "context": "AgentComposer > Editor",
     "use_key_equivalents": true,
@@ -1849,6 +1851,22 @@
       "ctrl-end": "agents_window::ScrollToBottom",
       "ctrl-alt-up": "agents_window::ScrollLineUp",
       "ctrl-alt-down": "agents_window::ScrollLineDown"
+    }
+  },
+  {
+    // The lists the composer opens, such as its model and history pickers,
+    // keep the keys of a list.
+    "context": "AgentComposer > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "cmd-enter": "menu::SecondaryConfirm",
+      "shift-tab": "menu::SelectPrevious",
+      "escape": "menu::Cancel",
+      "pageup": "menu::SelectFirst",
+      "pagedown": "menu::SelectLast",
+      "shift-pageup": "menu::SelectFirst",
+      "shift-pagedown": "menu::SelectLast"
     }
   }
 ]

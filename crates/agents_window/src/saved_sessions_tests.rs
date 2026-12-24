@@ -194,23 +194,45 @@ fn history_row(id: ThreadId) -> String {
     format!("agents-history-row-{id}")
 }
 
+fn right_click(window: &mut TestWindow, selector: &str) {
+    window.hover(selector);
+    let position = window.expect_bounds(selector).center();
+    window
+        .cx
+        .simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::none());
+    window
+        .cx
+        .simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::none());
+    for _ in 0..4 {
+        window.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        window.cx.run_until_parked();
+    }
+    window.draw();
+}
+
 fn double_click(window: &mut TestWindow, selector: &str) {
     window.hover(selector);
     let position = window.expect_bounds(selector).center();
-    window.cx.simulate_event(gpui::MouseDownEvent {
-        position,
-        button: gpui::MouseButton::Left,
-        modifiers: Modifiers::none(),
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.cx.simulate_event(gpui::MouseUpEvent {
-        position,
-        button: gpui::MouseButton::Left,
-        modifiers: Modifiers::none(),
-        click_count: 2,
-    });
-    window.draw();
+    for click_count in [1, 2] {
+        window.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        window.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        window.draw();
+    }
 }
 
 async fn a_session_survives_a_restart(harness: Harness, cx: &mut TestAppContext) {
@@ -510,15 +532,46 @@ async fn the_history_opens_restores_and_deletes_with_the_mouse(cx: &mut TestAppC
     window.click(&format!("agents-history-archive-{first}"));
     assert_eq!(window.rows(), ["app", "  second"]);
 
-    window.click(&history_row(first));
+    window.hover(&history_row(first));
+    let position = window.expect_bounds(&history_row(first)).center();
+    window.cx.simulate_click(position, Modifiers::none());
+    window.draw();
     assert_eq!(window.bounds("agents-history"), None, "opening leaves it");
+    window.cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    window.cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+    window.draw();
+    assert_eq!(window.bounds("agent-session-title-editor"), None);
     assert_eq!(window.active(), Some(first));
     assert_eq!(window.rows(), ["app", "  second", "  first"]);
     assert_eq!(requests(&launcher, "session/load").len(), 1);
+    window.type_text("draft");
+    assert_eq!(
+        composer_text(&window),
+        "draft",
+        "the composer has the keyboard"
+    );
+    window.press("backspace backspace backspace backspace backspace");
+    assert_eq!(composer_text(&window), "");
 
     window.click("toggle-agents-history");
     window.hover(&history_row(first));
     window.click(&format!("agents-history-delete-{first}"));
+    let (message, detail) = window.cx.pending_prompt().expect("deleting asks first");
+    assert_eq!(message, "Delete this session?");
+    assert!(detail.contains("deleted from the agent"));
+    window.cx.simulate_prompt_answer("Delete");
+    window.draw();
     assert_eq!(window.bounds(&history_row(first)), None);
     assert_eq!(stored(&window, first), None);
     assert_eq!(window.active(), Some(second));
@@ -554,6 +607,9 @@ async fn the_history_is_driven_from_the_keyboard(cx: &mut TestAppContext) {
     window.press("shift-enter");
     assert!(stored(&window, second).is_some_and(|stored| !stored.archived));
     window.press("cmd-shift-backspace");
+    assert!(window.cx.has_pending_prompt());
+    window.cx.simulate_prompt_answer("Delete");
+    window.draw();
     assert_eq!(stored(&window, second), None);
     assert_eq!(window.active(), Some(third));
 
@@ -597,6 +653,28 @@ async fn the_history_opens_over_a_hidden_sidebar_and_clears_its_search(cx: &mut 
     window.press("enter");
     assert_eq!(window.bounds("agents-history"), None);
     assert_eq!(window.active(), Some(id));
+
+    window.press("cmd-alt-j");
+    assert_eq!(window.bounds("agents-window-sidebar"), None);
+    window.press("cmd-shift-h");
+    assert!(window.bounds("agents-history").is_some());
+    window.press("cmd-alt-j");
+    assert_eq!(window.bounds("agents-window-sidebar"), None);
+    window.press("cmd-shift-h");
+    assert!(
+        window.bounds("agents-window-sidebar").is_some(),
+        "the sidebar comes back"
+    );
+    assert!(
+        window.bounds("agents-history").is_some(),
+        "the history stays open"
+    );
+    window.type_text("zz");
+    assert_eq!(
+        window.bounds(&history_row(id)),
+        None,
+        "the search has the keyboard"
+    );
 }
 
 #[gpui::test]
@@ -608,15 +686,22 @@ async fn deleting_a_working_session_asks_first(cx: &mut TestAppContext) {
     let delete = format!("agents-history-delete-{id}");
     window.hover(&history_row(id));
     window.click(&delete);
-    assert!(window.cx.has_pending_prompt());
+    let (message, detail) = window.cx.pending_prompt().expect("deleting asks first");
+    assert_eq!(message, "Delete this session?");
+    assert!(detail.contains("still working"));
     window.cx.simulate_prompt_answer("Cancel");
     window.draw();
     assert!(stored(&window, id).is_some());
 
     window.hover(&history_row(id));
     window.click(&delete);
-    window.cx.simulate_prompt_answer("Stop and Delete");
+    let (message, detail) = window.cx.pending_prompt().expect("deleting asks once");
+    assert_eq!(message, "Delete this session?");
+    assert!(detail.contains("still working"));
+    assert!(detail.contains("agent"));
+    window.cx.simulate_prompt_answer("Delete");
     window.draw();
+    assert!(!window.cx.has_pending_prompt(), "deleting asks once");
     assert_eq!(stored(&window, id), None);
     assert_eq!(window.active(), None);
 }
@@ -628,6 +713,8 @@ async fn deleting_an_unloaded_session_starts_its_agent_for_it(cx: &mut TestAppCo
     window.click("toggle-agents-history");
     window.hover(&history_row(id));
     window.click(&format!("agents-history-delete-{id}"));
+    window.cx.simulate_prompt_answer("Delete");
+    window.draw();
     assert_eq!(stored(&window, id), None);
     assert_eq!(launch_count(&launcher), 1);
     assert_eq!(
@@ -647,13 +734,22 @@ async fn an_agent_that_does_not_delete_is_reported(cx: &mut TestAppContext) {
         json!({"code": -32603, "message": "the disk is read-only"}),
         json!({"code": -32002, "message": "Resource not found"}),
     ]));
-    let launcher = agent(Harness::Codex, move |message, agent| {
-        let deletes = method(message) == Some("session/delete");
-        if deletes {
-            agent.send(json!({"jsonrpc": "2.0", "id": message["id"],
-                "error": answers.lock().pop().expect("two deletions")}));
+    let held = Arc::new(Mutex::new(None::<(FakeAgentHandle, Value, Value)>));
+    let launcher = agent(Harness::Codex, {
+        let held = held.clone();
+        move |message, agent| {
+            let deletes = method(message) == Some("session/delete");
+            if deletes {
+                let answer = answers.lock().pop().expect("two deletions");
+                if answer["code"] == -32603 {
+                    *held.lock() = Some((agent.clone(), message["id"].clone(), answer));
+                } else {
+                    agent.send(json!({"jsonrpc": "2.0", "id": message["id"],
+                        "error": answer}));
+                }
+            }
+            deletes
         }
-        deletes
     });
     let app_state = app(cx).await;
     let mut window = open(app_state, launcher.clone(), cx);
@@ -663,6 +759,8 @@ async fn an_agent_that_does_not_delete_is_reported(cx: &mut TestAppContext) {
 
     window.hover(&history_row(first));
     window.click(&format!("agents-history-delete-{first}"));
+    window.cx.simulate_prompt_answer("Delete");
+    window.draw();
     assert_eq!(
         window.bounds("agents-history-problem"),
         None,
@@ -670,10 +768,21 @@ async fn an_agent_that_does_not_delete_is_reported(cx: &mut TestAppContext) {
     );
     window.hover(&history_row(second));
     window.click(&format!("agents-history-delete-{second}"));
-    assert!(window.bounds("agents-history-problem").is_some());
+    window.cx.simulate_prompt_answer("Delete");
+    window.draw();
+    window.click("toggle-agents-history");
+    assert_eq!(window.bounds("agents-history"), None);
+    assert_eq!(window.bounds("agents-sidebar-problem"), None);
+    let (agent, id, error) = held
+        .lock()
+        .take()
+        .expect("the failing deletion waits for its answer");
+    agent.send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+    window.draw();
+    assert!(window.bounds("agents-sidebar-problem").is_some());
     assert_eq!(launch_count(&launcher), 2, "agents that run are asked");
-    window.click("CLOSE_BUTTON-dismiss-history-problem");
-    assert_eq!(window.bounds("agents-history-problem"), None);
+    window.click("CLOSE_BUTTON-dismiss-sidebar-problem");
+    assert_eq!(window.bounds("agents-sidebar-problem"), None);
 }
 
 #[gpui::test]
@@ -709,10 +818,105 @@ async fn a_double_click_renames_a_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn session_and_history_rows_have_context_menus(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.draw();
+
+    right_click(&mut window, &row(id));
+    for label in [
+        "Rename",
+        "Open Folder in Editor",
+        "Copy Title",
+        "Close Session",
+    ] {
+        assert!(
+            window.bounds(&format!("MENU_ITEM-{label}")).is_some(),
+            "{label} is offered on a session row"
+        );
+    }
+    window.click("MENU_ITEM-Copy Title");
+    assert_eq!(
+        window
+            .cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("fix the build")
+    );
+
+    right_click(&mut window, &row(id));
+    window.click("MENU_ITEM-Rename");
+    assert!(window.bounds("agent-session-title-editor").is_some());
+    window.press("escape");
+
+    right_click(&mut window, &row(id));
+    window.click("MENU_ITEM-Close Session");
+    assert!(stored(&window, id).is_some_and(|stored| stored.archived));
+
+    window.click("toggle-agents-history");
+    right_click(&mut window, &history_row(id));
+    for label in ["Open", "Restore", "Delete"] {
+        assert!(
+            window.bounds(&format!("MENU_ITEM-{label}")).is_some(),
+            "{label} is offered on a history row"
+        );
+    }
+    window.click("MENU_ITEM-Restore");
+    assert!(stored(&window, id).is_some_and(|stored| !stored.archived));
+
+    right_click(&mut window, &history_row(id));
+    window.click("MENU_ITEM-Open");
+    assert_eq!(window.bounds("agents-history"), None);
+    assert_eq!(window.active(), Some(id));
+
+    window.click("toggle-agents-history");
+    right_click(&mut window, &history_row(id));
+    window.click("MENU_ITEM-Delete");
+    assert!(window.cx.has_pending_prompt());
+    window.cx.simulate_prompt_answer("Cancel");
+    window.draw();
+    assert!(stored(&window, id).is_some());
+}
+
+#[gpui::test]
 async fn a_session_is_renamed_from_the_keyboard(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, echo_agent(), cx);
     let id = add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    window.click(&row(id));
+    window.press("f2");
+    assert!(window.bounds("agent-session-title-editor").is_some());
+    window.type_text("ignored");
+    window.press("escape");
+    assert_eq!(window.bounds("agent-session-title-editor"), None);
+    assert_eq!(window.rows(), ["app", "  first"]);
+    window.type_text("draft");
+    assert_eq!(composer_text(&window), "draft");
+    window.press("backspace backspace backspace backspace backspace");
+    assert_eq!(composer_text(&window), "");
+
+    window.press("cmd-alt-j");
+    assert_eq!(window.bounds("agents-window-sidebar"), None);
+    window.press("f2");
+    assert!(window.bounds("agents-window-sidebar").is_some());
+    assert!(window.bounds("agent-session-title-editor").is_some());
+    window.type_text("renamed");
+    window.press("enter");
+    assert_eq!(window.bounds("agent-session-title-editor"), None);
+    assert_eq!(window.rows(), ["app", "  renamed"]);
+    window.type_text("draft");
+    assert_eq!(composer_text(&window), "draft");
+    window.press("backspace backspace backspace backspace backspace");
+    assert_eq!(composer_text(&window), "");
+
     window.press("cmd-f down down f2");
     window.type_text("my");
     window.press("space");
@@ -979,8 +1183,13 @@ async fn retry_keeps_what_waits_in_the_composer(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn an_unanswered_first_message_is_sent_again_with_its_images(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
-    let launcher = agent(Harness::Codex, |message, _| {
-        method(message) == Some("session/prompt")
+    let launcher = agent(Harness::Codex, |message, agent| match method(message) {
+        Some("session/prompt") => true,
+        Some("_session/steering") => {
+            agent.respond(&message["id"], json!({"outcome": "injected"}));
+            true
+        }
+        _ => false,
     });
     let mut window = open(app_state, launcher.clone(), cx);
     window.click("harness-pill-codex");
@@ -998,6 +1207,81 @@ async fn an_unanswered_first_message_is_sent_again_with_its_images(cx: &mut Test
         window.click("retry-session");
     }
     assert_eq!(transcript(&window), ["user: [Image #1] fix this"]);
+
+    paste_image(&mut window, b"pixels");
+    window.type_text("and this");
+    window.press("enter");
+    assert_eq!(
+        transcript(&window),
+        ["user: [Image #1] fix this", "user: [Image #1] and this"]
+    );
+    let sent = prompts(&launcher);
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    assert_eq!(prompts(&launcher), sent, "neither message is sent again");
+    assert_eq!(
+        requests(&launcher, "session/load").len(),
+        1,
+        "the stored session is restored"
+    );
+    window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session is shown");
+        let thread = session.thread.read(cx);
+        let queue = thread.queue();
+        assert!(queue.is_paused(), "the messages wait for the user");
+        assert_eq!(
+            queue
+                .iter()
+                .map(|queued| queued.message.text.to_string())
+                .collect::<Vec<_>>(),
+            ["[Image #1] fix this", "[Image #1] and this"]
+        );
+        assert_eq!(
+            queue
+                .iter()
+                .map(|queued| queued.message.images.len())
+                .collect::<Vec<_>>(),
+            [1, 1]
+        );
+    });
+}
+
+#[gpui::test]
+async fn retry_keeps_scheduled_omp_prompts(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Omp, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+    window.type_text("/schedule 10m check the build");
+    window.press("enter");
+    let scheduled = |window: &TestWindow| {
+        window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session()?;
+            let thread = session.thread.read(cx);
+            Some(thread.omp.scheduling.scheduled.clone())
+        })
+    };
+    let due = {
+        let prompts = scheduled(&window).expect("the session is shown");
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].text, "check the build");
+        prompts[0].due
+    };
+
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    assert_eq!(window.active(), Some(id));
+    let prompts = scheduled(&window).expect("the session is shown");
+    assert_eq!(prompts.len(), 1, "the scheduled prompt is kept");
+    assert_eq!(prompts[0].text, "check the build");
+    assert_eq!(prompts[0].due, due);
+    assert_eq!(
+        requests(&launcher, "session/prompt").len(),
+        1,
+        "the scheduled prompt is not sent early"
+    );
 }
 
 #[gpui::test]

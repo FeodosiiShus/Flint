@@ -362,6 +362,8 @@ impl ComposerArea {
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
         let count = items.len();
+        self.suggestion_scroll
+            .scroll_to_item(selected, ScrollStrategy::Nearest);
         let list = uniform_list(
             "composer-suggestion-list",
             count,
@@ -375,12 +377,14 @@ impl ComposerArea {
             }),
         )
         .track_scroll(&self.suggestion_scroll)
-        .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32);
+        .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
+        .min_h_0();
         Some(
-            div()
+            v_flex()
                 .id("composer-suggestions")
                 .popup_surface(cx)
                 .p_1()
+                .min_h_0()
                 .child(list)
                 .into_any_element(),
         )

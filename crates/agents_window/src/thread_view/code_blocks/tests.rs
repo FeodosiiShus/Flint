@@ -123,3 +123,32 @@ fn diff_line_numbers_lines_before_hunk_start_at_zero() {
     let lines = [DiffLine::Added("a".into())];
     assert_eq!(diff_line_numbers(&lines), [Some(0)]);
 }
+
+#[test]
+fn tabs_advance_to_the_next_four_column_stop() {
+    assert_eq!(line_width("\t"), 4);
+    assert_eq!(line_width("a\tb"), 5);
+    assert_eq!(line_width("ab\tc"), 5);
+    assert_eq!(line_width("abcd\te"), 9);
+    assert_eq!(line_width("é\tx"), 5);
+}
+
+#[test]
+fn tabs_are_drawn_as_spaces_up_to_the_next_stop() {
+    assert_eq!(expand_tabs("\tx").as_ref(), "    x");
+    assert_eq!(expand_tabs("a\tb").as_ref(), "a   b");
+    assert_eq!(expand_tabs("abcd\tx").as_ref(), "abcd    x");
+    assert_eq!(expand_tabs("é\tx").as_ref(), "é  x");
+    assert_eq!(expand_tabs("no tabs").as_ref(), "no tabs");
+    for line in ["\tx", "a\tb", "ab\tc", "abcd\te", "é\tx"] {
+        assert_eq!(line_width(line), line_width(expand_tabs(line).as_ref()));
+    }
+}
+
+#[test]
+fn a_tabbed_diff_is_measured_wide_and_copied_as_written() {
+    let lines = vec![DiffLine::Added("\tlet value = 1;\t// end".into())];
+    let diff = PreparedDiff::new(lines.into());
+    assert_eq!(diff.longest_line, 28);
+    assert_eq!(diff.text(), "+\tlet value = 1;\t// end\n");
+}
