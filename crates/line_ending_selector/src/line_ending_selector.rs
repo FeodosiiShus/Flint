@@ -215,14 +215,10 @@ mod tests {
         });
     }
 
-    async fn open_workspace<'a>(
+    async fn open_workspace(
         fs: Arc<FakeFs>,
-        cx: &'a mut TestAppContext,
-    ) -> (
-        Entity<Project>,
-        Entity<Workspace>,
-        &'a mut VisualTestContext,
-    ) {
+        cx: &mut TestAppContext,
+    ) -> (Entity<Project>, Entity<Workspace>, &mut VisualTestContext) {
         let project = Project::test(fs, [Path::new("/dir")], cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
