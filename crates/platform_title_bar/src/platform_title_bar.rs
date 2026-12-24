@@ -40,7 +40,6 @@ pub fn title_bar_extent(window: &Window, cx: &App) -> Pixels {
 
 /// Centres the macOS window buttons in a title bar that is `height` tall, unless `placed_y` says
 /// they already are.
-#[cfg(target_os = "macos")]
 pub fn center_traffic_lights(height: Pixels, placed_y: &mut Option<Pixels>, window: &Window) {
     let default_position = DEFAULT_TRAFFIC_LIGHT_POSITION;
     let centered_y = default_position.y + (height - DEFAULT_TITLE_BAR_HEIGHT) / 2.;
@@ -49,10 +48,6 @@ pub fn center_traffic_lights(height: Pixels, placed_y: &mut Option<Pixels>, wind
         *placed_y = Some(centered_y);
     }
 }
-
-/// Only macOS draws its window buttons over the title bar.
-#[cfg(not(target_os = "macos"))]
-pub fn center_traffic_lights(_height: Pixels, _placed_y: &mut Option<Pixels>, _window: &Window) {}
 
 pub struct PlatformTitleBar {
     id: ElementId,
