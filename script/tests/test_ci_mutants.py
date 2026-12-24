@@ -1,0 +1,198 @@
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from script_loader import load_script
+
+ci_mutants = load_script("ci-mutants")
+Cost = ci_mutants.Cost
+Mutant = ci_mutants.Mutant
+
+
+def mutant(change, line=1, package="engine", function="start", genre="BinaryOperator"):
+    file = f"crates/{package}/src/{package}.rs"
+    return Mutant(f"{file}:{line}:5: {change}", package, file, line, function, genre)
+
+
+class ShippedCodeTest(unittest.TestCase):
+    def lines(self, text):
+        return sorted(ci_mutants.unshipped_lines(text))
+
+    def test_code_that_only_exists_in_tests_is_left_out(self):
+        text = (
+            "fn a() {}\n"
+            '#[cfg(any(test, feature = "test-support"))]\n'
+            "impl Fake {\n    fn b(&self) {}\n}\n"
+            "fn c() {}\n"
+        )
+        self.assertEqual(self.lines(text), [2, 3, 4, 5])
+
+    def test_code_for_one_system_is_left_out(self):
+        for system in ("macos", "linux", "windows"):
+            with self.subTest(system):
+                text = f'#[cfg(target_os = "{system}")]\n#[inline]\nfn a() {{\n}}\nfn b() {{}}\n'
+                self.assertEqual(self.lines(text), [1, 2, 3, 4])
+
+    def test_code_for_every_app_is_kept(self):
+        for predicate in (
+            "unix",
+            "not(test)",
+            'not(target_os = "windows")',
+            'any(target_os = "macos", target_os = "linux")',
+            'feature = "profiler"',
+            'not(feature = "profiler")',
+            "debug_assertions",
+        ):
+            with self.subTest(predicate):
+                self.assertEqual(self.lines(f"#[cfg({predicate})]\nfn a() {{}}\n"), [])
+
+    def test_a_single_statement_or_field_ends_where_it_ends(self):
+        text = "fn a() {\n    #[cfg(windows)]\n    let x = f(1, 2);\n    g();\n}\n"
+        self.assertEqual(self.lines(text), [2, 3])
+        text = "S {\n    #[cfg(windows)]\n    x: 1,\n    y: 2,\n}\n"
+        self.assertEqual(self.lines(text), [2, 3])
+
+    def test_braces_in_strings_and_comments_do_not_count(self):
+        text = "#[cfg(windows)]\nfn a() {\n    \"}\"; '}'; r#\"}\"#; // }\n    b();\n}\nfn c() {}\n"
+        self.assertEqual(self.lines(text), [1, 2, 3, 4, 5])
+
+    def test_a_cfg_in_a_comment_does_not_count(self):
+        self.assertEqual(self.lines("// #[cfg(windows)]\nfn a() {}\n"), [])
+
+    def test_a_whole_file_is_left_out(self):
+        self.assertEqual(self.lines('#![cfg(target_os = "macos")]\nfn a() {}'), [1, 2])
+
+    def test_files_of_left_out_modules_are_left_out(self):
+        sources = {
+            "crates/a/src/a.rs": b'#[cfg(target_os = "macos")]\nmod mac;\nmod shared;\n',
+            "crates/a/src/mac.rs": b"mod deep;\n",
+            "crates/a/src/mac/deep.rs": b"fn a() {}\n",
+            "crates/a/src/shared.rs": b"fn b() {}\n",
+            "crates/b/src/b.rs": b'#![cfg(target_os = "macos")]\nmod window;\n',
+            "crates/b/src/window.rs": b"fn c() {}\n",
+        }
+        self.assertEqual(
+            ci_mutants.unshipped_files(sources),
+            {"crates/a/src/mac.rs", "crates/a/src/mac/deep.rs", "crates/b/src/window.rs"},
+        )
+
+
+class ShardTest(unittest.TestCase):
+    def setUp(self):
+        self.budget = ci_mutants.SHARD_BUDGET_SECONDS
+        self.maximum = ci_mutants.MAXIMUM_SHARDS
+
+    def test_a_small_change_needs_one_shard(self):
+        mutants = [mutant("a"), mutant("b", package="panel")]
+        costs = {"engine": Cost(30, 5), "panel": Cost(30, 5)}
+        shards, left_out = ci_mutants.fill_shards(mutants, costs)
+        self.assertEqual([set(shard.packages) for shard in shards], [{"engine", "panel"}])
+        self.assertEqual(left_out, [])
+
+    def test_nothing_to_mutate_needs_no_shard(self):
+        self.assertEqual(ci_mutants.fill_shards([], {}), ([], []))
+
+    def test_every_mutant_is_in_one_shard_or_left_out(self):
+        mutants = [mutant(str(number), line=number) for number in range(500)]
+        shards, left_out = ci_mutants.fill_shards(mutants, {"engine": Cost(60, 20)})
+        self.assertEqual(len(shards), self.maximum)
+        self.assertTrue(left_out)
+        names = [name for shard in shards for name in shard.packages["engine"]]
+        names += [entry.name for entry in left_out]
+        self.assertCountEqual(names, [entry.name for entry in mutants])
+        for shard in shards:
+            self.assertLessEqual(shard.seconds, self.budget)
+            self.assertAlmostEqual(shard.seconds, 60 + 20 * len(shard.packages["engine"]))
+
+    def test_a_sample_covers_every_function_before_it_repeats_one(self):
+        mutants = [
+            mutant(f"{function} {number}", function=function, genre=genre)
+            for function in ("start", "stop", "turn")
+            for number, genre in enumerate(("BinaryOperator", "FnValue", "FnValue"))
+        ]
+        ordered = ci_mutants.in_order_of_interest(mutants)
+        self.assertEqual({entry.function for entry in ordered[:3]}, {"start", "stop", "turn"})
+        self.assertEqual({entry.genre for entry in ordered[:3]}, {"FnValue"})
+        self.assertEqual(ordered, ci_mutants.in_order_of_interest(mutants[::-1]))
+
+    def test_a_crate_that_never_fits_is_left_out(self):
+        costs = {"engine": Cost(self.budget, 1)}
+        shards, left_out = ci_mutants.fill_shards([mutant("a")], costs)
+        self.assertEqual((shards, len(left_out)), ([], 1))
+
+
+class ResultTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.mutants = [mutant("replace < with <=", line=7), mutant("replace start with ()", line=3)]
+        self.plan = ci_mutants.Plan(
+            commit="abc",
+            mutants={entry.name: entry for entry in self.mutants},
+            keys={"engine": "key"},
+            shards=[{"engine": [entry.name for entry in self.mutants]}],
+            known={},
+            left_out=0,
+            noise={},
+        )
+
+    def report(self, result):
+        self.plan.write(self.directory / "plan.json")
+        if result is not None:
+            (self.directory / "mutants-0").mkdir()
+            (self.directory / "mutants-0" / "result.json").write_text(json.dumps(result))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ci_mutants.write_report(
+                self.directory / "plan.json", self.directory, self.directory / "saved.json", "https://x"
+            )
+        return output.getvalue()
+
+    def test_a_survivor_is_listed_with_its_place(self):
+        survived, caught = (entry.name for entry in self.mutants)
+        text = self.report({"outcomes": {survived: "missed", caught: "caught"}, "problems": []})
+        self.assertIn("noticed 1 and missed **1**", text)
+        self.assertIn("(https://x/crates/engine/src/engine.rs#L7) | `replace < with <=` |", text)
+        self.assertNotIn("replace start", text)
+
+    def test_what_was_not_tested_is_said(self):
+        survived = self.mutants[0].name
+        text = self.report({"outcomes": {survived: "missed"}, "problems": ["it broke"]})
+        self.assertIn("it broke", text)
+        self.assertIn("**1** were planned but not reached", text)
+
+    def test_a_shard_without_a_result_is_said(self):
+        self.assertIn("shard 1 ended without a result", self.report(None))
+
+    def test_a_later_push_reuses_results_of_the_same_crate(self):
+        outcomes = {self.mutants[0].name: "missed"}
+        self.report({"outcomes": outcomes, "problems": []})
+        saved = ci_mutants.load_results(self.directory / "saved.json")
+        self.assertEqual(
+            ci_mutants.known_outcomes(self.mutants, {"engine": "key"}, saved), outcomes
+        )
+        self.assertEqual(ci_mutants.known_outcomes(self.mutants, {"engine": "new"}, saved), {})
+
+    def test_outcomes_are_read_from_cargo_mutants(self):
+        path = self.directory / "outcomes.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "outcomes": [
+                        {"scenario": "Baseline", "summary": "Success"},
+                        {"scenario": {"Mutant": {"name": "a"}}, "summary": "MissedMutant"},
+                        {"scenario": {"Mutant": {"name": "b"}}, "summary": "CaughtMutant"},
+                    ]
+                }
+            )
+        )
+        self.assertEqual(ci_mutants.read_outcomes(path), {"a": "missed", "b": "caught"})
+        self.assertEqual(ci_mutants.read_outcomes(self.directory / "none.json"), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

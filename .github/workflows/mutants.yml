@@ -1,0 +1,162 @@
+name: Mutants
+
+# A report, not a gate: a mutant that survives doesn't fail anything, only a broken tool does.
+# It is a workflow of its own so that nobody has to wait for it before merging.
+on:
+  pull_request:
+    paths:
+      - "**/*.rs"
+      - script/ci-mutants
+      - .github/workflows/mutants.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Reading the sources works with any version, and the runner already has this one.
+      RUSTUP_TOOLCHAIN: stable
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+
+      # Caches written by a pull request can only be read by the same pull request.
+      - name: Restore the results of earlier pushes
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/mutant-results.json
+          key: mutant-results-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutant-results-
+
+      - name: Choose mutants of the changed lines
+        id: plan
+        run: |
+          script/ci-mutants plan --base HEAD^1 \
+            --previous "${RUNNER_TEMP}/mutant-results.json" \
+            --output "${RUNNER_TEMP}/mutants-plan" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the plan for the other jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-plan
+          path: ${{ runner.temp }}/mutants-plan
+          retention-days: 1
+          overwrite: true
+
+  test:
+    name: Mutants (${{ matrix.shard.name }})
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Only reads the cache of the ordinary tests, so it takes no space from other caches.
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Download the plan
+        uses: actions/download-artifact@v8
+        with:
+          name: mutants-plan
+          path: ${{ runner.temp }}/mutants-plan
+
+      - name: Test the mutants
+        env:
+          SHARD: ${{ matrix.shard.index }}
+        run: |
+          git config --global user.name "Flint CI"
+          git config --global user.email "flint-ci@users.noreply.github.com"
+          script/ci-mutants run --seconds 660 --shard "$SHARD" \
+            --plan "${RUNNER_TEMP}/mutants-plan/plan.json" \
+            --output "${RUNNER_TEMP}/mutants"
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-${{ matrix.shard.index }}
+          path: |
+            ${{ runner.temp }}/mutants/result.json
+            ${{ runner.temp }}/mutants/*/mutants.out/log
+            ${{ runner.temp }}/mutants/*/mutants.out/outcomes.json
+          retention-days: 7
+          overwrite: true
+
+  report:
+    name: Mutants report
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the plan and the results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: mutants-*
+          path: ${{ runner.temp }}/results
+
+      - name: Restore the results of earlier pushes
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/mutant-results.json
+          key: mutant-results-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutant-results-
+
+      - name: Write the report
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
+        run: |
+          script/ci-mutants report --url "$SOURCE_URL" \
+            --plan "${RUNNER_TEMP}/results/mutants-plan/plan.json" \
+            --results "${RUNNER_TEMP}/results" \
+            --save "${RUNNER_TEMP}/mutant-results.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the results for later pushes
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/mutant-results.json
+          key: mutant-results-${{ github.run_id }}-${{ github.run_attempt }}
