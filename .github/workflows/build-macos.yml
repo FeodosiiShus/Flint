@@ -78,13 +78,9 @@ jobs:
           defaults read com.apple.dock || true
           system_profiler SPDisplaysDataType || true
           rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
-          for variant in ABC AC A B C D AD BC ABC AC; do
-            for test in native_full_screen_shows closing_a_window_in_a_shared; do
-              echo "ATTEMPT ${variant} ${test}"
-              FLINT_VARIANT="${variant}" script/local-ci-tests -p gpui_macos --test window_activation -- "${test}" || true
-            done
+          for test in native_full_screen_shows closing_a_window_in_a_shared native_full_screen_shows closing_a_window_in_a_shared; do
+            script/local-ci-tests -p gpui_macos --test window_activation -- "${test}"
           done
-          FLINT_VARIANT=ABC script/local-ci-tests -p gpui_macos --test window_activation
 
   release:
     name: Publish release

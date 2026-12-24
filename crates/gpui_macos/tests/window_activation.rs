@@ -214,9 +214,7 @@ mod macos {
             return ExitCode::FAILURE;
         }
         let run = test.run;
-        STARTED_AT.with(|_| {});
         Application::with_platform(Rc::new(gpui_macos::MacPlatform::new(false))).run(move |cx| {
-            trace_notifications();
             cx.spawn(async move |cx| match run(cx).await {
                 Ok(()) => {
                     println!("{name}: ok");
@@ -224,7 +222,6 @@ mod macos {
                 }
                 Err(error) => {
                     eprintln!("{name}: FAILED: {error:#}");
-                    trace("failed");
                     process::exit(1);
                 }
             })
@@ -250,93 +247,6 @@ mod macos {
             CFRelease(session as CFTypeRef);
         }
         true
-    }
-
-    thread_local! {
-        static STARTED_AT: Instant = Instant::now();
-    }
-
-    fn describe_windows() -> String {
-        unsafe {
-            let app = NSApplication::sharedApplication(nil);
-            let windows: id = msg_send![app, windows];
-            let count: NSUInteger = msg_send![windows, count];
-            (0..count)
-                .map(|index| {
-                    let window: id = msg_send![windows, objectAtIndex: index];
-                    let frame: NSRect = msg_send![window, frame];
-                    let style: NSUInteger = msg_send![window, styleMask];
-                    let behavior: NSUInteger = msg_send![window, collectionBehavior];
-                    let is_visible: BOOL = msg_send![window, isVisible];
-                    let is_active: BOOL = msg_send![window, isOnActiveSpace];
-                    format!(
-                        " | {window:?} [{},{},{},{}] style {style:x} behavior {behavior:x} visible {} space {}",
-                        frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
-                        is_visible == YES, is_active == YES,
-                    )
-                })
-                .collect()
-        }
-    }
-
-    fn trace(text: &str) {
-        let elapsed = STARTED_AT.with(|started_at| started_at.elapsed().as_millis());
-        eprintln!("TRACE {elapsed} {text}{}", describe_windows());
-    }
-
-    fn to_string(string: id) -> String {
-        unsafe {
-            if string.is_null() {
-                return "nil".into();
-            }
-            let bytes: *const std::ffi::c_char = msg_send![string, UTF8String];
-            std::ffi::CStr::from_ptr(bytes).to_string_lossy().into_owned()
-        }
-    }
-
-    fn trace_notifications() {
-        unsafe {
-            let screens: id = msg_send![class!(NSScreen), screens];
-            let count: NSUInteger = msg_send![screens, count];
-            for index in 0..count {
-                let screen: id = msg_send![screens, objectAtIndex: index];
-                let frame: NSRect = msg_send![screen, frame];
-                let visible: NSRect = msg_send![screen, visibleFrame];
-                eprintln!(
-                    "TRACE screen [{},{},{},{}] visible [{},{},{},{}]",
-                    frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
-                    visible.origin.x, visible.origin.y, visible.size.width, visible.size.height,
-                );
-            }
-            let block = block2::RcBlock::new(|notification: *mut objc2::runtime::AnyObject| {
-                let notification = notification as id;
-                let name: id = msg_send![notification, name];
-                let object: id = msg_send![notification, object];
-                let name = to_string(name);
-                if !(name.starts_with("NSWindow")
-                    || name.starts_with("_NSWindow")
-                    || name.contains("Space")
-                    || name.contains("Screen"))
-                    || name.contains("Update")
-                    || name.contains("Expose")
-                {
-                    return;
-                }
-                trace(&format!("{name} {object:?}"));
-                if name == "NSWindowDidMoveNotification" || name == "NSWindowDidResizeNotification" {
-                    let symbols: id = msg_send![class!(NSThread), callStackSymbols];
-                    let count: NSUInteger = msg_send![symbols, count];
-                    for index in 0..count.min(45) {
-                        let symbol: id = msg_send![symbols, objectAtIndex: index];
-                        eprintln!("    {}", to_string(symbol));
-                    }
-                }
-            });
-            let center: id = msg_send![class!(NSNotificationCenter), defaultCenter];
-            let block_pointer = block2::RcBlock::as_ptr(&block) as id;
-            let _: id = msg_send![center, addObserverForName: nil object: nil queue: nil usingBlock: block_pointer];
-            std::mem::forget(block);
-        }
     }
 
     struct Contents;

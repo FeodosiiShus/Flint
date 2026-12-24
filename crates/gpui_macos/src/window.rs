@@ -658,10 +658,6 @@ struct SimpleFullscreenState {
     cover: Option<FullscreenCover>,
 }
 
-fn variant(letter: char) -> bool {
-    std::env::var("FLINT_VARIANT").is_ok_and(|variant| variant.contains(letter))
-}
-
 struct FullscreenCover {
     host: AnyWindowHandle,
     collection_behavior: NSWindowCollectionBehavior,
@@ -970,16 +966,6 @@ impl MacWindowState {
     }
 
     fn apply_fullscreen_transition(&mut self, transition: FullscreenTransition) {
-        let frame = unsafe { NSWindow::frame(self.native_window) };
-        eprintln!(
-            "TRACE transition {:?} {:?} [{},{},{},{}]",
-            transition.selector(),
-            self.native_window,
-            frame.origin.x,
-            frame.origin.y,
-            frame.size.width,
-            frame.size.height,
-        );
         self.last_fullscreen_transition = Some(transition);
         match transition {
             FullscreenTransition::WillEnter => {
@@ -1347,19 +1333,11 @@ impl MacWindow {
                 NSScreen::frame(screen)
             });
 
-            let top_left = NSPoint::new(
-                screen_frame.origin.x + bounds.origin.x.as_f32() as f64,
-                screen_frame.origin.y
-                    + (display.bounds().size.height - bounds.origin.y).as_f32() as f64,
-            );
             let window_rect = NSRect::new(
                 NSPoint::new(
-                    top_left.x,
-                    if variant('A') {
-                        top_left.y - bounds.size.height.as_f32() as f64
-                    } else {
-                        top_left.y
-                    },
+                    screen_frame.origin.x + bounds.origin.x.as_f32() as f64,
+                    screen_frame.origin.y
+                        + (display.bounds().size.height - bounds.origin.y).as_f32() as f64,
                 ),
                 NSSize::new(
                     bounds.size.width.as_f32() as f64,
@@ -1616,7 +1594,7 @@ impl MacWindow {
             // Although we already specified the position using `initWithContentRect_styleMask_backing_defer_screen_`,
             // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
             //  is different from the primary screen.
-            NSWindow::setFrameTopLeftPoint_(native_window, top_left);
+            NSWindow::setFrameTopLeftPoint_(native_window, window_rect.origin);
             {
                 let mut window_state = window.0.lock();
                 window_state.move_traffic_light();
@@ -2037,15 +2015,6 @@ fn leave_with_host(host: &Arc<Mutex<MacWindowState>>, cover: &Arc<Mutex<MacWindo
 /// Moves the window to `placement`. One whose place is in native full screen covers the window
 /// that is full screen there, so both share its Space. A window in native full screen stays there.
 fn place_window(window_state: &Arc<Mutex<MacWindowState>>, placement: &WindowPlacement) {
-    eprintln!(
-        "TRACE place_window {:?} [{},{},{},{}] windowed {}",
-        window_state.lock().native_window,
-        placement.frame.origin.x,
-        placement.frame.origin.y,
-        placement.frame.size.width,
-        placement.frame.size.height,
-        matches!(placement.mode, PlacementMode::Windowed),
-    );
     if window_state.lock().stays_on_screen() {
         return;
     }
@@ -2124,21 +2093,10 @@ fn leave_simple_fullscreen(window_state: &Arc<Mutex<MacWindowState>>) {
     let Some(saved) = saved else {
         return;
     };
-    eprintln!(
-        "TRACE leave_simple_fullscreen {native_window:?} saved [{},{},{},{}] style {:?}",
-        saved.frame.origin.x,
-        saved.frame.origin.y,
-        saved.frame.size.width,
-        saved.frame.size.height,
-        saved.style_mask,
-    );
     unsafe {
         match saved.cover {
             Some(cover) => native_window.setCollectionBehavior_(cover.collection_behavior),
             None => pop_simple_fullscreen_presentation_options(),
-        }
-        if variant('D') {
-            native_window.setFrame_display_(saved.frame, NO);
         }
         native_window.setStyleMask_(saved.style_mask);
         native_window.setFrame_display_(saved.frame, NO);
@@ -2322,7 +2280,7 @@ fn return_cover_of_closed_host(window_state: &Arc<Mutex<MacWindowState>>) {
         native_cover.orderOut_(nil);
     });
     place_window(&cover, &placement);
-    if is_host_fullscreen && variant('C') {
+    if is_host_fullscreen {
         unsafe {
             let center: id = msg_send![class!(NSNotificationCenter), defaultCenter];
             let _: () = msg_send![
@@ -4066,7 +4024,7 @@ extern "C" fn window_fullscreen_transition(this: &Object, selector: Sel, _: id) 
     if is_return_replaced {
         remove_cover_picture(&window_state);
     }
-    if transition == FullscreenTransition::DidExit && variant('B') {
+    if transition == FullscreenTransition::DidExit {
         restore_frame_after_fullscreen(&window_state);
     }
     if transition == FullscreenTransition::WillExit
@@ -4142,7 +4100,11 @@ extern "C" fn host_did_exit_full_screen(this: &Object, _: Sel, notification: id)
     let window_state = unsafe { get_window_state(this) };
     let (native_window, frame) = {
         let mut lock = window_state.lock();
-        (lock.native_window, lock.frame_after_host_exit.take())
+        let frame = lock.frame_after_host_exit.take();
+        // The user may have made it full screen in the meantime.
+        let is_windowed =
+            !lock.is_fullscreen_or_entering() && lock.simple_fullscreen_state.is_none();
+        (lock.native_window, frame.filter(|_| is_windowed))
     };
     if let Some(frame) = frame {
         restore_frame(native_window, frame);
