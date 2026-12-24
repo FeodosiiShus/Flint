@@ -133,6 +133,11 @@ const MIN_PARKED_REPOSITORY_DEPTH: usize = 2;
 
 pub const MAX_CONCURRENT_OBJECT_READS: usize = 16;
 
+/// Above this, a status update looks at the whole repository. Git compares every path it is given
+/// with every tracked file, so for thousands of paths that takes seconds instead of milliseconds,
+/// and with too many of them the command doesn't start at all.
+const MAX_PATHS_IN_STATUS_UPDATE: usize = 100;
+
 #[derive(Clone, Debug)]
 pub struct ParkedRepository {
     worktree_id: WorktreeId,
@@ -12477,7 +12482,7 @@ impl Repository {
 
                 let changed_path_statuses = cx
                     .background_spawn(async move {
-                        let changed_paths = GitStore::coalesce_repo_paths(
+                        let mut changed_paths = GitStore::coalesce_repo_paths(
                             changed_paths
                                 .into_iter()
                                 .flatten()
@@ -12485,6 +12490,9 @@ impl Repository {
                                 .into_iter()
                                 .collect(),
                         );
+                        if changed_paths.len() > MAX_PATHS_IN_STATUS_UPDATE {
+                            changed_paths = vec![RepoPath::from_rel_path(RelPath::empty())];
+                        }
                         let changed_paths_vec = changed_paths.iter().cloned().collect::<Vec<_>>();
 
                         let status_task = backend.status(&changed_paths_vec);
