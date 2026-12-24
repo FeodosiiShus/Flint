@@ -1,0 +1,109 @@
+# Third-party code and icons
+
+Flint is based on [Zed](https://github.com/zed-industries/zed), licensed under GPL-3.0-or-later with Apache-2.0 components where marked.
+
+The licenses of Rust dependencies are collected by [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) from [`script/licenses/zed-licenses.toml`](../script/licenses/zed-licenses.toml) when the app is bundled, and are included in the app. The build fails if a dependency has a license that isn't on the accepted list.
+
+[FFmpeg](https://ffmpeg.org) is linked into the app under LGPL-2.1-or-later, without its GPL parts. The `ffmpeg-sys-next` crate downloads its source from GitHub and compiles it.
+
+These files in `crates/grammars/src` come from the grammars they highlight, all licensed under MIT:
+
+| In Flint                                                                                                       | Source                                                  |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `{awk,clojure,jq,nix,perl,rego,solidity,sql,starlark,typst}/highlights.scm` and `php/injections.scm`, changed | [arborium](https://github.com/bearcove/arborium) 2.18.2 |
+| `less/highlights.scm`, changed                                                                                 | The `tree-sitter-less` 1.0.0 crate                      |
+| `scss/highlights.scm`, changed                                                                                 | The `tree-sitter-scss` 1.0.0 crate                      |
+| `svelte/highlights.scm`, changed                                                                               | The `tree-sitter-svelte-ng` 1.0.2 crate                 |
+| `nginx/highlights.scm`                                                                                         | The `tree-sitter-nginx` 1.0.1 crate                     |
+| `prisma/highlights.scm`                                                                                        | The `tree-sitter-prisma-io` 1.6.0 crate                 |
+
+The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
+
+## Code and colors
+
+| In Flint                                                                                  | Source                                                                                                                                                                                                                    | Commit or tag                              |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Commit graph: `crates/git_ui/src/git_log/graph.rs` and `crates/git_ui/src/git_log/graph/` | Rust port of `platform/vcs-log/graph`, `platform/vcs-log/graph-api` and `platform/vcs-log/impl/src/com/intellij/vcs/log/{graph,paint}`                                                                                    | `ace3ff1afc7b514bf4e69d9c83adc7adf736f781` |
+| Show Usages popup: `crates/show_usages`                                                   | Rust port of `ShowUsagesAction`, `ShowUsagesTable`, `ShowUsagesTableCellRenderer` and `ShowUsagesHeader` in `platform/lang-impl/src/com/intellij/find/actions`                                                            | `7abdf9b3f062d0b4fe954587e124d6d587241621` |
+| Code author hint                                                                          | Port of `getCodeAuthorInfo` and the author texts in `platform/vcs-impl/src/com/intellij/codeInsight/hints/VcsCodeVisionProvider.kt`, and of the `label.new.code` and `label.*.author.*` strings in `VcsBundle.properties` | `idea/243.22562.145`                       |
+| Default colors in `theme_overrides."Eva Dark"`                                            | `platform/platform-resources/src/themes/islands/ManyIslandsDark.theme.json`                                                                                                                                               | `0ad391f70a62eabbec6db656f473e1284e1110a9` |
+
+## Icons
+
+All icons below are in `assets/icons` and keep their JetBrains copyright header. They are unmodified copies unless the table says otherwise.
+
+### Tool windows
+
+Commit `0ad391f70a62eabbec6db656f473e1284e1110a9`.
+
+| In Flint                                                 | Source                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `tool_window_{project,vcs,search,problems,services}.svg` | `platform/icons/src/expui/toolwindows/{project,vcs,find,problems,services}.svg` |
+| `tool_window_more.svg`                                   | `platform/icons/src/expui/general/moreHorizontal.svg`                           |
+| `tool_window_terminal.svg`                               | `plugins/terminal/resources/icons/expui/toolwindow/terminal.svg`                |
+| `{locate,expand_all,collapse_all}.svg`                   | `platform/icons/src/expui/general/{locate,expandAll,collapseAll}.svg`           |
+
+The tool window icons are the 20×20 drawings, whose source files end in `@20x20`. The `_compact` icons are the 16×16 drawings, from the files without that ending.
+
+### Git Branches popup
+
+Commit `0ad391f70a62eabbec6db656f473e1284e1110a9`.
+
+| In Flint                                                             | Source                                                                                                          |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `fetch.svg`                                                          | `platform/icons/src/expui/vcs/fetch.svg`                                                                        |
+| `{current_branch_label,current_branch_favorite_label,tag_label}.svg` | `platform/dvcs-impl/shared/resources/icons/new/{currentBranchLabel,currentBranchFavoriteLabel,branchLabel}.svg` |
+| `branch_node.svg`                                                    | `platform/icons/src/vcs/branchNode.svg`                                                                         |
+| `{incoming_commits,outgoing_commits}.svg`                            | `platform/dvcs-impl/shared/resources/icons/new/{incomingUpdate,outgoingPush}.svg`                               |
+| `favorite_outline.svg`                                               | `platform/icons/src/nodes/notFavoriteOnHover.svg`                                                               |
+| `menu_arrow.svg`                                                     | `platform/icons/src/icons/ide/menuArrow.svg`                                                                    |
+
+### Inspection widget and Markdown preview
+
+Commit `ace3ff1afc7b514bf4e69d9c83adc7adf736f781`.
+
+| In Flint                                                                                                  | Source                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{inspections_ok,inspections_ok_empty,inspections_error,inspections_error_empty,inspections_warning}.svg` | `platform/icons/src/expui/general/inspections/{inspectionsOK,inspectionsOKEmpty,inspectionsError,inspectionsErrorEmpty,inspectionsWarning}.svg` |
+| `{find_and_show_prev_matches,find_and_show_next_matches}.svg`                                             | `platform/icons/src/expui/general/{chevronUp,chevronDown}.svg`                                                                                  |
+| `{layout_editor_only,layout_editor_preview,editor_preview_vertical,layout_preview_only}.svg`              | `platform/icons/src/expui/general/{editorOnly,editorPreview,editorPreviewVertical,previewOnly}.svg`                                             |
+
+### Git tool window
+
+Commit `ace3ff1afc7b514bf4e69d9c83adc7adf736f781`.
+
+| In Flint                                                                             | Source                                                                                                    |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `{arrow_collapse,arrow_expand,chevron_down_large}.svg`                               | `platform/icons/src/expui/general/{chevronLeft,chevronRight,chevronDownLarge}.svg`                        |
+| `cherry_pick.svg`                                                                    | `platform/dvcs-impl/shared/resources/icons/new/cherryPick.svg`                                            |
+| `{close_small,close_small_hovered}.svg`                                              | `platform/icons/src/expui/general/{closeSmall,closeSmallHovered_dark}.svg`                                |
+| `general_{add,delete,history,open_new_tab,refresh,scroll_down,search,soft_wrap}.svg` | `platform/icons/src/expui/general/{add,delete,history,openNewTab,refresh,scrollDown,search,softWrap}.svg` |
+| `{inline_match_case,inline_regex}.svg`                                               | `platform/icons/src/expui/inline/{matchCase,regex}.svg`                                                   |
+| `intelli_sort.svg`                                                                   | `platform/vcs-log/impl/resources/icons/new/intelliSort.svg`                                               |
+| `{nodes_folder,nodes_star}.svg`                                                      | `platform/icons/src/expui/nodes/{folder,star}.svg`                                                        |
+| `{vcs_changes,vcs_update}.svg`                                                       | `platform/icons/src/expui/vcs/{changes,update}.svg`                                                       |
+
+### Show Usages popup
+
+Commit `7abdf9b3f062d0b4fe954587e124d6d587241621`.
+
+| In Flint                                                                          | Source                                                                           |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `usages_import_statements.svg`                                                    | `platform/icons/src/expui/actions/showImportStatements.svg`                      |
+| `usages_comments.svg`                                                             | `platform/icons/src/expui/codeInsight/inlayRenameInComments.svg`                 |
+| `{usages_show_options,usages_preview,usages_open_in_find_window}.svg`             | `platform/icons/src/expui/general/{show,previewVertically,openInToolWindow}.svg` |
+| `{usages_read_access,usages_write_access}.svg` and their `_accent` twins, changed | `platform/icons/src/expui/actions/{showReadAccess,showWriteAccess}.svg`          |
+| `{usage_read_access,usage_write_access}.svg` and their `_accent` twins, changed   | `platform/icons/src/expui/gutter/{readAccess,writeAccess}.svg`                   |
+
+Flint tints an icon with a single color, so each changed icon is split into its grey shape and its colored shape. The shapes are the same.
+
+### Code author hint
+
+Tag `idea/243.22562.145`. `vcs_author.svg` is the outline layer of `platform/icons/src/expui/general/user.svg`, without the fill layer.
+
+### Other icons
+
+These also carry the JetBrains copyright header, but their source files and commits weren't recorded when they were added:
+
+- `arrow_down`, `arrow_left`, `arrow_right`, `arrow_up`, `arrow_up_right`, `case_sensitive`, `check`, `chevron_down`, `chevron_down_up`, `chevron_left`, `chevron_right`, `chevron_up`, `chevron_up_down`, `close`, `copy`, `ellipsis`, `ellipsis_vertical`, `file_icons/chevron_down`, `file_icons/chevron_right`, `file_icons/folder`, `file_icons/folder_open`, `file_lock`, `folder`, `folder_open`, `general_hide`, `git_branch`, `gutter_fold`, `gutter_fold_bottom`, `gutter_unfold`, `gutter_unfold_mirrored`, `info`, `magnifying_glass`, `menu`, `pin`, `plus`, `regex`, `settings`, `trash`, `warning`, `whole_word`, `x_circle` in `assets/icons`
+- all SVG files in `assets/images/file_icons`

@@ -1,0 +1,11 @@
+name = "Meson"
+grammar = "builtin-meson"
+path_suffixes = ["meson.build", "meson_options.txt", "meson.options"]
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "'", end = "'", close = true, newline = false },
+]

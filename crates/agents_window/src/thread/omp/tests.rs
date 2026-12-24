@@ -8223,7 +8223,9 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
 async fn omp_matrix_follow_up_when_idle_sends_directly(cx: &mut TestAppContext) {
     let launcher = prompt_answering_omp();
     let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send_follow_up("hi".into(), cx));
+    thread.update(cx, |thread, cx| {
+        thread.send_follow_up("hi".to_string().into(), cx)
+    });
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["hi"]);
     thread.read_with(cx, |thread, _| {

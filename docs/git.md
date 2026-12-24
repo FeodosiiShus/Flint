@@ -1,0 +1,82 @@
+# Git
+
+The Git features work like WebStorm's. Conflicts have [their own page](merge-conflicts.md).
+
+## Branches
+
+Click the branch name at the right end of the title bar. From this popup you can:
+
+- update the project, commit, push, and create a branch or a worktree;
+- check out, merge, rebase, compare, rename or delete any branch or tag, from the menu next to it;
+- type to filter branches, tags and actions;
+- press `Space` to mark a branch as a favorite.
+
+| Key in the popup | Action         |
+| ---------------- | -------------- |
+| `⌘T`             | Update Project |
+| `⌘K`             | Commit         |
+| `⇧⌘K`            | Push           |
+| `⌥⌘N`            | New Branch     |
+
+`⌘K` and `⇧⌘K` also work in the rest of the window. `⌘T` opens a terminal there.
+
+`git: branch` in the command palette opens the same popup. Stashes have their own list, `git: view stash`.
+
+## What Flint does with your changes
+
+- **Files that aren't in Git**: checkout, merge, rebase, pull, cherry-pick, revert, reset and unstash never replace an untracked or ignored file, such as your own `.env`. Flint stops before anything changes and lists the files. Move or rename them, then repeat the operation.
+- **Checkout and merge**: if your local changes are in the way, Flint offers to stash them, run the operation and bring them back.
+- **Rebase and update**: Flint stashes local changes when it needs to, without asking, and restores them afterwards.
+- **Unfinished merge, cherry-pick or revert**: Flint doesn't stash until you complete or abort it, because stashing would make Git forget it.
+- **Stash**: `git: stash tracked` takes only the changes to files that are already in Git. New files that you staged stay staged and don't get into the stash.
+- **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
+- **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification closes after five seconds. Deleting a remote branch asks first.
+
+## Protected branches
+
+`main` and `master` can't be force-pushed or deleted on the remote. To protect others, list regular expressions for their names:
+
+```json
+{
+  "git": { "protected_branches": ["main", "release/.*"] }
+}
+```
+
+## Commit and push
+
+`⌘K` opens the commit window. If you staged nothing, Flint commits all changes to tracked files. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
+
+If a commit fails, for example because of a hook, Flint keeps your message and shows the output. What was staged stays as it was.
+
+Lines of the message that start with `#` are kept, unless the message comes from a commit template or from Git's own merge message.
+
+If the remote has commits that you don't, Flint offers to merge or rebase and then pushes again.
+
+## Worktrees
+
+A worktree is a second folder with another branch of the same repository checked out. New Worktree… in the branches popup creates one and opens it as a [project tab](tool-windows.md#several-projects-in-one-window). `⌘Enter` opens it in a new window.
+
+By default the folder goes into `../worktrees` next to the repository. `git.worktree_directory` changes that, and the dialog remembers the last place you chose for each repository.
+
+## The Git tool window
+
+`⌘9` opens it.
+
+- **Log** shows the commit graph with branches on the left and the files and details of the selected commit on the right. Filter by text, branch, user, date or path. Right-click a commit to cherry-pick, revert, check out, tag, reset or compare it. The + button opens another log with its own filters.
+- **Console** shows the Git commands Flint ran and what they printed. Look here when something fails.
+
+| Key in the log | Action                      |
+| -------------- | --------------------------- |
+| `⌘L`           | Filter by text              |
+| `⌘F`           | Go to a hash, branch or tag |
+| `⌘D`           | Show the diff               |
+| `⌘R`           | Refresh                     |
+| `⌥⇧⌘C`         | Copy the hash               |
+
+## Limits
+
+- An operation on a branch runs in one repository at a time. Fetch covers all repositories of the project.
+- The log has no interactive rebase, squash, fixup or editing of old commit messages, and can't create patches.
+- Changed lines are found the way `git diff --diff-algorithm=histogram` finds them, and the numbers of added and removed lines use the same rules. Plain `git diff` can group the same change differently.
+- A renamed file is shown as one deleted and one added file.
+- Closed notifications can't be opened again.

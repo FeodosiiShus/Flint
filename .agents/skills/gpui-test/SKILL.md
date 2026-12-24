@@ -1,173 +1,93 @@
 ---
 name: gpui-test
 description: >-
-  Use when writing, debugging, or reproducing GPUI tests in Zed, including
-  action, button and control tests, gpui::test arguments, TestAppContext
-  parameters, scheduler seeds, ITERATIONS/SEED reproduction, parking failures,
-  and pending task traces.
+  Write, run and debug GPUI tests in this repository. Use for any task that adds
+  or changes a `#[gpui::test]`, tests an action, button, menu, keybinding or
+  panel, or deals with a flaky test, a "failing seed", SEED/ITERATIONS,
+  "Parking forbidden", run_until_parked or a test that hangs, even if the user
+  only says "add a test" or "this test fails sometimes".
 ---
 
-# GPUI Test Debugging
+# GPUI tests
 
-Use this skill when the user asks about `#[gpui::test]`, GPUI test seeds or iterations, deterministic scheduler failures, parking/pending task failures, or how to reproduce a flaky GPUI test.
+`#[gpui::test]` is a normal Rust test whose body runs on a deterministic scheduler. A seed decides the order in which tasks run, so a failure with a known seed can be repeated exactly. That is what makes flaky tests fixable: find the seed first, then debug.
 
-## What `#[gpui::test]` does
+## Run
 
-`#[gpui::test]` expands to a normal Rust `#[test]`, so it runs under standard Rust test runners such as `cargo test` and `cargo nextest`.
+Always go through `script/local-ci-tests`. It sets the toolchain and features that plain cargo gets wrong here.
 
-It wraps the body in GPUI's deterministic test dispatcher/scheduler and can run the same test multiple times with different seeds. The seed controls scheduler task interleavings and any `StdRng` argument injected into the test.
+```sh
+bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
+```
 
-The macro supports both synchronous and asynchronous tests.
+For the app crate add `--bin flint` after `-p zed`.
 
-### Supported function arguments
+## Debug a failing or flaky test
 
-The macro recognizes arguments by type name:
-
-| Test kind | Supported arguments |
-| --- | --- |
-| Sync and async | `&TestAppContext`, `&mut TestAppContext`, `StdRng` |
-| Async only | `BackgroundExecutor` |
-| Sync only | `&App`, `&mut App` |
-
-`StdRng` is seeded from the current GPUI test seed, and `BackgroundExecutor` is backed by the same deterministic test dispatcher.
-
-### Attribute arguments
-
-Use these forms on `#[gpui::test(arguments)]`:
-
-- No arguments: runs once with seed `0`, unless `SEED` is set.
-- `seed = N`: adds a single explicit seed.
-- `seeds(...)`: adds multiple explicit seeds.
-- `iterations = N`: runs sequential seeds starting at `0` by default.
-- `retries = N`: retries a failing run up to `N` times before surfacing the failure.
-- `on_failure = "path::to::function"`: calls the function after final failure, before resuming the panic.
-- `iterations` can be combined with explicit `seed` / `seeds`; explicit seeds are appended to the `0..iterations` range.
-- If the `SEED` environment variable is set, it takes precedence over explicit seeds.
-- With `SEED=N` and `ITERATIONS=M` or `iterations = M`, the harness runs seeds `N..N+M`.
-
-## Environment variables
-
-### GPUI test macro / scheduler execution
-
-- `SEED=<u64>` — chooses the scheduler seed. Use this to reproduce a failure printed as `failing seed: N`. It also seeds injected `StdRng` arguments. For `#[gpui::property_test]`, it controls the scheduler seed and GPUI applies it to the proptest config for deterministic case generation.
-- `ITERATIONS=<usize>` — overrides the `iterations = ...` value at runtime. Use to sweep many seeds without editing the test.
-- `PENDING_TRACES=1` or `PENDING_TRACES=true` — captures and prints pending task traces when the test scheduler panics with `Parking forbidden`. Use this when `run_until_parked()` or teardown reports pending work.
-- `GPUI_RUN_UNTIL_PARKED_LOG=1` — logs when `allow_parking()` is enabled. Use to find tests that explicitly permit parking/pending work.
-- `DEBUG_SCHEDULER=1` — prints scheduler clock/timer debugging from `scheduler::TestScheduler`.
-
-### Lower-level scheduler tests
-
-- `SCHEDULER_NONINTERACTIVE=1` — suppresses interactive seed progress output in `scheduler::TestScheduler::many`. This does not affect the `#[gpui::test]` harness path.
-
-### General Rust test debugging vars often useful with GPUI tests
-
-- `RUST_BACKTRACE=1` or `RUST_BACKTRACE=full` — show panic backtraces.
-- `RUST_LOG=<filter>` — enable logs when the test initializes logging.
-- `ZED_HEADLESS=1` — forces GPUI platform guessing toward headless mode; useful for tests that otherwise interact with platform/window setup.
-
-Prefer env vars over editing the test when narrowing a reproduction.
-
-## Reproducing a specific GPUI test
-
-1. Identify the crate/package and test name. Run every command below through `bash script/local-ci-tests`, which applies the workspace feature-unification prefix and pinned nightly; for the `zed` crate add `--bin flint`. For the narrow loop use `bash script/local-ci-tests -p <crate> <test>`, and before finishing run `bash script/local-ci-tests --affected` (or `--affected --base <ref>`) so reverse dependents of shared code are covered too.
-
-2. Run the narrowest test filter first, skip to 3. if a failing seed is known.
-
+1. **Find a seed.** If the output says `failing seed: N`, use it. Otherwise look at the attribute first:
+   - With `iterations`, `seeds(...)` or a `StdRng` parameter, sweep:
+     ```sh
+     ITERATIONS=100 bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
+     ```
+   - A plain `#[gpui::test]` always runs with seed 0. If it fails only sometimes, the cause is something the seed doesn't control: a real thread, real I/O, another async runtime, or state shared with other tests. A sweep is still worth one try, but then repeat the same seed in a loop and look for that instead.
+2. **Fix the seed** for everything that follows:
    ```sh
-   bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
+   SEED=<N> bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
    ```
+3. **Read the failure:**
+   - _"Parking forbidden"_: a task is still pending when the scheduler has nothing left to run. Run again with `PENDING_TRACES=1` before you change any code; it prints where the pending task was created. Typical causes are a dropped or never-completed task, a missing `cx.run_until_parked()`, debounced work that needs `cx.executor().advance_clock(...)`, or a timer the scheduler doesn't know.
+   - _An assertion that depends on the seed_: two tasks race, or an injected `StdRng` made different data. Compare with a seed that passes.
+   - _Activity on the wrong thread_: something escapes GPUI's executors, such as `std::thread::spawn` or another async runtime.
+   - _Passes alone, fails with others_: look for globals and state that isn't reset.
+4. **Reduce the test** with the seed fixed. Keep its awaits, because removing one can hide the bug.
+5. **Check the fix** with the seed, then with `ITERATIONS=20` or more.
 
-3. If the failure mentions a seed, rerun exactly that seed.
+Don't add or raise `retries` to get a test green. It hides the bug.
 
-   ```sh
-   SEED=<seed> bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
-   ```
+| Variable                      | Effect                                                  |
+| ----------------------------- | ------------------------------------------------------- |
+| `SEED=N`                      | Starts at seed N, instead of the seeds in the attribute |
+| `ITERATIONS=N`                | Runs N seeds in a row                                   |
+| `PENDING_TRACES=1`            | Shows where pending tasks come from when parking fails  |
+| `GPUI_RUN_UNTIL_PARKED_LOG=1` | Logs which tests call `allow_parking()`                 |
+| `DEBUG_SCHEDULER=1`           | Logs the scheduler's clock and timers                   |
 
-4. If the failure is flaky and no seed is known, sweep seeds.
+## Write a test
 
-   ```sh
-   ITERATIONS=100 bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
-   ```
+```rust
+#[gpui::test]
+async fn test_something(cx: &mut TestAppContext) { ... }
+```
 
-   When the harness prints `failing seed: <seed>`, switch to `SEED=<seed>` for all future debugging.
+- Parameters are recognized by type: `&mut TestAppContext` and `StdRng` in any test, `BackgroundExecutor` in async tests, `&mut App` in sync tests. Take several `TestAppContext`s to simulate several clients.
+- `iterations = N` runs seeds `0..N`; use it when the order of tasks is what you test. `seed = N` or `seeds(...)` adds seeds. With a single iteration they replace seed 0.
+- Take randomness from the `StdRng` parameter, so that it follows the seed.
+- Wait with `cx.background_executor().timer(duration).await`. `smol::Timer::after` isn't tracked by the scheduler, so `run_until_parked()` doesn't wait for it. Never sleep or poll.
 
-5. If the failure is `Parking forbidden`, rerun with pending traces.
+## Test an action or a control
 
-   ```sh
-   PENDING_TRACES=1 bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
-   ```
+Reach the behavior the way a user does, and assert what the user would see. A test that calls the internal helper says nothing about the button.
 
-   If a failing seed was printed or is already known, include it too:
+1. **Get a window.** Build it as the crate's other tests do and wrap it: `VisualTestContext::from_window(window.into(), cx)`. For workspaces start with `MultiWorkspace::test_new`.
+2. **Focus the target.** Actions and keys go to the focused element and its parents. If the focus is elsewhere, the handler doesn't run and the test proves nothing.
+3. **Act:**
+   - Action: `cx.dispatch_action(SomeAction)`.
+   - Click: `cx.debug_bounds("SELECTOR")`, then `cx.simulate_click(bounds.center(), Modifiers::none())`. The element needs a `debug_selector`.
+   - Keys: load the shipped keymaps first, so that the test covers the real binding, then `cx.simulate_keystrokes("cmd-shift-p")` or `cx.simulate_input("text")`.
+4. **Settle:** `cx.run_until_parked()`, and `cx.executor().advance_clock(...)` for debounced work.
+5. **Assert** state the user can observe: which panel is open, what has focus, the text, whether the dialog closed, the saved value.
 
-   ```sh
-   SEED=<seed> PENDING_TRACES=1 bash script/local-ci-tests -p <crate-name> <test_name> -- --nocapture
-   ```
+Copy from an existing test:
 
-   Inspect the pending traces for a task that was spawned but not awaited, detached, completed, or intentionally allowed to park.
+| For                         | Look at                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Actions that toggle a panel | `test_project_diagnostics_panel_deploy_action_toggles_panel_focus` in `crates/diagnostics/src/project_diagnostics_panel_tests.rs` |
+| Clicks on menu items        | `click_menu_item` in `crates/project_panel/src/project_panel_tests.rs`                                                            |
+| Shipped keymaps             | `bind_shipped_jetbrains_keymaps` in `crates/search_everywhere/src/search_everywhere_tests.rs`                                     |
+| Pane actions in the app     | `test_pane_actions` in `crates/zed/src/zed.rs`                                                                                    |
 
-6. If timing or timer advancement is involved, prefer GPUI scheduler timers in tests:
+For a bug fix, run the new test before the fix and check that it fails for the reported reason.
 
-   ```rust
-   cx.background_executor().timer(duration).await;
-   ```
+## Before you finish
 
-   Avoid `smol::Timer::after(...)` in GPUI tests that rely on `run_until_parked()`, because GPUI's scheduler may not track it.
-
-7. Minimize the reproduction.
-   - Keep the failing `SEED` fixed.
-   - Reduce `ITERATIONS` to `1` or remove it once a seed is known.
-   - Remove unrelated setup only after confirming the same seed still fails.
-   - Preserve scheduler-sensitive awaits/yields; removing them can mask the bug.
-   - If randomness is test-controlled via `StdRng`, log or assert the generated scenario after fixing the scheduler seed.
-
-8. Validate the fix.
-   - Run the fixed seed.
-   - Run a modest seed sweep, e.g. `ITERATIONS=20`, if the failure was scheduler-sensitive.
-   - Run the relevant crate's test filter or broader suite if the touched code has shared behavior.
-
-## Common diagnosis patterns
-
-### Seed-dependent assertion failure
-
-Likely caused by a scheduler interleaving or by `StdRng`-driven test data. Fix `SEED`, reproduce, and inspect which task or generated scenario differs.
-
-### `Parking forbidden`
-
-Usually means a foreground/background task is still pending when the scheduler expected the test to make progress or finish. Look for:
-
-- A task that should be awaited but was dropped.
-- A task that should be detached with error logging.
-- A timer or receiver that is waiting forever.
-- A missing `cx.run_until_parked()` after triggering async work in a test.
-- A missing `cx.advance_clock(...)` to wait for debounced work in a test.
-- Use of non-GPUI timers or executors that the test scheduler cannot drive.
-
-Rerun with `PENDING_TRACES=1` before changing code.
-
-### Non-determinism / wrong thread
-
-The scheduler can report activity from an unexpected thread. Look for work escaping GPUI's foreground/background executors, direct thread spawns, or external async runtimes not controlled by the test dispatcher.
-
-### Tests pass alone but fail in sweeps
-
-Use the failing seed from sweep output. Avoid assuming test order unless the runner is explicitly serial. Check globals, leaked entities/tasks, and state not reset by test initialization.
-
-## Writing GPUI tests
-
-- Prefer `#[gpui::test]` for tests that need `TestAppContext`, deterministic executors, fake time, or scheduler interleaving coverage.
-- Add `iterations = N` when the test is intentionally checking interleavings.
-- Use `StdRng` as a test argument when randomized test data should follow the same seed as the scheduler.
-- Use `cx.background_executor().timer(duration).await` for delays/timeouts in GPUI tests.
-- Do not add or increase `retries` while fixing a test unless the user explicitly asks or the test already documents why probabilistic tolerance is intentional. Retries can mask the failure instead of fixing it.
-
-## Testing actions and controls
-
-Buttons, menu items, and keybindings are `Action`s. Test them by reaching the action the way a user does and asserting observable UI state; calling an internal helper directly proves nothing about the button.
-
-- Build a real window (`MultiWorkspace::test_new` for workspace flows) and wrap it: `let cx = &mut VisualTestContext::from_window(window.into(), cx);`.
-- Dispatch: `cx.dispatch_action(SomeAction::default())`. With raw `TestAppContext`, `window.dispatch_action` defers the action, so call `cx.run_until_parked()` before asserting. Examples: `crates/zed/src/zed.rs:3902` (`test_pane_actions`), `crates/diagnostics/src/project_diagnostics_panel_tests.rs:384`.
-- Click: get `cx.debug_bounds("selector")`, then `cx.simulate_click(bounds.center(), Modifiers::none())`. Bounds exist only in debug builds and only for elements that render a debug selector. Example: `crates/project_panel/src/project_panel_tests.rs:12819`.
-- Keys: load the shipped keymaps first (`init_keymap_test` or `bind_shipped_jetbrains_keymaps`), then `cx.simulate_input("...")` and/or `cx.simulate_keystrokes("cmd-shift-p")`. Examples: `crates/command_palette/src/command_palette.rs:998`, `crates/search_everywhere/src/search_everywhere_tests.rs:611`.
-- Focus first: dispatch and keybindings target the focused node and bubble through its ancestors; a nested element's `.on_action` handler does not run when focus is elsewhere. Focus the workspace, editor or panel before acting, e.g. `focus_workspace` in `crates/diagnostics/src/project_diagnostics_panel_tests.rs:74`.
-- Assert observable state through entities: dock or panel open, focused handle, active item text, modal presence, persisted row. For debounced or clock-driven behavior call `cx.background_executor.advance_clock(duration)` then pump; for async setup use deterministic barriers, never sleeps or bounded polling.
-- Input signatures differ: `VisualTestContext::simulate_click(position, modifiers)`, `VisualTestAppContext::simulate_click(window, position, modifiers)`, `TestAppWindow::simulate_click(position, mouse_button)`; `TestAppWindow` has no `dispatch_action`.
+Run `bash script/local-ci-tests --affected`, which also tests the crates that depend on your change. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.

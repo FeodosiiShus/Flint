@@ -14,6 +14,7 @@ use gpui::{
     Window, WindowHandle,
 };
 use project::git_store::{Repository, RepositoryEvent};
+use project::trusted_worktrees::{DbTrustedPaths, PathTrust, TrustedWorktrees};
 use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
@@ -1072,7 +1073,8 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
             cx,
         )
     });
-    assert!(stashing.await.expect("the changes are stashed").is_some());
+    let merge_stash = stashing.await.expect("the changes are stashed");
+    assert!(merge_stash.is_some());
     fixture.cx.run_until_parked();
     assert_eq!(stash_messages(&mut fixture).len(), 2);
     fixture
@@ -1097,6 +1099,14 @@ async fn abort_merge_restores_only_the_stash_flint_made(cx: &mut TestAppContext)
     fixture
         .fs
         .set_operation_in_progress_for_repo(&fixture.dot_git, Some(RepositoryOperation::Merge));
+    fixture.cx.run_until_parked();
+    let context = fixture.context.clone();
+    let keeping = fixture.cx.update(|window, cx| {
+        window.spawn(cx, async move |cx| {
+            ongoing::keep_stash_for_operation(&context, merge_stash, cx).await
+        })
+    });
+    keeping.await;
     fixture.cx.run_until_parked();
 
     fixture.run(|context, window, cx| {
@@ -1996,6 +2006,23 @@ pub(super) struct GitFixture {
     pub(super) cx: VisualTestContext,
 }
 
+pub(crate) fn trust_all_worktrees(project: &Entity<Project>, cx: &mut TestAppContext) {
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktrees = worktree_store.read_with(cx, |store, cx| {
+        store
+            .worktrees()
+            .map(|worktree| PathTrust::Worktree(worktree.read(cx).id()))
+            .collect()
+    });
+    cx.update(|cx| {
+        TrustedWorktrees::try_get_global(cx)
+            .expect("worktree trust is initialized")
+            .update(cx, |trusted_worktrees, cx| {
+                trusted_worktrees.trust(&worktree_store, worktrees, cx)
+            })
+    });
+}
+
 impl GitFixture {
     pub(super) async fn open(cx: &mut TestAppContext, directory: TempTree) -> Self {
         cx.update(|cx| {
@@ -2005,16 +2032,23 @@ impl GitFixture {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             crate::init(cx);
+            project::trusted_worktrees::init(DbTrustedPaths::default(), cx);
         });
         let root = directory
             .path()
             .canonicalize()
             .expect("the directory exists")
             .join("project");
-        let project = Project::test(RealFs::new(None, cx.executor()), [root.as_path()], cx).await;
+        let project = Project::test_with_worktree_trust(
+            RealFs::new(None, cx.executor()),
+            [root.as_path()],
+            cx,
+        )
+        .await;
         project
             .update(cx, |project, cx| project.git_scans_complete(cx))
             .await;
+        trust_all_worktrees(&project, cx);
         cx.run_until_parked();
         let repository = project
             .read_with(cx, |project, cx| {

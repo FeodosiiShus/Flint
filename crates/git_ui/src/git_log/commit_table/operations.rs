@@ -13,6 +13,7 @@ use crate::branch_operations::integrate::{
     is_protected_remote_reference, protected_branch_patterns,
 };
 use crate::branch_operations::new_branch_dialog::{self, NewBranchDialogOptions, NewBranchRequest};
+use crate::branch_operations::ongoing::forget_stash_of_previous_operation;
 use crate::branch_operations::{BranchContext, BranchNotice};
 use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_log::ref_labels::{RefLabel, RefLabelKind};
@@ -538,6 +539,7 @@ async fn apply_changes_flow(
     cx: &mut AsyncWindowContext,
 ) {
     let commits = describe_commits(context, commits, cx).await;
+    forget_stash_of_previous_operation(context, cx).await;
     let mut successful: Vec<CommitDescription> = Vec::new();
     let mut skipped: Vec<CommitDescription> = Vec::new();
     for commit in &commits {

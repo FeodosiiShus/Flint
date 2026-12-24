@@ -1,0 +1,15 @@
+name = "Scala"
+grammar = "builtin-scala"
+path_suffixes = ["scala", "sbt", "sc"]
+first_line_pattern = '^#!.*\bscala\b'
+line_comments = ["// "]
+block_comment = { start = "/*", prefix = "* ", end = "*/", tab_size = 1 }
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]
+tab_size = 2

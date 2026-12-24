@@ -2853,6 +2853,167 @@ async fn test_auto_open_on_drop_when_disabled(cx: &mut gpui::TestAppContext) {
     );
 }
 
+fn exclude_from_file_scan(cx: &mut gpui::TestAppContext, pattern: &str) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_exclusions =
+                    Some(SplicingVec::from(vec![pattern.to_string()]));
+            });
+        });
+    });
+}
+
+async fn project_panel_for_root(
+    fs: Arc<FakeFs>,
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<Workspace>, Entity<ProjectPanel>, VisualTestContext) {
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(&mut cx, ProjectPanel::new);
+    cx.run_until_parked();
+    (workspace, panel, cx)
+}
+
+fn drop_onto_root(
+    panel: &Entity<ProjectPanel>,
+    external_paths: &[PathBuf],
+    cx: &mut VisualTestContext,
+) {
+    let root_entry = find_project_entry(panel, "root", cx).unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.drop_external_files(external_paths, root_entry, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_drop_over_excluded_file_asks_before_replacing(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    exclude_from_file_scan(cx, "**/local.txt");
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({ "local.txt": "original" }))
+        .await;
+    fs.insert_tree(path!("/external"), json!({ "local.txt": "incoming" }))
+        .await;
+    let (_workspace, panel, mut cx) = project_panel_for_root(fs.clone(), cx).await;
+    let cx = &mut cx;
+    assert!(find_project_entry(&panel, "root/local.txt", cx).is_none());
+
+    let dropped = [PathBuf::from(path!("/external/local.txt"))];
+    let destination = Path::new(path!("/root/local.txt"));
+
+    drop_onto_root(&panel, &dropped, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(fs.load(destination).await.unwrap(), "original");
+
+    drop_onto_root(&panel, &dropped, cx);
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(fs.load(destination).await.unwrap(), "incoming");
+}
+
+#[gpui::test]
+async fn test_drop_over_excluded_directory_asks_before_replacing(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    exclude_from_file_scan(cx, "**/local_directory");
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({ "local_directory": { "kept.txt": "original" } }),
+    )
+    .await;
+    fs.insert_tree(
+        path!("/external"),
+        json!({ "local_directory": { "incoming.txt": "incoming" } }),
+    )
+    .await;
+    let (_workspace, panel, mut cx) = project_panel_for_root(fs.clone(), cx).await;
+    let cx = &mut cx;
+    assert!(find_project_entry(&panel, "root/local_directory", cx).is_none());
+
+    let dropped = [PathBuf::from(path!("/external/local_directory"))];
+    let kept = Path::new(path!("/root/local_directory/kept.txt"));
+    let incoming = Path::new(path!("/root/local_directory/incoming.txt"));
+
+    drop_onto_root(&panel, &dropped, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(fs.load(kept).await.unwrap(), "original");
+    assert!(!fs.is_file(incoming).await);
+
+    drop_onto_root(&panel, &dropped, cx);
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(fs.load(incoming).await.unwrap(), "incoming");
+    assert!(!fs.is_file(kept).await);
+}
+
+#[gpui::test]
+async fn test_drop_into_free_destination_does_not_ask(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    exclude_from_file_scan(cx, "**/local.txt");
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({})).await;
+    fs.insert_tree(path!("/external"), json!({ "local.txt": "incoming" }))
+        .await;
+    let (_workspace, panel, mut cx) = project_panel_for_root(fs.clone(), cx).await;
+    let cx = &mut cx;
+
+    drop_onto_root(&panel, &[PathBuf::from(path!("/external/local.txt"))], cx);
+
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        fs.load(Path::new(path!("/root/local.txt"))).await.unwrap(),
+        "incoming"
+    );
+}
+
+#[gpui::test]
+async fn test_drop_never_replaces_an_unconfirmed_destination(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({})).await;
+    fs.insert_tree(
+        path!("/external"),
+        json!({
+            "first": { "same.txt": "first" },
+            "second": { "same.txt": "second" },
+        }),
+    )
+    .await;
+    let (workspace, panel, mut cx) = project_panel_for_root(fs.clone(), cx).await;
+    let cx = &mut cx;
+
+    drop_onto_root(
+        &panel,
+        &[
+            PathBuf::from(path!("/external/first/same.txt")),
+            PathBuf::from(path!("/external/second/same.txt")),
+        ],
+        cx,
+    );
+
+    assert_eq!(
+        fs.load(Path::new(path!("/root/same.txt"))).await.unwrap(),
+        "first"
+    );
+    workspace.update_in(cx, |workspace, _, _| {
+        assert_eq!(workspace.notification_ids().len(), 1);
+    });
+}
+
 #[gpui::test]
 async fn test_create_duplicate_items(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
@@ -7427,15 +7588,12 @@ async fn test_creating_excluded_entries(cx: &mut gpui::TestAppContext) {
     panel.update_in(cx, |panel, window, cx| {
         assert!(panel.filename_editor.read(cx).is_focused(window));
     });
-    panel
-        .update_in(cx, |panel, window, cx| {
-            panel.filename_editor.update(cx, |editor, cx| {
-                editor.set_text(excluded_file_path, window, cx)
-            });
-            panel.confirm_edit(true, window, cx).unwrap()
-        })
-        .await
-        .unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.filename_editor.update(cx, |editor, cx| {
+            editor.set_text(excluded_file_path, window, cx)
+        });
+        panel.confirm(&Confirm, window, cx);
+    });
     cx.run_until_parked();
     assert_eq!(
         visible_entries_as_strings(&panel, 0..13, cx),
@@ -7458,6 +7616,10 @@ async fn test_creating_excluded_entries(cx: &mut gpui::TestAppContext) {
         workspace.dismiss_notification(notifications.first().unwrap(), cx);
         assert!(workspace.notification_ids().is_empty());
     });
+    assert!(
+        fs.is_file(Path::new("/root1/.git/COMMIT_EDITMSG")).await,
+        "Should have kept the excluded file"
+    );
 
     select_path(&panel, "root1", cx);
     panel.update_in(cx, |panel, window, cx| {
@@ -14208,8 +14370,7 @@ fn painted_pill_color(
         .expect("the selection pill has a solid background")
 }
 
-/// Renders a real workspace with the Metal renderer, so these checks see the pixels a user sees.
-#[cfg(target_os = "macos")]
+/// Renders a real workspace with the headless renderer, so these checks see the pixels a user sees.
 mod background_image_pixels {
     use super::*;
     use gpui::{HeadlessAppContext, NoopTextSystem, UpdateGlobal as _, WindowHandle, px, size};

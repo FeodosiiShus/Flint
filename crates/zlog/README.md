@@ -1,15 +1,11 @@
-# Zlog
+# zlog
 
-Use the `ZED_LOG` environment variable to control logging output for Zed
-applications and libraries. The variable accepts a comma-separated list of
-directives that specify logging levels for different modules (crates). The
-general format is for instance:
+Logging for Flint. Set `ZED_LOG` to choose what is logged; without it, `RUST_LOG` is used.
 
-```
-ZED_LOG=info,project=debug,agent=off
+```sh
+ZED_LOG=info,project=debug,editor=off
 ```
 
-- Levels can be one of: `off`/`none`, `error`, `warn`, `info`, `debug`, or
-  `trace`.
-- You don't need to specify the global level, default is `trace` in the crate
-  and `info` set by `RUST_LOG` in Zed.
+- The levels are `off` (or `none`), `error`, `warn`, `info`, `debug` and `trace`.
+- A level without a name applies to everything. The default is `info`.
+- A name without a level turns on all levels for that module.

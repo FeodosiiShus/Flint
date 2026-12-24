@@ -1,0 +1,14 @@
+name = "Jinja2"
+grammar = "builtin-jinja2"
+path_suffixes = ["jinja", "jinja2", "j2"]
+modeline_aliases = ["jinja"]
+block_comment = { start = "{# ", prefix = "", end = " #}", tab_size = 1 }
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]
+tab_size = 2

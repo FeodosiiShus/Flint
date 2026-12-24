@@ -217,11 +217,7 @@ impl AgentThread {
             let command = self.omp.extension.deferred.remove(0);
             self.send(command, cx);
         }
-        if self.status == ThreadStatus::Idle
-            && let Some(prompt) = self.queued_prompt.take()
-        {
-            self.run_turn(prompt, cx);
-        }
+        self.run_queued_messages(cx);
     }
 
     /// Reads the session tree again for the tree tab.
@@ -308,6 +304,7 @@ impl AgentThread {
             .and_then(|text| parse_answer::<ClearAnswer>(&text))
         {
             Ok(answer) => {
+                let waiting = std::mem::take(&mut this.queued_messages);
                 drop(this.reset_transcript());
                 if let Some(tree) = answer.tree {
                     this.omp.extension.tree = Some(tree);
@@ -324,6 +321,7 @@ impl AgentThread {
                     ),
                     false,
                 );
+                this.requeue(waiting);
             }
             Err(error) => this.push_notice(format!("Could not clear the context: {error:#}"), true),
         });

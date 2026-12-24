@@ -474,14 +474,14 @@ impl TaskStatistics {
             let to_replace = self
                 .longest_poll_times
                 .iter()
-                .position_min_by_key(|task| task.since_spawn())
+                .position_min_by_key(|task| task.poll_duration())
                 .expect("guarded by the comparison with nth_longest_yield_time");
             self.longest_poll_times[to_replace] = task;
 
             self.poll_time_to_beat = self
                 .longest_poll_times
                 .iter()
-                .map(|task| task.since_spawn())
+                .map(|task| task.poll_duration())
                 .min()
                 .expect("never empty");
         }
@@ -1264,6 +1264,35 @@ impl FrameTimingCollector {
 mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
+
+    #[test]
+    fn a_long_poll_is_kept_among_polls_of_older_tasks() {
+        let spawned = Instant::now();
+        let poll = |started_after: Duration, duration: Duration| {
+            let start = spawned + started_after;
+            TaskTiming {
+                location: std::panic::Location::caller(),
+                spawned: SpawnTime(spawned),
+                start,
+                end: YieldTime(start + duration),
+            }
+        };
+        let hang = Duration::from_secs(2);
+        let mut statistics = TaskStatistics::default();
+        for _ in 0..statistics.longest_poll_times.len() {
+            let old_task = poll(Duration::from_secs(3600), Duration::from_millis(1));
+            statistics.add_yield_timing(old_task);
+        }
+
+        statistics.add_yield_timing(poll(Duration::ZERO, hang));
+
+        assert!(
+            statistics
+                .longest_poll_times
+                .iter()
+                .any(|timing| timing.poll_duration() == hang)
+        );
+    }
 
     #[test]
     fn interruptions_drop_latency_samples_but_hiding_keeps_draw_work() {

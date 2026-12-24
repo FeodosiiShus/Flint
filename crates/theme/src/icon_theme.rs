@@ -300,7 +300,13 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
         ],
     ),
     ("vbproj", &["vbproj"]),
-    ("video", &["avi", "m4v", "mkv", "mov", "mp4", "webm", "wmv"]),
+    (
+        "video",
+        &[
+            "3g2", "3gp", "asf", "avi", "f4v", "flv", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg",
+            "mpg", "ogm", "ogv", "qt", "vob", "webm", "wmv",
+        ],
+    ),
     ("vs_sln", &["sln"]),
     ("vs_suo", &["suo"]),
     ("vue", &["vue"]),

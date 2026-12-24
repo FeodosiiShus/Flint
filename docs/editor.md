@@ -1,0 +1,121 @@
+# Editor
+
+The editor is set up to feel like WebStorm: the JetBrains keymap is the default, and files save themselves.
+
+## Saving
+
+There is no need to press `⌘S`. Flint saves all modified files of the project when you switch to another app, when you move to the terminal, and after 15 seconds without a key press or click. These saves also format the file. Flint saves before commits and branch operations too, but without formatting. Closing a tab saves that file.
+
+Untitled, conflicted, deleted and read-only files are left alone.
+
+If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
+
+```json
+{
+  "autosave": "on_window_change",
+  "autosave_when_idle": { "enabled": true, "seconds": 15 }
+}
+```
+
+`autosave` can also be `"off"`, `"on_focus_change"` or `{ "after_delay": { "milliseconds": 500 } }`. The idle save is separate and takes 1 to 300 seconds.
+
+## Find usages
+
+Show Usages lists the places a symbol is used, in a popup next to it. It needs a [language server](languages.md).
+
+| To open it        |                                                       |
+| ----------------- | ----------------------------------------------------- |
+| `⌥⌘F7`            | On any symbol                                         |
+| `⌘B` or `⌘`-click | On a declaration. Elsewhere they go to the definition |
+| Click "3 usages"  | On the hint at the end of a declaration's line        |
+
+In the popup:
+
+- Type to search the results. `Enter` opens one.
+- Filter by read access (`⌃R`), write access (`⌃W`), imports (`⌃I`) and comments.
+- Choose the scope: Project Files, All Places, Open Files or Current File. `⌥⌘F7` again searches All Places.
+- `⌥F7` opens the results in a tab.
+- `⌥⇧⌘F7` opens the Find Usages dialog.
+
+Flint remembers the filters, the scope and the popup's size. If a symbol has one usage, Flint goes straight to it.
+
+`⌥F7` in the editor opens all usages in a tab right away.
+
+## Hints in the code
+
+- **Usages and implementations**: "3 usages" after a declaration. `code_lens` turns these hints off.
+- **Author**: who wrote most of a declaration, from Git. Click it to see blame for the file.
+- **Parameter names and types**: for TypeScript and JavaScript, parameter names appear only for literal arguments. To see them everywhere, set `parameterNames.enabled` to `"all"`, separately for each language:
+
+```json
+{
+  "lsp": {
+    "tsgo": {
+      "settings": {
+        "typescript": { "inlayHints": { "parameterNames": { "enabled": "all" } } },
+        "javascript": { "inlayHints": { "parameterNames": { "enabled": "all" } } }
+      }
+    }
+  }
+}
+```
+
+## Problems in a file
+
+The top right corner of the editor counts errors, warnings and weak warnings, or shows a green check.
+
+- `F2` and `⇧F2` go to the next and previous problem. They visit errors first, and warnings only when no errors are left.
+- Click the counts to list the problems in the [Project Diagnostics](tool-windows.md#project-diagnostics) tool window.
+- Point at the counts to choose what this editor highlights: all problems, only errors, or nothing.
+
+`"show_inspection_widget": false` hides the counter.
+
+## Markdown
+
+A Markdown file opens with its preview beside the text. Three buttons at the right end of the tab bar switch between the editor, both, and the preview. Click the middle one again to put the preview below the text. Flint uses your last choice for the next file.
+
+The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
+
+## Images and videos
+
+Images and videos open in a tab.
+
+| Kind   | Formats                                                                                                    |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| Images | PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, TGA, DDS, QOI, PNM, HDR, EXR, Farbfeld                               |
+| Videos | WebM, MKV, MP4, M4V, MOV, QT, 3GP, 3G2, AVI, WMV, ASF, FLV, F4V, OGV, OGM, MPEG, VOB, M2TS, all with sound |
+
+AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
+
+## Breadcrumbs
+
+The strip below the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
+
+```json
+{
+  "toolbar": {
+    "breadcrumbs": true,
+    "breadcrumbs_placement": "bottom",
+    "breadcrumbs_file_path": false
+  }
+}
+```
+
+`"breadcrumbs_placement": "top"` moves it above the editor. Clicking one crumb doesn't jump to it.
+
+## Tabs
+
+- When tabs don't fit, a ˅ button lists the hidden ones.
+- The ⋮ button and the right-click menu of a tab have the actions for closing, splitting and pinning.
+- Test files, such as `a.spec.ts` or anything in `__tests__`, have a green tab. `"tabs": { "file_colors": false }` turns that off.
+
+## Other defaults you may want to change
+
+| Setting                       | Default             | What it does                                                                       |
+| ----------------------------- | ------------------- | ---------------------------------------------------------------------------------- |
+| `buffer_font_features`        | `{ "calt": false }` | Ligatures are off                                                                  |
+| `preferred_line_length`       | `120`               | Where the right margin is drawn. `max_line_length` in `.editorconfig` overrides it |
+| `show_wrap_guides`            | `true`              | Shows the right margin                                                             |
+| `colorize_brackets`           | `false`             | Rainbow brackets                                                                   |
+| `hover_popover_enabled`       | `false`             | Shows documentation, and the tooltips of hints, when you point at code             |
+| `inlay_hints.show_background` | `true`              | Draws hints as pills                                                               |

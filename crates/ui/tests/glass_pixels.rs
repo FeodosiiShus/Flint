@@ -1,6 +1,4 @@
-#![cfg(target_os = "macos")]
-
-//! Renders the standard surfaces with the Metal renderer over a code-like backdrop — a dark
+//! Renders the standard surfaces with the headless renderer over a code-like backdrop — a dark
 //! editor background with bright syntax-coloured runs — to check the Liquid Glass material:
 //! popup text stays readable over bright code while the backdrop shows through muted. The
 //! window frame's own glass and islands are rendered over a background picture.
@@ -563,6 +561,10 @@ fn pixels_static_frame_glass_shows_the_blurred_tinted_picture_without_a_backdrop
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the wgpu renderer does not blur backdrops"
+)]
 fn pixels_static_frame_glass_matches_live_glass_over_the_same_frame() {
     let mut cx = frame_app();
     let mut static_window = open_frame(&mut cx, FrameContent::StaticGlass, striped_picture());

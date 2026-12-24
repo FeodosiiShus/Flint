@@ -21,7 +21,9 @@ use util::ResultExt as _;
 use super::{FORK_METHOD, KiroTab, text};
 use crate::{
     acp::AgentCommand,
-    thread::{AgentThread, OptionCategory, ThreadEntry, ThreadEvent, sessions::PastSession},
+    thread::{
+        AgentThread, OptionCategory, ThreadEntry, ThreadEvent, UserMessage, sessions::PastSession,
+    },
 };
 
 /// What Kiro's terminal names the agent that writes workflow recipes.
@@ -186,7 +188,7 @@ impl KiroCli for ProcessKiroCli {
 pub struct FollowUp {
     pub notice: Option<String>,
     /// What the transcript shows, and what is sent.
-    pub prompt: Option<(SharedString, String)>,
+    pub prompt: Option<(SharedString, UserMessage)>,
 }
 
 /// A `/tangent merge` waiting for its summary turn to end.
@@ -1040,13 +1042,18 @@ impl AgentThread {
         }
         if let Some((display, prompt)) = follow_up.prompt {
             self.entries.push(ThreadEntry::User { text: display });
-            self.run_turn(prompt, cx);
+            self.run_turn(vec![prompt], cx);
         }
         cx.notify();
     }
 
     /// `/chat [new [prompt] | save [--force] <path> | load <path> | <id>]`.
-    pub(super) fn run_kiro_chat(&mut self, args: &str, cx: &mut Context<Self>) {
+    pub(super) fn run_kiro_chat(
+        &mut self,
+        args: &str,
+        images: &mut Vec<agent_client_protocol_schema::v1::ImageContent>,
+        cx: &mut Context<Self>,
+    ) {
         let (subcommand, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
         let rest = rest.trim();
         match subcommand {
@@ -1063,8 +1070,13 @@ impl AgentThread {
                 if let Some(kiro) = self.kiro.as_mut() {
                     kiro.follow_up = Some(FollowUp {
                         notice: Some("New conversation started. Use /chat to switch back.".into()),
-                        prompt: (!rest.is_empty())
-                            .then(|| (SharedString::from(rest.to_string()), rest.to_string())),
+                        prompt: (!rest.is_empty()).then(|| {
+                            let message = UserMessage {
+                                text: rest.to_string(),
+                                images: std::mem::take(images),
+                            };
+                            (SharedString::from(rest.to_string()), message)
+                        }),
                     });
                 }
                 self.new_conversation(cx);
@@ -1511,7 +1523,7 @@ impl AgentThread {
         self.entries.push(ThreadEntry::User {
             text: display.into(),
         });
-        self.run_turn(prompt, cx);
+        self.run_turn(vec![prompt.into()], cx);
     }
 
     /// Ends a merge once its summary turn is over: the summary goes to the
@@ -1571,7 +1583,7 @@ impl AgentThread {
             Some(merge.destination.title),
             FollowUp {
                 notice: None,
-                prompt: Some((display.into(), content)),
+                prompt: Some((display.into(), content.into())),
             },
             cx,
         );
@@ -2483,7 +2495,12 @@ impl AgentThread {
 
     /// `/workflow [list | run <recipe> [inputs] | new <description> |
     /// retry [id] [node] | pause|resume|status|cancel <id>]`.
-    pub(super) fn run_kiro_workflow(&mut self, args: &str, cx: &mut Context<Self>) {
+    pub(super) fn run_kiro_workflow(
+        &mut self,
+        args: &str,
+        images: &mut Vec<agent_client_protocol_schema::v1::ImageContent>,
+        cx: &mut Context<Self>,
+    ) {
         let (subcommand, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
         let rest = rest.trim().to_string();
         match subcommand {
@@ -2491,7 +2508,13 @@ impl AgentThread {
             "new" if rest.is_empty() => {
                 self.push_notice("Usage: /workflow new <description>", true)
             }
-            "new" => self.send_to_agent(workflow_new_prompt(&rest), cx),
+            "new" => {
+                let message = UserMessage {
+                    text: workflow_new_prompt(&rest),
+                    images: std::mem::take(images),
+                };
+                self.send_to_agent(message, cx);
+            }
             "run" => self.run_kiro_recipe(&rest, cx),
             "retry" => {
                 let words = split_arguments(&rest);

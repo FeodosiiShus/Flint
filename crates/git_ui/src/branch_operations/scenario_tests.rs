@@ -1155,6 +1155,42 @@ async fn deleting_a_remote_branch_can_delete_its_tracking_branch(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn unpushed_commits_discarded_with_a_tracking_branch_can_be_restored(
+    cx: &mut TestAppContext,
+) {
+    let RemoteSandbox {
+        directory, root, ..
+    } = tracked_topic(cx).await;
+    git(&root, &["switch", "-q", "topic"]).await;
+    commit_content(&root, "unpushed.txt", "unpushed", "unpushed").await;
+    let unpushed = tip(&root, "topic").await;
+    git(&root, &["switch", "-q", "main"]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::Delete,
+        RefTarget::remote("origin/topic"),
+    );
+    let dialog = modal::<DeleteRemoteBranchDialog>(&mut fixture).await;
+    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
+        dialog.set_delete_tracking_branches(true);
+        dialog.submit(window, cx);
+    });
+    let message = "Deleted Branch: topic\nUnmerged commits were discarded";
+    reported(&mut fixture, message).await;
+    assert_eq!(refs(&root, "refs/heads/topic").await, "");
+    fixture.click_action(message, "Restore");
+    fixture
+        .wait_for("the branch to return", |_| {
+            root.join(".git/refs/heads/topic").exists()
+        })
+        .await;
+
+    assert_eq!(tip(&root, "topic").await, unpushed);
+}
+
+#[gpui::test]
 async fn deleting_a_branch_of_a_remote_with_a_slash_in_its_name_deletes_it_there(
     cx: &mut TestAppContext,
 ) {
@@ -2234,4 +2270,202 @@ async fn delete_acts_on_the_popup_repository_and_keeps_the_same_name_elsewhere(
 
     assert_eq!(refs(&second, "refs/heads/topic").await, "");
     assert_eq!(refs(&root, "refs/heads/topic").await, "refs/heads/topic");
+}
+
+async fn stop_git(directory: &Path, arguments: &[&str]) {
+    let output = util::command::new_command("git")
+        .args(arguments)
+        .current_dir(directory)
+        .output()
+        .await
+        .expect("git runs");
+    assert!(
+        !output.status.success(),
+        "git {arguments:?} was meant to stop"
+    );
+}
+
+async fn reject_commit_messages(directory: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    git(directory, &["config", "core.hooksPath", ".git/hooks"]).await;
+    let hooks = directory.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).expect("the hooks directory is created");
+    write(&hooks, "commit-msg", "#!/bin/sh\nexit 1\n");
+    std::fs::set_permissions(
+        hooks.join("commit-msg"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("the hook is executable");
+}
+
+#[gpui::test]
+async fn a_merge_refused_by_a_hook_is_not_announced_and_keeps_the_stash(cx: &mut TestAppContext) {
+    let Sandbox { directory, root } = sandbox(cx).await;
+    git(&root, &["switch", "-q", "-c", "topic"]).await;
+    commit_content(&root, "file.txt", FIRST_LINE_CHANGED, "topic edit").await;
+    git(&root, &["switch", "-q", "main"]).await;
+    commit_file(&root, "main.txt", "main").await;
+    reject_commit_messages(&root).await;
+    write(&root, "file.txt", LAST_LINE_CHANGED);
+    let head = tip(&root, "HEAD").await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::MergeIntoCurrent,
+        RefTarget::local("topic"),
+    );
+    modal::<SmartOperationDialog>(&mut fixture).await;
+    fixture.cx.dispatch_action(menu::Confirm);
+    reported(&mut fixture, "Local changes were not restored").await;
+
+    assert!(fixture.reported("Could Not Merge topic"));
+    assert!(!fixture.reported("Merged topic to main"));
+    assert_eq!(tip(&root, "HEAD").await, head);
+    assert!(root.join(".git/MERGE_HEAD").exists());
+    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_CHANGED);
+    assert_ne!(stashes(&root).await, "");
+}
+
+#[gpui::test]
+async fn a_failed_exec_during_continue_is_shown_and_not_continued(cx: &mut TestAppContext) {
+    let Sandbox { directory, root } = sandbox(cx).await;
+    commit_file(&root, "second.txt", "second").await;
+    commit_file(&root, "third.txt", "third").await;
+    stop_git(&root, &["rebase", "-x", "false", "HEAD~2"]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(|context, window, cx| {
+        run_ongoing_action(context, OngoingOperationAction::ContinueRebase, window, cx)
+    });
+    reported(&mut fixture, "Rebase Error").await;
+    fixture.cx.run_until_parked();
+
+    assert!(root.join(".git/rebase-merge").exists());
+    assert!(!fixture.reported("Rebase successful"));
+}
+
+#[gpui::test]
+async fn updating_by_rebase_does_not_bring_back_a_commit_dropped_upstream(cx: &mut TestAppContext) {
+    let sandbox = remote_sandbox(cx).await;
+    commit_file(&sandbox.other, "secret.txt", "secret").await;
+    git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
+    git(&sandbox.root, &["pull", "-q"]).await;
+    commit_file(&sandbox.root, "local.txt", "local").await;
+    git(&sandbox.other, &["reset", "-q", "--hard", "HEAD~1"]).await;
+    commit_file(&sandbox.other, "clean.txt", "clean").await;
+    git(&sandbox.other, &["push", "-q", "--force", "origin", "main"]).await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    update_current(&mut fixture, UpdateMethod::Rebase).await;
+    reported(&mut fixture, "Updated main from origin/main").await;
+
+    assert_eq!(tip(&root, "HEAD~1").await, tip(&origin, "main").await);
+    assert!(!root.join("secret.txt").exists());
+    assert!(root.join("local.txt").exists());
+}
+
+#[gpui::test]
+async fn updating_from_a_branch_deleted_on_the_remote_is_an_error(cx: &mut TestAppContext) {
+    let sandbox = tracked_topic(cx).await;
+    git(&sandbox.root, &["switch", "-q", "topic"]).await;
+    git(
+        &sandbox.other,
+        &["push", "-q", "origin", "--delete", "topic"],
+    )
+    .await;
+    let RemoteSandbox {
+        directory, root, ..
+    } = sandbox;
+    let head = tip(&root, "HEAD").await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    update_current(&mut fixture, UpdateMethod::Merge).await;
+    reported(&mut fixture, "Update failed").await;
+
+    assert!(!fixture.reported("Already up to date"));
+    assert_eq!(tip(&root, "HEAD").await, head);
+}
+
+#[gpui::test]
+async fn a_reset_is_refused_after_the_branch_changed_behind_the_prompt(cx: &mut TestAppContext) {
+    let sandbox = remote_sandbox(cx).await;
+    git(&sandbox.root, &["switch", "-q", "-c", "feature"]).await;
+    commit_file(&sandbox.root, "feature.txt", "feature work").await;
+    git(&sandbox.root, &["switch", "-q", "main"]).await;
+    advance_remote(&sandbox, "main", "remote.txt").await;
+    let RemoteSandbox {
+        directory, root, ..
+    } = sandbox;
+    let feature = tip(&root, "feature").await;
+    let main = tip(&root, "main").await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(integrate::reset_to_remote_branch);
+    asked(&mut fixture).await;
+    git(&root, &["switch", "-q", "feature"]).await;
+    answer(&mut fixture, "Reset").await;
+    reported(&mut fixture, "Reset failed").await;
+
+    assert_eq!(tip(&root, "feature").await, feature);
+    assert_eq!(tip(&root, "main").await, main);
+}
+
+#[gpui::test]
+async fn an_old_remembered_stash_is_not_popped_by_an_unrelated_abort(cx: &mut TestAppContext) {
+    let Sandbox { directory, root } = sandbox(cx).await;
+    let base = tip(&root, "HEAD").await;
+    git(&root, &["switch", "-q", "-c", "topic"]).await;
+    commit_content(&root, "file.txt", FIRST_LINE_CHANGED, "theirs").await;
+    git(&root, &["switch", "-q", "main"]).await;
+    commit_content(&root, "file.txt", FIRST_LINE_OTHER, "ours").await;
+    write(
+        &root,
+        "file.txt",
+        &FIRST_LINE_OTHER.replace("seven", "SEVEN"),
+    );
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::MergeIntoCurrent,
+        RefTarget::local("topic"),
+    );
+    modal::<SmartOperationDialog>(&mut fixture).await;
+    fixture.cx.dispatch_action(menu::Confirm);
+    close_conflicts(&mut fixture).await;
+    reported(&mut fixture, "Local changes were not restored").await;
+    let kept = stashes(&root).await;
+    assert_ne!(kept, "");
+    git(&root, &["checkout", "-q", "--theirs", "file.txt"]).await;
+    git(&root, &["add", "file.txt"]).await;
+    git(&root, &["commit", "-q", "--no-edit"]).await;
+    git(&root, &["switch", "-q", "-c", "later", &base]).await;
+    commit_content(
+        &root,
+        "file.txt",
+        &BASE.replace("one", "eins"),
+        "later work",
+    )
+    .await;
+    stop_git(&root, &["rebase", "main"]).await;
+
+    fixture.start(|context, window, cx| {
+        run_ongoing_action(context, OngoingOperationAction::AbortRebase, window, cx)
+    });
+    answer(&mut fixture, "Abort").await;
+    reported(&mut fixture, "Abort rebase succeeded").await;
+
+    assert_eq!(stashes(&root).await, kept);
+    assert_eq!(
+        read_file(root.join("file.txt")),
+        BASE.replace("one", "eins")
+    );
 }

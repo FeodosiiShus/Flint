@@ -24,7 +24,6 @@ async fn failed_resume_restores_plan_changes_and_context(cx: &mut TestAppContext
             old_text: Some("old\n".into()),
             new_text: "new\n".into(),
         })];
-        thread.pending_images = Vec::new();
     });
     let sessions = thread
         .update(cx, |thread, cx| thread.list_sessions(cx))

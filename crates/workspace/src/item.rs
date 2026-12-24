@@ -28,7 +28,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use ui::{Color, Icon, IntoElement, Label, LabelCommon, LabelSize};
+use ui::{ActivityIndicatorKind, Color, Icon, IntoElement, Label, LabelCommon, LabelSize};
 use util::ResultExt;
 
 #[derive(Clone, Copy, Debug)]
@@ -200,6 +200,10 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
+        None
+    }
+
+    fn tab_activity(&self, _cx: &App) -> Option<ActivityIndicatorKind> {
         None
     }
 
@@ -501,6 +505,7 @@ pub trait ItemHandle: 'static + Send {
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
     fn suggested_filename(&self, cx: &App) -> SharedString;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
+    fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind>;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
     fn dragged_tab_content(
@@ -652,6 +657,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon> {
         self.read(cx).tab_icon(window, cx)
+    }
+
+    fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind> {
+        self.read(cx).tab_activity(cx)
     }
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
@@ -895,12 +904,7 @@ impl<T: Item> ItemHandle for Entity<T> {
                                     window,
                                     cx,
                                     move |workspace, window, cx| {
-                                        Pane::autosave_item(
-                                            &item,
-                                            workspace.project().clone(),
-                                            window,
-                                            cx,
-                                        )
+                                        workspace.autosave_item_reporting_failure(&item, window, cx)
                                     },
                                 );
                             }
@@ -1396,6 +1400,7 @@ pub mod test {
     use language::Capability;
     use project::{Project, ProjectEntryId, ProjectPath, WorktreeId};
     use std::{any::Any, cell::Cell, sync::Arc};
+    use ui::ActivityIndicatorKind;
     use util::rel_path::rel_path;
 
     pub struct TestProjectItem {
@@ -1422,6 +1427,7 @@ pub mod test {
         pub nav_history: Option<ItemNavHistory>,
         pub tab_descriptions: Option<Vec<&'static str>>,
         pub tab_detail: Cell<Option<usize>>,
+        pub tab_activity: Option<ActivityIndicatorKind>,
         serialize: Option<Box<dyn Fn() -> Option<Task<anyhow::Result<()>>>>>,
         focus_handle: gpui::FocusHandle,
         pub child_focus_handles: Vec<gpui::FocusHandle>,
@@ -1516,6 +1522,7 @@ pub mod test {
                 nav_history: None,
                 tab_descriptions: None,
                 tab_detail: Default::default(),
+                tab_activity: None,
                 workspace_id: Default::default(),
                 focus_handle: cx.focus_handle(),
                 serialize: None,
@@ -1636,6 +1643,10 @@ pub mod test {
             gpui::div().into_any_element()
         }
 
+        fn tab_activity(&self, _cx: &App) -> Option<ActivityIndicatorKind> {
+            self.tab_activity
+        }
+
         fn for_each_project_item(
             &self,
             cx: &App,
@@ -1713,6 +1724,7 @@ pub mod test {
                     nav_history: None,
                     tab_descriptions: None,
                     tab_detail: Default::default(),
+                    tab_activity: self.tab_activity,
                     workspace_id: self.workspace_id,
                     focus_handle: cx.focus_handle(),
                     serialize: None,

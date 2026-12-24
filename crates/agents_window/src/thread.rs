@@ -86,6 +86,21 @@ pub enum ThreadEntry {
     Subagent(SharedString),
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserMessage {
+    pub text: String,
+    pub images: Vec<schema::ImageContent>,
+}
+
+impl From<String> for UserMessage {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
 /// What one turn took, as the agent reports it when the turn ends.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnStats {
@@ -714,12 +729,11 @@ pub(in crate::thread) struct TranscriptState {
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
-    queued_prompt: Option<String>,
+    queued_messages: Vec<UserMessage>,
     tool_indices: HashMap<SharedString, usize>,
     thoughts_may_be_open: bool,
     unrendered_text: Option<(Entity<Markdown>, String)>,
     assistant_message_id: Option<String>,
-    pending_images: Vec<schema::ImageContent>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
 }
@@ -783,9 +797,7 @@ pub struct AgentThread {
     /// Streamed text already in the transcript's entry but not yet in its
     /// markdown, which is appended once per batch of events.
     unrendered_text: Option<(Entity<Markdown>, String)>,
-    queued_prompt: Option<String>,
-    /// Images pasted for the next turn, sent after its text.
-    pending_images: Vec<schema::ImageContent>,
+    queued_messages: Vec<UserMessage>,
     /// Subagents that run as child sessions, of this session or of each
     /// other.
     pub children: ChildSessions,
@@ -870,8 +882,7 @@ impl AgentThread {
             tool_indices: HashMap::default(),
             thoughts_may_be_open: false,
             unrendered_text: None,
-            queued_prompt: None,
-            pending_images: Vec::new(),
+            queued_messages: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
             effort_raise: None,
@@ -893,7 +904,7 @@ impl AgentThread {
             this.entries.push(ThreadEntry::User {
                 text: prompt.clone().into(),
             });
-            this.queued_prompt = Some(prompt);
+            this.queued_messages.push(prompt.into());
         }
 
         let executor = cx.background_executor().clone();
@@ -1004,36 +1015,38 @@ impl AgentThread {
             }
             this.update(cx, |this, cx| {
                 // Without a session the prompt waits for a sign-in.
-                if this.session_id.is_some()
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
+                this.run_queued_messages(cx);
             })
             .ok();
         });
         this
     }
 
-    /// Adds images to the next turn the agent runs, as a pasted screenshot
-    /// goes with the message in the terminal.
-    pub fn attach_images(&mut self, images: Vec<schema::ImageContent>) {
-        if self.accepts_images {
-            self.pending_images.extend(images);
-        }
-    }
-
     /// Sends a message: it starts a turn, joins the running turn when the
     /// agent supports steering, or waits for the running turn to end.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        self.send_user_message(text.into(), cx);
+    }
+
+    pub fn send_user_message(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         if self.harness == Harness::Omp && self.omp.in_terminal {
             return;
         }
+        let UserMessage { text, mut images } = message;
+        if !self.accepts_images {
+            images.clear();
+        }
         let text = text.trim().to_string();
-        if text.is_empty()
-            || self.run_kiro_command(&text, cx)
-            || self.run_omp_local_command(&text, cx)
+        if text.is_empty() {
+            return;
+        }
+        if self.run_kiro_command(&text, &mut images, cx)
+            || self.run_omp_local_command(&text, &mut images, cx)
         {
+            if !images.is_empty() {
+                self.push_notice("The images were not sent: this command takes none.", true);
+                cx.notify();
+            }
             return;
         }
         if self.harness == Harness::Omp {
@@ -1050,23 +1063,47 @@ impl AgentThread {
             self.status,
             ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
         );
+        let message = UserMessage { text, images };
         if self.status == ThreadStatus::Idle && self.session_id.is_some() {
-            self.run_turn(text, cx);
+            self.run_turn(vec![message], cx);
         } else if in_turn && self.supports_steering {
-            self.steer(text, cx);
+            self.steer(message, cx);
         } else if in_turn && self.kiro.is_some() {
-            self.kiro_steer(text, cx);
+            self.kiro_steer(message, cx);
         } else {
-            self.queue(text);
+            self.queue(message);
         }
         cx.notify();
     }
 
-    fn queue(&mut self, text: String) {
-        self.queued_prompt = Some(match self.queued_prompt.take() {
-            Some(queued) => format!("{queued}\n\n{text}"),
-            None => text,
-        });
+    fn queue(&mut self, message: UserMessage) {
+        match self.queued_messages.last_mut() {
+            Some(previous) if previous.images.is_empty() => {
+                previous.text.push_str("\n\n");
+                previous.text.push_str(&message.text);
+                previous.images = message.images;
+            }
+            _ => self.queued_messages.push(message),
+        }
+    }
+
+    pub(in crate::thread) fn requeue(&mut self, messages: Vec<UserMessage>) {
+        for message in messages {
+            self.entries.push(ThreadEntry::User {
+                text: message.text.clone().into(),
+            });
+            self.queue(message);
+        }
+    }
+
+    pub(in crate::thread) fn run_queued_messages(&mut self, cx: &mut Context<Self>) {
+        if self.status == ThreadStatus::Idle
+            && self.session_id.is_some()
+            && !self.queued_messages.is_empty()
+        {
+            let messages = std::mem::take(&mut self.queued_messages);
+            self.run_turn(messages, cx);
+        }
     }
 
     fn mention_delivery(&self) -> MentionDelivery {
@@ -1075,17 +1112,22 @@ impl AgentThread {
 
     /// Hands a message to the running turn. When the turn has already ended,
     /// or the agent turns the message down, it waits for a turn of its own.
-    fn steer(&mut self, text: String, cx: &mut Context<Self>) {
-        self.steer_as(text, Some("promptRequired"), cx);
+    fn steer(&mut self, message: UserMessage, cx: &mut Context<Self>) {
+        self.steer_as(message, Some("promptRequired"), cx);
     }
 
-    fn steer_as(&mut self, text: String, idle_behavior: Option<&str>, cx: &mut Context<Self>) {
+    fn steer_as(
+        &mut self,
+        message: UserMessage,
+        idle_behavior: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let idle_behavior = idle_behavior.unwrap_or("promptRequired").to_string();
         let (Some(connection), Some(session_id)) = (
             self.connection.as_ref().map(Rc::downgrade),
             self.session_id.clone(),
         ) else {
-            self.queue(text);
+            self.queue(message);
             return;
         };
         let delivery = self.mention_delivery();
@@ -1094,7 +1136,8 @@ impl AgentThread {
         // Detached, so it holds the connection only while sending: an agent
         // that never answers must not stay running after its thread is gone.
         cx.spawn(async move |this, cx| {
-            let prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
+            let mut prompt = mentions::prompt_blocks(&message.text, &directory, delivery, fs).await;
+            prompt.extend(message.images.iter().cloned().map(ContentBlock::Image));
             let Some(connection) = connection.upgrade() else {
                 return;
             };
@@ -1120,12 +1163,8 @@ impl AgentThread {
                 if matches!(outcome, Some("injected" | "startedNewTurn")) {
                     return;
                 }
-                this.queue(text);
-                if this.status == ThreadStatus::Idle
-                    && let Some(prompt) = this.queued_prompt.take()
-                {
-                    this.run_turn(prompt, cx);
-                }
+                this.queue(message);
+                this.run_queued_messages(cx);
                 cx.notify();
             })
             .ok();
@@ -1133,7 +1172,7 @@ impl AgentThread {
         .detach();
     }
 
-    fn run_turn(&mut self, text: String, cx: &mut Context<Self>) {
+    fn run_turn(&mut self, messages: Vec<UserMessage>, cx: &mut Context<Self>) {
         let (Some(connection), Some(session_id)) =
             (self.connection.clone(), self.session_id.clone())
         else {
@@ -1149,8 +1188,9 @@ impl AgentThread {
         let delivery = self.mention_delivery();
         let directory = self.directory.clone();
         let fs = self.fs.clone();
-        let effort_request = self.raise_effort_for(&text);
-        let images = std::mem::take(&mut self.pending_images);
+        let effort_request = messages
+            .iter()
+            .find_map(|message| self.raise_effort_for(&message.text));
         self._turn = cx.spawn(async move |this, cx| {
             if let Some(effort_request) = effort_request {
                 let result = effort_request.await;
@@ -1168,8 +1208,13 @@ impl AgentThread {
                 })
                 .ok();
             }
-            let mut prompt = mentions::prompt_blocks(&text, &directory, delivery, fs).await;
-            prompt.extend(images.into_iter().map(ContentBlock::Image));
+            let mut prompt = Vec::new();
+            for message in messages {
+                prompt.extend(
+                    mentions::prompt_blocks(&message.text, &directory, delivery, fs.clone()).await,
+                );
+                prompt.extend(message.images.into_iter().map(ContentBlock::Image));
+            }
             let request = schema::PromptRequest::new(session_id, prompt);
             let response: Result<schema::PromptResponse> = connection
                 .request(AGENT_METHOD_NAMES.session_prompt, request)
@@ -1253,10 +1298,8 @@ impl AgentThread {
         if self.harness == Harness::Omp {
             self.run_waiting_work(cx);
             self.schedule_omp_loop(cx);
-        } else if self.status == ThreadStatus::Idle
-            && let Some(prompt) = self.queued_prompt.take()
-        {
-            self.run_turn(prompt, cx);
+        } else {
+            self.run_queued_messages(cx);
         }
     }
 
@@ -1347,7 +1390,7 @@ impl AgentThread {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.queued_prompt = None;
+        self.queued_messages.clear();
         if self.harness == Harness::Omp {
             self.pause_omp_loop();
         }
@@ -1676,7 +1719,7 @@ impl AgentThread {
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
-            self.queued_prompt = None;
+            self.queued_messages.clear();
         }
         self.status = ThreadStatus::Failed(message.into());
         cx.emit(ThreadEvent::StatusChanged);
@@ -1805,7 +1848,7 @@ impl AgentThread {
                 self.children.stop_all();
                 self.permissions.clear();
                 self.elicitations.clear();
-                self.queued_prompt = None;
+                self.queued_messages.clear();
                 self.status = if self.session_id.is_some() {
                     ThreadStatus::Closed(reason.into())
                 } else {

@@ -1,0 +1,13 @@
+name = "Perl"
+grammar = "builtin-perl"
+path_suffixes = ["pl", "pm", "t", "psgi", "cpanfile"]
+first_line_pattern = '^#!.*\bperl\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]

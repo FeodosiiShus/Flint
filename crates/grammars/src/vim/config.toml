@@ -1,0 +1,12 @@
+name = "Vimscript"
+grammar = "builtin-vim"
+path_suffixes = ["vim", "vimrc", "gvimrc", "ideavimrc", "exrc"]
+modeline_aliases = ["viml"]
+line_comments = ["\" "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "'", end = "'", close = true, newline = false },
+]

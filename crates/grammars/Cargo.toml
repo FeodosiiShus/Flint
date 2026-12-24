@@ -18,42 +18,158 @@ language_core.workspace = true
 rust-embed.workspace = true
 util.workspace = true
 
+arborium-awk = { workspace = true, optional = true }
+arborium-batch = { workspace = true, optional = true }
+arborium-c-sharp = { workspace = true, optional = true }
+arborium-caddy = { workspace = true, optional = true }
+arborium-clojure = { workspace = true, optional = true }
+arborium-cmake = { workspace = true, optional = true }
+arborium-dart = { workspace = true, optional = true }
+arborium-dockerfile = { workspace = true, optional = true }
+arborium-elixir = { workspace = true, optional = true }
+arborium-erlang = { workspace = true, optional = true }
+arborium-fish = { workspace = true, optional = true }
+arborium-gitattributes = { workspace = true, optional = true }
+arborium-graphql = { workspace = true, optional = true }
+arborium-groovy = { workspace = true, optional = true }
+arborium-hcl = { workspace = true, optional = true }
+arborium-ini = { workspace = true, optional = true }
+arborium-jinja2 = { workspace = true, optional = true }
+arborium-jq = { workspace = true, optional = true }
+arborium-just = { workspace = true, optional = true }
+arborium-kdl = { workspace = true, optional = true }
+arborium-kotlin = { workspace = true, optional = true }
+arborium-lua = { workspace = true, optional = true }
+arborium-make = { workspace = true, optional = true }
+arborium-meson = { workspace = true, optional = true }
+arborium-ninja = { workspace = true, optional = true }
+arborium-nix = { workspace = true, optional = true }
+arborium-perl = { workspace = true, optional = true }
+arborium-php = { workspace = true, optional = true }
+arborium-powershell = { workspace = true, optional = true }
+arborium-proto = { workspace = true, optional = true }
+arborium-r = { workspace = true, optional = true }
+arborium-rego = { workspace = true, optional = true }
+arborium-ron = { workspace = true, optional = true }
+arborium-ruby = { workspace = true, optional = true }
+arborium-scala = { workspace = true, optional = true }
+arborium-solidity = { workspace = true, optional = true }
+arborium-sql = { workspace = true, optional = true }
+arborium-ssh-config = { workspace = true, optional = true }
+arborium-starlark = { workspace = true, optional = true }
+arborium-swift = { workspace = true, optional = true }
+arborium-textproto = { workspace = true, optional = true }
+arborium-thrift = { workspace = true, optional = true }
+arborium-toml = { workspace = true, optional = true }
+arborium-typst = { workspace = true, optional = true }
+arborium-vim = { workspace = true, optional = true }
+arborium-wit = { workspace = true, optional = true }
+arborium-xml = { workspace = true, optional = true }
+arborium-zig = { workspace = true, optional = true }
 tree-sitter = { workspace = true, optional = true }
 tree-sitter-bash = { workspace = true, optional = true }
 tree-sitter-c = { workspace = true, optional = true }
+tree-sitter-cpp = { workspace = true, optional = true }
 tree-sitter-css = { workspace = true, optional = true }
 tree-sitter-diff = { workspace = true, optional = true }
 tree-sitter-gitcommit = { workspace = true, optional = true }
 tree-sitter-go = { workspace = true, optional = true }
 tree-sitter-go-mod = { workspace = true, optional = true }
 tree-sitter-gowork = { workspace = true, optional = true }
+tree-sitter-html = { workspace = true, optional = true }
+tree-sitter-java = { workspace = true, optional = true }
 tree-sitter-jsdoc = { workspace = true, optional = true }
 tree-sitter-json = { workspace = true, optional = true }
+tree-sitter-less = { workspace = true, optional = true }
 tree-sitter-md = { workspace = true, optional = true }
+tree-sitter-nginx = { workspace = true, optional = true }
+tree-sitter-objc = { workspace = true, optional = true }
+tree-sitter-prisma-io = { workspace = true, optional = true }
 tree-sitter-python = { workspace = true, optional = true }
 tree-sitter-regex = { workspace = true, optional = true }
 tree-sitter-rust = { workspace = true, optional = true }
+tree-sitter-scss = { workspace = true, optional = true }
+tree-sitter-svelte-ng = { workspace = true, optional = true }
 tree-sitter-typescript = { workspace = true, optional = true }
+tree-sitter-vue-next = { workspace = true, optional = true }
 tree-sitter-yaml = { workspace = true, optional = true }
 
 [features]
 load-grammars = [
+    "arborium-awk",
+    "arborium-batch",
+    "arborium-c-sharp",
+    "arborium-caddy",
+    "arborium-clojure",
+    "arborium-cmake",
+    "arborium-dart",
+    "arborium-dockerfile",
+    "arborium-elixir",
+    "arborium-erlang",
+    "arborium-fish",
+    "arborium-gitattributes",
+    "arborium-graphql",
+    "arborium-groovy",
+    "arborium-hcl",
+    "arborium-ini",
+    "arborium-jinja2",
+    "arborium-jq",
+    "arborium-just",
+    "arborium-kdl",
+    "arborium-kotlin",
+    "arborium-lua",
+    "arborium-make",
+    "arborium-meson",
+    "arborium-ninja",
+    "arborium-nix",
+    "arborium-perl",
+    "arborium-php",
+    "arborium-powershell",
+    "arborium-proto",
+    "arborium-r",
+    "arborium-rego",
+    "arborium-ron",
+    "arborium-ruby",
+    "arborium-scala",
+    "arborium-solidity",
+    "arborium-sql",
+    "arborium-ssh-config",
+    "arborium-starlark",
+    "arborium-swift",
+    "arborium-textproto",
+    "arborium-thrift",
+    "arborium-toml",
+    "arborium-typst",
+    "arborium-vim",
+    "arborium-wit",
+    "arborium-xml",
+    "arborium-zig",
     "tree-sitter",
     "tree-sitter-bash",
     "tree-sitter-c",
+    "tree-sitter-cpp",
     "tree-sitter-css",
     "tree-sitter-diff",
     "tree-sitter-gitcommit",
     "tree-sitter-go",
     "tree-sitter-go-mod",
     "tree-sitter-gowork",
+    "tree-sitter-html",
+    "tree-sitter-java",
     "tree-sitter-jsdoc",
     "tree-sitter-json",
+    "tree-sitter-less",
     "tree-sitter-md",
+    "tree-sitter-nginx",
+    "tree-sitter-objc",
+    "tree-sitter-prisma-io",
     "tree-sitter-python",
     "tree-sitter-regex",
     "tree-sitter-rust",
+    "tree-sitter-scss",
+    "tree-sitter-svelte-ng",
     "tree-sitter-typescript",
+    "tree-sitter-vue-next",
     "tree-sitter-yaml",
 ]
 test-support = ["load-grammars", "tree-sitter/wasm"]

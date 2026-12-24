@@ -1,0 +1,14 @@
+name = "SQL"
+grammar = "builtin-sql"
+path_suffixes = ["sql", "ddl", "dml", "psql", "pgsql"]
+modeline_aliases = ["pgsql", "mysql", "plsql"]
+line_comments = ["-- "]
+block_comment = { start = "/*", prefix = "* ", end = "*/", tab_size = 1 }
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]

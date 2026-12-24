@@ -66,7 +66,7 @@ use ui::{
     ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
 };
 use util::{
-    ResultExt, TryFutureExt,
+    ResultExt,
     markdown::MarkdownInlineCode,
     maybe,
     paths::{PathExt, PathStyle, compare_paths},
@@ -817,6 +817,10 @@ fn set_ide_directory_exclusion(
         directories.push(directory.to_string());
     }
     listed_before
+}
+
+async fn exists_on_disk(fs: &dyn Fs, path: &Path) -> Result<bool> {
+    Ok(fs.metadata(path).await?.is_some() || fs.read_link(path).await.is_ok())
 }
 
 fn show_error_toast(workspace: &WeakEntity<Workspace>, message: String, cx: &mut App) {
@@ -4989,20 +4993,46 @@ impl ProjectPanel {
             return;
         };
 
-        let mut paths_to_replace = Vec::new();
-        for path in &paths {
-            if let Some(name) = path.file_name()
-                && let Some(name) = name.to_str()
-            {
-                let target_path = target_directory.join(RelPath::from_unix_str(name).unwrap());
-                if worktree.read(cx).entry_for_path(&target_path).is_some() {
-                    paths_to_replace.push((name.to_string(), path.clone()));
-                }
-            }
-        }
+        let workspace = self.workspace.clone();
 
         cx.spawn_in(window, async move |this, cx| {
-            async move {
+            let result = async {
+                let local_target_directory = worktree.read_with(cx, |worktree, _| {
+                    worktree
+                        .is_local()
+                        .then(|| worktree.absolutize(&target_directory))
+                });
+
+                let mut paths_to_replace = Vec::new();
+                for path in &paths {
+                    let Some(file_name) = path.file_name() else {
+                        continue;
+                    };
+                    let destination_exists = match &local_target_directory {
+                        Some(local_target_directory) => {
+                            let destination = local_target_directory.join(file_name);
+                            exists_on_disk(fs.as_ref(), &destination)
+                                .await
+                                .with_context(|| format!("failed to check {destination:?}"))?
+                        }
+                        None => file_name
+                            .to_str()
+                            .and_then(|name| RelPath::from_unix_str(name).ok())
+                            .is_some_and(|name| {
+                                worktree.read_with(cx, |worktree, _| {
+                                    worktree
+                                        .entry_for_path(&target_directory.join(name))
+                                        .is_some()
+                                })
+                            }),
+                    };
+                    if destination_exists {
+                        paths_to_replace
+                            .push((file_name.to_string_lossy().into_owned(), path.clone()));
+                    }
+                }
+
+                let mut paths_to_overwrite = collections::HashSet::default();
                 for (filename, original_path) in &paths_to_replace {
                     let prompt_message = format!(
                         concat!(
@@ -5024,10 +5054,12 @@ impl ProjectPanel {
                         })?
                         .await?;
 
-                    if answer == 1
-                        && let Some(item_idx) = paths.iter().position(|p| p == original_path)
+                    if answer == 0 {
+                        paths_to_overwrite.insert(original_path.clone());
+                    } else if let Some(item_index) =
+                        paths.iter().position(|path| path == original_path)
                     {
-                        paths.remove(item_idx);
+                        paths.remove(item_index);
                     }
                 }
 
@@ -5038,13 +5070,17 @@ impl ProjectPanel {
                 let (worktree_id, task) = worktree.update(cx, |worktree, cx| {
                     (
                         worktree.id(),
-                        worktree.copy_external_entries(target_directory, paths, fs, cx),
+                        worktree.copy_external_entries(
+                            target_directory,
+                            paths,
+                            paths_to_overwrite,
+                            fs,
+                            cx,
+                        ),
                     )
                 });
 
-                let opened_entries: Vec<_> = task
-                    .await
-                    .with_context(|| "failed to copy external paths")?;
+                let opened_entries: Vec<_> = task.await?;
                 this.update_in(cx, |this, window, cx| {
                     let mut did_open = false;
                     if open_file_after_drop && !opened_entries.is_empty() {
@@ -5081,8 +5117,10 @@ impl ProjectPanel {
                     this.undo_manager.record(changes).log_err();
                 })
             }
-            .log_err()
-            .await
+            .await;
+            result
+                .map_err(|error| format!("{error:#}"))
+                .notify_workspace_async_err(workspace, cx);
         })
         .detach();
     }

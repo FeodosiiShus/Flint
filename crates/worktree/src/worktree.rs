@@ -10,8 +10,8 @@ use file_content::{
     ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
 };
 use fs::{
-    Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher, copy_recursive,
-    read_dir_items,
+    CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher,
+    copy_recursive, read_dir_items,
 };
 use futures::{
     FutureExt as _, Stream, StreamExt,
@@ -1108,11 +1108,14 @@ impl Worktree {
         &mut self,
         target_directory: Arc<RelPath>,
         paths: Vec<Arc<Path>>,
+        paths_to_overwrite: HashSet<Arc<Path>>,
         fs: Arc<dyn Fs>,
         cx: &Context<Worktree>,
     ) -> Task<Result<Vec<ProjectEntryId>>> {
         match self {
-            Worktree::Local(this) => this.copy_external_entries(target_directory, paths, cx),
+            Worktree::Local(this) => {
+                this.copy_external_entries(target_directory, paths, paths_to_overwrite, cx)
+            }
             Worktree::Remote(this) => this.copy_external_entries(target_directory, paths, fs, cx),
         }
     }
@@ -1175,19 +1178,23 @@ impl Worktree {
         mut cx: AsyncApp,
     ) -> Result<proto::ProjectEntryResponse> {
         let (scan_id, entry) = this.update(&mut cx, |this, cx| {
-            anyhow::Ok((
-                this.scan_id(),
-                this.create_entry(
-                    RelPath::from_unix_str(&request.path)
-                        .with_context(|| {
-                            format!("received invalid relative path {:?}", request.path)
-                        })?
-                        .into(),
+            let path: Arc<RelPath> = RelPath::from_unix_str(&request.path)
+                .with_context(|| format!("received invalid relative path {:?}", request.path))?
+                .into();
+            let scan_id = this.scan_id();
+            let entry = match this {
+                Worktree::Local(this) => this.create_entry_with_policy(
+                    path,
                     request.is_directory,
                     request.content,
+                    ExistingPathPolicy::Overwrite,
                     cx,
                 ),
-            ))
+                Worktree::Remote(_) => {
+                    this.create_entry(path, request.is_directory, request.content, cx)
+                }
+            };
+            anyhow::Ok((scan_id, entry))
         })?;
         Ok(proto::ProjectEntryResponse {
             entry: match &entry.await? {
@@ -1817,19 +1824,38 @@ impl LocalWorktree {
         content: Option<Vec<u8>>,
         cx: &Context<Worktree>,
     ) -> Task<Result<CreatedEntry>> {
+        self.create_entry_with_policy(path, is_dir, content, ExistingPathPolicy::Preserve, cx)
+    }
+
+    fn create_entry_with_policy(
+        &self,
+        path: Arc<RelPath>,
+        is_dir: bool,
+        content: Option<Vec<u8>>,
+        existing_path_policy: ExistingPathPolicy,
+        cx: &Context<Worktree>,
+    ) -> Task<Result<CreatedEntry>> {
         let abs_path = self.absolutize(&path);
         let path_excluded = self.settings.is_path_excluded(&path);
         let fs = self.fs.clone();
         let task_abs_path = abs_path.clone();
         let write = cx.background_spawn(async move {
-            if is_dir {
-                fs.create_dir(&task_abs_path)
+            let content = content.as_deref().unwrap_or_default();
+            match (is_dir, existing_path_policy) {
+                (true, ExistingPathPolicy::Preserve) => {
+                    create_directory_preserving_existing(fs.as_ref(), &task_abs_path).await
+                }
+                (true, ExistingPathPolicy::Overwrite) => fs
+                    .create_dir(&task_abs_path)
                     .await
-                    .with_context(|| format!("creating directory {task_abs_path:?}"))
-            } else {
-                fs.write(&task_abs_path, content.as_deref().unwrap_or(&[]))
+                    .with_context(|| format!("creating directory {task_abs_path:?}")),
+                (false, ExistingPathPolicy::Preserve) => {
+                    create_new_file(fs.as_ref(), &task_abs_path, content).await
+                }
+                (false, ExistingPathPolicy::Overwrite) => fs
+                    .write(&task_abs_path, content)
                     .await
-                    .with_context(|| format!("creating file {task_abs_path:?}"))
+                    .with_context(|| format!("creating file {task_abs_path:?}")),
             }
         });
 
@@ -1906,7 +1932,7 @@ impl LocalWorktree {
                     LineEnding::Windows => text_string.replace('\n', "\r\n"),
                 };
 
-                let bytes = encode_text(normalized_text, encoding, has_bom);
+                let bytes = encode_text(normalized_text, encoding, has_bom)?;
                 fs.write(&abs_path, &bytes).await
             }
         });
@@ -2039,6 +2065,7 @@ impl LocalWorktree {
         &self,
         target_directory: Arc<RelPath>,
         paths: Vec<Arc<Path>>,
+        paths_to_overwrite: HashSet<Arc<Path>>,
         cx: &Context<Worktree>,
     ) -> Task<Result<Vec<ProjectEntryId>>> {
         let target_directory = self.absolutize(&target_directory);
@@ -2053,7 +2080,8 @@ impl LocalWorktree {
 
                 // Do not allow copying the same file to itself.
                 if source.as_ref() != target.as_path() {
-                    Some((source, target))
+                    let overwrite = paths_to_overwrite.contains(&source);
+                    Some((source, target, overwrite))
                 } else {
                     None
                 }
@@ -2062,7 +2090,7 @@ impl LocalWorktree {
 
         let paths_to_refresh = paths
             .iter()
-            .filter_map(|(_, target)| {
+            .filter_map(|(_, target, _)| {
                 RelPath::new(
                     target.strip_prefix(&worktree_path).ok()?,
                     PathStyle::local(),
@@ -2073,26 +2101,26 @@ impl LocalWorktree {
             .collect::<Vec<_>>();
 
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                for (source, target) in paths {
-                    copy_recursive(
-                        fs.as_ref(),
-                        &source,
-                        &target,
-                        fs::CopyOptions {
-                            overwrite: true,
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .with_context(|| {
-                        format!("Failed to copy file from {source:?} to {target:?}")
-                    })?;
-                }
-                anyhow::Ok(())
-            })
-            .await
-            .log_err();
+            let copy_result = cx
+                .background_spawn(async move {
+                    for (source, target, overwrite) in paths {
+                        copy_recursive(
+                            fs.as_ref(),
+                            &source,
+                            &target,
+                            fs::CopyOptions {
+                                overwrite,
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .with_context(|| {
+                            format!("Failed to copy file from {source:?} to {target:?}")
+                        })?;
+                    }
+                    anyhow::Ok(())
+                })
+                .await;
             let mut refresh = cx.read_entity(
                 &this.upgrade().with_context(|| "Dropped worktree")?,
                 |this, _| {
@@ -2110,6 +2138,7 @@ impl LocalWorktree {
             })
             .await
             .log_err();
+            copy_result?;
 
             let this = this.upgrade().with_context(|| "Dropped worktree")?;
             Ok(cx.read_entity(&this, |this, _| {
@@ -2552,6 +2581,56 @@ impl RemoteWorktree {
             Ok(copied_entry_ids)
         })
     }
+}
+
+async fn exists_on_disk(fs: &dyn Fs, path: &Path) -> Result<bool> {
+    Ok(fs.metadata(path).await?.is_some() || fs.read_link(path).await.is_ok())
+}
+
+#[derive(Clone, Copy)]
+enum ExistingPathPolicy {
+    Preserve,
+    Overwrite,
+}
+
+async fn create_directory_preserving_existing(fs: &dyn Fs, path: &Path) -> Result<()> {
+    let metadata = fs
+        .metadata(path)
+        .await
+        .with_context(|| format!("creating directory {path:?}"))?;
+    if let Some(metadata) = metadata {
+        anyhow::ensure!(metadata.is_dir, "{path:?} already exists");
+    }
+    fs.create_dir(path)
+        .await
+        .with_context(|| format!("creating directory {path:?}"))
+}
+
+async fn create_new_file(fs: &dyn Fs, path: &Path, content: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs.create_dir(parent)
+            .await
+            .with_context(|| format!("creating parent directory of {path:?}"))?;
+    }
+    let options = CreateOptions {
+        overwrite: false,
+        ignore_if_exists: false,
+    };
+    if let Err(error) = fs.create_file(path, options).await {
+        let exists = exists_on_disk(fs, path).await.log_err().unwrap_or(false);
+        let message = if exists {
+            format!("{path:?} already exists")
+        } else {
+            format!("creating file {path:?}")
+        };
+        return Err(error.context(message));
+    }
+    if !content.is_empty() {
+        fs.write(path, content)
+            .await
+            .with_context(|| format!("writing file {path:?}"))?;
+    }
+    Ok(())
 }
 
 impl Snapshot {

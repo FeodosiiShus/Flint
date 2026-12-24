@@ -982,7 +982,11 @@ fn fake_rebase(
     action: RebaseAction,
 ) -> Result<(RebaseOutcome, ConflictFiles)> {
     match action {
-        RebaseAction::Start { upstream, branch } => {
+        RebaseAction::Start {
+            upstream,
+            branch,
+            fork_point: _,
+        } => {
             let upstream = if upstream == "HEAD" {
                 state.current_branch_name.clone().unwrap_or(upstream)
             } else {
@@ -1577,6 +1581,25 @@ impl FakeGitRepository {
         .boxed()
     }
 
+    async fn tracked_worktree_contents(&self) -> Result<Vec<(RepoPath, Option<Vec<u8>>)>> {
+        let tracked_paths = self
+            .with_state_async(false, |state| {
+                Ok(state
+                    .head_contents
+                    .keys()
+                    .chain(state.index_contents.keys())
+                    .cloned()
+                    .collect::<HashSet<_>>())
+            })
+            .await?;
+        let working_directory = self.fake_working_directory();
+        Ok(join_all(tracked_paths.into_iter().map(|path| {
+            let absolute_path = working_directory.join(path.as_std_path());
+            async move { (path, self.fs.load_bytes(&absolute_path).await.ok()) }
+        }))
+        .await)
+    }
+
     fn edit_ref(&self, edit: RefEdit) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
             match edit {
@@ -1698,6 +1721,11 @@ impl GitRepository for FakeGitRepository {
         self.with_state_async(true, move |state| {
             if let Some(message) = &state.simulated_index_write_error_message {
                 anyhow::bail!("{message}");
+            } else if state.unmerged_paths.contains_key(&path) {
+                return Err(git_failure(
+                    GitFailureKind::UnmergedFiles,
+                    format!("{} has merge conflicts.", path.as_unix_str()),
+                ));
             } else if let Some(content) = content {
                 state.index_contents.insert(path, content);
             } else {
@@ -2681,6 +2709,30 @@ impl GitRepository for FakeGitRepository {
                 .as_ref()
                 .and_then(|session| session.original_branch.clone()))
         })
+    }
+
+    fn current_branch(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        self.with_state_async(false, |state| Ok(state.current_branch_name.clone()))
+    }
+
+    fn undo_commit(
+        &self,
+        commit: String,
+        parent: String,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        async move {
+            let head = self
+                .with_state_async(false, |state| Ok(state.refs.get("HEAD").cloned()))
+                .await?;
+            anyhow::ensure!(
+                head.as_ref() == Some(&commit),
+                "fatal: cannot lock ref 'HEAD': is at {} but expected {commit}",
+                head.unwrap_or_default()
+            );
+            self.reset(parent, ResetMode::Soft, env).await
+        }
+        .boxed()
     }
 
     fn operation_in_progress(&self) -> BoxFuture<'_, Result<Option<RepositoryOperation>>> {
@@ -3781,10 +3833,10 @@ impl GitRepository for FakeGitRepository {
 
     fn stash_drop(
         &self,
-        _index: Option<usize>,
-        _env: Arc<HashMap<String, String>>,
+        index: Option<usize>,
+        env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
-        unimplemented!()
+        self.stash_pop(index, false, env)
     }
 
     fn commit(
@@ -3796,6 +3848,11 @@ impl GitRepository for FakeGitRepository {
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
         async move {
+            let tracked_contents = if options.include_tracked_changes {
+                self.tracked_worktree_contents().await?
+            } else {
+                Vec::new()
+            };
             let gate = self
                 .with_state_async(true, |state| {
                     state
@@ -3809,6 +3866,12 @@ impl GitRepository for FakeGitRepository {
             }
             self.with_state_async(true, move |state| {
                 simulated_failure(state, FakeGitOperation::Commit)?;
+                for (path, content) in tracked_contents {
+                    match content {
+                        Some(content) => state.index_contents.insert(path, content),
+                        None => state.index_contents.remove(&path),
+                    };
+                }
                 if !options.allow_empty
                     && !options.amend
                     && state.index_contents == state.head_contents

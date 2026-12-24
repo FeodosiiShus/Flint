@@ -767,11 +767,25 @@ async fn delete_remote_branch_flow(
     .await;
     match deletion {
         Ok(()) => {
-            let (deleted, failed) =
-                delete_tracking_branches(&context.repository, local_branches, cx).await;
+            let deletions = delete_tracking_branches(context, local_branches, cx).await;
             cx.update(|_window, cx| {
-                context.notify(deleted_remote_branch_notice(&target.name, &deleted), cx);
-                for (name, error) in failed {
+                context.notify(
+                    deleted_remote_branch_notice(&target.name, &deletions.deleted),
+                    cx,
+                );
+                let remotes = remote_names(&context.snapshot(cx).branch_list);
+                let protected_branches = protected_branch_patterns(cx);
+                for details in &deletions.forced {
+                    let notice = deleted_branch_notice(
+                        context,
+                        details,
+                        true,
+                        &remotes,
+                        &protected_branches,
+                    );
+                    context.notify(notice, cx);
+                }
+                for (name, error) in deletions.failed {
                     notify_failure(context, format!("Branch {name} wasn't deleted"), error, cx);
                 }
             })
@@ -810,20 +824,51 @@ async fn delete_remote_ref_task(
     settle(receiver).await.map(|_| ())
 }
 
+#[derive(Default)]
+struct TrackingBranchDeletions {
+    deleted: Vec<String>,
+    forced: Vec<DeleteDetails>,
+    failed: Vec<(SharedString, anyhow::Error)>,
+}
+
 async fn delete_tracking_branches(
-    repository: &Entity<Repository>,
+    context: &BranchContext,
     names: &[SharedString],
     cx: &mut AsyncWindowContext,
-) -> (Vec<String>, Vec<(SharedString, anyhow::Error)>) {
-    let mut deleted = Vec::new();
-    let mut failed = Vec::new();
+) -> TrackingBranchDeletions {
+    let mut deletions = TrackingBranchDeletions::default();
     for name in names {
-        match delete_local_branch_with_fallback(repository, name, cx).await {
-            Ok(_) => deleted.push(name.to_string()),
-            Err(error) => failed.push((name.clone(), error)),
+        let details = cx
+            .update(|_window, cx| details_without_upstream(context, name, cx))
+            .log_err()
+            .flatten();
+        match delete_local_branch_with_fallback(&context.repository, name, cx).await {
+            Ok(forced) => {
+                deletions.deleted.push(name.to_string());
+                if forced {
+                    deletions.forced.extend(details);
+                }
+            }
+            Err(error) => deletions.failed.push((name.clone(), error)),
         }
     }
-    (deleted, failed)
+    deletions
+}
+
+fn details_without_upstream(
+    context: &BranchContext,
+    name: &SharedString,
+    cx: &App,
+) -> Option<DeleteDetails> {
+    let branch = context.find_branch(&RefTarget::local(name.clone()), cx)?;
+    let snapshot = context.snapshot(cx);
+    let current_branch = snapshot.branch.as_ref().map(|branch| branch.name());
+    let remaining_remote_branches: &[Branch] = &[];
+    Some(capture_delete_details(
+        &branch,
+        remaining_remote_branches,
+        current_branch,
+    ))
 }
 
 async fn delete_tag_flow(context: &BranchContext, target: &RefTarget, cx: &mut AsyncWindowContext) {

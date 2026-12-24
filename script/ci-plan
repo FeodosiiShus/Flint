@@ -52,10 +52,11 @@ UNCHECKED_FILES = frozenset(
         "corgi.toml",
     }
 )
-UNCHECKED_PREFIXES = (".agents/", ".zed/", "script/")
+UNCHECKED_PREFIXES = (".agents/", ".claude/", ".zed/", "script/")
 UNCHECKED_SUFFIXES = (".md",)
 
 DYLINT_PACKAGE = "title_bar"
+PERFORMANCE_PACKAGE = "performance_checks"
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
 
 SOURCE_BYTES_PER_COMPILE_SECOND = 29_000
@@ -370,6 +371,7 @@ def plan(base: str | None, timings_path: Path | None) -> None:
     matrix = json.dumps([shard.matrix_entry() for shard in shards], separators=(",", ":"))
     print(f"rust={json.dumps(full or bool(affected))}")
     print(f"dylint={json.dumps(full or changes.lints or DYLINT_PACKAGE in affected)}")
+    print(f"performance={json.dumps(PERFORMANCE_PACKAGE in affected)}")
     print(f"shards={matrix}")
 
 

@@ -112,6 +112,25 @@ impl Workspace {
                 (file_name, save)
             })
             .collect::<Vec<_>>();
+        Self::report_failed_autosaves(saves, window, cx)
+    }
+
+    pub(crate) fn autosave_item_reporting_failure(
+        &mut self,
+        item: &dyn ItemHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let file_name = item.tab_content_text(0, cx);
+        let save = Pane::autosave_item(item, self.project.clone(), window, cx);
+        Self::report_failed_autosaves(vec![(file_name, save)], window, cx)
+    }
+
+    fn report_failed_autosaves(
+        saves: Vec<(SharedString, Task<anyhow::Result<()>>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         cx.spawn_in(window, async move |workspace, cx| {
             let mut failures = Vec::new();
             for (file_name, save) in saves {

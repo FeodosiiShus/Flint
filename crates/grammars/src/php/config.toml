@@ -1,0 +1,14 @@
+name = "PHP"
+grammar = "builtin-php"
+path_suffixes = ["php", "phtml", "php3", "php4", "php5", "phps", "artisan"]
+first_line_pattern = '^#!.*\bphp\b|^<\?php'
+line_comments = ["// "]
+block_comment = { start = "/*", prefix = "* ", end = "*/", tab_size = 1 }
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]

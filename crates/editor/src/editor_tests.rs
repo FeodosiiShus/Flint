@@ -30700,6 +30700,112 @@ async fn test_auto_format_uses_biome_unless_the_project_installs_prettier(cx: &m
 }
 
 #[gpui::test]
+async fn test_auto_format_leaves_highlight_only_languages_alone(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), json!({ "index.html": "<p>text</p>\n" }))
+        .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    let config = LanguageConfig {
+        name: "HTML".into(),
+        matcher: LanguageMatcher {
+            path_suffixes: vec!["html".to_string()],
+            ..LanguageMatcher::default()
+        }
+        .into(),
+        ..LanguageConfig::default()
+    };
+    let load: language::LanguageLoader = Arc::new({
+        let config = config.clone();
+        move || {
+            let config = config.clone();
+            async move {
+                Ok(language::LoadedLanguage {
+                    config,
+                    queries: LanguageQueries::default(),
+                    toolchain_provider: None,
+                    manifest_name: None,
+                })
+            }
+            .boxed()
+        }
+    });
+    language_registry.register_replaceable_language(
+        config.name.clone(),
+        None,
+        config.matcher.clone(),
+        false,
+        None,
+        load.clone(),
+    );
+    update_test_language_settings(cx, &|settings| {
+        settings.defaults.prettier.get_or_insert_default().allowed = Some(true);
+        settings.defaults.formatter = Some(FormatterList::default());
+    });
+
+    let format = async |cx: &mut TestAppContext| {
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/project/index.html"), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.language().unwrap().name(), "HTML");
+            assert_eq!(buffer.text(), "<p>text</p>\n");
+        });
+        project
+            .update(cx, |project, cx| {
+                project.format(
+                    HashSet::from_iter([buffer.clone()]),
+                    LspFormatTarget::Buffers,
+                    true,
+                    FormatTrigger::Save,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        buffer.read_with(cx, |buffer, _| buffer.text())
+    };
+
+    assert_eq!(
+        format(cx).await,
+        "<p>text</p>\n",
+        "saving a file of a built-in language without a server doesn't rewrite it"
+    );
+
+    update_test_language_settings(cx, &|settings| {
+        settings.defaults.formatter = Some(FormatterList::Single(Formatter::Prettier));
+    });
+    let formatted = "<p>text</p>\n".to_string() + project::TEST_PRETTIER_FORMAT_SUFFIX;
+    assert_eq!(
+        format(cx).await,
+        formatted,
+        "Prettier formats it when the settings name it"
+    );
+
+    update_test_language_settings(cx, &|settings| {
+        settings.defaults.formatter = Some(FormatterList::default());
+    });
+    language_registry.register_extension_language(
+        config.name.clone(),
+        None,
+        config.matcher.clone(),
+        false,
+        None,
+        load,
+    );
+    assert_eq!(
+        format(cx).await,
+        formatted,
+        "the language of an extension is formatted as before"
+    );
+}
+
+#[gpui::test]
 async fn test_document_format_with_prettier_explicit_language(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
         settings.defaults.formatter = Some(FormatterList::Single(Formatter::Prettier))

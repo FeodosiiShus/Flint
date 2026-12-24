@@ -21,6 +21,8 @@ accepted = [
     "BSL-1.0",
     "bzip2-1.0.6",
     "CDLA-Permissive-2.0",
+    "Unlicense",
+    "WTFPL",
 ]
 
 [procinfo.clarify]
