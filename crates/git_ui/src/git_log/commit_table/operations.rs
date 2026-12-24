@@ -5,7 +5,8 @@ use git::repository::{
     Branch, CherryPickOutcome, CommitData, CommitDetails, GitFailure, GitFailureKind,
     RepositoryOperation, RevertOutcome,
 };
-use gpui::{App, AsyncWindowContext, SharedString, Task, Window};
+use gpui::{App, AsyncWindowContext, Entity, SharedString, Task, Window};
+use language::Buffer;
 use util::ResultExt as _;
 
 use super::context_menu::MenuCommit;
@@ -661,8 +662,14 @@ async fn resolve_conflicts_flow(
         }
         ApplyOperation::Revert => revert_message(commit),
     };
-    let completion = show_commit_dialog(context, message, cx)?;
-    match completion.await {
+    let (completion, draft) = show_commit_dialog(context, message, cx)?;
+    let result = completion.await;
+    if !draft.text.is_empty() {
+        draft
+            .buffer
+            .update(cx, |buffer, cx| buffer.set_text(draft.text, cx));
+    }
+    match result {
         Ok(result) => result.map(|()| true),
         Err(_) => {
             if !successful.is_empty() {
@@ -707,15 +714,24 @@ async fn is_published(context: &BranchContext, sha: Oid, cx: &mut AsyncWindowCon
     published_to_protected_branch(&remote_branches, &remotes, &containing, &patterns)
 }
 
+/// The commit message the user was writing before the dialog put its own in the shared buffer.
+struct DraftMessage {
+    buffer: Entity<Buffer>,
+    text: String,
+}
+
 fn show_commit_dialog(
     context: &BranchContext,
     message: String,
     cx: &mut AsyncWindowContext,
-) -> Result<futures::channel::oneshot::Receiver<Result<()>>> {
+) -> Result<(
+    futures::channel::oneshot::Receiver<Result<()>>,
+    DraftMessage,
+)> {
     let workspace = context.workspace.clone();
     let repository = context.repository.clone();
     let (sender, receiver) = futures::channel::oneshot::channel();
-    cx.update(|window, app| {
+    let draft = cx.update(|window, app| {
         workspace.update(app, |workspace, cx| {
             let git_panel = workspace
                 .panel::<GitPanel>(cx)
@@ -724,16 +740,19 @@ fn show_commit_dialog(
                 git_panel.read(cx).active_repository.as_ref() == Some(&repository),
                 "active repository changed during batch operation"
             );
+            // Leaving amend mode restores the draft, so it has to come first.
+            git_panel.update(cx, |git_panel, cx| git_panel.set_amend_pending(false, cx));
             let buffer = git_panel.read(cx).commit_message_buffer(cx);
+            let text = buffer.read(cx).text();
             buffer.update(cx, |buffer, cx| buffer.set_text(message, cx));
             CommitModal::toggle(workspace, Some(ForceMode::Commit), window, cx);
             if let Some(modal) = workspace.active_modal::<CommitModal>(cx) {
                 modal.update(cx, |modal, _| modal.set_completion(repository, sender));
             }
-            anyhow::Ok(())
+            anyhow::Ok(DraftMessage { buffer, text })
         })?
     })??;
-    Ok(receiver)
+    Ok((receiver, draft))
 }
 
 pub(super) fn checkout_revision(
