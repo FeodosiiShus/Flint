@@ -326,6 +326,7 @@ impl GoToLine {
             let Some(start) = self.anchor_from_query(editor, cx) else {
                 return;
             };
+            editor.unfold_ranges(&[start..start], false, false, cx);
             editor.change_selections(
                 SelectionEffects::scroll(Autoscroll::center()),
                 window,
@@ -622,6 +623,59 @@ mod tests {
             current_position(&editor, cx),
             "When going into too large point, should go to the end of the text"
         );
+    }
+
+    #[gpui::test]
+    async fn test_go_to_line_unfolds_the_target_line(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({"a.rs": "fn a() {\n    one();\n    two();\n}\n"}),
+        )
+        .await;
+
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let worktree_id = workspace.update(cx, |workspace, cx| {
+            workspace.project().update(cx, |project, cx| {
+                project.worktrees(cx).next().unwrap().read(cx).id()
+            })
+        });
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_path((worktree_id, rel_path("a.rs")), None, true, window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([Point::new(0, 8)..Point::new(2, 10)])
+            });
+            editor.fold_selected_ranges(&editor::actions::FoldSelectedRanges, window, cx);
+            editor.move_to_beginning(&MoveToBeginning, window, cx);
+            assert_eq!(editor.display_text(cx).lines().count(), 2);
+        });
+
+        let go_to_line_view = open_go_to_line_view(&workspace, cx);
+        cx.simulate_input("3");
+        cx.dispatch_action(menu::Confirm);
+        drop(go_to_line_view);
+
+        assert_single_caret_at_row(&editor, 2, cx);
+        editor.update(cx, |editor, cx| {
+            assert_eq!(
+                editor.display_text(cx),
+                "fn a() {\n    one();\n    two();\n}\n",
+                "the line the caret was sent to should be visible"
+            );
+        });
     }
 
     fn current_position(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> UserCaretPosition {
