@@ -9818,6 +9818,66 @@ async fn test_save_file(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test(iterations = 10)]
+async fn test_save_keeps_an_external_write_that_was_not_noticed_yet(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "file1": "original\n" }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/file1"), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+
+    fs.pause_events();
+    fs.save(
+        path!("/dir/file1").as_ref(),
+        &"written by an agent\n".into(),
+        LineEnding::Unix,
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    buffer.read_with(cx, |buffer, _| {
+        assert!(!buffer.has_conflict(), "the write has not been noticed yet")
+    });
+
+    let result = project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await;
+    assert_eq!(
+        fs.load(path!("/dir/file1").as_ref()).await.unwrap(),
+        "written by an agent\n",
+        "saving must not overwrite the text another program wrote"
+    );
+    result.expect_err("the save is refused");
+    cx.run_until_parked();
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "mine original\n");
+        assert!(buffer.is_dirty());
+        assert!(buffer.has_conflict());
+    });
+
+    // Saving a buffer that is known to conflict means that the user chose to overwrite the file.
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs.load(path!("/dir/file1").as_ref()).await.unwrap(),
+        "mine original\n"
+    );
+    buffer.read_with(cx, |buffer, _| {
+        assert!(!buffer.is_dirty());
+        assert!(!buffer.has_conflict());
+    });
+}
+
+#[gpui::test(iterations = 10)]
 async fn test_save_file_spawns_language_server(cx: &mut gpui::TestAppContext) {
     // Issue: #24349
     init_test(cx);

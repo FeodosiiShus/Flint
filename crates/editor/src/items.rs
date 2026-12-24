@@ -2580,13 +2580,14 @@ mod tests {
 
     use super::*;
     use fs::MTime;
-    use gpui::{App, VisualTestContext};
+    use gpui::{App, UpdateGlobal as _, VisualTestContext};
     use language::TestFile;
     use project::{FakeFs, ProjectEntryId};
     use serde_json::json;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::time::Duration;
     use util::{
         path,
         paths::PathWithPosition,
@@ -3565,5 +3566,88 @@ mod tests {
             assert!(buffer.file().is_none());
             assert!(buffer.is_dirty());
         });
+    }
+
+    async fn open_edited_file_changed_by_another_program(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::AfterDelay {
+                        milliseconds: 500.into(),
+                    });
+                });
+            });
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "file.txt": "original\n" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/dir/file.txt")),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input("mine ");
+        fs.pause_events();
+        fs.save(
+            path!("/dir/file.txt").as_ref(),
+            &"written by an agent\n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(
+                !editor.has_conflict(cx),
+                "the write has not been noticed yet"
+            );
+        });
+        (fs, editor, cx)
+    }
+
+    #[gpui::test]
+    async fn test_autosave_keeps_an_external_write_that_was_not_noticed_yet(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n",
+            "autosave must not overwrite the text another program wrote"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(editor.has_conflict(cx));
+        });
+        assert!(
+            !cx.has_pending_prompt(),
+            "autosave doesn't interrupt typing with a question"
+        );
     }
 }
