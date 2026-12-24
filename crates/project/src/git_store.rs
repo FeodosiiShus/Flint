@@ -9556,6 +9556,34 @@ impl Repository {
         cx.background_spawn(async move { stashed.await? })
     }
 
+    /// Asks git instead of the cached status, which lags behind the files while another job, such
+    /// as a fetch, keeps the status scan waiting.
+    pub fn has_tracked_changes(&mut self) -> oneshot::Receiver<Result<bool>> {
+        let this = self.this.clone();
+        self.send_job(
+            "has_tracked_changes",
+            None,
+            move |git_repo, mut cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        let status = backend
+                            .status(&[RepoPath::from_rel_path(RelPath::empty())])
+                            .await?;
+                        Ok(status
+                            .entries
+                            .iter()
+                            .any(|(_, status)| !status.is_untracked()))
+                    }
+                    RepositoryState::Remote(_) => this.update(&mut cx, |repository, _| {
+                        repository
+                            .cached_status()
+                            .any(|entry| !entry.status.is_untracked())
+                    }),
+                }
+            },
+        )
+    }
+
     fn cached_stash_at(&self, index: Option<usize>) -> Result<Option<Oid>> {
         let Some(index) = index else {
             return Ok(None);

@@ -4454,6 +4454,7 @@ dependencies = [
  "fuzzy",
  "fuzzy_nucleo",
  "git",
+ "git_hosting_providers",
  "git_ui_core",
  "gpui",
  "indoc",
