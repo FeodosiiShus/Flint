@@ -6766,11 +6766,13 @@ pub mod tests {
             init_test(cx);
             let SearchBarTest {
                 project,
+                window,
                 search_view,
                 cx,
                 ..
             } = &mut setup_search_bar_test(
                 json!({
+                    "typed.txt": "first\ncall(old);\nlast\n",
                     "deleted.txt": "first\nkeep old end\nlast\n",
                     "rewritten.txt": "first\ncall(old);\nlast\n",
                     "unchanged.txt": "first\ncall(old);\nlast\n",
@@ -6799,15 +6801,38 @@ pub mod tests {
             )
             .await
             .unwrap();
+            let typed_buffer = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(path!("/dir/typed.txt"), cx)
+                })
+                .await
+                .unwrap();
+            typed_buffer.update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(BufferPoint::new(1, 5)..BufferPoint::new(1, 8), "typed")],
+                    None,
+                    cx,
+                );
+            });
             cx.run_until_parked();
 
             dispatch_replace_all(search_view, cx);
+            assert_eq!(
+                window
+                    .read_with(cx, |window, cx| {
+                        window.workspace().read(cx).notification_ids().len()
+                    })
+                    .unwrap(),
+                1,
+                "the user is told that matches were skipped"
+            );
             save_search_results(project, search_view, cx).await;
 
             assert_eq!(
                 read_files(
                     project,
                     &[
+                        path!("/dir/typed.txt"),
                         path!("/dir/deleted.txt"),
                         path!("/dir/rewritten.txt"),
                         path!("/dir/unchanged.txt"),
@@ -6816,6 +6841,7 @@ pub mod tests {
                 )
                 .await,
                 [
+                    "first\ncall(typed);\nlast\n",
                     "first\nkeep end\nlast\n",
                     "first\ncall(fixed);\nlast\n",
                     "first\ncall(new);\nlast\n",
@@ -6895,6 +6921,29 @@ pub mod tests {
         assert_eq!(
             read_files(project, &[path!("/dir/one.txt"), path!("/dir/two.txt")], cx).await,
             ["changed", "replaced"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_search_that_gives_up_says_that_results_are_incomplete(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest {
+            search_view, cx, ..
+        } = &mut setup_search_bar_test(json!({ "one.txt": "a".repeat(64) }), cx).await;
+
+        set_search_inputs(search_view, "(?:a|a)+(?=b)c", "", "", cx);
+        search_view.update(cx, |view, cx| {
+            view.search_options.insert(SearchOptions::REGEX);
+            view.search(SearchMode::Manual, cx);
+        });
+        cx.run_until_parked();
+
+        let state = search_view.read_with(cx, |view, cx| view.entity.read(cx).search_state);
+        assert_eq!(
+            state,
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: true
+            })
         );
     }
 

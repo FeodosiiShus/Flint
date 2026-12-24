@@ -13544,6 +13544,45 @@ async fn test_search_with_inclusions(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_search_reports_that_it_left_out_files(cx: &mut gpui::TestAppContext) {
+    const MAX_FILES: usize = 5_000;
+    init_test(cx);
+
+    for (file_count, expect_limit) in [(MAX_FILES, false), (MAX_FILES + 5, true)] {
+        let fs = FakeFs::new(cx.executor());
+        let files = (0..file_count)
+            .map(|index| (format!("{index}.txt"), json!("needle")))
+            .collect::<serde_json::Map<_, _>>();
+        fs.insert_tree(path!("/dir"), files.into()).await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let query = SearchQuery::text(
+            "needle",
+            false,
+            true,
+            false,
+            Default::default(),
+            Default::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let results = project.update(cx, |project, cx| project.search(query, cx));
+        let mut found_files = 0;
+        let mut limit_reached = false;
+        while let Ok(result) = results.rx.recv().await {
+            match result {
+                SearchResult::Buffer { .. } => found_files += 1,
+                SearchResult::LimitReached => limit_reached = true,
+                SearchResult::WaitingForScan | SearchResult::Searching => {}
+            }
+        }
+        assert_eq!(found_files, MAX_FILES);
+        assert_eq!(limit_reached, expect_limit);
+    }
+}
+
+#[gpui::test]
 async fn test_search_with_exclusions(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
