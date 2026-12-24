@@ -362,6 +362,9 @@ class RepositoryTest(unittest.TestCase):
         planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
         self.assertEqual(planned, set(plan["tests"]))
         self.assertIn("zed", planned)
+        scenarios = json.loads(outputs["performance"])
+        self.assertIn("file::open_file", scenarios)
+        self.assertEqual(scenarios, ci_plan.benchmark_scenarios())
 
 
 if __name__ == "__main__":
