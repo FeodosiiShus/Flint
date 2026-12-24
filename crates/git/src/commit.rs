@@ -91,7 +91,7 @@ pub(crate) async fn get_tag_names(
             "for-each-ref",
             "refs/tags",
             "--sort=-creatordate",
-            "--format=%(objectname)%00%(*objectname)%00%(refname:short)",
+            "--format=%(objectname)%00%(*objectname)%00%(refname:strip=2)",
         ])
         .output()
         .await

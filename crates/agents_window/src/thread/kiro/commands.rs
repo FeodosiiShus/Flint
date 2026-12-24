@@ -469,10 +469,18 @@ pub fn split_arguments(args: &str) -> Vec<String> {
     let mut current = String::new();
     let mut open_quote: Option<char> = None;
     let mut has_word = false;
-    for character in args.chars() {
+    for (index, character) in args.char_indices() {
         match open_quote {
             Some(open) if character == open => open_quote = None,
             Some(_) => current.push(character),
+            // An apostrophe, as in `user's`. After a closing quote it opens the next one.
+            None if character == '\''
+                && args
+                    .get(..index)
+                    .is_some_and(|typed| typed.ends_with(char::is_alphanumeric)) =>
+            {
+                current.push(character);
+            }
             None if character == '"' || character == '\'' => {
                 open_quote = Some(character);
                 has_word = true;

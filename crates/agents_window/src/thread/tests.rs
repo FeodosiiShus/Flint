@@ -3825,3 +3825,165 @@ fn thread_ext_legacy_models_trim_current_model_id() {
     .unwrap();
     assert_eq!(option.current.as_ref(), " a ");
 }
+
+fn ask_to_run_tests(launcher: &FakeLauncher) {
+    launcher.agent().ask(
+        "permission-1",
+        "session/request_permission",
+        json!({
+            "sessionId": "session-1",
+            "toolCall": {"toolCallId": "run-1", "title": "pnpm test", "kind": "execute", "status": "pending"},
+            "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}],
+        }),
+    );
+}
+
+fn allow_the_request(thread: &Entity<AgentThread>, cx: &mut TestAppContext) {
+    let request_id = thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::NeedsApproval);
+        thread.permissions[0].request_id.clone()
+    });
+    thread.update(cx, |thread, cx| {
+        thread.answer_permission(&request_id, Some("allow".into()), cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn answering_a_request_made_between_turns_leaves_the_agent_idle(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+
+    ask_to_run_tests(&launcher);
+    cx.run_until_parked();
+    allow_the_request(&thread, cx);
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn answering_a_request_does_not_restart_the_turn_timer(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+    let working = thread.read_with(cx, |thread, _| thread.status.clone());
+    assert!(matches!(working, ThreadStatus::Working { .. }));
+
+    ask_to_run_tests(&launcher);
+    cx.run_until_parked();
+    allow_the_request(&thread, cx);
+
+    thread.read_with(cx, |thread, _| assert_eq!(thread.status, working));
+}
+
+#[gpui::test]
+async fn replayed_messages_with_their_own_ids_stay_apart(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+
+    for (id, text) in [
+        ("message-1", "first"),
+        ("message-1", " half"),
+        ("message-2", "second"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "user_message_chunk", "messageId": id,
+                "content": {"type": "text", "text": text}}),
+        );
+    }
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first half", "user: second"]);
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_fails_after_a_reported_error_still_says_why(cx: &mut TestAppContext) {
+    let turns = Arc::new(Mutex::new(0));
+    let launcher = agent(move |message, agent| {
+        let mut turns = turns.lock();
+        *turns += 1;
+        if *turns == 1 {
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "session_info_update", "_meta": {"kiro": {
+                    "kind": "display_error", "message": "MCP server down"}}}),
+            );
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        } else {
+            agent.fail(&message["id"], "the model is overloaded");
+        }
+    });
+    let thread = start(&launcher, Some("one"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("two".into(), cx));
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            summary(thread)
+                .iter()
+                .any(|entry| entry.contains("the model is overloaded")),
+            "{:?}",
+            summary(thread)
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
+    let first_change = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let first_change = first_change.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": config_options("auto")}),
+                ),
+                Some("session/set_config_option") => {
+                    let value = message["params"]["value"].as_str().unwrap_or_default();
+                    if value == "claude-sonnet-4.5" {
+                        *first_change.lock() = Some(id.clone());
+                    } else {
+                        agent.respond(id, json!({"configOptions": config_options(value)}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "claude-sonnet-4.5".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "claude-opus".into(), cx)
+    });
+    cx.run_until_parked();
+    let pending = first_change.lock().take().expect("the first change waits");
+    launcher.agent().fail(&pending, "not available");
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.as_ref()),
+            Some("claude-opus")
+        );
+    });
+}

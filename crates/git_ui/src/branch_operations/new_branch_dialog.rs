@@ -84,6 +84,7 @@ impl ExistingBranches {
 pub enum BranchNameProblem {
     Empty,
     ReservedHead,
+    LockSuffix,
     ConflictsWithRemoteBranch,
     ConflictsWithBranchDirectory,
     ConflictsWithBranchAsDirectory { branch: String },
@@ -95,6 +96,9 @@ impl BranchNameProblem {
         match self {
             BranchNameProblem::Empty => "Specify name for the new branch".to_string(),
             BranchNameProblem::ReservedHead => "HEAD is a reserved keyword".to_string(),
+            BranchNameProblem::LockSuffix => {
+                format!("Branch name {name} has a part that ends with {LOCK_SUFFIX}")
+            }
             BranchNameProblem::ConflictsWithRemoteBranch => {
                 format!("Branch name {name} conflicts with remote branch with the same name")
             }
@@ -249,6 +253,11 @@ pub fn clean_up_branch_name_on_apply(name: &str) -> String {
     }
 }
 
+/// Git refuses a ref with any part ending in `.lock`, not only the last one.
+pub(crate) fn has_lock_suffix(name: &str) -> bool {
+    name.split('/').any(|part| part.ends_with(LOCK_SUFFIX))
+}
+
 pub fn validate_branch_name(
     name: &str,
     existing: &ExistingBranches,
@@ -259,6 +268,9 @@ pub fn validate_branch_name(
     }
     if name.eq_ignore_ascii_case(HEAD_KEYWORD) {
         return Some(BranchNameProblem::ReservedHead);
+    }
+    if has_lock_suffix(name) {
+        return Some(BranchNameProblem::LockSuffix);
     }
     if existing.has_remote(name) {
         return Some(BranchNameProblem::ConflictsWithRemoteBranch);
@@ -616,6 +628,11 @@ mod tests {
             local: local.iter().map(|name| name.to_string()).collect(),
             remote: remote.iter().map(|name| name.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_folder_ending_in_lock_is_refused() {
+        assert!(validate_branch_name("a.lock/b", &existing(&["main"], &[]), false).is_some());
     }
 
     fn init_test(cx: &mut TestAppContext) {

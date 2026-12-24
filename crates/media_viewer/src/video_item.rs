@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, Task};
 use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
 use util::maybe;
 
@@ -54,6 +54,16 @@ impl VideoItem {
     pub fn file_name(&self) -> &str {
         self.path.path.file_name().unwrap_or("Video")
     }
+
+    fn follow_entry(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
+        if let Some(entry_id) = self.entry_id
+            && let Some(path) = project.read(cx).path_for_entry(entry_id, cx)
+            && path != self.path
+        {
+            self.path = path;
+            cx.notify();
+        }
+    }
 }
 
 impl ProjectItem for VideoItem {
@@ -70,10 +80,18 @@ impl ProjectItem for VideoItem {
             .read(cx)
             .entry_for_path(path.path.as_ref())
             .map(|entry| entry.id);
-        let item = cx.new(|_| VideoItem {
-            project: project.clone(),
-            path: path.clone(),
-            entry_id,
+        let item = cx.new(|cx| {
+            cx.subscribe(project, |this: &mut VideoItem, project, event, cx| {
+                if matches!(event, project::Event::WorktreeUpdatedEntries(..)) {
+                    this.follow_entry(&project, cx);
+                }
+            })
+            .detach();
+            VideoItem {
+                project: project.clone(),
+                path: path.clone(),
+                entry_id,
+            }
         });
         Some(Task::ready(Ok(item)))
     }

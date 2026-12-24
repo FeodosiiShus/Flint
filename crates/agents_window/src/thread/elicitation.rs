@@ -542,8 +542,7 @@ impl AgentThread {
         match Elicitation::parse(request_id.clone(), &params) {
             Ok(elicitation) => {
                 self.elicitations.push(elicitation);
-                self.status = ThreadStatus::NeedsApproval;
-                cx.emit(ThreadEvent::StatusChanged);
+                self.wait_for_approval(cx);
             }
             Err(reason) => {
                 // An error, not a decline: the agent then tells the model the
@@ -586,16 +585,30 @@ impl AgentThread {
         cx.notify();
     }
 
-    /// Takes the status back to working once nothing waits on the user.
+    pub(super) fn wait_for_approval(&mut self, cx: &mut Context<Self>) {
+        if self.status != ThreadStatus::NeedsApproval {
+            self.status_before_approval = Some(std::mem::replace(
+                &mut self.status,
+                ThreadStatus::NeedsApproval,
+            ));
+        }
+        cx.emit(ThreadEvent::StatusChanged);
+    }
+
+    /// Takes the status back to what it was once nothing waits on the user.
     pub(super) fn resume_after_answer(&mut self, cx: &mut Context<Self>) {
         if self.permissions.is_empty()
             && self.elicitations.is_empty()
             && self.status == ThreadStatus::NeedsApproval
         {
-            self.status = ThreadStatus::Working {
-                since: Instant::now(),
-            };
+            self.status =
+                self.status_before_approval
+                    .take()
+                    .unwrap_or_else(|| ThreadStatus::Working {
+                        since: Instant::now(),
+                    });
             cx.emit(ThreadEvent::StatusChanged);
+            self.run_queued_messages(cx);
         }
     }
 

@@ -2164,3 +2164,15 @@ fn agent_candidates_does_not_add_extension_twice() {
         PathBuf::from("/code/app/.kiro/agents/helper.json.json")
     );
 }
+
+#[test]
+fn split_arguments_keeps_apostrophes_inside_words() {
+    assert_eq!(
+        split_arguments("fix the user's bug, don't break it"),
+        ["fix", "the", "user's", "bug,", "don't", "break", "it"]
+    );
+    assert_eq!(
+        split_arguments("save 'Bob chats/a.zip'"),
+        ["save", "Bob chats/a.zip"]
+    );
+}

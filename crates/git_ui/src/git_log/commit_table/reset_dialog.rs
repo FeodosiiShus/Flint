@@ -545,6 +545,8 @@ fn set_commit_message(context: &BranchContext, message: SharedString, cx: &mut A
         let Some(git_panel) = workspace.read(app).panel::<GitPanel>(app) else {
             return;
         };
+        // Leaving amend mode restores the draft, so it has to come first.
+        git_panel.update(app, |git_panel, cx| git_panel.set_amend_pending(false, cx));
         let buffer = git_panel.read(app).commit_message_buffer(app);
         buffer.update(app, |buffer, cx| {
             buffer.set_text(message.to_string(), cx);

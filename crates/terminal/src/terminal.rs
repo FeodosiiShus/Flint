@@ -3545,13 +3545,21 @@ fn agent_session_title(terminal_title: &str) -> Option<String> {
     if let Some(after_brand) = title.strip_prefix('π') {
         title = after_brand.trim_start();
     }
-    let mut characters = title.chars();
-    if let Some(first) = characters.next()
-        && !first.is_alphanumeric()
+    let unmarked = title.strip_prefix("● ").unwrap_or(title);
+    if let Some(session) = ["[ ! ] ", "[ . ] "]
+        .iter()
+        .find_map(|marker| unmarked.strip_prefix(marker))
     {
-        let rest = characters.as_str();
-        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-            title = rest.trim_start();
+        title = session.trim_start();
+    } else {
+        let mut characters = title.chars();
+        if let Some(first) = characters.next()
+            && !first.is_alphanumeric()
+        {
+            let rest = characters.as_str();
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                title = rest.trim_start();
+            }
         }
     }
     (!title.is_empty() && title.is_ascii()).then(|| title.to_string())
@@ -4018,6 +4026,16 @@ mod tests {
             (&["omp"], "π > Explore repository", "Explore repository"),
             (&["omp"], "π ⠙ Explore repository", "Explore repository"),
             (&["codex"], "Refactor tests", "Refactor tests"),
+            (
+                &["codex"],
+                "[ ! ] Action Required | project",
+                "Action Required | project",
+            ),
+            (
+                &["codex"],
+                "● [ . ] Action Required | project",
+                "Action Required | project",
+            ),
             (&["gemini"], "", "project"),
             (&["claude"], "✳", "project"),
             (&["omp"], "π > Проверить tsconfig", "project"),

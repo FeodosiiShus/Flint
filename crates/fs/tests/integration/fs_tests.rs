@@ -409,6 +409,43 @@ async fn test_copy_recursive_with_overwriting(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
+async fn test_copy_recursive_never_deletes_the_source_to_overwrite_its_parent(
+    executor: BackgroundExecutor,
+) {
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "a": {
+                "keep.txt": "keep",
+                "nested": { "a": { "x.txt": "x" } }
+            }
+        }),
+    )
+    .await;
+
+    let result = copy_recursive(
+        fs.as_ref(),
+        Path::new(path!("/root/a/nested/a")),
+        Path::new(path!("/root/a")),
+        CopyOptions {
+            overwrite: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    assert!(result.is_err(), "replacing a folder with its own subfolder");
+    assert_eq!(
+        fs.files(),
+        vec![
+            PathBuf::from(path!("/root/a/keep.txt")),
+            PathBuf::from(path!("/root/a/nested/a/x.txt")),
+        ]
+    );
+}
+
+#[gpui::test]
 async fn test_copy_recursive_with_ignoring(executor: BackgroundExecutor) {
     let fs = FakeFs::new(executor.clone());
     fs.insert_tree(

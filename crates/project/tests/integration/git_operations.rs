@@ -3015,6 +3015,46 @@ async fn ignoring_a_path_from_a_subfolder_project_writes_the_root_gitignore(
     git(&main, &["check-ignore", "-q", "app/secret.env"]);
 }
 
+#[gpui::test]
+async fn ignoring_a_file_ignores_exactly_that_file(cx: &mut TestAppContext) {
+    let (_directory, _root, main) = local_repository();
+    std::fs::create_dir_all(main.join("app/[id]")).unwrap();
+    std::fs::create_dir(main.join("sub")).unwrap();
+    let files = [
+        "#notes#",
+        "!keep",
+        "app/[id]/page.tsx",
+        "config.json",
+        "trailing ",
+    ];
+    for file in files {
+        write(&main, file, "content\n");
+    }
+    write(&main, "sub/config.json", "content\n");
+    let project = open_roots(&[&main], cx).await;
+    let repository = repository_at(&project, &main, cx);
+
+    for file in files {
+        repository
+            .update(cx, |repository, _| {
+                repository.add_path_to_gitignore(&repo_path(file), false)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    for file in files {
+        git(&main, &["check-ignore", "-q", "--no-index", "--", file]);
+    }
+    assert!(
+        !git_output(&main, &["check-ignore", "-q", "sub/config.json"])
+            .status
+            .success(),
+        "a file of the same name in another folder is not ignored"
+    );
+}
+
 fn repository_with_linked_worktree() -> (TempDir, PathBuf, PathBuf) {
     let (directory, root, main) = local_repository();
     git(

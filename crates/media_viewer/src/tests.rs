@@ -650,6 +650,49 @@ async fn video_tabs_preview_pin_close_and_split(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn video_tab_follows_a_renamed_file(cx: &mut TestAppContext) {
+    let (workspace, project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let handle = open_path(&workspace, worktree_id, "clip.mp4", false, cx).await;
+    let entry_id = cx.update(|_, cx| {
+        project
+            .read(cx)
+            .entry_for_path(
+                &ProjectPath {
+                    worktree_id,
+                    path: rel_path("clip.mp4").into(),
+                },
+                cx,
+            )
+            .expect("the video has an entry")
+            .id
+    });
+
+    project
+        .update(cx, |project, cx| {
+            project.rename_entry(
+                entry_id,
+                ProjectPath {
+                    worktree_id,
+                    path: rel_path("renamed.mp4").into(),
+                },
+                cx,
+            )
+        })
+        .await
+        .expect("the file is renamed");
+    cx.run_until_parked();
+
+    assert_media_item(
+        handle.as_ref(),
+        TypeId::of::<VideoView>(),
+        "renamed.mp4",
+        worktree_id,
+        cx,
+    );
+}
+
+#[gpui::test]
 async fn video_controls_play_pause_and_seek_with_fake_backend(cx: &mut TestAppContext) {
     let (workspace, _project, worktree_id, cx) =
         open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;

@@ -257,7 +257,23 @@ impl ThreadView {
         }
     }
 
-    #[cfg(test)]
+    pub(crate) fn pasted_images(&self) -> Vec<image_paste::PastedImage> {
+        self.pasted_images.clone()
+    }
+
+    /// Puts back what was typed and pasted but not sent.
+    pub(crate) fn restore_draft(
+        &mut self,
+        text: String,
+        images: Vec<image_paste::PastedImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pasted_images = images;
+        self.composer
+            .update(cx, |composer, cx| composer.set_text(text, window, cx));
+    }
+
     pub fn composer(&self) -> &Entity<Editor> {
         &self.composer
     }

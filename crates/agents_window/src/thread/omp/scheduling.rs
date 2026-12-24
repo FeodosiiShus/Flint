@@ -1005,7 +1005,7 @@ impl AgentThread {
 
     /// Waits for the next scheduled prompt and sends it, queued behind a
     /// running turn.
-    fn arm_schedule(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::thread) fn arm_schedule(&mut self, cx: &mut Context<Self>) {
         let Some(next) = self.omp.scheduling.scheduled.first() else {
             self.omp.scheduling._schedule_timer = Task::ready(());
             return;
@@ -1014,6 +1014,10 @@ impl AgentThread {
         self.omp.scheduling._schedule_timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |this, cx| {
+                // Nothing can be sent from here; picking the session up arms this again.
+                if this.omp.in_terminal {
+                    return;
+                }
                 let now = Utc::now();
                 let due = this
                     .omp
