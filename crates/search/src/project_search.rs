@@ -1335,11 +1335,12 @@ impl ProjectSearchView {
             return;
         }
         self.pending_replace_next = false;
-        if let Some(last_search_query_text) = &self.entity.read(cx).last_search_query_text
-            && self.query_editor.read(cx).text(cx) != *last_search_query_text
-        {
-            // search query has changed, restart search and bail
-            self.search(SearchMode::Manual, cx);
+        let Some(results_are_current) = self.results_are_current(cx) else {
+            return;
+        };
+        if !results_are_current {
+            self.prompt_to_save_if_dirty_then_search(window, cx)
+                .detach_and_log_err(cx);
             return;
         }
         if self.entity.read(cx).match_ranges.is_empty() {
@@ -1369,15 +1370,24 @@ impl ProjectSearchView {
             self.pending_replace_all = self.entity.read(cx).phase == SearchPhase::Confirmed;
             return;
         }
-        let query_text = self.query_editor.read(cx).text(cx);
-        let query_is_stale =
-            self.entity.read(cx).last_search_query_text.as_deref() != Some(query_text.as_str());
-        if query_is_stale {
-            self.search(SearchMode::Manual, cx);
-            self.pending_replace_all = self.entity.read(cx).pending_search.is_some();
+        self.pending_replace_all = false;
+        let Some(results_are_current) = self.results_are_current(cx) else {
+            return;
+        };
+        if !results_are_current {
+            let previous_search_id = self.entity.read(cx).search_id;
+            let search = self.prompt_to_save_if_dirty_then_search(window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                search.await?;
+                this.update_in(cx, |this, window, cx| {
+                    if this.entity.read(cx).search_id != previous_search_id {
+                        this.replace_all(&ReplaceAll, window, cx);
+                    }
+                })
+            })
+            .detach_and_log_err(cx);
             return;
         }
-        self.pending_replace_all = false;
         if self.active_match_index.is_none() {
             return;
         }
@@ -1407,6 +1417,29 @@ impl ProjectSearchView {
         self.entity.update(cx, |model, _cx| {
             model.match_ranges = match_ranges;
         });
+    }
+
+    /// Whether the results belong to the query and filters on screen, or `None` if those can't
+    /// be searched for.
+    fn results_are_current(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        let open_buffers = self.open_buffers_for_search(cx);
+        let query = self.build_search_query(cx, open_buffers)?;
+        let is_current = self
+            .entity
+            .read(cx)
+            .active_query
+            .as_ref()
+            .is_some_and(|active_query| {
+                active_query.as_str() == query.as_str()
+                    && active_query.is_regex() == query.is_regex()
+                    && active_query.whole_word() == query.whole_word()
+                    && active_query.case_sensitive() == query.case_sensitive()
+                    && active_query.include_ignored() == query.include_ignored()
+                    && active_query.is_opened_only() == query.is_opened_only()
+                    && active_query.files_to_include() == query.files_to_include()
+                    && active_query.files_to_exclude() == query.files_to_exclude()
+            });
+        Some(is_current)
     }
 
     fn toggle_all_search_results(
