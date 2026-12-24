@@ -16,6 +16,7 @@ use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
 };
+use futures::channel::oneshot;
 use gpui::{
     Action, AnyElement, App, BorrowAppContext as _, ClipboardEntry, ClipboardItem, DismissEvent,
     Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent,
@@ -84,6 +85,8 @@ fn viewport_line_for_point(point: Point, display_offset: usize) -> Option<usize>
 }
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
+/// A search reads the whole scrollback and locks the terminal while it does.
+const SEARCH_REFRESH_PAUSE: Duration = Duration::from_millis(200);
 
 /// Event to transmit the scroll from the element to the view
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +158,10 @@ pub struct TerminalView {
     agent_session: Option<AgentSession>,
     shown_tab_state: TabState,
     redraw_requested: bool,
+    /// Runs from the moment the matches are invalidated until they may be invalidated again.
+    search_refresh: Option<Task<()>>,
+    matches_outdated: bool,
+    running_search: Option<oneshot::Receiver<()>>,
     _subscriptions: Vec<Subscription>,
     _terminal_subscriptions: Vec<Subscription>,
 }
@@ -300,6 +307,9 @@ impl TerminalView {
             agent_session: None,
             shown_tab_state,
             redraw_requested: false,
+            search_refresh: None,
+            matches_outdated: false,
+            running_search: None,
             _subscriptions: subscriptions,
             _terminal_subscriptions: terminal_subscriptions,
         };
@@ -364,6 +374,36 @@ impl TerminalView {
             self.redraw_requested = true;
             cx.notify();
         }
+    }
+
+    /// A new search replaces the running one, so invalidating the matches on every chunk of output
+    /// would keep the search from ever finishing while a program prints.
+    fn invalidate_matches(&mut self, cx: &mut Context<Self>) {
+        if self.search_refresh.is_some() {
+            self.matches_outdated = true;
+            return;
+        }
+        self.matches_outdated = false;
+        cx.emit(SearchEvent::MatchesInvalidated);
+        self.search_refresh = Some(cx.spawn(async move |this, cx| {
+            let running_search = this
+                .update(cx, |this, _| this.running_search.take())
+                .ok()
+                .flatten();
+            if let Some(running_search) = running_search {
+                match running_search.await {
+                    Ok(()) | Err(oneshot::Canceled) => {}
+                }
+            }
+            cx.background_executor().timer(SEARCH_REFRESH_PAUSE).await;
+            this.update(cx, |this, cx| {
+                this.search_refresh = None;
+                if this.matches_outdated {
+                    this.invalidate_matches(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     fn visit_agent_session(&mut self, cx: &mut Context<Self>) {
@@ -1128,7 +1168,7 @@ fn subscribe_for_terminal_events(
                         window.invalidate_character_coordinates();
                     }
                     terminal_view.update_tab(cx);
-                    cx.emit(SearchEvent::MatchesInvalidated);
+                    terminal_view.invalidate_matches(cx);
                 }
 
                 Event::OutputReplaced => {
@@ -2043,8 +2083,16 @@ impl SearchableItem for TerminalView {
         cx: &mut Context<Self>,
     ) -> Task<Vec<Self::Match>> {
         if let Some(s) = regex_search_for_query(&query) {
-            self.terminal()
-                .update(cx, |term, cx| term.find_matches(s, cx))
+            let matches = self
+                .terminal()
+                .update(cx, |term, cx| term.find_matches(s, cx));
+            let (finished_tx, finished_rx) = oneshot::channel();
+            self.running_search = Some(finished_rx);
+            cx.background_spawn(async move {
+                let matches = matches.await;
+                drop(finished_tx);
+                matches
+            })
         } else {
             Task::ready(vec![])
         }
