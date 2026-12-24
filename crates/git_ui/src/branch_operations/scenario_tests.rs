@@ -1489,6 +1489,37 @@ async fn pulling_with_rebase_replays_local_commits_on_the_chosen_remote_branch(
 }
 
 #[gpui::test]
+async fn a_branch_can_be_updated_right_after_it_was_checked_out(cx: &mut TestAppContext) {
+    let sandbox = tracked_topic(cx).await;
+    advance_remote(&sandbox, "topic", "newer.txt").await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    // The repository is scanned only after the checkout has finished.
+    let checkout = fixture
+        .context
+        .repository
+        .update(&mut fixture.cx, |repository, _| {
+            repository.change_branch("topic".to_string())
+        });
+    checkout
+        .await
+        .expect("the checkout runs")
+        .expect("the branch is checked out");
+    fixture.start(|context, window, cx| {
+        integrate::update_branch(context, RefTarget::local("topic"), window, cx)
+    });
+    reported(&mut fixture, "Updated topic from origin/topic").await;
+
+    assert_eq!(tip(&root, "HEAD").await, tip(&origin, "topic").await);
+}
+
+#[gpui::test]
 async fn updating_a_branch_that_is_not_checked_out_moves_only_its_ref(cx: &mut TestAppContext) {
     let sandbox = tracked_topic(cx).await;
     advance_remote(&sandbox, "topic", "newer.txt").await;
@@ -2416,6 +2447,43 @@ async fn a_reset_is_refused_after_the_branch_changed_behind_the_prompt(cx: &mut 
 
     assert_eq!(tip(&root, "feature").await, feature);
     assert_eq!(tip(&root, "main").await, main);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_reset_keeps_a_change_saved_while_it_was_fetching(cx: &mut TestAppContext) {
+    let sandbox = remote_sandbox(cx).await;
+    advance_remote(&sandbox, "main", "remote.txt").await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    // The fetch runs this script, so the file changes exactly while the fetch is running.
+    let edited = canonical(&directory).join("edited");
+    std::fs::write(&edited, FIRST_LINE_CHANGED).expect("the edit is prepared");
+    let upload_pack = canonical(&directory).join("upload-pack");
+    std::fs::write(
+        &upload_pack,
+        format!(
+            "cp '{}' '{}'\nexec git upload-pack \"$@\"\n",
+            edited.display(),
+            root.join("file.txt").display()
+        ),
+    )
+    .expect("the script is written");
+    let command = format!("sh '{}'", upload_pack.display());
+    git(&root, &["config", "remote.origin.uploadpack", &command]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(integrate::reset_to_remote_branch);
+    answer(&mut fixture, "Reset").await;
+    reported(&mut fixture, "Reset to the Remote Branch").await;
+
+    assert_eq!(tip(&root, "HEAD").await, tip(&origin, "main").await);
+    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_CHANGED);
+    assert_eq!(stashes(&root).await, "");
 }
 
 #[gpui::test]

@@ -167,13 +167,13 @@ async fn typing_draws_neither_the_transcript_nor_the_inspector(cx: &mut TestAppC
     for character in "abcdefghi ".repeat(10).chars() {
         cx.simulate_input(&character.to_string());
     }
-    settle(cx);
+    let after = renders(&view, cx);
 
     assert_eq!(composer_text(&view, cx).len(), 101);
-    let after = renders(&view, cx);
-    assert!(
-        after.composer >= before.composer + 100,
-        "every character is drawn: {before:?} {after:?}"
+    assert_eq!(
+        after.composer,
+        before.composer + 100,
+        "every character is drawn, and only once"
     );
     assert_eq!(after.timeline, before.timeline);
     assert_eq!(after.inspector, before.inspector);

@@ -4905,6 +4905,9 @@ fn folder_name(path: &Path) -> SharedString {
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+#[cfg(feature = "bench-support")]
+pub mod bench_support;
+
 #[cfg(test)]
 mod tests;
 

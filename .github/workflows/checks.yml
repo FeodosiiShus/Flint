@@ -204,7 +204,7 @@ jobs:
         run: python3 script/ci-failure-summary.py
 
   memory:
-    name: Editor memory
+    name: Memory
     needs: plan
     if: needs.plan.outputs.memory == 'true'
     runs-on: ubuntu-latest
@@ -222,7 +222,7 @@ jobs:
         with:
           cache-key: linux-performance
 
-      - name: Check that closing editors frees their memory
+      - name: Check that closing editors and agent sessions frees their memory
         run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
 
   benchmarks:
@@ -444,7 +444,9 @@ jobs:
       - performance
       - audit
       - test
-    if: always()
+    # A run that a newer push cancelled ends as cancelled instead of failed. Without the second part
+    # a failure followed by a cancellation would be hidden too.
+    if: ${{ !cancelled() || contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -452,30 +454,46 @@ jobs:
         if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
         run: exit 1
 
-      # The steps below also run after a failure or a newer push, so that the next run only
-      # repeats what has not passed yet.
+  record:
+    name: Record what passed
+    needs:
+      - plan
+      - format
+      - check-app
+      - clippy
+      - dylint
+      - memory
+      - benchmarks
+      - performance
+      - audit
+      - test
+    # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
       - name: Check out repository
-        if: always() && needs.plan.result == 'success'
+        if: always()
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Download the plan
-        if: always() && needs.plan.result == 'success'
+        if: always()
         uses: actions/download-artifact@v8
         with:
           name: plan
           path: ${{ runner.temp }}/plan
 
       - name: Download test reports
-        if: always() && needs.plan.result == 'success'
+        if: always()
         uses: actions/download-artifact@v8
         with:
           pattern: junit-*
           path: ${{ runner.temp }}/reports
 
       - name: Restore what already passed in this pull request
-        if: always() && needs.plan.result == 'success' && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/passed-checks.json
@@ -484,7 +502,7 @@ jobs:
 
       - name: Record what passed
         id: record
-        if: always() && needs.plan.result == 'success' && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: |

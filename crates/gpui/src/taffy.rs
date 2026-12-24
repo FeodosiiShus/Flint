@@ -25,11 +25,15 @@ type MeasureFn =
     dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>;
 type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
 
-struct NodeContext {
-    measure: NodeMeasureFn,
-}
+/// The index of the node's function in [`TaffyLayoutEngine::measure_functions`].
+#[derive(Clone, Copy)]
+struct NodeContext(usize);
+
 pub struct TaffyLayoutEngine {
     taffy: TaffyTree<NodeContext>,
+    /// Kept outside of `taffy`, whose `clear` doesn't drop the contexts of the nodes: a function
+    /// left there keeps the views and texts it captured after they are gone from the window.
+    measure_functions: Vec<NodeMeasureFn>,
     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
     /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
@@ -45,6 +49,7 @@ impl TaffyLayoutEngine {
         taffy.disable_rounding();
         TaffyLayoutEngine {
             taffy,
+            measure_functions: Vec::new(),
             absolute_layout_bounds: FxHashMap::default(),
             absolute_outer_origins: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
@@ -54,6 +59,7 @@ impl TaffyLayoutEngine {
 
     pub fn clear(&mut self) {
         self.taffy.clear();
+        self.measure_functions.clear();
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
         self.computed_layouts.clear();
@@ -100,8 +106,10 @@ impl TaffyLayoutEngine {
         #[cfg(feature = "stacker")]
         let measure = StackSafe::new(measure);
 
+        let context = NodeContext(self.measure_functions.len());
+        self.measure_functions.push(measure);
         self.taffy
-            .new_leaf_with_context(taffy_style, NodeContext { measure })
+            .new_leaf_with_context(taffy_style, context)
             .expect(EXPECT_MESSAGE)
             .into()
     }
@@ -232,12 +240,15 @@ impl TaffyLayoutEngine {
             transform(available_space.height),
         );
 
+        let measure_functions = &mut self.measure_functions;
         self.taffy
             .compute_layout_with_measure(
                 id.into(),
                 available_space.into(),
                 |known_dimensions, available_space, _id, node_context, _style| {
-                    let Some(node_context) = node_context else {
+                    let Some(measure) =
+                        node_context.and_then(|context| measure_functions.get_mut(context.0))
+                    else {
                         return taffy::geometry::Size::default();
                     };
 
@@ -260,7 +271,7 @@ impl TaffyLayoutEngine {
                     );
 
                     let measured_size: Size<Pixels> =
-                        (node_context.measure)(known_dimensions, available_space, window, cx);
+                        measure(known_dimensions, available_space, window, cx);
                     snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
                 },
             )
@@ -744,7 +755,27 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
+
+    #[test]
+    fn cleared_layout_drops_what_its_measure_functions_captured() {
+        let mut engine = TaffyLayoutEngine::new();
+        let captured = Rc::new(());
+        for _ in 0..3 {
+            engine.request_measured_layout(Style::default(), Pixels(16.), 1., {
+                let captured = captured.clone();
+                move |_, _, _, _| {
+                    let _captured = &captured;
+                    Size::default()
+                }
+            });
+        }
+        assert_eq!(Rc::strong_count(&captured), 4);
+        engine.clear();
+        assert_eq!(Rc::strong_count(&captured), 1);
+    }
 
     #[test]
     fn border_widths_to_taffy_use_stroke_snapping() {

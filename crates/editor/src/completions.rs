@@ -694,6 +694,7 @@ impl Editor {
                     .flat_map(|response| response.completions),
             );
 
+            let mut replaces_menu = false;
             let menu = if completions.is_empty() {
                 None
             } else {
@@ -757,6 +758,7 @@ impl Editor {
                     if let Some(CodeContextMenu::Completions(prev_menu)) =
                         editor.context_menu.borrow_mut().take()
                     {
+                        replaces_menu = true;
                         let position_matches =
                             if prev_menu.initial_position == menu.initial_position {
                                 true
@@ -795,7 +797,12 @@ impl Editor {
 
                     if editor.completion_tasks.len() <= 1 {
                         // If there are no more completion tasks and the last menu was empty, we should hide it.
-                        editor.hide_context_menu(window, cx);
+                        // Without a menu this must not draw the editor once more for every character.
+                        if replaces_menu || editor.context_menu.borrow().is_some() {
+                            editor.hide_context_menu(window, cx);
+                        } else {
+                            editor.completion_tasks.clear();
+                        }
                     }
                 })
                 .ok();

@@ -4130,6 +4130,7 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "util",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4454,6 +4455,7 @@ dependencies = [
  "fuzzy",
  "fuzzy_nucleo",
  "git",
+ "git_hosting_providers",
  "git_ui_core",
  "gpui",
  "indoc",
@@ -8349,22 +8351,32 @@ dependencies = [
 name = "performance_checks"
 version = "0.1.0"
 dependencies = [
+ "agents_window",
  "assets",
  "bench_metrics",
  "buffer_diff",
+ "client",
+ "db",
  "editor",
+ "fs",
  "gpui",
  "gpui_platform",
  "grammars",
  "gungraun",
+ "http_client",
  "language",
  "multi_buffer",
+ "node_runtime",
+ "paths",
  "release_channel",
  "semver",
+ "session",
  "settings",
+ "tempfile",
  "theme",
  "theme_settings",
  "tree-sitter-rust",
+ "workspace",
 ]
 
 [[package]]
@@ -15042,7 +15054,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.29.0"
+version = "1.30.0"
 dependencies = [
  "agents_window",
  "anyhow",

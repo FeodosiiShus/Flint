@@ -10,6 +10,8 @@ Files aren't formatted while you type. Flint formats the open files you edited w
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
+If another program, such as an agent, changed a file while you have unsaved edits in it, Flint doesn't overwrite the file. Your text stays in the editor, and `⌘S` asks which version to keep.
+
 If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
 
 ```json

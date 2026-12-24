@@ -1182,6 +1182,41 @@ async fn pulling_diverged_history_without_a_preference_merges(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn pulling_a_branch_named_like_a_remote_tag_takes_the_commits_of_the_branch(
+    cx: &mut TestAppContext,
+) {
+    for rebase in [false, true] {
+        let sandbox = Sandbox::new(cx);
+        let remotes = sandbox.remotes();
+        git(&remotes.teammate, &["tag", "release"]);
+        git(&remotes.teammate, &["switch", "-c", "release"]);
+        let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
+        git(
+            &remotes.teammate,
+            &["push", "origin", "refs/heads/release", "refs/tags/release"],
+        );
+        git(
+            &remotes.local,
+            &["switch", "--no-track", "-c", "release", "main"],
+        );
+
+        open(&remotes.local, cx)
+            .pull(
+                Some("release".to_string()),
+                "origin".to_string(),
+                rebase,
+                askpass(cx),
+                environment(),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(head(&remotes.local), theirs, "rebase: {rebase}");
+    }
+}
+
+#[gpui::test]
 async fn a_plain_pull_rebases_when_the_repository_asks_for_it(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
     let remotes = sandbox.remotes();
@@ -2579,6 +2614,70 @@ async fn blame_attributes_committed_lines_and_skips_unsaved_ones(cx: &mut TestAp
     assert!(blame.messages[&oid(&second)].contains("second"));
 }
 
+/// Commits `file.txt` with an author and a message in Latin-1 that declare no encoding, as
+/// repositories converted from other systems have them. `git commit` would convert the text.
+fn commit_latin1(directory: &Path) -> String {
+    write(directory, "file.txt", "base\nlatin\n");
+    git(directory, &["add", "file.txt"]);
+    let tree = git(directory, &["write-tree"]);
+    let mut commit = format!("tree {tree}\nparent {}\n", head(directory)).into_bytes();
+    for role in ["author", "committer"] {
+        commit.extend_from_slice(role.as_bytes());
+        commit.extend_from_slice(b" Ren\xe9 <rene@example.com> 1700000000 +0000\n");
+    }
+    commit.extend_from_slice(b"\ncaf\xe9 opened\n");
+    let object = directory.join(".git").join("latin1-commit");
+    fs::write(&object, commit).unwrap();
+    let sha = git(
+        directory,
+        &["hash-object", "-t", "commit", "-w", text(&object)],
+    );
+    git(directory, &["reset", "--soft", &sha]);
+    sha
+}
+
+#[gpui::test]
+async fn blame_survives_a_commit_whose_author_is_not_utf8(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    let base = head(&main);
+    let latin1 = commit_latin1(&main);
+
+    let blame = open(&main, cx)
+        .blame(
+            repo_path("file.txt"),
+            Rope::from("base\nlatin\n"),
+            LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        blame
+            .entries
+            .iter()
+            .map(|entry| (entry.range.clone(), entry.sha, entry.author.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (0..1, oid(&base), Some("Test Author")),
+            (1..2, oid(&latin1), Some("Ren\u{fffd}")),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_head_commit_that_is_not_utf8_is_still_shown(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    let latin1 = commit_latin1(&main);
+
+    let details = open(&main, cx).show("HEAD".to_string()).await.unwrap();
+
+    assert_eq!(details.sha.as_ref(), latin1);
+    assert_eq!(details.author_name.as_ref(), "Ren\u{fffd}");
+    assert_eq!(details.message.trim_end(), "caf\u{fffd} opened");
+}
+
 #[gpui::test]
 async fn blame_of_an_untracked_or_unborn_file_is_empty(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
@@ -2664,6 +2763,46 @@ async fn diff_stats_separate_staged_from_unstaged_changes(cx: &mut TestAppContex
         assert_eq!(
             stat.entries.to_vec(),
             [(repo_path("file.txt"), DiffStat { added, deleted: 0 })]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[allow(clippy::disallowed_methods)]
+async fn a_file_name_that_is_not_utf8_keeps_the_diff_stats_of_other_files(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    let blob = tip(&main, "HEAD:file.txt");
+    // macOS cannot create such a file, but a cloned repository can still contain it.
+    let mut entry = format!("100644,{blob},").into_bytes();
+    entry.extend_from_slice(b"caf\xe9.txt");
+    let added = std::process::Command::new("git")
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(OsStr::from_bytes(&entry))
+        .current_dir(&main)
+        .envs(scenario_git_envs())
+        .status()
+        .unwrap();
+    assert!(added.success());
+    git(&main, &["commit", "-m", "latin1 name"]);
+    write(&main, "file.txt", "base\nmore\n");
+    let repository = open(&main, cx);
+
+    for kind in [DiffStatType::HeadToWorktree, DiffStatType::IndexToWorktree] {
+        let stat = repository.diff_stat(kind, &[]).await.unwrap();
+        assert!(
+            stat.entries.contains(&(
+                repo_path("file.txt"),
+                DiffStat {
+                    added: 1,
+                    deleted: 0
+                }
+            )),
+            "{:?}",
+            stat.entries
         );
     }
 }

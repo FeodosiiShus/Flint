@@ -7,7 +7,7 @@ use git::repository::{
 };
 use git::repository::{RepoPath, split_remote_branch};
 use git::status::{DiffTreeType, FileStatus, StatusCode, TreeDiff, TreeDiffStatus};
-use gpui::{App, AsyncWindowContext, PromptLevel, SharedString, Task, Window};
+use gpui::{App, AsyncWindowContext, PromptLevel, SharedString, Window};
 use project::project_settings::ProjectSettings;
 use regex::Regex;
 use settings::Settings as _;
@@ -179,29 +179,38 @@ pub fn update_branches(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mut current = None;
-    let mut others = Vec::new();
-    for target in targets {
-        match context.find_branch(&target, cx) {
-            Some(branch) if branch.is_head => current = Some(target),
-            _ => others.push(target),
-        }
-    }
-    let saving = if current.is_some() {
-        context.save_documents(cx)
-    } else {
-        Task::ready(())
-    };
+    // A checkout reports its end before the branches are read again, and a branch that is
+    // checked out by now must not be updated like the others.
+    let scanned = context
+        .repository
+        .update(cx, |repository, _| repository.barrier());
     let progress = context.start_progress(UPDATE_BRANCHES_PROGRESS_TITLE, cx);
     window
         .spawn(cx, async move |cx| {
+            scanned.await.log_err();
+            let mut current = None;
+            let mut others = Vec::new();
+            for target in targets {
+                let branch = cx.update(|_, app| context.find_branch(&target, app));
+                match branch.log_err().flatten() {
+                    Some(branch) if branch.is_head => current = Some(target),
+                    _ => others.push(target),
+                }
+            }
+            let saving = if current.is_some() {
+                cx.update(|_, app| context.save_documents(app)).log_err()
+            } else {
+                None
+            };
             if !others.is_empty()
                 && let Err(error) = fast_forward_branches(&context, &others, cx).await
             {
                 notify_failure(&context, "Update failed", &error, cx);
             }
             if current.is_some() {
-                saving.await;
+                if let Some(saving) = saving {
+                    saving.await;
+                }
                 let method = cx.update(|_, app| saved_update_method(app));
                 let result = match method {
                     Ok(method) => update_current_flow(&context, method, cx).await,

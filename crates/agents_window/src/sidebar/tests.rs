@@ -1,12 +1,15 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
-use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, size};
+use gpui::{
+    Bounds, Modifiers, MouseButton, TestAppContext, UpdateGlobal as _, VisualTestContext, point,
+    size,
+};
 use serde_json::{Value, json};
 use workspace::{AgentActivity, AppState};
 
 use super::*;
 use crate::{
-    AgentsWindow, NewAgentSession, SIDEBAR_WIDTH_SAVE_DELAY,
+    AgentsWindow, NewAgentSession, SIDEBAR_WIDTH_SAVE_DELAY, ToggleReview,
     acp::{
         AgentCommand,
         tests::{FakeAgentHandle, FakeLauncher, method},
@@ -1015,6 +1018,139 @@ async fn a_scrolled_project_keeps_its_header_in_view(cx: &mut TestAppContext) {
 
     window.click("sticky-agent-project-/code/app");
     assert_eq!(window.rows(), ["app"], "the sticky header folds too");
+}
+
+/// How often the sidebar, the content, the transcript and the composer were drawn.
+fn render_counts(window: &TestWindow) -> [usize; 4] {
+    window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("a session is shown");
+        let view = session.view.read(cx);
+        [
+            this.sidebar.read(cx).render_count,
+            this.content.read(cx).render_count,
+            view.timeline.read(cx).renders,
+            view.composer_area.read(cx).renders,
+        ]
+    })
+}
+
+fn keep_caret_still(window: &mut TestWindow) {
+    window.cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.editor.cursor_blink = Some(false))
+        })
+    });
+}
+
+fn let_time_pass(window: &mut TestWindow, seconds: u64) {
+    for _ in 0..seconds * 10 {
+        window
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(100));
+        window.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn a_window_with_no_working_agent_draws_nothing(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    bring_window_to_front(&mut window);
+    window.add("/code/app", "first");
+    window.add("/code/lib", "second");
+    window.finish_turn(0);
+    window.finish_turn(1);
+    keep_caret_still(&mut window);
+    // The rows and cards that are new come in, the scrollbars hide.
+    let_time_pass(&mut window, 5);
+
+    let before = render_counts(&window);
+    let_time_pass(&mut window, 20);
+    assert_eq!(render_counts(&window), before);
+}
+
+#[gpui::test]
+async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "works");
+    window.add("/code/app", "is shown");
+    window.finish_turn(1);
+    let_time_pass(&mut window, 5);
+    let agent = window.launcher.agents.lock()[0].clone();
+
+    let before = render_counts(&window);
+    for index in 0..20 {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": format!("line {index}\n")}}),
+        );
+        let_time_pass(&mut window, 1);
+    }
+    assert_eq!(render_counts(&window), before);
+}
+
+#[gpui::test]
+async fn a_closed_session_leaves_nothing_in_memory(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let kept = window.add("/code/app", "stays");
+    let closed = window.add("/code/app", "goes");
+    window.launcher.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+            "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                "path": "/code/app/main.rs", "oldText": "a\n", "newText": "b\n"}]}),
+    );
+    window.launcher.agent().update(
+        "s",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Done, see `main.rs`."}}),
+    );
+    window.finish_turn(1);
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        let view = this
+            .active_session()
+            .expect("a session is shown")
+            .view
+            .clone();
+        view.update(cx, |view, cx| view.toggle_review(&ToggleReview, window, cx));
+    });
+    let_time_pass(&mut window, 2);
+    window.draw();
+    let entities = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("a session is shown");
+        assert_eq!(session.id, closed);
+        let view = session.view.read(cx);
+        [
+            (
+                "thread",
+                gpui::AnyWeakEntity::from(session.thread.downgrade()),
+            ),
+            ("view", gpui::AnyWeakEntity::from(session.view.downgrade())),
+            (
+                "timeline",
+                gpui::AnyWeakEntity::from(view.timeline.downgrade()),
+            ),
+            (
+                "composer area",
+                gpui::AnyWeakEntity::from(view.composer_area.downgrade()),
+            ),
+            (
+                "composer",
+                gpui::AnyWeakEntity::from(view.composer().downgrade()),
+            ),
+        ]
+    });
+
+    window.press("cmd-w");
+    let_time_pass(&mut window, 5);
+    window.draw();
+    assert_eq!(window.active(), Some(kept));
+    for (name, entity) in entities {
+        assert!(!entity.is_upgradable(), "the {name} is still there");
+    }
 }
 
 /// Counts what the sidebar asks for as well as what is drawn: `Markdown` refreshes every window

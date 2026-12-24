@@ -1101,7 +1101,16 @@ struct ChangedFileSource {
     edits: Vec<Arc<FileDiff>>,
     writes: usize,
     waits_for_edits: bool,
-    combined: Vec<ComputedDiff>,
+    /// What the edits come to if they are excerpts of the file; empty if they are whole files.
+    excerpts: Vec<SourceExcerpt>,
+}
+
+/// An excerpt as the agent sent it, or what became of it when later edits touched it.
+#[derive(Clone)]
+struct SourceExcerpt {
+    /// The index of the edit that sent it.
+    edit: usize,
+    combined: Option<ComputedDiff>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -2380,7 +2389,7 @@ impl AgentThread {
 
     /// Applies what the agent sent, then tells of it once: a streamed answer
     /// arrives in many small chunks.
-    fn handle_events(&mut self, events: Vec<AgentEvent>, cx: &mut Context<Self>) {
+    pub(crate) fn handle_events(&mut self, events: Vec<AgentEvent>, cx: &mut Context<Self>) {
         for event in events {
             self.handle_event(event, cx);
         }
@@ -3154,49 +3163,61 @@ impl AgentThread {
                     edits: edits.iter().map(|edit| edit.file.clone()).collect(),
                     writes,
                     waits_for_edits: false,
-                    combined: Vec::new(),
+                    excerpts: Vec::new(),
                 };
                 if Arc::ptr_eq(&first.file, &latest.file) {
                     return Some((first.clone(), source));
                 }
                 let known = known.get(first.path());
                 // Combining excerpts searches all their texts, too slow to repeat for every
-                // file each time the agent touches one.
-                if let Some((diff, known)) = known
+                // file each time the agent touches one, or for the edits already combined.
+                let continued = known.filter(|(_, known)| {
+                    known.edits.len() <= source.edits.len()
+                        && known
+                            .edits
+                            .iter()
+                            .zip(&source.edits)
+                            .all(|(known, edit)| Arc::ptr_eq(known, edit))
+                });
+                if let Some((diff, known)) = continued
                     && !known.waits_for_edits
                     && known.edits.len() == source.edits.len()
-                    && known
-                        .edits
-                        .iter()
-                        .zip(&source.edits)
-                        .all(|(known, edit)| Arc::ptr_eq(known, edit))
                 {
                     if diff.state == DiffState::Pending {
                         pending.push(diff.file.clone());
                     }
-                    source.combined = known.combined.clone();
+                    source.excerpts = known.excerpts.clone();
                     return Some((ComputedDiff::clone(diff), source));
                 }
                 if !are_whole_files(&edits) {
+                    let combined = combined_excerpts(&edits, continued.map(|(_, known)| *known));
                     let mut excerpts = Vec::new();
-                    for (sent, combined) in combined_excerpts(&edits) {
-                        let Some(file) = combined else {
-                            excerpts.push(sent.clone());
+                    for (edit, file) in combined {
+                        let Some(file) = file else {
+                            excerpts.push(ComputedDiff::clone(edits.get(edit)?));
+                            source.excerpts.push(SourceExcerpt {
+                                edit,
+                                combined: None,
+                            });
                             continue;
                         };
                         let excerpt = known
                             .and_then(|(_, source)| {
                                 source
-                                    .combined
+                                    .excerpts
                                     .iter()
-                                    .find(|previous| *previous.file == file)
+                                    .filter_map(|excerpt| excerpt.combined.as_ref())
+                                    .find(|previous| previous.file == file)
                             })
                             .cloned()
-                            .unwrap_or_else(|| ComputedDiff::deferred(file));
+                            .unwrap_or_else(|| ComputedDiff::deferred(Arc::unwrap_or_clone(file)));
                         if excerpt.state == DiffState::Pending {
                             pending.push(excerpt.file.clone());
                         }
-                        source.combined.push(excerpt.clone());
+                        source.excerpts.push(SourceExcerpt {
+                            edit,
+                            combined: Some(excerpt.clone()),
+                        });
                         excerpts.push(excerpt);
                     }
                     let joined = match excerpts.as_slice() {
@@ -3304,7 +3325,8 @@ impl AgentThread {
         let combined = self
             .changed_file_sources
             .iter_mut()
-            .flat_map(|source| &mut source.combined);
+            .flat_map(|source| &mut source.excerpts)
+            .filter_map(|excerpt| excerpt.combined.as_mut());
         for diff in self.changed_files.iter_mut().chain(combined) {
             apply(diff);
         }
@@ -3586,48 +3608,81 @@ fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
     })
 }
 
-fn combined_excerpts<'a>(edits: &[&'a ComputedDiff]) -> Vec<(&'a ComputedDiff, Option<FileDiff>)> {
-    let mut excerpts: Vec<(&ComputedDiff, Option<FileDiff>)> = Vec::new();
-    for edit in edits {
+/// What `edits` of excerpts come to: the index of the edit that sent each excerpt and, if other
+/// edits touched the same place, what became of it. Goes on from `known`, whose edits are the
+/// first of `edits`.
+fn combined_excerpts(
+    edits: &[&ComputedDiff],
+    known: Option<&ChangedFileSource>,
+) -> Vec<(usize, Option<Arc<FileDiff>>)> {
+    let known = known.filter(|known| !known.excerpts.is_empty());
+    let mut excerpts = known
+        .into_iter()
+        .flat_map(|known| &known.excerpts)
+        .filter_map(|excerpt| {
+            let file = match &excerpt.combined {
+                Some(combined) => &combined.file,
+                None => &edits.get(excerpt.edit)?.file,
+            };
+            Some(CombinedExcerpt {
+                edit: excerpt.edit,
+                file: file.clone(),
+                is_combined: excerpt.combined.is_some(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let known_edits = known.map_or(0, |known| known.edits.len());
+    for (index, edit) in edits.iter().enumerate().skip(known_edits) {
         let old_text = edit.file.old_text.as_deref().unwrap_or_default();
-        let mut holders = excerpts.iter().enumerate().filter(|(_, (sent, combined))| {
-            let earlier = combined.as_ref().unwrap_or(&sent.file);
-            !old_text.is_empty() && only_place(&earlier.new_text, old_text).is_some()
+        let mut holders = excerpts.iter().enumerate().filter(|(_, earlier)| {
+            !old_text.is_empty() && only_place(&earlier.file.new_text, old_text).is_some()
         });
         let holder = match (holders.next(), holders.next()) {
             (Some((index, _)), None) => Some(index),
             _ => None,
         };
         match holder.and_then(|index| excerpts.get_mut(index)) {
-            Some((sent, combined)) => {
-                let earlier = combined.as_ref().unwrap_or(&sent.file);
-                *combined = Some(FileDiff {
-                    path: earlier.path.clone(),
-                    old_text: earlier.old_text.clone(),
-                    new_text: earlier.new_text.replacen(old_text, &edit.file.new_text, 1),
+            Some(earlier) => {
+                earlier.file = Arc::new(FileDiff {
+                    path: earlier.file.path.clone(),
+                    old_text: earlier.file.old_text.clone(),
+                    new_text: earlier
+                        .file
+                        .new_text
+                        .replacen(old_text, &edit.file.new_text, 1),
                 });
+                earlier.is_combined = true;
             }
             None => {
                 let absorbing = absorb_excerpts(&mut excerpts, edit);
-                excerpts.push((edit, absorbing));
+                excerpts.push(CombinedExcerpt {
+                    edit: index,
+                    is_combined: absorbing.is_some(),
+                    file: absorbing.map_or_else(|| edit.file.clone(), Arc::new),
+                });
             }
         }
     }
     excerpts
+        .into_iter()
+        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
+        .collect()
 }
 
-fn absorb_excerpts(
-    excerpts: &mut Vec<(&ComputedDiff, Option<FileDiff>)>,
-    edit: &ComputedDiff,
-) -> Option<FileDiff> {
+struct CombinedExcerpt {
+    edit: usize,
+    file: Arc<FileDiff>,
+    is_combined: bool,
+}
+
+fn absorb_excerpts(excerpts: &mut Vec<CombinedExcerpt>, edit: &ComputedDiff) -> Option<FileDiff> {
     let mut old_text = edit.file.old_text.clone()?;
     let mut has_absorbed = false;
     let mut creates = false;
     for index in (0..excerpts.len()).rev() {
-        let Some((sent, combined)) = excerpts.get(index) else {
+        let Some(CombinedExcerpt { file: earlier, .. }) = excerpts.get(index) else {
             continue;
         };
-        let earlier = combined.as_ref().unwrap_or(&sent.file);
         if earlier.new_text.is_empty() || only_place(&old_text, &earlier.new_text).is_none() {
             continue;
         }

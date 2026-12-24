@@ -29,7 +29,7 @@ pub use clock::ReplicaId;
 use collections::{HashMap, hash_map::Entry};
 use encoding_rs::Encoding;
 use file_content::{ByteContent, decode_byte_header};
-use fs::MTime;
+use fs::{ContentDigest, MTime};
 use futures::channel::oneshot;
 use futures_lite::future::yield_now;
 use gpui::{
@@ -108,6 +108,9 @@ pub struct Buffer {
     /// The mtime of the file when this buffer was last loaded from
     /// or saved to disk.
     saved_mtime: Option<MTime>,
+    /// The bytes of the file when this buffer was last loaded from or
+    /// saved to disk, `None` when they are not known.
+    saved_digest: Option<ContentDigest>,
     /// The version vector when this buffer was last loaded from
     /// or saved to disk.
     saved_version: clock::Global,
@@ -1148,6 +1151,7 @@ impl Buffer {
         let tree_sitter_data = TreeSitterData::new(snapshot);
         let mut this = Self {
             saved_mtime,
+            saved_digest: None,
             tree_sitter_data: Arc::new(tree_sitter_data),
             saved_version: buffer.version(),
             autosaved_unformatted_version: None,
@@ -1514,6 +1518,16 @@ impl Buffer {
         self.saved_mtime
     }
 
+    /// Identifies the bytes that the buffer's file had when the buffer was last saved or
+    /// reloaded from disk.
+    pub fn saved_digest(&self) -> Option<ContentDigest> {
+        self.saved_digest
+    }
+
+    pub fn set_saved_digest(&mut self, digest: Option<ContentDigest>) {
+        self.saved_digest = digest;
+    }
+
     /// Returns the character encoding of the buffer's file.
     pub fn encoding(&self) -> &'static Encoding {
         self.encoding
@@ -1713,6 +1727,12 @@ impl Buffer {
             let target_encoding = force_encoding.unwrap_or(current_encoding);
 
             let bytes = load_bytes_task.await?;
+            let (bytes, digest) = cx
+                .background_spawn(futures::future::lazy(move |_| {
+                    let digest = ContentDigest::of_bytes(&bytes);
+                    (bytes, digest)
+                }))
+                .await;
 
             anyhow::ensure!(
                 decode_byte_header(&bytes).1 != ByteContent::Binary,
@@ -1759,6 +1779,7 @@ impl Buffer {
                     }
                     tx.send(transaction).ok();
                     this.has_conflict = false;
+                    this.saved_digest = Some(digest);
                     this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
                 } else {
                     if !diff.edits.is_empty()
@@ -2552,6 +2573,25 @@ impl Buffer {
     /// Marks the buffer as having a conflict regardless of current buffer state.
     pub fn set_conflict(&mut self) {
         self.has_conflict = true;
+    }
+
+    /// Marks the buffer as having a conflict after a save found out that another program changed
+    /// the file. Unlike [`Self::set_conflict`], the views of the buffer are told about it.
+    pub fn conflict_found(&mut self, cx: &mut Context<Self>) {
+        // A conflict that follows from the modification times resolves itself when the user
+        // undoes the edits, which the flag would prevent.
+        if self.has_conflict() {
+            return;
+        }
+        let was_dirty = self.is_dirty();
+        self.has_conflict = true;
+        self.was_changed();
+        self.non_text_state_update_count += 1;
+        if !was_dirty {
+            cx.emit(BufferEvent::DirtyChanged);
+        }
+        cx.emit(BufferEvent::FileHandleChanged);
+        cx.notify();
     }
 
     /// Checks if the buffer and its file have both changed since the buffer

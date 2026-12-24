@@ -33,7 +33,10 @@ use project::{
     search::SearchQuery,
 };
 use rope::TextSummary;
-use rpc::proto::{self, update_view};
+use rpc::{
+    ErrorCode, ErrorExt as _,
+    proto::{self, update_view},
+};
 use settings::Settings;
 use std::{
     any::{Any, TypeId},
@@ -1023,9 +1026,18 @@ impl Item for Editor {
                         )
                     })
                     .collect::<Vec<_>>();
-                project
+                let saved = project
                     .update(cx, |project, cx| project.save_buffers(buffers_to_save, cx))
-                    .await?;
+                    .await;
+                if let Err(error) = &saved
+                    && options.autosave
+                    && error.error_code() == ErrorCode::FileChangedOnDisk
+                {
+                    // The buffer is marked as conflicting now, which stops further autosaves.
+                    log::info!("autosave skipped: {error:#}");
+                    return Ok(());
+                }
+                saved?;
                 if skips_formatting {
                     for (buffer, version) in saved_versions {
                         buffer.update(cx, |buffer, _| {
@@ -2610,13 +2622,14 @@ mod tests {
 
     use super::*;
     use fs::MTime;
-    use gpui::{App, VisualTestContext};
+    use gpui::{App, UpdateGlobal as _, VisualTestContext};
     use language::TestFile;
     use project::{FakeFs, ProjectEntryId};
     use serde_json::json;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::time::Duration;
     use util::{
         path,
         paths::PathWithPosition,
@@ -3595,5 +3608,223 @@ mod tests {
             assert!(buffer.file().is_none());
             assert!(buffer.is_dirty());
         });
+    }
+
+    async fn open_file_saved_after_a_delay(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::AfterDelay {
+                        milliseconds: 500.into(),
+                    });
+                });
+            });
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "file.txt": "original\n" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/dir/file.txt")),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.run_until_parked();
+
+        fs.pause_events();
+        (fs, editor, cx)
+    }
+
+    async fn open_edited_file_changed_by_another_program(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+        let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+        cx.simulate_input("mine ");
+        fs.save(
+            path!("/dir/file.txt").as_ref(),
+            &"written by an agent\n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(
+                !editor.has_conflict(cx),
+                "the write has not been noticed yet"
+            );
+        });
+        (fs, editor, cx)
+    }
+
+    #[gpui::test]
+    async fn test_autosave_keeps_an_external_write_that_was_not_noticed_yet(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n",
+            "autosave must not overwrite the text another program wrote"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(editor.has_conflict(cx));
+        });
+        assert!(
+            !cx.has_pending_prompt(),
+            "autosave doesn't interrupt typing with a question"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_saving_over_an_external_write_that_was_not_noticed_yet_asks_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "cancelling is not an error");
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(editor.has_conflict(cx));
+        });
+
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "mine original\n"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert!(!editor.is_dirty(cx));
+            assert!(!editor.has_conflict(cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_formatting_after_an_autosave_keeps_an_external_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("mine \n", window, cx)
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "mine \n",
+            "the delayed autosave doesn't format"
+        );
+
+        fs.save(
+            path!("/dir/file.txt").as_ref(),
+            &"written by an agent \n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+        cx.deactivate_window();
+        cx.run_until_parked();
+
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent \n",
+            "the file is neither overwritten nor formatted"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine\n");
+            assert!(
+                editor.has_conflict(cx),
+                "the save that follows formatting was refused"
+            );
+        });
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    async fn test_repeated_saves_do_not_conflict_with_each_other(cx: &mut gpui::TestAppContext) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+
+        // The events of these writes are still held back.
+        for (input, expected) in [
+            ("first ", "mine first original\n"),
+            ("second ", "mine first second original\n"),
+        ] {
+            cx.simulate_input(input);
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            assert_eq!(
+                fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+                expected
+            );
+        }
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("trailing space \nno final newline", window, cx)
+        });
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.simulate_input("!");
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "trailing space\nno final newline!\n",
+            "saving formats the file"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert!(!editor.is_dirty(cx));
+            assert!(!editor.has_conflict(cx));
+        });
+
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+        cx.simulate_input("?");
+        editor.read_with(cx, |editor, cx| assert!(!editor.has_conflict(cx)));
     }
 }
