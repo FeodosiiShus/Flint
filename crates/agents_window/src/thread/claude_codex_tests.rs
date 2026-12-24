@@ -67,6 +67,7 @@ fn replaying_agent(
 ) -> Arc<FakeLauncher> {
     let hook: Box<Hook> = Box::new(hook);
     let options = Mutex::new(adapter.new_session["configOptions"].clone());
+    let initial_options = adapter.new_session["configOptions"].clone();
     let replay = Mutex::new(Replay::default());
     let send_part = move |agent: &FakeAgentHandle, replay: &mut Replay| {
         let Some(part) = parts.get(replay.next_part) else {
@@ -91,6 +92,7 @@ fn replaying_agent(
         match method(message) {
             Some("initialize") => agent.respond(id, adapter.initialize.clone()),
             Some("session/new") => {
+                *options.lock() = initial_options.clone();
                 agent.respond(id, adapter.new_session.clone());
                 if let Some(commands) = &adapter.commands {
                     agent.update("session-1", commands.clone());
@@ -1702,5 +1704,41 @@ async fn default_claude_and_codex_modes_are_safe_without_requests(cx: &mut TestA
     assert_eq!(startup_calls(&launcher), ["prompt"]);
     thread.read_with(cx, |thread, _| {
         assert_eq!(mode_value(thread).as_deref(), Some("agent"));
+    });
+}
+
+#[gpui::test]
+async fn clear_keeps_the_approval_mode_and_effort(cx: &mut TestAppContext) {
+    let mut claude = adapter(CLAUDE_SESSION);
+    let mode = config_option_mut(&mut claude.new_session, "mode");
+    mode["currentValue"] = json!("default");
+    mode["options"]
+        .as_array_mut()
+        .expect("mode choices")
+        .push(json!({"value": "bypassPermissions", "name": "Bypass permissions"}));
+    let launcher = replaying_agent(claude, turn(""), |_, _| false);
+    let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.set_option("effort", "high".into(), cx)
+    });
+    cx.run_until_parked();
+
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        startup_calls(&launcher),
+        [
+            "mode=bypassPermissions",
+            "prompt",
+            "effort=high",
+            "effort=high",
+            "mode=bypassPermissions",
+        ]
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(mode_value(thread).as_deref(), Some("bypassPermissions"));
+        assert_eq!(effort(thread), "high");
     });
 }

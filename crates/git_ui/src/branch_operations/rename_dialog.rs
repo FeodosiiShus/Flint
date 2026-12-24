@@ -12,8 +12,8 @@ use workspace::ModalView;
 use super::BranchContext;
 use super::manage::perform_rename;
 use super::new_branch_dialog::{
-    branch_name_editor, branch_name_row, clean_up_branch_name_on_apply,
-    clean_up_typed_name_in_editor, under_branch_name_field,
+    BranchNameProblem, branch_name_editor, branch_name_row, clean_up_branch_name_on_apply,
+    clean_up_typed_name_in_editor, has_lock_suffix, under_branch_name_field,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +34,9 @@ pub fn validate_rename(
     }
     if name.eq_ignore_ascii_case("HEAD") {
         return RenameValidation::Invalid("HEAD is a reserved keyword".to_string());
+    }
+    if has_lock_suffix(&name) {
+        return RenameValidation::Invalid(BranchNameProblem::LockSuffix.message(&name));
     }
     if remote_branches.iter().any(|remote| remote.as_ref() == name) {
         return RenameValidation::Invalid(format!(
@@ -392,6 +395,14 @@ mod tests {
             validate_rename("main", "main", &names(&["main"]), &[]),
             RenameValidation::Invalid("Branch name main already exists".to_string())
         );
+    }
+
+    #[test]
+    fn a_folder_ending_in_lock_is_refused() {
+        assert!(matches!(
+            validate_rename("main", "a.lock/b", &names(&["main"]), &[]),
+            RenameValidation::Invalid(_)
+        ));
     }
 
     #[test]

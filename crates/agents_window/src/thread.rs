@@ -753,6 +753,10 @@ pub struct AgentThread {
     turn_started: Option<(Instant, Option<f64>)>,
     streamed_output_chars: u64,
     pub status: ThreadStatus,
+    /// What the agent was doing when it asked the user something.
+    status_before_approval: Option<ThreadStatus>,
+    /// The id of the user message the last replayed chunk belonged to.
+    user_message_id: Option<String>,
     pub entries: Vec<ThreadEntry>,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
@@ -847,6 +851,8 @@ impl AgentThread {
             turn_started: None,
             streamed_output_chars: 0,
             status: ThreadStatus::Starting,
+            status_before_approval: None,
+            user_message_id: None,
             entries: Vec::new(),
             plan: Vec::new(),
             options: Vec::new(),
@@ -1238,6 +1244,8 @@ impl AgentThread {
         self.restore_effort(cx);
         self.permissions.clear();
         self.cancel_elicitations();
+        // Taken whatever the outcome, so that it cannot silence a later turn's error.
+        let kiro_error_shown = self.take_kiro_turn_error();
         let kiro_usage = self.take_kiro_turn_usage();
         let merge_outcome = match &response {
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
@@ -1280,7 +1288,7 @@ impl AgentThread {
                 }
                 // Kiro already showed why the turn failed; its prompt error
                 // only repeats it as "Internal error".
-                if !self.take_kiro_turn_error() {
+                if !kiro_error_shown {
                     self.entries.push(ThreadEntry::Notice {
                         text: format!("{error:#}").into(),
                         is_error: true,
@@ -1488,14 +1496,14 @@ impl AgentThread {
         else {
             return;
         };
-        let Some(previous) = self.choose(&option_id, value) else {
+        let Some(previous) = self.choose(&option_id, value.clone()) else {
             return;
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                this.finish_option_change(&option_id, previous, result, cx)
+                this.finish_option_change(&option_id, value, previous, result, cx)
             })
         })
         .detach_and_log_err(cx);
@@ -1522,7 +1530,7 @@ impl AgentThread {
             after(self, cx);
             return;
         };
-        let Some(previous) = self.choose(&option_id, value) else {
+        let Some(previous) = self.choose(&option_id, value.clone()) else {
             after(self, cx);
             return;
         };
@@ -1531,7 +1539,7 @@ impl AgentThread {
             let result = request.await;
             this.update(cx, |this, cx| {
                 let succeeded = result.as_ref().is_ok();
-                this.finish_option_change(&option_id, previous, result, cx);
+                this.finish_option_change(&option_id, value, previous, result, cx);
                 if succeeded {
                     after(this, cx);
                 }
@@ -1604,6 +1612,7 @@ impl AgentThread {
     fn finish_option_change(
         &mut self,
         option_id: &str,
+        chosen: SharedString,
         previous: SharedString,
         result: Result<Option<Vec<SessionConfigOption>>>,
         cx: &mut Context<Self>,
@@ -1612,7 +1621,13 @@ impl AgentThread {
             Ok(Some(config_options)) => self.replace_config_options(&config_options),
             Ok(None) => {}
             Err(error) => {
-                self.choose(option_id, previous);
+                let is_still_chosen = self
+                    .options
+                    .iter()
+                    .any(|option| option.id == option_id && option.current == chosen);
+                if is_still_chosen {
+                    self.choose(option_id, previous);
+                }
                 self.push_notice(format!("{error:#}"), true);
             }
         }
@@ -1631,16 +1646,30 @@ impl AgentThread {
             .find(|choice| choice.value == model || choice.name == model)?
             .value
             .clone();
-        if option.current == choice {
+        let option_id = option.id.clone();
+        self.choice_request(option_id, choice, "choosing the model", cx)
+    }
+
+    /// Chooses `value` for an option, unless it is chosen already or not offered.
+    pub(in crate::thread) fn choice_request(
+        &mut self,
+        option_id: SharedString,
+        value: SharedString,
+        purpose: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        let option = self.options.iter().find(|option| option.id == option_id)?;
+        let is_offered =
+            option.choices.is_empty() || option.choices.iter().any(|choice| choice.value == value);
+        if option.current == value || !is_offered {
             return None;
         }
-        let option_id = option.id.clone();
-        let request = self.option_request(option.source, option_id.clone(), choice.clone())?;
-        let previous = self.choose(&option_id, choice)?;
+        let request = self.option_request(option.source, option_id.clone(), value.clone())?;
+        let previous = self.choose(&option_id, value.clone())?;
         Some(cx.spawn(async move |this, cx| {
-            let result = request.await.context("choosing the model");
+            let result = request.await.context(purpose);
             this.update(cx, |this, cx| {
-                this.finish_option_change(&option_id, previous, result, cx)
+                this.finish_option_change(&option_id, value, previous, result, cx)
             })
             .ok();
         }))
@@ -1683,16 +1712,7 @@ impl AgentThread {
             }
             Harness::Omp => return None,
         };
-        let option = self.options.iter().find(|option| option.id == option_id)?;
-        let request = self.option_request(option.source, option_id.clone(), value.clone())?;
-        let previous = self.choose(&option_id, value)?;
-        Some(cx.spawn(async move |this, cx| {
-            let result = request.await.context("choosing the auto-approve mode");
-            this.update(cx, |this, cx| {
-                this.finish_option_change(&option_id, previous, result, cx)
-            })
-            .ok();
-        }))
+        self.choice_request(option_id, value, "choosing the auto-approve mode", cx)
     }
 
     fn permission_mode_option(&self) -> Option<&ThreadOption> {
@@ -1813,8 +1833,7 @@ impl AgentThread {
                     child_session,
                     consent,
                 });
-                self.status = ThreadStatus::NeedsApproval;
-                cx.emit(ThreadEvent::StatusChanged);
+                self.wait_for_approval(cx);
                 self.kiro_auto_approve(cx);
             }
             AgentEvent::Elicitation { request_id, params } => {
@@ -1922,12 +1941,24 @@ impl AgentThread {
             }
             SessionUpdate::UserMessageChunk(chunk) => {
                 if let Some(text) = text_of(&chunk.content) {
+                    let message_id = chunk
+                        .message_id
+                        .as_ref()
+                        .map(|id| id.0.to_string())
+                        .or_else(|| {
+                            let kiro = chunk.meta.as_ref()?.get("kiro")?;
+                            Some(kiro.get("messageId")?.as_str()?.to_string())
+                        });
+                    let starts_message = message_id.is_some()
+                        && self.user_message_id.is_some()
+                        && message_id != self.user_message_id;
                     match self.entries.last_mut() {
-                        Some(ThreadEntry::User { text: existing }) => {
+                        Some(ThreadEntry::User { text: existing }) if !starts_message => {
                             *existing = format!("{existing}{text}").into();
                         }
                         _ => self.entries.push(ThreadEntry::User { text: text.into() }),
                     }
+                    self.user_message_id = message_id;
                 }
                 self.note_kiro_user_message(chunk.meta.as_ref());
             }

@@ -432,6 +432,9 @@ impl AgentThread {
                 this.finish_kiro_switch(resumed, cx);
                 this.requeue(carried_messages);
                 this.run_queued_messages(cx);
+                if reason == ResumeReason::PickUpTerminal && resumed {
+                    this.arm_schedule(cx);
+                }
                 cx.notify();
             })
             .log_err();
@@ -458,6 +461,14 @@ impl AgentThread {
         let previous_id = self.session_id.take();
         let previous_cost = self.cost.take();
         let previous_credits = self.credits.take();
+        // The terminal keeps the model, effort and mode across `/clear`. The model
+        // goes first, since it decides which of the others are offered.
+        let mut previous_choices = self
+            .options
+            .iter()
+            .map(|option| (option.category, option.id.clone(), option.current.clone()))
+            .collect::<Vec<_>>();
+        previous_choices.sort_by_key(|(category, ..)| *category != OptionCategory::Model);
         let previous = self.reset_transcript();
         let previous_title = (self.title.clone(), self.has_agent_title);
         self.title = UNTITLED.into();
@@ -481,7 +492,7 @@ impl AgentThread {
                             .context("reading the session/new response")?;
                     anyhow::Ok((session, raw))
                 });
-            this.update(cx, |this, cx| {
+            let started = this.update(cx, |this, cx| {
                 let started = response.is_ok();
                 match response {
                     Ok((session, raw)) => {
@@ -494,7 +505,6 @@ impl AgentThread {
                         if close && let Some(previous_id) = previous_id {
                             this.close_session(previous_id, cx);
                         }
-                        this.status = ThreadStatus::Idle;
                     }
                     Err(error) => {
                         // The agent goes on with the old session, so the
@@ -509,9 +519,29 @@ impl AgentThread {
                             format!("Could not start a new conversation: {error:#}"),
                             true,
                         );
-                        this.status = ThreadStatus::Idle;
                     }
                 }
+                started
+            });
+            let Some(started) = started.log_err() else {
+                return;
+            };
+            if started {
+                // Still `Starting`, so that messages wait for the choices to apply.
+                for (_, option_id, value) in previous_choices {
+                    let request = this.update(cx, |this, cx| {
+                        this.choice_request(option_id, value, "keeping the choice", cx)
+                    });
+                    let Some(request) = request.log_err() else {
+                        return;
+                    };
+                    if let Some(request) = request {
+                        request.await;
+                    }
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.status = ThreadStatus::Idle;
                 cx.emit(ThreadEvent::StatusChanged);
                 this.finish_kiro_switch(started, cx);
                 this.run_queued_messages(cx);

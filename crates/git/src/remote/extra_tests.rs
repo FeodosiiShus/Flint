@@ -16,6 +16,7 @@ macro_rules! valid_remote_cases {
 
 valid_remote_cases! {
     remote_https_simple: "https://github.com/owner/repo.git" => ("https", Some("github.com"), "/owner/repo.git"),
+    remote_scp_without_username: "github.com:owner/repo.git" => ("ssh", Some("github.com"), "/owner/repo.git"),
     remote_https_with_username: "https://user@github.com/owner/repo.git" => ("https", Some("github.com"), "/owner/repo.git"),
     remote_http_simple: "http://git.example.com/team/repo" => ("http", Some("git.example.com"), "/team/repo"),
     remote_ssh_scheme: "ssh://git@github.com/owner/repo.git" => ("ssh", Some("github.com"), "/owner/repo.git"),

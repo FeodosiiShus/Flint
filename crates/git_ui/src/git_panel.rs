@@ -306,6 +306,8 @@ pub struct GitPanel {
     pending_remote_operation: Option<RemoteOperationKind>,
     amend_pending: bool,
     original_commit_message: Option<String>,
+    /// The commit a pending amend would rewrite.
+    amend_head: Option<SharedString>,
     pending_commit_message_restores: BTreeMap<String, SerializedCommitMessage>,
     signoff_enabled: bool,
     skip_hooks_enabled: bool,
@@ -479,6 +481,7 @@ impl GitPanel {
                 pending_remote_operation: None,
                 amend_pending,
                 original_commit_message,
+                amend_head: None,
                 pending_commit_message_restores,
                 signoff_enabled,
                 skip_hooks_enabled: false,
@@ -1010,10 +1013,16 @@ impl GitPanel {
 
         let recent_sha = head_commit.sha.to_string();
         let detail_task = self.load_commit_details(recent_sha, cx);
+        let version = self.commit_message_buffer(cx).read(cx).version();
         cx.spawn(async move |this, cx| {
             if let Ok(message) = detail_task.await.map(|detail| detail.message) {
                 this.update(cx, |this, cx| {
-                    this.commit_message_buffer(cx).update(cx, |buffer, cx| {
+                    let buffer = this.commit_message_buffer(cx);
+                    // Amend was left, or the message typed over, while the commit loaded.
+                    if !this.amend_pending || buffer.read(cx).has_edits_since(&version) {
+                        return;
+                    }
+                    buffer.update(cx, |buffer, cx| {
                         let start = buffer.anchor_before(0);
                         let end = buffer.anchor_after(buffer.len());
                         buffer.edit([(start..end, message)], None, cx);
@@ -1343,6 +1352,8 @@ impl GitPanel {
                 match result {
                     Ok(None) => {}
                     Ok(Some(prior_commit)) => {
+                        // Leaving amend mode restores the draft, so it has to come first.
+                        this.set_amend_pending(false, cx);
                         this.commit_editor.update(cx, |editor, cx| {
                             editor.set_text(prior_commit.message, window, cx)
                         });
@@ -2165,6 +2176,7 @@ impl GitPanel {
 
     fn update_status_entries(&mut self, cx: &mut Context<Self>) {
         self.active_repository = self.project.read(cx).active_repository(cx);
+        self.abandon_stale_amend(cx);
         self.status_entries.clear();
         self.single_staged_entry = None;
         self.single_tracked_entry = None;
@@ -2607,6 +2619,7 @@ impl GitPanel {
     /// restored, when `value` is `false` and there's a pending amend.
     pub fn set_amend_pending(&mut self, value: bool, cx: &mut Context<Self>) {
         if value && !self.amend_pending {
+            self.amend_head = self.head_sha(cx);
             let current_message = self.commit_message_buffer(cx).read(cx).text();
             self.original_commit_message = if current_message.trim().is_empty() {
                 None
@@ -2614,6 +2627,7 @@ impl GitPanel {
                 Some(current_message)
             };
         } else if !value && self.amend_pending {
+            self.amend_head = None;
             let message = self.original_commit_message.take().unwrap_or_default();
             self.commit_message_buffer(cx).update(cx, |buffer, cx| {
                 let start = buffer.anchor_before(0);
@@ -2625,6 +2639,27 @@ impl GitPanel {
         self.amend_pending = value;
         self.serialize(cx);
         cx.notify();
+    }
+
+    fn head_sha(&self, cx: &App) -> Option<SharedString> {
+        let repository = self.active_repository.as_ref()?.read(cx);
+        Some(repository.head_commit.as_ref()?.sha.clone())
+    }
+
+    /// Leaves amend mode when HEAD is no longer the commit it was started on, as after
+    /// switching branches: confirming would rewrite another commit with its message.
+    fn abandon_stale_amend(&mut self, cx: &mut Context<Self>) {
+        if !self.amend_pending || self.pending_commit.is_some() {
+            return;
+        }
+        let Some(head) = self.head_sha(cx) else {
+            return;
+        };
+        match &self.amend_head {
+            None => self.amend_head = Some(head),
+            Some(amend_head) if *amend_head != head => self.set_amend_pending(false, cx),
+            Some(_) => {}
+        }
     }
 
     pub fn signoff_enabled(&self) -> bool {
@@ -4104,6 +4139,84 @@ mod tests {
             let current_message = panel.commit_message_buffer(cx).read(cx).text();
             assert_eq!(current_message, "");
         });
+    }
+
+    async fn amend_test_panel(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<GitPanel>, VisualTestContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({"project": {".git": {}, "src": {"main.rs": "fn main() {}"}}}),
+        )
+        .await;
+        fs.set_head_for_repo(
+            Path::new(path!("/root/project/.git")),
+            &[("src/main.rs", "fn main() {}".to_string())],
+            "1111111111111111111111111111111111111111",
+        );
+        let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        let panel = workspace.update_in(&mut cx, GitPanel::new);
+        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+        cx.run_until_parked();
+        (fs, panel, cx)
+    }
+
+    fn set_draft(panel: &Entity<GitPanel>, text: &str, cx: &mut VisualTestContext) {
+        panel.update(cx, |panel, cx| {
+            panel
+                .commit_message_buffer(cx)
+                .update(cx, |buffer, cx| buffer.set_text(text, cx));
+        });
+    }
+
+    fn draft(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> String {
+        panel.update(cx, |panel, cx| {
+            panel.commit_message_buffer(cx).read(cx).text()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_amend_is_abandoned_once_head_moves(cx: &mut TestAppContext) {
+        let (fs, panel, mut cx) = amend_test_panel(cx).await;
+        let cx = &mut cx;
+        set_draft(&panel, "my draft", cx);
+        panel.update(cx, |panel, cx| panel.toggle_amend_pending(cx));
+        cx.run_until_parked();
+
+        fs.set_head_for_repo(
+            Path::new(path!("/root/project/.git")),
+            &[("src/main.rs", "fn main() {}".to_string())],
+            "2222222222222222222222222222222222222222",
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+        cx.run_until_parked();
+
+        assert!(!panel.read_with(cx, |panel, _| panel.amend_pending()));
+        assert_eq!(draft(&panel, cx), "my draft");
+    }
+
+    #[gpui::test]
+    async fn test_amend_message_that_loads_late_keeps_the_restored_draft(cx: &mut TestAppContext) {
+        let (_fs, panel, mut cx) = amend_test_panel(cx).await;
+        let cx = &mut cx;
+        set_draft(&panel, "my draft", cx);
+
+        panel.update(cx, |panel, cx| {
+            panel.toggle_amend_pending(cx);
+            panel.toggle_amend_pending(cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(draft(&panel, cx), "my draft");
     }
 
     #[gpui::test]

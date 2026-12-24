@@ -1152,6 +1152,35 @@ async fn uncommit_keeps_the_changes_staged_and_restores_the_message(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn uncommitting_during_an_amend_keeps_the_uncommitted_message(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "one\n", "one");
+    let first = head(&root);
+    commit_file(&root, "a.txt", "two\n", "two");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.set_message("draft");
+    harness.run(git::Amend);
+    harness
+        .wait_for("the last message", |harness| {
+            harness.message().trim() == "two"
+        })
+        .await;
+
+    harness.run(git::Uncommit);
+    harness.wait_for_idle().await;
+    harness
+        .wait_for("amend mode to end", |harness| {
+            !harness
+                .panel
+                .read_with(&harness.cx, |panel, _| panel.amend_pending())
+        })
+        .await;
+
+    assert_eq!(head(&root), first);
+    assert_eq!(harness.message().trim(), "two");
+}
+
+#[gpui::test]
 async fn cancelling_the_uncommit_of_a_pushed_commit_keeps_it(cx: &mut TestAppContext) {
     let (directory, root) = new_repository(cx);
     commit_file(&root, "a.txt", "one\n", "one");
@@ -1328,6 +1357,13 @@ async fn stash_all_with_a_message_takes_everything_and_pop_brings_it_back(cx: &m
         .wait_for_status(&root, &[" M a.txt", "?? untracked.txt"])
         .await;
     assert_eq!(read(&root, "a.txt"), "changed\n");
+    // Pop restores the files before it drops the entry.
+    harness
+        .wait_for("the popped stash to be dropped", |_| {
+            let entry = git_output(&root, &["rev-parse", "--verify", "--quiet", "refs/stash"]);
+            entry.status.code() == Some(1)
+        })
+        .await;
     assert_eq!(stashes(&root), Vec::<String>::new());
 }
 
