@@ -37,7 +37,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Install cargo-mutants
@@ -73,7 +73,7 @@ jobs:
         env:
           MAXIMUM_SHARDS: ${{ steps.load.outputs.maximum-shards }}
         run: |
-          script/ci-mutants plan --base 75f94c1aecac35f33563948c137fcde6945e20bb^1 --maximum-shards "$MAXIMUM_SHARDS" \
+          script/ci-mutants plan --base HEAD^1 --maximum-shards "$MAXIMUM_SHARDS" \
             --previous "${RUNNER_TEMP}/mutant-results.json" \
             --output "${RUNNER_TEMP}/mutants-plan" >> "$GITHUB_OUTPUT"
 
