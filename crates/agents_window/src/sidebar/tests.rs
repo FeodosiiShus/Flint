@@ -1,8 +1,8 @@
-use std::{path::PathBuf, time::Duration};
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, size};
 use serde_json::{Value, json};
-use workspace::AppState;
+use workspace::{AgentActivity, AppState};
 
 use super::*;
 use crate::{
@@ -810,6 +810,36 @@ async fn a_turn_that_ends_unwatched_is_marked_until_the_user_is_back(cx: &mut Te
         .simulate_visibility_change(gpui::WindowVisibility::Visible);
     window.draw();
     assert_eq!(activity(&window, id), None);
+}
+
+#[gpui::test]
+async fn going_through_sessions_with_no_mark_redraws_no_title_bar(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    bring_window_to_front(&mut window);
+    let first = window.add("/code/app", "first");
+    let second = window.add("/code/app", "second");
+    let changes = Rc::new(Cell::new(0));
+    // The title bars of the code windows redraw with each change of the activity.
+    let _subscription = window.cx.update(|_, cx| {
+        let changes = changes.clone();
+        cx.observe_global::<AgentActivity>(move |_| changes.set(changes.get() + 1))
+    });
+
+    window.click(&format!("agent-session-row-{first}"));
+    assert_eq!(window.active(), Some(first));
+    window.cx.deactivate_window();
+    bring_window_to_front(&mut window);
+    assert_eq!(changes.get(), 0);
+
+    window.finish_turn(1);
+    assert_eq!(
+        activity(&window, second),
+        Some(ui::ActivityIndicatorKind::Completed)
+    );
+    changes.set(0);
+    window.click(&format!("agent-session-row-{second}"));
+    assert_eq!(activity(&window, second), None);
+    assert_eq!(changes.get(), 1);
 }
 
 #[gpui::test]

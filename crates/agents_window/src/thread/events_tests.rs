@@ -1028,6 +1028,39 @@ async fn a_tool_is_read_once_for_each_update(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+async fn an_edit_leaves_the_diffs_of_other_files_alone(cx: &mut TestAppContext) {
+    let excerpt = |id: &str, old_text: &str, new_text: &str| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Edit", "kind": "edit",
+            "status": "completed", "content": [{"type": "diff", "path": "/code/app/main.rs",
+                "oldText": old_text, "newText": new_text}]})
+    };
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "hello", cx);
+    update(&launcher, excerpt("1", "one\n", "1\n"), cx);
+    update(&launcher, excerpt("2", "two\n", "2\nnew\n"), cx);
+    let main = thread.read_with(cx, |thread, _| thread.changed_diffs()[0].clone());
+    assert_eq!((main.added, main.removed), (3, 2));
+
+    update(&launcher, edit("other", "completed", "b\n"), cx);
+    thread.read_with(cx, |thread, _| {
+        let [kept, other] = thread.changed_diffs() else {
+            panic!("two files changed: {:?}", thread.changed_diffs());
+        };
+        assert!(Arc::ptr_eq(&kept.file, &main.file));
+        assert!(Arc::ptr_eq(&kept.lines, &main.lines));
+        assert_eq!((other.added, other.removed), (1, 1));
+    });
+
+    update(&launcher, excerpt("3", "1\n", "first\n1\n"), cx);
+    thread.read_with(cx, |thread, _| {
+        let main = &thread.changed_diffs()[0];
+        assert_eq!((main.added, main.removed), (4, 2));
+        assert_eq!(main.state, DiffState::Ready);
+    });
+}
+
 const REPLAYED: usize = 10_000;
 
 /// An agent whose stored session holds [`REPLAYED`] entries, each an edit of
