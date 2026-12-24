@@ -1732,8 +1732,8 @@ async fn clear_keeps_the_approval_mode_and_effort(cx: &mut TestAppContext) {
             "mode=bypassPermissions",
             "prompt",
             "effort=high",
-            "effort=high",
             "mode=bypassPermissions",
+            "effort=high",
         ]
     );
     thread.read_with(cx, |thread, _| {

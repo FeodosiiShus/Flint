@@ -1666,7 +1666,7 @@ mod design_pixels {
     use gpui::{Hsla, Rgba};
     use ui::ActiveTheme as _;
 
-    use super::super::ui_script::{FilmVerdict, changed_pixels, film_verdict};
+    use super::super::ui_script::{FilmVerdict, changed_pixels, color_distance, film_verdict};
     use super::*;
 
     const FRAME: Duration = Duration::from_millis(16);
@@ -1743,7 +1743,7 @@ mod design_pixels {
             .map(|last| {
                 frames
                     .iter()
-                    .map(|frame| changed_percent(frame, last))
+                    .map(|frame| color_distance(frame, last))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();

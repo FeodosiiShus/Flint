@@ -1537,19 +1537,8 @@ async fn queued_messages_keep_their_own_images(cx: &mut TestAppContext) {
         [
             json!([text_block("first")]),
             json!([text_block("the header"), image_block("b25l")]),
+            json!([text_block("the footer"), image_block("dHdv")]),
         ]
-    );
-    let second = requests(&launcher, "session/prompt")
-        .last()
-        .map(|request| request["id"].clone())
-        .expect("the queued message runs");
-    launcher
-        .agent()
-        .respond(&second, json!({"stopReason": "end_turn"}));
-    cx.run_until_parked();
-    assert_eq!(
-        prompt_blocks_sent(&launcher, "session/prompt").last(),
-        Some(&json!([text_block("the footer"), image_block("dHdv")]))
     );
 }
 
@@ -4024,5 +4013,9 @@ async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
                 .map(|model| model.current.as_ref()),
             Some("claude-opus")
         );
+        assert!(matches!(
+            thread.entries.last(),
+            Some(ThreadEntry::Notice { text, is_error: true }) if text.contains("not available")
+        ));
     });
 }

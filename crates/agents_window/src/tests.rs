@@ -3654,7 +3654,13 @@ pub(crate) mod window {
             },
         ));
         let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
-        let failed = add_session(&view, Harness::KiroCli, "start", &mut cx);
+        let session_id = add_session(&view, Harness::KiroCli, "start", &mut cx);
+        let failed_thread = view.read_with(&cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .thread
+                .entity_id()
+        });
         view.update_in(&mut cx, |this, window, cx| {
             let session = this.active_session().expect("a session is active");
             let composer = session
@@ -3675,7 +3681,12 @@ pub(crate) mod window {
 
         view.read_with(&cx, |this, cx| {
             let session = this.active_session().expect("a session is active");
-            assert_ne!(session.id, failed, "the session was started again");
+            assert_eq!(session.id, session_id, "it is the same session");
+            assert_ne!(
+                session.thread.entity_id(),
+                failed_thread,
+                "the agent was started again"
+            );
             assert_eq!(
                 session.view.read(cx).composer_area.read(cx).draft(cx).text,
                 "and add tests"

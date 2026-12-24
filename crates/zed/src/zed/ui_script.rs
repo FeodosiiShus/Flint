@@ -480,6 +480,9 @@ const FILM_APPEARANCE_PERCENT: f64 = 0.5;
 /// A frame after the surface appeared that changes this much, in percent, is a flicker: the
 /// surface was shown before it was final.
 const FILM_FLICKER_PERCENT: f64 = 0.3;
+/// A moving surface that ends up this much further from its final form than in the frame before,
+/// in [`color_distance`], flickers. A panel of text that goes blank for a frame is about 1.
+const FILM_RETREAT_DISTANCE: f64 = 0.02;
 
 async fn film_active_window(
     name: &str,
@@ -522,10 +525,7 @@ async fn film_active_window(
         .last()
         .map(|last| {
             film.iter()
-                .map(|image| {
-                    changed_pixels(image, last) as f64 * 100.
-                        / (image.width() as f64 * image.height() as f64)
-                })
+                .map(|image| color_distance(image, last))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -563,7 +563,7 @@ pub(super) enum FilmVerdict {
 
 /// Whether the surface a film shows reached its final form without a flicker, from how much of
 /// the window each frame changed from the one before (`changes`) and from the last frame
-/// (`distances_to_final`), in percent.
+/// (`distances_to_final`, see [`color_distance`]).
 ///
 /// A surface that does not move has to appear in its final form, so anything that changes after
 /// it appeared is a flicker. A surface that moves in fades and travels for a few frames, but each
@@ -585,7 +585,7 @@ pub(super) fn film_verdict(
             .windows(2)
             .enumerate()
             .skip(appeared)
-            .filter(|(_, pair)| pair[1] > pair[0] + FILM_FLICKER_PERCENT)
+            .filter(|(_, pair)| pair[1] > pair[0] + FILM_RETREAT_DISTANCE)
             .map(|(index, pair)| (index + 2, pair[1]))
             .collect::<Vec<_>>()
     } else {
@@ -606,7 +606,7 @@ pub(super) fn film_verdict(
     let settled = if moving {
         distances_to_final
             .iter()
-            .position(|percent| *percent < FILM_FLICKER_PERCENT)
+            .position(|distance| *distance < FILM_RETREAT_DISTANCE)
             .unwrap_or(appeared)
     } else {
         appeared
@@ -615,6 +615,22 @@ pub(super) fn film_verdict(
         appeared: appeared + 1,
         settled: settled.max(appeared) + 1,
     }
+}
+
+/// How far two images are apart: the mean difference of their colours, in percent of the largest
+/// possible one. A count of changed pixels would grow while one surface fades out over another,
+/// since both show at once, but this shrinks with every step of the fade.
+pub(super) fn color_distance(image: &image::RgbaImage, other: &image::RgbaImage) -> f64 {
+    if image.dimensions() != other.dimensions() {
+        return 100.;
+    }
+    let difference = image
+        .as_raw()
+        .iter()
+        .zip(other.as_raw())
+        .map(|(first, second)| u64::from(first.abs_diff(*second)))
+        .sum::<u64>();
+    difference as f64 * 100. / (image.as_raw().len().max(1) as f64 * f64::from(u8::MAX))
 }
 
 pub(super) fn changed_pixels(previous: &image::RgbaImage, image: &image::RgbaImage) -> usize {
@@ -710,6 +726,40 @@ mod film_tests {
             },
             "a frame that is further from the final form than the one before is a flicker"
         );
+    }
+
+    #[test]
+    fn a_fade_over_other_content_only_ever_comes_closer() {
+        let text_at = |columns: &[u32], alpha: f64| {
+            image::RgbaImage::from_fn(100, 10, |x, _| {
+                let shade = if columns.contains(&x) {
+                    (255. - 255. * alpha) as u8
+                } else {
+                    255
+                };
+                image::Rgba([shade, shade, shade, 255])
+            })
+        };
+        // A panel's text goes while the editor's text comes in under it.
+        let frame = |fade: f64| {
+            let mut image = text_at(&[10, 11, 12], fade);
+            for (x, y, pixel) in text_at(&[50, 51], 1. - fade).enumerate_pixels() {
+                if pixel.0[0] < 255 {
+                    image.put_pixel(x, y, *pixel);
+                }
+            }
+            image
+        };
+        let last = frame(0.);
+        let distances = [1., 0.8, 0.5, 0.2, 0.]
+            .map(|fade| color_distance(&frame(fade), &last))
+            .to_vec();
+        assert!(
+            distances.windows(2).all(|pair| pair[1] < pair[0]),
+            "{distances:?}"
+        );
+        let blank = image::RgbaImage::from_pixel(100, 10, image::Rgba([0, 0, 0, 255]));
+        assert!(color_distance(&blank, &last) > distances.first().copied().unwrap_or(100.));
     }
 
     #[test]

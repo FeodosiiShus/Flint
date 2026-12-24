@@ -952,6 +952,9 @@ struct PendingChoice {
     /// The last value the agent is known to run, to return to when it
     /// refuses this one.
     previous: SharedString,
+    /// The agent has taken a newer value for the option, so the answer to
+    /// this one no longer changes what is chosen.
+    superseded: bool,
 }
 
 pub struct AgentThread {
@@ -1893,6 +1896,7 @@ impl AgentThread {
             option_id,
             value,
             previous,
+            superseded: false,
         });
         Some((self.option_changes, request))
     }
@@ -1971,6 +1975,13 @@ impl AgentThread {
         };
         let choice = self.pending_choices.remove(index);
         let succeeded = result.is_ok();
+        if succeeded {
+            for older in &mut self.pending_choices {
+                if older.change < change && older.option_id == choice.option_id {
+                    older.superseded = true;
+                }
+            }
+        }
         match result {
             Ok(Some(config_options)) => self.replace_config_options(&config_options),
             Ok(None) => {}
@@ -1978,11 +1989,13 @@ impl AgentThread {
                 match self
                     .pending_choices
                     .iter_mut()
-                    .find(|newer| newer.option_id == choice.option_id)
+                    .find(|newer| newer.change > change && newer.option_id == choice.option_id)
                 {
                     Some(newer) => newer.previous = choice.previous,
                     None => {
-                        self.choose(&choice.option_id, choice.previous);
+                        if !choice.superseded {
+                            self.choose(&choice.option_id, choice.previous);
+                        }
                     }
                 }
                 self.push_notice(format!("{error:#}"), true);
@@ -2595,6 +2608,7 @@ impl AgentThread {
         let newer_choices = self
             .pending_choices
             .iter()
+            .filter(|choice| !choice.superseded)
             .map(|choice| (choice.option_id.clone(), choice.value.clone()))
             .collect::<Vec<_>>();
         for (option_id, value) in newer_choices {

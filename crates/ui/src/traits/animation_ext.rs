@@ -100,8 +100,8 @@ mod tests {
         }
         assert_eq!(
             cx.update(|window, cx| window.simulate_next_frame(cx)),
-            0,
-            "no spinner asks for a redraw on every frame"
+            1,
+            "only the tick the snakes share, which moves their dots without a redraw"
         );
         renders.set(0);
         for _ in 0..200 {
