@@ -59,12 +59,14 @@ Tests that need macOS are listed in the `macos` profile of [`.config/nextest.tom
 
 ### Performance and memory
 
-The "Performance and memory" job opens, edits and scrolls large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). It fails when:
+Pull requests open, edit and scroll large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
-- the interface thread needs over 10% more processor instructions for one of them than on the base branch;
-- opening and closing an editor again and again keeps more and more memory.
+- the interface thread needs over 10% more processor instructions for one of them than on the base branch ("Performance", one job for each scenario);
+- opening and closing an editor again and again keeps more and more memory ("Editor memory").
 
-Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of every scenario are in the summary of the run. When a change is slower on purpose, say why in the pull request.
+Both versions of a scenario run on the same machine, because the number of instructions also depends on the processor.
+
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of its job. When a change is slower on purpose, say why in the pull request.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
 

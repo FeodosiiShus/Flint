@@ -57,6 +57,10 @@ UNCHECKED_SUFFIXES = (".md",)
 
 DYLINT_PACKAGE = "title_bar"
 PERFORMANCE_PACKAGE = "performance_checks"
+BENCHMARKS = REPOSITORY_ROOT / "crates" / PERFORMANCE_PACKAGE / "benches" / "foreground.rs"
+BENCHMARK_GROUP = re.compile(
+    r"library_benchmark_group!\(\s*name = (\w+),\s*benchmarks = \[([^\]]*)\]"
+)
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
 
 SOURCE_BYTES_PER_COMPILE_SECOND = 29_000
@@ -343,6 +347,18 @@ def affected_packages(changes: ChangeSet, workspace: Workspace) -> set[str]:
     return workspace.with_dependents(changes.packages)
 
 
+def benchmark_scenarios() -> list[str]:
+    scenarios = [
+        f"{group}::{function.strip()}"
+        for group, functions in BENCHMARK_GROUP.findall(BENCHMARKS.read_text(encoding="utf-8"))
+        for function in functions.split(",")
+        if function.strip()
+    ]
+    if not scenarios:
+        sys.exit(f"error: found no library_benchmark_group! in {BENCHMARKS}")
+    return scenarios
+
+
 def list_macos_packages(base: str | None) -> None:
     workspace = load_workspace()
     affected = affected_packages(changes_since(base, workspace), workspace)
@@ -369,9 +385,10 @@ def plan(base: str | None, timings_path: Path | None) -> None:
         report(f"shard {shard.name} (~{shard.seconds:.0f}s): {' '.join(shard.packages)}")
 
     matrix = json.dumps([shard.matrix_entry() for shard in shards], separators=(",", ":"))
+    scenarios = benchmark_scenarios() if PERFORMANCE_PACKAGE in affected else []
     print(f"rust={json.dumps(full or bool(affected))}")
     print(f"dylint={json.dumps(full or changes.lints or DYLINT_PACKAGE in affected)}")
-    print(f"performance={json.dumps(PERFORMANCE_PACKAGE in affected)}")
+    print(f"performance={json.dumps(scenarios, separators=(',', ':'))}")
     print(f"shards={matrix}")
 
 
