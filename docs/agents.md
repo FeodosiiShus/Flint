@@ -30,7 +30,7 @@ If Flint says that Claude Code or Codex was not found although it is installed, 
 
 The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
 
-`⌘N` starts the next session with the folder and the agent of the one you were in. Choose others on the page if you want them.
+`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. Choose others on the page if you want them.
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
 
