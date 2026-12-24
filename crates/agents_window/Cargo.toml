@@ -55,6 +55,7 @@ util.workspace = true
 which.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 db = { workspace = true, features = ["test-support"] }
