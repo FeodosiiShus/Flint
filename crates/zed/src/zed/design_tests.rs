@@ -903,6 +903,70 @@ fn a_clicked_changes_row_opens_its_diff() {
     });
 }
 
+#[track_caller]
+fn close_every_item(project: &mut Project) {
+    let open_items = |project: &mut Project| {
+        project.workspace.read_with(&project.cx, |workspace, cx| {
+            workspace.active_pane().read(cx).items_len()
+        })
+    };
+    let opened = open_items(project);
+    assert!(opened > 0, "there is an item to close");
+    for _ in 0..opened {
+        close_active_item(project);
+    }
+    assert_eq!(open_items(project), 0, "every item closes");
+}
+
+async fn open_and_close_every_surface(project: &mut Project) {
+    for relative in ["long_a.txt", "long_b.txt"] {
+        open_file(project, relative).await;
+    }
+    close_every_item(project);
+    focus_panel::<git_ui::changes_panel::ChangesPanel>(project);
+    settle(project);
+    for changed_note in 0..3 {
+        click(
+            project,
+            &format!("git_changes_entry_notes-{changed_note:02}.txt"),
+        );
+        close_every_item(project);
+    }
+    focus_panel::<project_panel::ProjectPanel>(project);
+    settle(project);
+    open_branches_popup(project);
+    open_ref_menu(project);
+    dismiss_popups(project);
+    dispatch(project, zed_actions::command_palette::Toggle);
+    dismiss_popups(project);
+    for button in ["title_bar_search_field", "tool_window_more_button"] {
+        click(project, button);
+        dismiss_popups(project);
+    }
+    project.workspace.update(&mut project.cx, |workspace, cx| {
+        workspace.forget_last_picker(cx)
+    });
+    close_all(project);
+}
+
+#[test]
+fn closed_files_diffs_and_popups_are_released() {
+    run_design_test(async |cx| {
+        let (mut project, _) = open_design_project(cx).await;
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        for _ in 0..2 {
+            open_and_close_every_surface(&mut project).await;
+        }
+        let alive_before = project.cx.update(|_, cx| cx.leak_detector_snapshot());
+        for _ in 0..3 {
+            open_and_close_every_surface(&mut project).await;
+        }
+        project
+            .cx
+            .update(|_, cx| cx.assert_no_new_leaks(&alive_before));
+    });
+}
+
 #[test]
 fn dragging_a_resize_handle_resizes_its_tool_window() {
     run_design_test(async |cx| {
