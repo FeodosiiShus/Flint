@@ -1069,6 +1069,91 @@ mod tests {
         assert_batch_requests(&fs, operation, Some(fs::FakeGitOperation::Commit), true);
     }
 
+    fn commit_message(
+        workspace: &gpui::Entity<workspace::Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> gpui::Entity<language::Buffer> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .panel::<GitPanel>(cx)
+                .expect("git panel")
+                .read(cx)
+                .commit_message_buffer(cx)
+        })
+    }
+
+    async fn finish_conflict_commit_over_a_draft(
+        cx: &mut gpui::TestAppContext,
+        finish: impl FnOnce(&gpui::Entity<workspace::Workspace>, &mut gpui::VisualTestContext),
+    ) -> String {
+        let (_fs, workspace, _, task, mut cx) =
+            batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
+        let buffer = commit_message(&workspace, &mut cx);
+        buffer.update(&mut cx, |buffer, cx| buffer.set_text("My draft", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(&cx, |buffer, _| buffer.text()),
+            "Change\n\nBody"
+        );
+        finish(&workspace, &mut cx);
+        task.await;
+        cx.run_until_parked();
+        buffer.read_with(&cx, |buffer, _| buffer.text())
+    }
+
+    #[gpui::test]
+    async fn the_draft_message_is_back_after_a_conflict_commit(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        let message = finish_conflict_commit_over_a_draft(cx, |workspace, cx| {
+            let modal = workspace
+                .read_with(cx, |workspace, cx| {
+                    workspace.active_modal::<CommitModal>(cx)
+                })
+                .expect("conflict commit modal");
+            modal.update_in(cx, |modal, window, cx| {
+                modal.focus_handle(cx).focus(window, cx);
+                window.dispatch_action(Box::new(git::Commit), cx);
+            });
+        })
+        .await;
+        assert_eq!(message, "My draft");
+    }
+
+    #[gpui::test]
+    async fn the_draft_message_is_back_after_a_cancelled_conflict_commit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let message = finish_conflict_commit_over_a_draft(cx, |workspace, cx| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.hide_modal(window, cx);
+            });
+        })
+        .await;
+        assert_eq!(message, "My draft");
+    }
+
+    #[gpui::test]
+    async fn conflict_commit_keeps_its_message_when_an_amend_was_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_fs, workspace, _, _task, mut cx) =
+            batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
+        let buffer = commit_message(&workspace, &mut cx);
+        buffer.update(&mut cx, |buffer, cx| buffer.set_text("My draft", cx));
+        workspace.update_in(&mut cx, |workspace, _, cx| {
+            workspace
+                .panel::<GitPanel>(cx)
+                .expect("git panel")
+                .update(cx, |panel, cx| panel.set_amend_pending(true, cx));
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            buffer.read_with(&cx, |buffer, _| buffer.text()),
+            "Change\n\nBody"
+        );
+    }
+
     #[gpui::test]
     async fn batch_does_not_continue_when_conflict_commit_is_cancelled(
         cx: &mut gpui::TestAppContext,

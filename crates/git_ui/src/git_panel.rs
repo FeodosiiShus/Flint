@@ -3449,6 +3449,52 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_pull_request_is_opened_in_the_repository_the_branch_was_pushed_to(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(git_hosting_providers::init);
+        let (fs, _, workspace, panel, mut cx) =
+            setup_git_panel_with_changes(cx, json!({ ".git": {}, "file": "content\n" }), &[]).await;
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.add_panel(panel.clone(), window, cx)
+        });
+        let dot_git = Path::new(path!("/project/.git"));
+        fs.set_remote_for_repo(dot_git, "origin", "https://github.com/parent/repo.git");
+        fs.set_remote_for_repo(dot_git, "fork", "https://github.com/me/repo.git");
+        fs.set_branch_name(dot_git, Some("topic"));
+        fs.with_git_state(dot_git, true, |state| {
+            state.refs.insert(
+                "refs/remotes/fork/topic".to_string(),
+                "1111111111111111111111111111111111111111".to_string(),
+            );
+            state.upstreams.insert(
+                "topic".to_string(),
+                Upstream {
+                    slashed_remote: None,
+                    ref_name: "refs/remotes/fork/topic".into(),
+                    tracking: UpstreamTracking::Tracked(git::repository::UpstreamTrackingStatus {
+                        ahead: 0,
+                        behind: 0,
+                    }),
+                },
+            );
+        })
+        .expect("fake repository should exist");
+        await_git_panel_entries(&panel, &mut cx).await;
+        cx.run_until_parked();
+
+        cx.dispatch_action(zed_actions::git::CreatePullRequest);
+        cx.run_until_parked();
+
+        let url = cx.opened_url().expect("the pull request page is opened");
+        assert!(
+            url.starts_with("https://github.com/me/repo/"),
+            "opened {url}"
+        );
+    }
+
+    #[gpui::test]
     async fn test_uncommit_is_ignored_while_a_commit_is_running(cx: &mut TestAppContext) {
         init_test(cx);
         let (fs, _, _, panel, mut cx) = setup_git_panel_with_changes(
