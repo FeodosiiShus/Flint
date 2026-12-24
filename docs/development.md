@@ -136,7 +136,7 @@ script/ci-watch build
 
 It starts the "Build macOS" workflow on `main`, waits for it, and starts it again when GitHub has no Mac runner. The workflow takes the same steps as `script/publish-mac` and publishes the same release. You can also start it under Actions → Build macOS → Run workflow.
 
-`script/ci-watch build --ref <branch>` builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`.
+`script/ci-watch build --ref <branch>` builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`. A branch gets both even when one of the macOS tests fails; from `main` nothing is published then.
 
 ### The signing certificate
 

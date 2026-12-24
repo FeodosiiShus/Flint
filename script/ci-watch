@@ -35,7 +35,8 @@ MAXIMUM_EXCERPT_LINES = 120
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
-ERROR_LINE = re.compile(r"^\s*error(\[|:)|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
+PASSED_TEST = re.compile(r"^\s*PASS \[")
+ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
 
 
 class State(enum.Enum):
@@ -87,6 +88,7 @@ def build_state(run, jobs, now):
 
 def failure_excerpt(log):
     lines = [ANSI_ESCAPE.sub("", LOG_TIMESTAMP.sub("", line)) for line in log.splitlines()]
+    lines = [line for line in lines if not PASSED_TEST.match(line)]
     for start, line in enumerate(lines):
         if line.startswith("=== Failure summary"):
             for end in range(start, len(lines)):
@@ -98,9 +100,9 @@ def failure_excerpt(log):
     if not errors:
         return "\n".join(lines[-MAXIMUM_EXCERPT_LINES:])
     process_errors = [index for index in errors if lines[index].startswith("##[error]")]
-    end = (process_errors or errors)[0] + 1
-    start = max(min(errors[0], end - 1), end - MAXIMUM_EXCERPT_LINES)
-    return "\n".join(lines[start:end])
+    end = process_errors[0] + 1 if process_errors else len(lines)
+    start = min(errors[0], end - 1)
+    return "\n".join(lines[start:end][:MAXIMUM_EXCERPT_LINES])
 
 
 def say(message):

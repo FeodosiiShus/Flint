@@ -111,6 +111,14 @@ class ExcerptTest(unittest.TestCase):
         self.assertIn("src/a.rs:1:1", excerpt)
         self.assertNotIn("cleanup", excerpt)
 
+    def test_leaves_out_the_tests_that_passed(self):
+        lines = ["        FAIL [   1.0s] (1/300) engine starts", "     engine: no fuel"]
+        lines += [f"        \x1b[32mPASS\x1b[0m [   0.1s] ({index}/300) engine other" for index in range(2, 301)]
+        lines += ["error: test run failed", "##[error]Process completed with exit code 100."]
+        excerpt = ci_watch.failure_excerpt("\n".join(lines))
+        self.assertIn("engine: no fuel", excerpt)
+        self.assertNotIn("PASS", excerpt)
+
 
 if __name__ == "__main__":
     unittest.main()
