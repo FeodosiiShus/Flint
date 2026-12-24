@@ -120,7 +120,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn(
             "Result: passed, commit aaaaaaa (the latest commit of topic), run 1, attempt 1", output
         )
-        self.assertIn(f"Next: merge with sha={OLD}", output)
+        self.assertIn(f"Next: script/ci-watch merge <pull request> merges commit {OLD}", output)
 
     def test_a_failure_shows_the_log_and_the_next_step(self):
         state, output = self.checks([(run(), [job("Clippy", conclusion="failure")])])
@@ -182,6 +182,58 @@ class ReportTest(unittest.TestCase):
         self.assertIn("topic is at bbbbbbb on GitHub.", output)
         self.assertIn("Checks: failed, commit aaaaaaa (OUT OF DATE, topic is now at bbbbbbb)", output)
         self.assertIn("failed: Clippy; 0 passed; 0 running; 1 waiting for a runner", output)
+
+
+class MergeTest(unittest.TestCase):
+    def merge(self, run_, state="open", draft=False, base="main"):
+        pull = {
+            "state": state,
+            "draft": draft,
+            "base": {"ref": base},
+            "head": {"sha": NEW, "ref": "topic"},
+        }
+        merges = []
+
+        def github(*arguments):
+            path = next(argument for argument in arguments if argument.startswith("repos/"))
+            if path.endswith("/merge"):
+                merges.append(arguments)
+                return json.dumps({"sha": "c" * 40})
+            if "/pulls/" in path:
+                return json.dumps(pull)
+            self.assertIn(f"head_sha={NEW}", path)
+            return json.dumps({"workflow_runs": [run_] if run_ else []})
+
+        merged, output = watch(lambda repository: repository.merge(5), github)
+        return merged, merges, output
+
+    def test_merges_exactly_the_commit_whose_checks_passed(self):
+        merged, merges, output = self.merge(run("completed", "success", commit=NEW))
+        self.assertTrue(merged)
+        self.assertEqual(len(merges), 1)
+        self.assertIn(f"sha={NEW}", merges[0])
+        self.assertIn("merged #5", output)
+
+    def test_never_merges_without_green_checks_of_the_latest_commit(self):
+        for run_ in (
+            None,
+            run("queued"),
+            run("in_progress"),
+            run("completed", "failure"),
+            run("completed", "cancelled"),
+        ):
+            merged, merges, output = self.merge(run_)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("not merged", output)
+
+    def test_never_merges_a_closed_pull_request_a_draft_or_another_base(self):
+        green = run("completed", "success", commit=NEW)
+        for options in ({"state": "closed"}, {"draft": True}, {"base": "release"}):
+            merged, merges, output = self.merge(green, **options)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("not merged", output)
 
 
 class BuildTest(unittest.TestCase):
