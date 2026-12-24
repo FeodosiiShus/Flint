@@ -420,14 +420,26 @@ jobs:
           SUMMARY_LOG_NAME: nextest.log
         run: python3 script/ci-failure-summary.py
 
+      # A report that is downloaded alone gets no folder, so its files have to name the shard.
+      - name: Number the test report
+        if: ${{ !cancelled() }}
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/report"
+          if [ -f target/nextest/ci/junit.xml ]; then
+            cp target/nextest/ci/junit.xml "${RUNNER_TEMP}/report/junit-${SHARD_INDEX}.xml"
+          fi
+          if [ -f target/nextest/ci/exit-code ]; then
+            cp target/nextest/ci/exit-code "${RUNNER_TEMP}/report/exit-code-${SHARD_INDEX}"
+          fi
+
       - name: Upload test report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: junit-${{ strategy.job-index }}
-          path: |
-            target/nextest/ci/junit.xml
-            target/nextest/ci/exit-code
+          path: ${{ runner.temp }}/report
           retention-days: 1
           overwrite: true
 
