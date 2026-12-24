@@ -39,8 +39,8 @@ jobs:
           SHA: ${{ github.sha }}
         run: script/publish-mac-release --check "${SHA}"
 
-  test:
-    name: Run macOS tests
+  build:
+    name: Build and test aarch64-apple-darwin
     needs: version
     runs-on: macos-26
     timeout-minutes: 120
@@ -52,33 +52,23 @@ jobs:
 
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
+        with:
+          cache-key: macos
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install cargo-nextest
+      - name: Install cargo-about and cargo-nextest
         uses: taiki-e/install-action@v2
         with:
-          tool: nextest
+          tool: cargo-about@0.8.2,nextest
 
-      - name: Run the tests that need macOS
-        run: |
-          rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
-          script/local-ci-tests --macos --all
-
-  build:
-    name: Build aarch64-apple-darwin
-    needs: version
-    runs-on: macos-26
-    timeout-minutes: 120
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
+      - name: Import the signing certificate
+        env:
+          FLINT_SIGNING_CERTIFICATE: ${{ secrets.FLINT_SIGNING_CERTIFICATE }}
+          FLINT_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.FLINT_SIGNING_CERTIFICATE_PASSWORD }}
+        run: script/import-signing-certificate
 
       - name: Bundle app
-        run: script/bundle-mac
+        run: script/bundle-mac -s
 
       - name: Verify document icon
         run: |
@@ -90,10 +80,6 @@ jobs:
           fi
           script/verify-macos-document-icon "${apps[0]}"
 
-      - name: Show disk usage
-        if: always()
-        run: df -h /
-
       - name: Upload DMG
         uses: actions/upload-artifact@v7
         with:
@@ -102,10 +88,19 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Run the tests that need macOS
+        run: |
+          rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
+          script/local-ci-tests --macos --all
+
+      - name: Show disk usage
+        if: always()
+        run: df -h /
+
   release:
     name: Publish release
     if: github.ref == 'refs/heads/main'
-    needs: [test, build]
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -3072,7 +3072,6 @@ mod repository_operation_tests {
     }
 
     #[gpui::test]
-    #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
     async fn test_refused_forced_worktree_removal_keeps_files(cx: &mut TestAppContext) {
         crate::init_test(cx);
@@ -3116,7 +3115,6 @@ mod repository_operation_tests {
     }
 
     #[gpui::test]
-    #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
     async fn test_forced_worktree_removal_keeps_a_folder_that_replaced_the_worktree(
         cx: &mut TestAppContext,
@@ -3148,7 +3146,6 @@ mod repository_operation_tests {
     }
 
     #[gpui::test]
-    #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
     async fn test_checkout_opened_through_symlink_is_not_its_own_linked_worktree(
         cx: &mut TestAppContext,

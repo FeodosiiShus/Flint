@@ -1508,7 +1508,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
@@ -1886,7 +1886,6 @@ mod extra_tests {
         assert_eq!(directories, vec![Path::new("/workspace")]);
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn normalize_path_separators_keeps_unix_paths_unchanged() {
         assert_eq!(normalize_path_separators("/a/b/c"), "/a/b/c");

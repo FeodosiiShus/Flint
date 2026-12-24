@@ -812,6 +812,7 @@ impl VsCodeSettings {
                 "underline" => Some(CursorShapeContent::Underline),
                 _ => None,
             }),
+            default_app: None,
             default_height: None,
             default_width: None,
             dock: None,

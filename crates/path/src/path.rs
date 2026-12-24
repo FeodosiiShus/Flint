@@ -819,7 +819,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn test_local_path_style_non_utf8() {
         use std::ffi::OsStr;
@@ -838,24 +837,5 @@ mod tests {
             PathStyle::Unix.parent(invalid_filename_path),
             Some(Path::new("/home/user/repo"))
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_local_path_style_non_utf8() {
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
-
-        let wide: Vec<u16> = "C:\\invalid_"
-            .encode_utf16()
-            .chain(Some(0xD800))
-            .chain(r"\repo\file.txt".encode_utf16())
-            .collect();
-        let os_str = OsString::from_wide(&wide);
-        let path = Path::new(&os_str);
-
-        assert_eq!(PathStyle::Windows.file_name(path), Some("file.txt"));
-        let parent = PathStyle::Windows.parent(path).unwrap();
-        assert_eq!(PathStyle::Windows.file_name(parent), Some("repo"));
     }
 }

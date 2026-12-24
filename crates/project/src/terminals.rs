@@ -12,7 +12,7 @@ use std::{
 };
 use task::{Shell, ShellBuilder, ShellKind};
 use terminal::{Terminal, TerminalBuilder, TerminalMode, terminal_settings::TerminalSettings};
-use util::{command::new_std_command, get_system_shell, maybe, rel_path::RelPath};
+use util::{command::new_std_command, maybe, rel_path::RelPath};
 
 use crate::{Project, ProjectPath};
 
@@ -97,12 +97,11 @@ impl Project {
             .map(|p| self.active_toolchain(p, LanguageName::new_static("Python"), cx))
             .collect::<Vec<_>>();
         let shell_program = settings.shell.program();
-        let env_shell = get_system_shell();
 
         let path_style = self.path_style(cx);
 
         // Prepare a task for resolving the environment
-        let env_task = self.resolve_directory_environment(&env_shell, path.clone(), cx);
+        let env_task = self.resolve_directory_environment(path.clone(), cx);
 
         let lang_registry = self.languages.clone();
         cx.spawn(async move |project, cx| {
@@ -240,11 +239,8 @@ impl Project {
         let builder = ShellBuilder::new(&shell, is_windows).non_interactive();
         let (command, args) = builder.build(Some(command), &Vec::new());
 
-        let env_task = self.resolve_directory_environment(
-            &shell.program(),
-            path.as_ref().map(|p| Arc::from(&**p)),
-            cx,
-        );
+        let env_task =
+            self.resolve_directory_environment(path.as_ref().map(|p| Arc::from(&**p)), cx);
 
         cx.spawn(async move |_, _| {
             let mut env = env_task.await.unwrap_or_default();
@@ -267,14 +263,12 @@ impl Project {
 
     fn resolve_directory_environment(
         &self,
-        shell: &str,
         path: Option<Arc<Path>>,
         cx: &mut App,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        if let Some(path) = &path {
-            let shell = Shell::Program(shell.to_string());
+        if let Some(path) = path {
             self.environment.update(cx, |project_env, cx| {
-                project_env.local_directory_environment(&shell, path.clone(), cx)
+                project_env.local_directory_environment(path, cx)
             })
         } else {
             Task::ready(None).shared()
