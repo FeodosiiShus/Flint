@@ -63,7 +63,7 @@ jobs:
       - name: Install cargo-about and cargo-nextest
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-about@0.8.2,nextest
+          tool: nextest
 
       - name: Import the signing certificate
         env:
@@ -71,50 +71,22 @@ jobs:
           FLINT_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.FLINT_SIGNING_CERTIFICATE_PASSWORD }}
         run: script/import-signing-certificate
 
-      # These need their own debug build, because Cargo compiles unit tests into separate
-      # programs. They run first, so that a failure shows before the long release build.
-      - name: Run the tests that need macOS
+      - name: Trace the window tests
         run: |
+          sw_vers
+          defaults read com.apple.WindowManager || true
+          defaults read com.apple.dock || true
+          system_profiler SPDisplaysDataType || true
           rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
-          script/local-ci-tests --macos --all
-
-      # A branch gets its app and the test of that app even when a unit test failed.
-      - name: Bundle app
-        id: bundle
-        if: ${{ !cancelled() && (success() || github.ref != 'refs/heads/main') }}
-        run: script/bundle-mac -s
-
-      - name: Upload DMG
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: flint-macos-aarch64
-          path: target/aarch64-apple-darwin/release/Flint-aarch64.dmg
-          if-no-files-found: error
-          compression-level: 0
-
-      - name: Test the app from the DMG
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        run: script/test-mac-app target/aarch64-apple-darwin/release/Flint-aarch64.dmg "${RUNNER_TEMP}/app-test"
-
-      - name: Upload screenshots of the app
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: flint-macos-screenshots
-          path: ${{ runner.temp }}/app-test
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Make room for the new cache
-        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: script/delete-old-caches macos
-
-      - name: Show disk usage
-        if: always()
-        run: df -h /
+          failures=0
+          for attempt in 1 2 3; do
+            for test in native_full_screen_shows closing_a_window_in_a_shared a_switch_during; do
+              echo "ATTEMPT ${attempt} ${test}"
+              script/local-ci-tests -p gpui_macos --test window_activation -- "${test}" || failures=$((failures + 1))
+            done
+          done
+          echo "FAILURES ${failures}"
+          exit "${failures}"
 
   release:
     name: Publish release

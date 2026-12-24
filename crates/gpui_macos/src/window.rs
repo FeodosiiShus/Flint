@@ -960,6 +960,16 @@ impl MacWindowState {
     }
 
     fn apply_fullscreen_transition(&mut self, transition: FullscreenTransition) {
+        let frame = unsafe { NSWindow::frame(self.native_window) };
+        eprintln!(
+            "TRACE transition {:?} {:?} [{},{},{},{}]",
+            transition.selector(),
+            self.native_window,
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        );
         self.last_fullscreen_transition = Some(transition);
         match transition {
             FullscreenTransition::WillEnter => {
@@ -2001,6 +2011,15 @@ fn leave_with_host(host: &Arc<Mutex<MacWindowState>>, cover: &Arc<Mutex<MacWindo
 /// Moves the window to `placement`. One whose place is in native full screen covers the window
 /// that is full screen there, so both share its Space. A window in native full screen stays there.
 fn place_window(window_state: &Arc<Mutex<MacWindowState>>, placement: &WindowPlacement) {
+    eprintln!(
+        "TRACE place_window {:?} [{},{},{},{}] windowed {}",
+        window_state.lock().native_window,
+        placement.frame.origin.x,
+        placement.frame.origin.y,
+        placement.frame.size.width,
+        placement.frame.size.height,
+        matches!(placement.mode, PlacementMode::Windowed),
+    );
     if window_state.lock().stays_on_screen() {
         return;
     }
@@ -2078,6 +2097,14 @@ fn leave_simple_fullscreen(window_state: &Arc<Mutex<MacWindowState>>) {
     let Some(saved) = saved else {
         return;
     };
+    eprintln!(
+        "TRACE leave_simple_fullscreen {native_window:?} saved [{},{},{},{}] style {:?}",
+        saved.frame.origin.x,
+        saved.frame.origin.y,
+        saved.frame.size.width,
+        saved.frame.size.height,
+        saved.style_mask,
+    );
     unsafe {
         match saved.cover {
             Some(cover) => native_window.setCollectionBehavior_(cover.collection_behavior),
