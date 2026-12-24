@@ -81,9 +81,12 @@ MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 
 NEXTEST_TESTS_FAILED = 100
 
-SOURCE_BYTES_PER_COMPILE_SECOND = 29_000
-MINIMUM_SHARD_BUDGET_SECONDS = 600
-MAXIMUM_SHARDS = 10
+# Every shard sets up its machine and compiles the crates that most tests share, which takes about
+# four minutes. The costs below are only what a crate adds to that.
+SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
+TESTS_AT_ONCE = 4
+MINIMUM_SHARD_BUDGET_SECONDS = 400
+MAXIMUM_SHARDS = 5
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
 
 
@@ -549,7 +552,8 @@ def package_costs(
     for name in names:
         directory = REPOSITORY_ROOT / snapshot.packages[name].directory
         compile_seconds = source_bytes(directory, package_roots) / SOURCE_BYTES_PER_COMPILE_SECOND
-        costs.append(PackageCost(name, compile_seconds, timings.get(name, compile_seconds)))
+        test_seconds = timings[name] / TESTS_AT_ONCE if name in timings else compile_seconds
+        costs.append(PackageCost(name, compile_seconds, test_seconds))
     return costs
 
 

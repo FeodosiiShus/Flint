@@ -289,6 +289,26 @@ class PassedKeysTest(PlanTest):
         self.assertEqual(set(everything.tests), set(MEMBERS))
 
 
+class ShardTest(PlanTest):
+    def shards(self, **test_seconds):
+        head = self.snapshot()
+        timings = {name: seconds * ci_plan.TESTS_AT_ONCE for name, seconds in test_seconds.items()}
+        return ci_plan.build_shards(ci_plan.package_costs(head, head.packages, timings))
+
+    def test_short_tests_share_one_machine(self):
+        budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
+        self.assertEqual(len(self.shards(engine=budget / 3, panel=budget / 3)), 1)
+
+    def test_long_tests_are_spread_over_a_limited_number_of_machines(self):
+        budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
+        shards = self.shards(engine=100 * budget, panel=budget, zed=budget)
+        self.assertEqual(len(shards), ci_plan.MAXIMUM_SHARDS)
+        self.assertEqual({name for shard in shards for name in shard.packages}, set(MEMBERS))
+        engine = sorted(shard.partition for shard in shards if shard.packages == ["engine"])
+        self.assertEqual(engine, [f"slice:{index}/{len(engine)}" for index in range(1, len(engine) + 1)])
+        self.assertGreater(len(engine), 1)
+
+
 class MeasuredCodeTest(PlanTest):
     def setUp(self):
         super().setUp()
