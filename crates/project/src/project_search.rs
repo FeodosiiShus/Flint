@@ -544,7 +544,7 @@ impl Search {
                     continue;
                 };
 
-                if matched_buffers > Search::MAX_SEARCH_RESULT_FILES
+                if matched_buffers >= Search::MAX_SEARCH_RESULT_FILES
                     || matches > Search::MAX_SEARCH_RESULT_RANGES
                 {
                     _ = tx.send(SearchResult::LimitReached).await;
