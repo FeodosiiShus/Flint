@@ -1,6 +1,6 @@
 # Coding agents
 
-Flint has no AI of its own. It runs the command-line coding agents you already use, with your own accounts, in a separate Agents window. Open it with `⌘I` or Window → Agents. Press `⌘I` again to go back to the code window, with the session's folder open.
+Flint has no AI of its own. It runs the command-line coding agents you already use, with your own accounts, in a separate Agents window. Open it with `⌘I` or Window → Agents. The Agents window takes the place and size of the code window, which is hidden, not closed. Press `⌘I` again to swap back.
 
 > [!WARNING]
 > Sessions start without asking for approval. If the agent offers such a mode, Flint turns it on, so the agent edits files and runs commands on its own. See [Approvals](#approvals) before you start a session in a folder you care about.
@@ -26,22 +26,28 @@ If Flint says that Claude Code or Codex was not found although it is installed, 
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
 3. Type a task, or leave it empty, and press `⌘Enter`.
 
-The sidebar lists the sessions you started in this window, grouped by folder. Closing a session or the window stops its agents, after asking.
+The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and its agent loads the conversation again. Double-click a session or press `F2` to rename it.
 
-To continue an older conversation, start a session in the same folder and use the history button next to the message field. The history belongs to the agent; Flint doesn't store conversations.
+Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working.
+
+## History
+
+The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint.
+
+Flint stores the list of sessions, not the conversations, which belong to the agent. To continue a conversation you started outside Flint, start a session in the same folder and use the history button next to the message field.
 
 ## Approvals
 
-When a session starts, Flint switches the agent from its asking mode to one that works without questions:
+When a new session starts, Flint switches the agent from its asking mode to one that works without questions, or asks only about risky actions:
 
 | Agent       | Mode                                                                  |
 | ----------- | --------------------------------------------------------------------- |
 | Claude Code | `bypassPermissions`, or `auto` or `acceptEdits` if that isn't offered |
-| Codex       | `agent`, or `agent-full-access` if that isn't offered                 |
+| Codex       | Auto review, or Full access if that isn't offered                     |
 | Kiro CLI    | Autopilot on                                                          |
 | omp         | Started with `--approval-mode=yolo`                                   |
 
-A mode that is not one of the asking modes, such as Claude Code's `plan`, is left alone. To change the mode, use the drop-down under the message field, or `⇧Tab`. When an agent does ask, its question appears as a card in the conversation.
+A mode that is not one of the asking modes, such as Claude Code's `plan`, is left alone. To change the mode, use the drop-down under the message field, or `⇧Tab`. A session you open again keeps the mode you chose for it. When an agent does ask, its question appears as a card in the conversation.
 
 There is no setting that turns this off.
 
@@ -49,7 +55,7 @@ There is no setting that turns this off.
 
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
 - Paste an image to attach it, if the agent accepts images.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits until the turn ends. An image always goes with the message you attached it to. Stopping the agent discards waiting messages.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
 
 These work inside a session, not on the page where you start one.
 
@@ -62,7 +68,10 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | `⌘N`              | New session                           |
 | `⌘W`              | Close the session                     |
 | `⇧⌘]`, `⇧⌘[`      | Next or previous session              |
-| `⇧⌘O`             | Open a folder                         |
+| `⌃Tab`            | Switch between recent sessions        |
+| `F2`              | Rename the session                    |
+| `⇧⌘H`             | History                               |
+| `⇧⌘O`             | Open the session's folder in the editor |
 | `⌘Enter`          | Start the session                     |
 | `Enter`, `⇧Enter` | Send the message, or start a new line |
 | `⇧Tab`            | Change the mode                       |

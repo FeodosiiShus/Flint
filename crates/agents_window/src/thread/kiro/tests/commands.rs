@@ -2,8 +2,10 @@
 //! frames Kiro CLI 3.13.0 sent, and whose `kiro-cli` and files are fakes.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -330,6 +332,36 @@ async fn kiros_login_runs_in_flints_terminal(cx: &mut TestAppContext) {
         "Kiro's login runs in the terminal, not through authenticate"
     );
     assert_eq!(requests(&launcher, "session/new").len(), 3);
+}
+
+#[gpui::test]
+async fn a_chat_another_agent_works_in_is_not_loaded(cx: &mut TestAppContext) {
+    let launcher = kiro(|_, _| false);
+    let thread = start(&launcher, cx);
+    let cli = with_cli(&thread, cx);
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    thread.update(cx, |thread, _| {
+        let shown = shown.clone();
+        thread.set_show_running_session(move |id, _| {
+            shown.borrow_mut().push(id.to_string());
+            true
+        })
+    });
+    cli.answer(
+        true,
+        json!({"kind": "importSession", "data": {"path": "/home/dev/.kiro/sessions/2c361d8aa69e8e9d/cli_ce54aac4"}}),
+    );
+    cli.answer(
+        true,
+        json!({"kind": "ensureSession", "data": {"sessionId": "cli_ce54aac4"}}),
+    );
+    send(&thread, "/chat load chat.zip", cx);
+    assert_eq!(*shown.borrow(), ["cli_ce54aac4"]);
+    assert!(requests(&launcher, "session/load").is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.session_id(), Some(session_id().as_str()));
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
 }
 
 #[gpui::test]
@@ -1311,6 +1343,10 @@ async fn permission_policies_turn_kiros_presets_on_and_off(cx: &mut TestAppConte
     let launcher = kiro(move |message, agent| {
         let id = &message["id"];
         match method(message) {
+            Some("_kiro/permissions/presets/list") => {
+                agent.respond(id, fixture(fixtures::PRESETS));
+                true
+            }
             Some("_kiro/permissions/presets/stores") => {
                 agent.respond(id, fixture(fixtures::PRESET_STORES));
                 true
@@ -1410,6 +1446,69 @@ async fn permission_policies_turn_kiros_presets_on_and_off(cx: &mut TestAppConte
     assert_eq!(
         last_notice(&thread, cx),
         ("Unknown /permissions option: reset".to_string(), true)
+    );
+}
+
+#[gpui::test]
+async fn permission_presets_accept_ids_and_whole_names(cx: &mut TestAppContext) {
+    let launcher = kiro(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("_kiro/permissions/presets/list") => {
+                agent.respond(id, fixture(fixtures::PRESETS));
+                true
+            }
+            Some("_kiro/permissions/presets/add") => {
+                agent.respond(id, fixture(fixtures::PRESET_ADDED));
+                true
+            }
+            Some("_kiro/permissions/presets/remove") => {
+                agent.respond(id, fixture(fixtures::PRESET_REMOVED));
+                true
+            }
+            _ => false,
+        }
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "/permissions add Allow all", cx);
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/list").len(),
+        1
+    );
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/add")
+            .last()
+            .unwrap()["presetId"],
+        "allow-all"
+    );
+    assert!(
+        last_notice(&thread, cx)
+            .0
+            .starts_with("Turned on the Allow all preset for the workspace")
+    );
+    send(&thread, "/permissions remove EDIT WORKSPACE", cx);
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/list").len(),
+        1
+    );
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/remove")
+            .last()
+            .unwrap()["presetId"],
+        "edit-workspace"
+    );
+    send(&thread, "/permissions add allow-all", cx);
+    assert_eq!(
+        requests(&launcher, "_kiro/permissions/presets/add")
+            .last()
+            .unwrap()["presetId"],
+        "allow-all"
+    );
+    send(&thread, "/permissions", cx);
+    assert!(
+        last_notice(&thread, cx)
+            .0
+            .contains("Allow all (allow-all) — Auto-approve all tool calls")
     );
 }
 
@@ -2051,4 +2150,34 @@ async fn the_terminals_simple_commands_answer_in_the_transcript(cx: &mut TestApp
     assert!(prompts(&launcher).is_empty());
     send(&thread, "/plan draft the cache API", cx);
     assert_eq!(prompts(&launcher), ["draft the cache API"]);
+}
+
+#[gpui::test]
+async fn a_plan_prompt_waits_in_a_paused_queue_when_the_mode_change_fails(cx: &mut TestAppContext) {
+    let launcher = kiro(|message, agent| {
+        if method(message) == Some("session/set_config_option") {
+            fail_with(
+                agent,
+                &message["id"],
+                r#"{"code": -32000, "message": "Could not switch to plan mode"}"#,
+            );
+            return true;
+        }
+        false
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "/plan draft the cache API", cx);
+    assert!(prompts(&launcher).is_empty());
+    let (notice, is_error) = last_notice(&thread, cx);
+    assert!(is_error);
+    assert!(notice.contains("Could not switch to plan mode"), "{notice}");
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_paused());
+        let queued = thread
+            .queue()
+            .iter()
+            .map(|queued| queued.message.text.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(queued, ["draft the cache API"]);
+    });
 }

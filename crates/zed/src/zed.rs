@@ -151,6 +151,9 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    cx.set_global(workspace::ConfirmStoppingAgents(
+        agents_window::confirm_stopping_agents,
+    ));
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]
@@ -243,6 +246,37 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &About, cx| {
         open_about_window(cx);
+    })
+    .on_action(|_: &Minimize, cx| {
+        update_active_window(cx, |window, _| window.minimize_window());
+    })
+    .on_action(|_: &Zoom, cx| {
+        update_active_window(cx, |window, _| window.zoom_window());
+    })
+    .on_action(|_: &ToggleFullScreen, cx| {
+        update_active_window(cx, |window, cx| {
+            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
+                && (window.is_simple_fullscreen()
+                    || (!window.is_fullscreen()
+                        && WorkspaceSettings::get_global(cx).fullscreen_mode
+                            == settings::FullscreenMode::Simple));
+            if use_simple_fullscreen {
+                window.toggle_simple_fullscreen();
+            } else {
+                window.toggle_fullscreen();
+            }
+        });
+    });
+}
+
+fn update_active_window(cx: &mut App, update: impl FnOnce(&mut Window, &mut App) + 'static) {
+    // Deferred because the window is taken out while its action runs.
+    cx.defer(move |cx| {
+        if let Some(window) = cx.active_window() {
+            window
+                .update(cx, |_, window, cx| update(window, cx))
+                .log_err();
+        }
     });
 }
 
@@ -325,10 +359,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         icon: APP_ICON.as_ref().cloned(),
         window_decorations: Some(window_decorations),
-        window_min_size: Some(gpui::Size {
-            width: px(360.0),
-            height: px(240.0),
-        }),
+        window_min_size: Some(workspace::MIN_WINDOW_SIZE),
         tabbing_identifier: if use_system_window_tabs {
             Some(String::from("zed"))
         } else {
@@ -643,24 +674,6 @@ fn register_actions(
                 cx.write_to_clipboard(ClipboardItem::new_string(json));
             },
         )
-        .register_action(|_, _: &Minimize, window, _| {
-            window.minimize_window();
-        })
-        .register_action(|_, _: &Zoom, window, _| {
-            window.zoom_window();
-        })
-        .register_action(|_, _: &ToggleFullScreen, window, cx| {
-            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
-                && (window.is_simple_fullscreen()
-                    || (!window.is_fullscreen()
-                        && WorkspaceSettings::get_global(cx).fullscreen_mode
-                            == settings::FullscreenMode::Simple));
-            if use_simple_fullscreen {
-                window.toggle_simple_fullscreen();
-            } else {
-                window.toggle_fullscreen();
-            }
-        })
         .register_action(|_, _: &zed_actions::dev::ToggleFpsOverlay, window, _| {
             window.cycle_debug_frame_overlay_mode();
         })
@@ -1282,6 +1295,13 @@ fn quit(_: &Quit, cx: &mut App) {
                     return Ok(());
                 }
             }
+        }
+
+        WAITING_QUIT_CONFIRMATION.store(true, atomic::Ordering::Release);
+        let may_stop_agents = cx.update(agents_window::confirm_stopping_agents).await;
+        WAITING_QUIT_CONFIRMATION.store(false, atomic::Ordering::Release);
+        if !may_stop_agents {
+            return Ok(());
         }
 
         if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
@@ -5072,6 +5092,39 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn test_window_actions_work_in_the_agents_window(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            init(cx);
+            agents_window::init(cx);
+            load_default_keymap(cx);
+            cx.dispatch_action(&zed_actions::agents_window::OpenAgentsWindow);
+        });
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.active_window())
+            .expect("the agents window is active");
+        assert!(window.downcast::<MultiWorkspace>().is_none());
+        let window_cx = &mut VisualTestContext::from_window(window, cx);
+
+        for keystrokes in ["ctrl-cmd-f", "fn-f"] {
+            window_cx.simulate_keystrokes(keystrokes);
+            assert!(window_cx.update(|window, _| window.is_fullscreen()));
+            window_cx.simulate_keystrokes(keystrokes);
+            assert!(!window_cx.update(|window, _| window.is_fullscreen()));
+        }
+        for action in [&Minimize as &dyn Action, &Zoom, &ToggleFullScreen] {
+            assert!(
+                window_cx.update(|_, cx| cx.is_action_available(action)),
+                "{} is enabled in the menu",
+                action.name()
+            );
+        }
+        window_cx.simulate_keystrokes("cmd-m");
+        assert!(cx.is_window_minimized(window));
+    }
+
     /// Checks that action namespaces are the expected set. The purpose of this is to prevent typos
     /// and let you know when introducing a new namespace.
     #[gpui::test]
@@ -5905,6 +5958,169 @@ mod tests {
             workspace_roots.contains(&vec![PathBuf::from(path!("/project"))]),
             "the original project workspace should be unchanged, got {workspace_roots:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_quit_shows_a_hidden_window_to_ask_about_unsaved_changes(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(init);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/dir1"), json!({"a.txt": "content a"}))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/dir1").as_ref()], cx).await;
+        let window = cx.add_window({
+            let project = project.clone();
+            |window, cx| MultiWorkspace::test_new(project, window, cx)
+        });
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let worktree_id = project.update(cx, |project, cx| {
+            project.worktrees(cx).next().unwrap().read(cx).id()
+        });
+        let editor = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_path((worktree_id, rel_path("a.txt")), None, true, window, cx)
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        let other_window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
+        let hide_window = |cx: &mut TestAppContext| {
+            other_window
+                .update(cx, |_, other_window, _| {
+                    other_window.take_place_of(window.into())
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(!cx.is_window_on_screen(window.into()));
+        };
+
+        hide_window(cx);
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(
+            !cx.is_window_on_screen(window.into()),
+            "a window without a question stays hidden"
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("unsaved", window, cx))
+            })
+            .unwrap();
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        assert!(cx.is_window_on_screen(window.into()));
+        assert!(!cx.is_window_on_screen(other_window));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_before_stopping_agents(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(init);
+        cx.update(agents_window::init);
+        disable_autosave(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .session
+                    .get_or_insert_default()
+                    .restore_unsaved_buffers = Some(false);
+            });
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/dir1"), json!({"a.txt": "content a"}))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/dir1/a.txt"))],
+                app_state.clone(),
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let editor = cx.windows()[0];
+        // `App::quit` does nothing in tests, but the question about this change comes after the
+        // one about the agents.
+        cx.simulate_input(editor, "unsaved ");
+        let agents = cx
+            .update(|cx| agents_window::test_support::open_with_working_agent(editor, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_action(agents, zed_actions::agents_window::ToggleAgentsWindow);
+        assert!(!cx.is_window_on_screen(agents));
+
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?")
+        );
+        assert!(cx.is_window_on_screen(agents), "the question shows");
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(
+            !cx.has_pending_prompt(),
+            "it is asked once and goes no further"
+        );
+
+        let mut will_restart = cx.expect_restart();
+        cx.update(|cx| cx.dispatch_action(&workspace::Reload));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?")
+        );
+        assert!(cx.is_window_on_screen(agents), "the question shows");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            will_restart.try_recv(),
+            Ok(None),
+            "reload does not restart while the agent runs"
+        );
+        assert_eq!(cx.windows().len(), 2, "the app stays open");
+        assert!(cx.is_window_on_screen(agents), "the agent stays");
+
+        cx.update(|cx| cx.dispatch_action(&workspace::Reload));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?"),
+            "the agent still runs"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stop and Quit");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the change is asked about next");
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
     }
 
     #[gpui::test]

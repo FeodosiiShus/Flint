@@ -63,9 +63,10 @@ impl Animation {
     }
 
     /// Limit how often this animation re-renders. Instead of re-rendering on
-    /// every frame, the animation schedules its next render `1 / max_fps`
-    /// seconds after the current one. Values that are not finite and positive
-    /// are ignored.
+    /// every frame, the animation renders at each multiple of `1 / max_fps`
+    /// seconds on a clock shared by the whole [`App`], so any number of
+    /// animations with one limit cost a single redraw each time. Values that
+    /// are not finite and positive are ignored.
     pub fn with_max_fps(mut self, max_fps: f32) -> Self {
         self.max_fps = Some(max_fps);
         self
@@ -234,9 +235,6 @@ impl<E: IntoElement + 'static> IntoElement for AnimationElement<E> {
 struct AnimationState {
     start: Instant,
     animation_ix: usize,
-    /// Whether a throttled re-render (see [`Animation::with_max_fps`]) is
-    /// already scheduled, so overlapping renders don't stack extra timers.
-    delayed_frame_pending: Rc<Cell<bool>>,
 }
 
 struct SpringElementState {
@@ -402,7 +400,6 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             let mut state = state.unwrap_or_else(|| AnimationState {
                 start: Instant::now(),
                 animation_ix: 0,
-                delayed_frame_pending: Rc::new(Cell::new(false)),
             });
             let (animation_ix, delta, done) = if cx.reduce_motion() {
                 let animation_ix = self.animations.len() - 1;
@@ -449,23 +446,16 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             let mut element = (self.animator)(element, animation_ix, delta).into_any_element();
 
             if !done {
-                match self.animations[animation_ix].max_fps {
-                    Some(max_fps) if max_fps.is_finite() && max_fps > 0.0 => {
-                        if !state.delayed_frame_pending.get() {
-                            state.delayed_frame_pending.set(true);
-                            let delayed_frame_pending = state.delayed_frame_pending.clone();
-                            let view = window.current_view();
-                            let interval = Duration::from_secs_f32(1.0 / max_fps);
-                            window
-                                .spawn(cx, async move |cx| {
-                                    cx.background_executor().timer(interval).await;
-                                    delayed_frame_pending.set(false);
-                                    cx.update(move |_, cx| cx.notify(view)).ok();
-                                })
-                                .detach();
-                        }
+                let interval = self.animations[animation_ix]
+                    .max_fps
+                    .filter(|max_fps| max_fps.is_finite() && *max_fps > 0.0)
+                    .map(|max_fps| Duration::from_secs_f32(1.0 / max_fps))
+                    .filter(|interval| !interval.is_zero());
+                match interval {
+                    Some(interval) => {
+                        cx.notify_on_animation_tick(window.current_view(), interval);
                     }
-                    _ => window.request_animation_frame(),
+                    None => window.request_animation_frame(),
                 }
             }
 
@@ -500,9 +490,11 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
 }
 
 /// How a surface comes and goes, owned by whatever presents it: it fades in while it travels from
-/// `offset` into place, starting at the first frame its content is ready, and fades out in place,
-/// inert, once the presenter says it is leaving. Only opacity and position change, so its layout
-/// and its glass stay the same throughout.
+/// `offset` into place, and fades out in place, inert, once the presenter says it is leaving. Only
+/// opacity and position change, so its layout and its glass stay the same throughout.
+///
+/// Like the smooth caret it follows a critically damped spring, so a surface that is called back
+/// while it fades out continues from the opacity it has got to instead of starting over.
 ///
 /// [`App::reduce_motion`](crate::App::reduce_motion) shows it settled at once.
 pub fn transition(id: impl Into<ElementId>, child: impl IntoElement) -> Transition {
@@ -511,10 +503,10 @@ pub fn transition(id: impl Into<ElementId>, child: impl IntoElement) -> Transiti
         child: Some(child.into_any_element()),
         enter: Duration::ZERO,
         exit: Duration::ZERO,
-        easing: Rc::new(ease_out_quint()),
         offset: Point::default(),
         ready: true,
         leaving_since: None,
+        progress: None,
     }
 }
 
@@ -524,10 +516,10 @@ pub struct Transition {
     child: Option<AnyElement>,
     enter: Duration,
     exit: Duration,
-    easing: Rc<dyn Fn(f32) -> f32>,
     offset: Point<Pixels>,
     ready: bool,
     leaving_since: Option<Instant>,
+    progress: Option<TransitionProgress>,
 }
 
 impl Transition {
@@ -540,12 +532,6 @@ impl Transition {
     /// How long the surface takes to fade out once it is leaving.
     pub fn exit(mut self, duration: Duration) -> Self {
         self.exit = duration;
-        self
-    }
-
-    /// Maps the share of the enter time that has passed to how far the surface has arrived.
-    pub fn easing(mut self, easing: impl Fn(f32) -> f32 + 'static) -> Self {
-        self.easing = Rc::new(easing);
         self
     }
 
@@ -572,77 +558,141 @@ impl Transition {
         self
     }
 
-    /// Where the surface is in its motion, and whether that still changes.
-    fn moment(&self, shown_since: Option<Instant>, cx: &App) -> (TransitionMoment, bool) {
-        let Some(shown_since) = shown_since else {
-            return (
-                TransitionMoment {
-                    arrival: 0.,
-                    opacity: 0.,
-                },
-                false,
-            );
-        };
+    /// Keeps how far the surface has got in `progress`, which its presenter owns. Without it the
+    /// window does, and forgets it as soon as a frame is drawn without the surface: a panel in a
+    /// view that is covered and uncovered would come in again.
+    pub fn progress(mut self, progress: &TransitionProgress) -> Self {
+        self.progress = Some(progress.clone());
+        self
+    }
+
+    /// Moves the surface on to the present moment, and says whether it is still moving.
+    fn advance(&self, state: &mut TransitionState, cx: &App) -> bool {
         if cx.reduce_motion() {
-            let opacity = if self.leaving_since.is_some() { 0. } else { 1. };
-            return (
-                TransitionMoment {
-                    arrival: 1.,
-                    opacity,
-                },
-                false,
-            );
+            let opacity = if self.leaving_since.is_some() || !self.ready {
+                0.
+            } else {
+                1.
+            };
+            state.arrival = SpringState::at_rest(1.);
+            state.opacity = SpringState::at_rest(opacity);
+            state.leaving = self.leaving_since.is_some();
+            return false;
         }
+
         let now = cx.background_executor().now();
-        let arrived = progress(now, shown_since, self.enter);
-        let arrival = (self.easing)(arrived).clamp(0., 1.);
         match self.leaving_since {
-            // It fades out from wherever it got to, without moving.
             Some(leaving_since) => {
-                let left = progress(now, leaving_since, self.exit);
-                (
-                    TransitionMoment {
-                        arrival,
-                        opacity: arrival.min(1. - left),
-                    },
-                    left < 1.,
-                )
+                if !state.leaving {
+                    if state.updated_at.is_some() {
+                        self.step(state, 1., self.enter, leaving_since);
+                    }
+                    state.leaving = true;
+                    state.opacity.velocity = 0.;
+                    state.updated_at = state.updated_at.max(Some(leaving_since));
+                }
+                self.step(state, 0., self.exit, now);
+                state.opacity.position > 0.
             }
-            None => (
-                TransitionMoment {
-                    arrival,
-                    opacity: arrival,
-                },
-                arrived < 1.,
-            ),
+            None => {
+                if state.leaving {
+                    // Speed gathered while it faded would keep it fading for a few frames after
+                    // it was called back.
+                    state.leaving = false;
+                    state.opacity.velocity = 0.;
+                    state.updated_at = None;
+                }
+                if self.ready && self.enter.is_zero() {
+                    state.arrival = SpringState::at_rest(1.);
+                    state.opacity = SpringState::at_rest(1.);
+                }
+                if state.updated_at.is_some() {
+                    self.step(state, 1., self.enter, now);
+                }
+                self.ready && (state.arrival.position < 1. || state.opacity.position < 1.)
+            }
         }
     }
+
+    fn step(
+        &self,
+        state: &mut TransitionState,
+        opacity: f32,
+        opacity_duration: Duration,
+        now: Instant,
+    ) {
+        let Some(updated_at) = state.updated_at else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(updated_at);
+        state.updated_at = Some(updated_at.max(now));
+        state.arrival = approach(state.arrival, 1., self.enter, elapsed);
+        state.opacity = approach(state.opacity, opacity, opacity_duration, elapsed);
+    }
 }
+
+/// How close to its target a surface counts as settled: a difference nobody sees.
+const TRANSITION_EPSILON: f32 = 0.01;
+
+/// The time constants a critically damped spring takes to come within [`TRANSITION_EPSILON`] of
+/// its target from one unit away, which makes a transition last as long as its duration says.
+const TRANSITION_SETTLING_TIME_CONSTANTS: f32 = 6.7;
+
+fn approach(state: SpringState, target: f32, duration: Duration, elapsed: Duration) -> SpringState {
+    if duration.is_zero() {
+        return SpringState::at_rest(target);
+    }
+    // A spring stepped by no time at all still moves by a rounding error.
+    if elapsed.is_zero() {
+        return state;
+    }
+    let natural_frequency = TRANSITION_SETTLING_TIME_CONSTANTS / duration.as_secs_f32();
+    let spring = SpringConfig::new(
+        natural_frequency * natural_frequency,
+        2. * natural_frequency,
+        1.,
+    );
+    let state = spring.step(state, target, elapsed.as_secs_f32());
+    if spring.is_settled(state, target, TRANSITION_EPSILON) {
+        SpringState::at_rest(target)
+    } else {
+        state
+    }
+}
+
+/// How far a surface has come in or gone, see [`Transition::progress`].
+#[derive(Clone, Default)]
+pub struct TransitionProgress(Rc<Cell<TransitionState>>);
 
 #[derive(Clone, Copy)]
-struct TransitionMoment {
-    /// How far the surface has travelled from its offset, from 0 to 1.
-    arrival: f32,
-    opacity: f32,
-}
-
-fn progress(now: Instant, since: Instant, duration: Duration) -> f32 {
-    if duration.is_zero() {
-        return 1.;
-    }
-    (now.saturating_duration_since(since).as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.)
-}
-
-#[derive(Default)]
 struct TransitionState {
-    /// The first frame the content was ready in.
-    shown_since: Option<Instant>,
+    /// How far the surface has travelled from its offset, from 0 to 1.
+    arrival: SpringState,
+    opacity: SpringState,
+    leaving: bool,
+    /// The moment the springs stand at. A surface that comes in starts its clock at the end of
+    /// the first frame that shows it: that frame lays its content out, which can take longer than
+    /// the whole transition, and would otherwise swallow it.
+    updated_at: Option<Instant>,
+}
+
+impl Default for TransitionState {
+    fn default() -> Self {
+        Self {
+            arrival: SpringState::at_rest(0.),
+            opacity: SpringState::at_rest(0.),
+            leaving: false,
+            updated_at: None,
+        }
+    }
 }
 
 #[doc(hidden)]
 pub struct TransitionFrame {
     child: AnyElement,
-    moment: TransitionMoment,
+    arrival: f32,
+    opacity: f32,
+    progress: Option<TransitionProgress>,
 }
 
 impl IntoElement for Transition {
@@ -672,38 +722,32 @@ impl Element for Transition {
         window: &mut Window,
         cx: &mut App,
     ) -> (crate::LayoutId, Self::RequestLayoutState) {
-        let Some(global_id) = global_id else {
-            let mut child = self
+        let mut frame = TransitionFrame {
+            child: self
                 .child
                 .take()
-                .unwrap_or_else(|| Empty.into_any_element());
-            return (
-                child.request_layout(window, cx),
-                TransitionFrame {
-                    child,
-                    moment: TransitionMoment {
-                        arrival: 1.,
-                        opacity: 1.,
-                    },
-                },
-            );
+                .unwrap_or_else(|| Empty.into_any_element()),
+            arrival: 1.,
+            opacity: 1.,
+            progress: None,
         };
-        window.with_element_state(global_id, |state: Option<TransitionState>, window| {
-            let mut state = state.unwrap_or_default();
-            if self.ready && state.shown_since.is_none() {
-                state.shown_since = Some(cx.background_executor().now());
-            }
-            let (moment, changing) = self.moment(state.shown_since, cx);
-            if changing {
+        let progress = self.progress.clone().or_else(|| {
+            window.with_optional_element_state(global_id, |state, _| {
+                let progress: Option<TransitionProgress> = state.map(Option::unwrap_or_default);
+                (progress.clone(), progress)
+            })
+        });
+        if let Some(progress) = progress {
+            let mut state = progress.0.get();
+            if self.advance(&mut state, cx) {
                 window.request_animation_frame();
             }
-            let mut child = self
-                .child
-                .take()
-                .unwrap_or_else(|| Empty.into_any_element());
-            let layout_id = child.request_layout(window, cx);
-            ((layout_id, TransitionFrame { child, moment }), state)
-        })
+            progress.0.set(state);
+            frame.arrival = state.arrival.position.clamp(0., 1.);
+            frame.opacity = state.opacity.position.clamp(0., 1.);
+            frame.progress = Some(progress);
+        }
+        (frame.child.request_layout(window, cx), frame)
     }
 
     fn prepaint(
@@ -715,10 +759,10 @@ impl Element for Transition {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let travel = self.offset * (1. - frame.moment.arrival);
+        let travel = self.offset * (1. - frame.arrival);
         window.with_inert(self.leaving_since.is_some(), |window| {
             window.with_element_offset(travel, |window| {
-                window.with_element_opacity(Some(frame.moment.opacity), |window| {
+                window.with_element_opacity(Some(frame.opacity), |window| {
                     frame.child.prepaint(window, cx)
                 })
             })
@@ -735,9 +779,16 @@ impl Element for Transition {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_element_opacity(Some(frame.moment.opacity), |window| {
-            frame.child.paint(window, cx)
-        });
+        window.with_element_opacity(Some(frame.opacity), |window| frame.child.paint(window, cx));
+        if self.ready
+            && let Some(progress) = &frame.progress
+        {
+            let mut state = progress.0.get();
+            if state.updated_at.is_none() {
+                state.updated_at = Some(cx.background_executor().now());
+                progress.0.set(state);
+            }
+        }
     }
 }
 
@@ -840,6 +891,38 @@ mod tests {
                 rendered_values.borrow_mut().push(value);
                 this.left(value)
             })
+        }
+    }
+
+    type LimitedAnimation = (f32, Rc<RefCell<Vec<f32>>>);
+
+    struct ThrottledAnimationsTestView {
+        deltas: Vec<LimitedAnimation>,
+        late: Option<LimitedAnimation>,
+    }
+
+    impl Render for ThrottledAnimationsTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(
+                    self.deltas
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (max_fps, deltas))| {
+                            let deltas = deltas.clone();
+                            div().with_animation(
+                                index,
+                                Animation::new(Duration::from_secs(1))
+                                    .repeat_synced()
+                                    .with_max_fps(*max_fps),
+                                move |this, delta| {
+                                    deltas.borrow_mut().push(delta);
+                                    this
+                                },
+                            )
+                        }),
+                )
         }
     }
 
@@ -1205,6 +1288,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_throttled_animations_started_apart_redraw_together(cx: &mut TestAppContext) {
+        let first = Rc::new(RefCell::new(Vec::new()));
+        let second = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let (first, second) = (first.clone(), second.clone());
+            move |_, _| ThrottledAnimationsTestView {
+                deltas: vec![(10., first)],
+                late: Some((30., second)),
+            }
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(45));
+        window
+            .update(cx, |view, _, cx| {
+                view.deltas.extend(view.late.take());
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        first.borrow_mut().clear();
+        second.borrow_mut().clear();
+
+        cx.executor().advance_clock(Duration::from_millis(1));
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        let redraws = second.borrow().len();
+        assert!(
+            (29..=31).contains(&redraws),
+            "the slower animation adds no redraw of its own, got {redraws}"
+        );
+        assert_eq!(first.borrow().len(), redraws, "one view, one redraw");
+    }
+
+    #[gpui::test]
     fn test_synced_animations_share_phase_across_elements(cx: &mut TestAppContext) {
         let first_deltas = Rc::new(RefCell::new(Vec::new()));
         let second_deltas = Rc::new(RefCell::new(Vec::new()));
@@ -1269,14 +1388,19 @@ mod tests {
     }
 
     struct TransitionTestView {
+        /// How long the next frame takes to draw the surface.
+        slow_frame: Option<Duration>,
         ready: bool,
         leaving_since: Option<Instant>,
+        /// Whether a deferred menu is open below the surface.
+        menu: bool,
         clicks_beneath: Rc<RefCell<usize>>,
     }
 
     impl Render for TransitionTestView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let clicks_beneath = self.clicks_beneath.clone();
+            let slow_frame = self.slow_frame.take();
             div()
                 .relative()
                 .size_full()
@@ -1293,7 +1417,30 @@ mod tests {
                     div().absolute().top(px(20.)).left(px(20.)).child(
                         transition(
                             "surface",
-                            div().id("surface").occlude().size(px(40.)).bg(crate::red()),
+                            div()
+                                .id("surface")
+                                .occlude()
+                                .size(px(40.))
+                                .bg(crate::red())
+                                .child(crate::canvas(
+                                    move |_, _, cx| {
+                                        if let Some(duration) = slow_frame {
+                                            cx.background_executor().advance_clock(duration);
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                ))
+                                .children(self.menu.then(|| {
+                                    crate::deferred(
+                                        div()
+                                            .id("menu")
+                                            .occlude()
+                                            .absolute()
+                                            .top(px(40.))
+                                            .size(px(20.))
+                                            .bg(crate::blue()),
+                                    )
+                                })),
                         )
                         .enter(Duration::from_millis(100))
                         .exit(Duration::from_millis(100))
@@ -1307,6 +1454,11 @@ mod tests {
 
     /// The red surface as painted: its top edge and its opacity.
     fn painted_surface(cx: &mut crate::VisualTestContext) -> Option<(f32, f32)> {
+        painted_quad(crate::red(), cx)
+    }
+
+    /// The first quad in the hue of `color` as painted: its top edge and its opacity.
+    fn painted_quad(color: crate::Hsla, cx: &mut crate::VisualTestContext) -> Option<(f32, f32)> {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -1316,7 +1468,7 @@ mod tests {
                 .find(|quad| {
                     quad.background
                         .as_solid()
-                        .is_some_and(|color| color.h == crate::red().h && color.s > 0.5)
+                        .is_some_and(|painted| painted.h == color.h && painted.s > 0.5)
                 })
                 .map(|quad| {
                     let color = quad.background.as_solid().unwrap_or_default();
@@ -1337,8 +1489,10 @@ mod tests {
         let (view, cx) = cx.add_window_view({
             let clicks_beneath = clicks_beneath.clone();
             move |_, _| TransitionTestView {
+                slow_frame: None,
                 ready,
                 leaving_since: None,
+                menu: false,
                 clicks_beneath,
             }
         });
@@ -1426,6 +1580,124 @@ mod tests {
             painted_surface(cx).is_none_or(|(_, opacity)| opacity == 0.),
             "once the exit time has passed nothing of it is drawn"
         );
+    }
+
+    #[gpui::test]
+    fn test_a_menu_leaves_with_the_transition_it_was_opened_in(cx: &mut TestAppContext) {
+        let (view, cx, clicks_beneath) = open_transition(cx, true);
+        view.update(cx, |view, _| view.menu = true);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_eq!(painted_quad(crate::blue(), cx), Some((60., 1.)));
+        let menu = crate::point(px(30.), px(70.));
+        cx.simulate_click(menu, crate::Modifiers::none());
+        assert_eq!(*clicks_beneath.borrow(), 0, "an open menu takes the clicks");
+
+        let now = cx.executor().now();
+        view.update(cx, |view, cx| {
+            view.leaving_since = Some(now);
+            cx.notify();
+        });
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let (_, surface) = painted_surface(cx).expect("the surface is fading out");
+        assert!(surface > 0. && surface < 1.);
+        assert_eq!(
+            painted_quad(crate::blue(), cx),
+            Some((60., surface)),
+            "the menu fades along"
+        );
+        cx.simulate_click(menu, crate::Modifiers::none());
+        assert_eq!(*clicks_beneath.borrow(), 1, "and lets the mouse through");
+    }
+
+    #[gpui::test]
+    fn test_a_transition_called_back_continues_from_where_it_was(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_transition(cx, true);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_eq!(painted_surface(cx), Some((20., 1.)));
+
+        let now = cx.executor().now();
+        view.update(cx, |view, cx| {
+            view.leaving_since = Some(now);
+            cx.notify();
+        });
+        cx.executor().advance_clock(Duration::from_millis(30));
+        let (_, leaving) = painted_surface(cx).expect("the surface is fading out");
+        assert!(leaving > 0.2 && leaving < 0.9, "partly gone: {leaving}");
+
+        view.update(cx, |view, cx| {
+            view.leaving_since = None;
+            cx.notify();
+        });
+        let mut opacities = vec![leaving];
+        for _ in 0..10 {
+            let (top, opacity) = painted_surface(cx).expect("the surface comes back");
+            assert_eq!(top, 20., "it does not travel in again");
+            opacities.push(opacity);
+            cx.executor().advance_clock(Duration::from_millis(12));
+        }
+        assert!(
+            opacities.windows(2).all(|pair| pair[0] <= pair[1]),
+            "it never fades further once it is called back: {opacities:?}"
+        );
+        assert_eq!(painted_surface(cx), Some((20., 1.)));
+    }
+
+    #[gpui::test]
+    fn test_a_transition_dismissed_on_its_way_in_fades_from_there(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_transition(cx, true);
+        cx.executor().advance_clock(Duration::from_millis(20));
+        let (_, entering) = painted_surface(cx).expect("the surface is on its way in");
+        assert!(entering > 0. && entering < 0.7, "partly there: {entering}");
+
+        let now = cx.executor().now();
+        view.update(cx, |view, cx| {
+            view.leaving_since = Some(now);
+            cx.notify();
+        });
+        let mut previous = entering + 0.01;
+        for _ in 0..10 {
+            let opacity = painted_surface(cx).map_or(0., |(_, opacity)| opacity);
+            assert!(
+                opacity <= previous,
+                "it turns around at once: {previous} then {opacity}"
+            );
+            previous = opacity;
+            cx.executor().advance_clock(Duration::from_millis(12));
+        }
+        assert!(painted_surface(cx).is_none_or(|(_, opacity)| opacity == 0.));
+    }
+
+    #[gpui::test]
+    fn test_a_slow_first_frame_does_not_swallow_the_transition(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_transition(cx, false);
+        view.update(cx, |view, cx| {
+            view.ready = true;
+            view.slow_frame = Some(Duration::from_millis(400));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let opacity = painted_surface(cx).map_or(0., |(_, opacity)| opacity);
+        assert!(
+            opacity < 0.05,
+            "the frame after the slow one is where the surface starts: {opacity}"
+        );
+        cx.executor().advance_clock(Duration::from_millis(30));
+        let (_, opacity) = painted_surface(cx).expect("the surface is on its way in");
+        assert!(opacity > 0.3 && opacity < 1., "it fades in: {opacity}");
+    }
+
+    #[gpui::test]
+    fn test_a_settled_transition_requests_no_frames(cx: &mut TestAppContext) {
+        let (_, cx, _) = open_transition(cx, true);
+        let pending_frames = |cx: &mut crate::VisualTestContext| {
+            cx.update(|window, cx| window.simulate_next_frame(cx))
+        };
+        assert!(pending_frames(cx) > 0, "it moves");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_eq!(painted_surface(cx), Some((20., 1.)));
+        pending_frames(cx);
+        cx.run_until_parked();
+        assert_eq!(pending_frames(cx), 0, "it stands still");
     }
 
     #[gpui::test]

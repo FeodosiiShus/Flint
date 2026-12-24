@@ -6,6 +6,7 @@ use workspace::AppState;
 
 use super::*;
 use crate::{
+    ThreadView,
     acp::{
         AgentCommand,
         tests::{FakeLauncher, method},
@@ -137,7 +138,13 @@ async fn an_ask_form_is_answered_in_its_card(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    let card = view.read_with(cx, |view, _| view.elicitation_cards.first().cloned());
+    let card = view.read_with(cx, |view, cx| {
+        view.composer_area
+            .read(cx)
+            .elicitation_cards
+            .first()
+            .cloned()
+    });
     let card = card.expect("the form shows as a card");
     card.update_in(cx, |card, window, cx| {
         card.pick(0, "sqlite", cx);
@@ -159,7 +166,9 @@ async fn an_ask_form_is_answered_in_its_card(cx: &mut TestAppContext) {
         answers(&launcher, "ask-1"),
         [json!({"action": "accept", "content": {"db": "sqlite", "title": "Demo"}})]
     );
-    view.read_with(cx, |view, _| assert!(view.elicitation_cards.is_empty()));
+    view.read_with(cx, |view, cx| {
+        assert!(view.composer_area.read(cx).elicitation_cards.is_empty())
+    });
 }
 
 #[gpui::test]
@@ -181,7 +190,13 @@ async fn plan_approval_answers_with_one_click(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let card = view
-        .read_with(cx, |view, _| view.elicitation_cards.first().cloned())
+        .read_with(cx, |view, cx| {
+            view.composer_area
+                .read(cx)
+                .elicitation_cards
+                .first()
+                .cloned()
+        })
         .expect("the approval shows as a card");
     let bounds = cx
         .debug_bounds("elicitation-pick-0")
@@ -226,13 +241,20 @@ async fn omps_tools_draw_their_own_bodies(cx: &mut TestAppContext) {
     });
     assert_eq!(tool_rows.len(), 2);
     view.update(cx, |view, cx| {
-        for row in &tool_rows {
-            view.toggle_entry(*row, cx);
-        }
+        view.timeline.update(cx, |timeline, cx| {
+            for row in &tool_rows {
+                timeline.toggle_entry(*row, cx);
+            }
+        });
     });
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.expanded_entries.len(), 2);
+        let timeline = view.timeline.read(cx);
+        assert!(
+            tool_rows
+                .iter()
+                .all(|row| timeline.is_entry_expanded(*row, cx))
+        );
         let labels = view
             .thread
             .read(cx)
@@ -249,6 +271,52 @@ async fn omps_tools_draw_their_own_bodies(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn an_omp_role_button_names_the_provider_when_names_alike(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": SESSION, "configOptions": [{
+                    "id": "model", "name": "Model", "category": "model", "type": "select",
+                    "currentValue": "fakeco/fake-small",
+                    "options": [
+                        {"value": "fakeco/fake-small", "name": "Fake Small",
+                            "description": "fakeco/fake-small"},
+                        {"value": "otherco/fake-small", "name": "Fake Small",
+                            "description": "otherco/fake-small"},
+                    ],
+                }]}),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(&launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, _| thread.set_omp_cli(Arc::new(StaticCli)));
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.open_omp_tab(OmpTab::Roles, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let button = cx
+        .debug_bounds("omp-role-smol")
+        .expect("the smol role has a model button");
+    let provider = cx
+        .debug_bounds("omp-role-smol-provider")
+        .expect("alike model names show their provider");
+    assert!(button.contains(&provider.center()));
+}
+
+#[gpui::test]
 async fn the_omp_menu_opens_roles_from_omps_settings(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher =
@@ -257,7 +325,9 @@ async fn the_omp_menu_opens_roles_from_omps_settings(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         view.thread
             .update(cx, |thread, _| thread.set_omp_cli(Arc::new(StaticCli)));
-        view.open_omp_tab(OmpTab::Roles, cx);
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.open_omp_tab(OmpTab::Roles, cx)
+        });
     });
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -268,9 +338,13 @@ async fn the_omp_menu_opens_roles_from_omps_settings(cx: &mut TestAppContext) {
             .as_ref()
             .expect("opening the panel reads omp's settings");
         assert_eq!(config.role("smol"), Some("fakeco/fake-small"));
-        assert_eq!(view.omp_tab, Some(OmpTab::Roles));
+        assert_eq!(view.composer_area.read(cx).omp_tab, Some(OmpTab::Roles));
     });
-    view.update(cx, |view, cx| view.open_omp_tab(OmpTab::Agents, cx));
+    view.update(cx, |view, cx| {
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.open_omp_tab(OmpTab::Agents, cx)
+        })
+    });
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
@@ -311,6 +385,14 @@ impl crate::thread::omp::OmpCli for StaticCli {
                 "---\nname: scout\nmodel: \"@smol\"\n---\n".into(),
             )]
         })
+    }
+
+    fn open_terminal(
+        &self,
+        _: std::path::PathBuf,
+        _: Vec<String>,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
     }
 }
 

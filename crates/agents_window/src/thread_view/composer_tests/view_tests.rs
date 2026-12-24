@@ -1,0 +1,1041 @@
+//! The conversation's parts are drawn only for their own changes, and the bugs the parts had.
+
+use editor::Editor;
+use gpui::{Modifiers, MouseButton};
+use workspace::MultiWorkspace;
+
+use super::super::pulse::PULSE_STEP;
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Renders {
+    timeline: usize,
+    composer: usize,
+    inspector: usize,
+}
+
+fn renders(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Renders {
+    view.read_with(cx, |view, cx| Renders {
+        timeline: view.timeline.read(cx).renders,
+        composer: view.composer_area.read(cx).renders,
+        inspector: view
+            .inspector
+            .as_ref()
+            .map_or(0, |inspector| inspector.read(cx).renders),
+    })
+}
+
+pub(super) fn show_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+    view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
+    cx.run_until_parked();
+}
+
+/// Draws until every part is kept from the frame before and the editors have hidden their
+/// scrollbars.
+fn settle(cx: &mut VisualTestContext) {
+    steps_of_time(cx, Duration::from_secs(1), 2);
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+}
+
+fn steps_of_time(cx: &mut VisualTestContext, step: Duration, count: usize) {
+    for _ in 0..count {
+        cx.executor().advance_clock(step);
+        cx.run_until_parked();
+    }
+}
+
+/// Opens a menu, which takes the focus only frames later.
+pub(super) fn open_popover(cx: &mut VisualTestContext, selector: &str) {
+    click_at(cx, selector);
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
+pub(super) fn user(text: &str) -> ThreadEntry {
+    ThreadEntry::User {
+        text: text.to_string().into(),
+    }
+}
+
+pub(super) fn read_tool(id: usize, status: ToolCallStatus) -> ThreadEntry {
+    ThreadEntry::Tool(tool_entry(
+        &format!("read-{id}"),
+        &format!("Read file {id}"),
+        ToolKind::Read,
+        status,
+        None,
+        None,
+        None,
+    ))
+}
+
+pub(super) fn edit_tool(id: &str, path: &str, lines: usize) -> ThreadEntry {
+    let mut tool = tool_entry(
+        id,
+        &format!("Edit {path}"),
+        ToolKind::Edit,
+        ToolCallStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    let new_text = (0..lines)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    tool.diffs = vec![crate::thread::ComputedDiff::new(FileDiff {
+        path: PathBuf::from(path),
+        old_text: None,
+        new_text,
+    })];
+    ThreadEntry::Tool(tool)
+}
+
+/// The messages the transcript shows as sent.
+pub(super) fn sent_messages(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::User { text } => Some(text.to_string()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+pub(super) fn queued_messages(
+    view: &Entity<ThreadView>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .queue()
+            .iter()
+            .map(|queued| queued.message.text.to_string())
+            .collect()
+    })
+}
+
+pub(super) fn answer(text: &str, cx: &mut VisualTestContext) -> ThreadEntry {
+    let markdown = cx.update(|_, cx| {
+        cx.new(|cx| markdown::Markdown::new(text.to_string().into(), None, None, cx))
+    });
+    ThreadEntry::Assistant {
+        text: text.to_string(),
+        markdown,
+    }
+}
+
+fn toggle_entry(view: &Entity<ThreadView>, index: usize, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.toggle_entry(index, cx))
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn typing_draws_neither_the_transcript_nor_the_inspector(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(900.)));
+    push_entries(
+        &view,
+        cx,
+        (0..40)
+            .map(|id| read_tool(id, ToolCallStatus::Completed))
+            .collect(),
+    );
+    show_inspector(&view, cx);
+    // The first key after the mouse draws the whole window, to show the focus.
+    cx.simulate_input("a");
+    settle(cx);
+    let before = renders(&view, cx);
+
+    for character in "abcdefghi ".repeat(10).chars() {
+        cx.simulate_input(&character.to_string());
+    }
+    settle(cx);
+
+    assert_eq!(composer_text(&view, cx).len(), 101);
+    let after = renders(&view, cx);
+    assert!(
+        after.composer >= before.composer + 100,
+        "every character is drawn: {before:?} {after:?}"
+    );
+    assert_eq!(after.timeline, before.timeline);
+    assert_eq!(after.inspector, before.inspector);
+}
+
+#[gpui::test]
+async fn the_blinking_caret_draws_neither_the_transcript_nor_the_inspector(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::Completed)]);
+    show_inspector(&view, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_input("a");
+    settle(cx);
+    let before = renders(&view, cx);
+
+    steps_of_time(cx, Duration::from_millis(500), 10);
+
+    let after = renders(&view, cx);
+    assert!(
+        after.composer > before.composer,
+        "the caret blinks: {before:?} {after:?}"
+    );
+    assert_eq!(after.timeline, before.timeline);
+    assert_eq!(after.inspector, before.inspector);
+}
+
+#[gpui::test]
+async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            read_tool(0, ToolCallStatus::Completed),
+            read_tool(1, ToolCallStatus::InProgress),
+        ],
+    );
+    show_inspector(&view, cx);
+    // An unfocused composer has no caret to blink.
+    cx.update(|window, cx| window.blur(cx));
+    settle(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.pulses.len()),
+        1,
+        "only the running tool's icon breathes"
+    );
+    let before = renders(&view, cx);
+    let shell_before = view.read_with(cx, |view, _| view.renders);
+
+    steps_of_time(cx, PULSE_STEP, 20);
+
+    let shell_after = view.read_with(cx, |view, _| view.renders);
+    assert!(
+        shell_after >= shell_before + 15,
+        "the icon is painted again for each step: {shell_before} {shell_after}"
+    );
+    assert_eq!(renders(&view, cx), before);
+
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            if let Some(ThreadEntry::Tool(tool)) = thread.entries.last_mut() {
+                tool.status = ToolCallStatus::Completed;
+            }
+            cx.notify();
+        })
+    });
+    settle(cx);
+    steps_of_time(cx, PULSE_STEP, 2);
+    assert_eq!(view.read_with(cx, |view, _| view.pulses.len()), 0);
+    let shell_before = view.read_with(cx, |view, _| view.renders);
+    steps_of_time(cx, PULSE_STEP, 20);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.renders),
+        shell_before,
+        "nothing is drawn once nothing runs"
+    );
+}
+
+#[gpui::test]
+async fn reduced_motion_keeps_running_icons_still(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.blur(cx);
+    });
+    push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::InProgress)]);
+    settle(cx);
+    let before = view.read_with(cx, |view, _| (view.renders, view.pulses.len()));
+    assert_eq!(before.1, 1, "the icon is still painted");
+    steps_of_time(cx, PULSE_STEP, 20);
+    assert_eq!(
+        view.read_with(cx, |view, _| (view.renders, view.pulses.len())),
+        before
+    );
+}
+
+#[gpui::test]
+async fn a_streaming_transcript_draws_the_composer_a_few_times_a_second(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    let agent = launcher.agent();
+    let earlier = (0..500)
+        .map(|id| read_tool(id, ToolCallStatus::Completed))
+        .collect();
+    push_entries(&view, cx, earlier);
+    let chunk = |text: &str| json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}});
+    agent.update("session-1", chunk("first "));
+    cx.run_until_parked();
+    show_inspector(&view, cx);
+    cx.update(|window, cx| window.blur(cx));
+    settle(cx);
+    steps_of_time(cx, Duration::from_millis(300), 2);
+    settle(cx);
+    let before = renders(&view, cx);
+    let rows_synced = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.timeline.read(cx).rows_synced)
+    };
+    let synced_before = rows_synced(cx);
+
+    for _ in 0..50 {
+        agent.update("session-1", chunk("more "));
+        cx.run_until_parked();
+    }
+
+    let after = renders(&view, cx);
+    assert!(
+        after.timeline >= before.timeline + 50,
+        "every chunk shows at once: {before:?} {after:?}"
+    );
+    assert_eq!(
+        rows_synced(cx),
+        synced_before + 50,
+        "a chunk touches its own row and none of the 500 before it"
+    );
+    assert_eq!(after.composer, before.composer);
+    assert_eq!(after.inspector, before.inspector);
+
+    steps_of_time(cx, Duration::from_millis(300), 1);
+    assert!(
+        renders(&view, cx).composer > before.composer,
+        "the numbers under the composer still follow"
+    );
+}
+
+#[gpui::test]
+async fn a_growing_composer_moves_the_transcript_in_the_same_frame(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        (0..80)
+            .map(|id| read_tool(id, ToolCallStatus::Completed))
+            .collect(),
+    );
+    settle(cx);
+    let (list, layout, composer) = view.read_with(cx, |view, cx| {
+        (
+            view.timeline.read(cx).list.clone(),
+            view.layout.clone(),
+            view.composer.clone(),
+        )
+    });
+    let height_before = layout.composer_height.get();
+    let room_above_the_composer = || {
+        let last_row = list
+            .bounds_for_item(list.item_count() - 1)
+            .expect("the last row is on screen");
+        list.viewport_bounds().bottom() - layout.composer_height.get() - last_row.bottom()
+    };
+    let room_before = room_above_the_composer();
+
+    let room_after = cx.update(|window, cx| {
+        composer.update(cx, |editor, cx| {
+            editor.insert("one\ntwo\nthree", window, cx)
+        });
+        layout.measured_for.set(None);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        room_above_the_composer()
+    });
+
+    let grown = layout.composer_height.get() - height_before;
+    assert!(grown > px(20.), "the composer grew by {grown:?}");
+    assert_eq!(room_after, room_before);
+}
+
+#[gpui::test]
+async fn option_menus_are_built_when_they_open(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([]),
+        json!([{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": "ask",
+            "options": [{"value": "ask", "name": "Ask"}, {"value": "code", "name": "Code"}],
+        }]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let menus_built = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.composer_area.read(cx).menus_built.get())
+    };
+    cx.simulate_input("some text");
+    settle(cx);
+    assert_eq!(menus_built(&view, cx), 0);
+
+    open_popover(cx, "thread-option-mode");
+    assert_eq!(menus_built(&view, cx), 1);
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    let set = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/set_config_option"))
+        .map(|message| message["params"]["value"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(set, [json!("code")]);
+}
+
+#[gpui::test]
+async fn opened_entries_stay_open_when_the_entries_before_them_change(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            user("change a file"),
+            edit_tool("edit-a", "/code/app/a.rs", 3),
+            edit_tool("edit-b", "/code/app/b.rs", 3),
+        ],
+    );
+    click_at(cx, "thread-tool-2");
+    draw(cx);
+    assert!(has_bounds(cx, "thread-tool-body-2"));
+    assert!(!has_bounds(cx, "thread-tool-body-1"));
+
+    // As when an agent rewinds the conversation past an entry.
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.remove(0);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert!(has_bounds(cx, "thread-tool-body-1"), "b.rs is still open");
+    assert!(!has_bounds(cx, "thread-tool-body-0"));
+
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.remove(thread.entries.len() - 1);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    push_entries(&view, cx, vec![edit_tool("edit-c", "/code/app/c.rs", 3)]);
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-tool-body-1"),
+        "another tool in the same place starts closed"
+    );
+}
+
+#[gpui::test]
+async fn only_open_tools_have_bodies_and_only_shown_diff_lines_are_drawn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        (0..10)
+            .map(|index| edit_tool(&format!("edit-{index}"), "/code/app/a.rs", 390))
+            .collect(),
+    );
+    let open_bodies = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.timeline.read(cx).tools.open_bodies())
+    };
+    draw(cx);
+    assert_eq!(open_bodies(&view, cx), 0);
+
+    click_at(cx, "thread-tool-9");
+    draw(cx);
+    assert_eq!(open_bodies(&view, cx), 1);
+    let rows = cx.debug_bounds_with_prefix("diff-row-").len();
+    assert!(
+        (1..100).contains(&rows),
+        "{rows} of 390 lines are drawn, those on screen"
+    );
+
+    toggle_entry(&view, 9, cx);
+    draw(cx);
+    assert_eq!(open_bodies(&view, cx), 0);
+}
+
+#[gpui::test]
+async fn send_and_stop_are_both_there_while_a_turn_runs(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(has_bounds(cx, "ICON-Stop"));
+    assert!(!has_bounds(cx, "ICON-ArrowUp"), "there is nothing to send");
+    assert!(!has_bounds(cx, "ICON-QueueMessage"));
+
+    cx.simulate_input("second");
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "ICON-ArrowUp"),
+        "this agent takes no messages into a running turn"
+    );
+    let send = assert_bounds(cx, "ICON-QueueMessage");
+    let stop = assert_bounds(cx, "ICON-Stop");
+    assert!(send.right() <= stop.left());
+    cx.simulate_click(send.center(), Modifiers::none());
+    draw(cx);
+    assert_eq!(composer_text(&view, cx), "");
+    view.read_with(cx, |view, cx| {
+        assert!(view.thread.read(cx).status.is_running())
+    });
+    assert_eq!(sent_messages(&view, cx), ["first"]);
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["second"],
+        "it is in the transcript once the agent has it"
+    );
+
+    click_at(cx, "ICON-Stop");
+    let cancelled = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .any(|message| method(message) == Some("session/cancel"));
+    assert!(cancelled);
+}
+
+fn ask_form(fields: usize) -> Value {
+    let properties = (0..fields)
+        .map(|index| {
+            (
+                format!("field{index}"),
+                json!({"type": "string", "title": format!("Field {index}")}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    json!({"mode": "form", "sessionId": "session-1", "message": "Tell me",
+        "requestedSchema": {"type": "object", "properties": properties}})
+}
+
+/// An agent that asks `form` as soon as it is prompted.
+fn asking_agent(form: Value) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask("ask-1", "elicitation/create", form.clone()),
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn enter_submits_a_form_and_tab_moves_between_its_fields(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = asking_agent(ask_form(2));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    let editors = view.read_with(cx, |view, cx| {
+        let card = view.composer_area.read(cx).elicitation_cards[0].read(cx);
+        card.text_editors
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    cx.update(|window, cx| window.focus(&editors[0].focus_handle(cx), cx));
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let answers = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| message["id"] == "ask-1")
+        .map(|message| message["result"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        answers,
+        [json!({"action": "accept", "content": {"field0": "one!", "field1": "two?"}})]
+    );
+    let composer_is_focused = view.update_in(cx, |view, window, cx| {
+        view.composer.focus_handle(cx).is_focused(window)
+    });
+    assert!(
+        composer_is_focused,
+        "the focus does not vanish with the card"
+    );
+}
+
+#[gpui::test]
+async fn tall_cards_scroll_and_leave_the_composer_and_transcript_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    {
+        let launcher = asking_agent(ask_form(30));
+        let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+
+        let island = assert_bounds(cx, "thread-island");
+        let column = assert_bounds(cx, "thread-composer-column");
+        let composer = assert_bounds(cx, "thread-composer");
+        let cards = assert_bounds(cx, "thread-composer-cards");
+        assert!(column.size.height <= island.size.height * 0.71);
+        assert!(composer.bottom() <= island.bottom());
+        assert!(cards.size.height > px(100.));
+        assert!(cards.bottom() <= composer.top());
+
+        let scrolled = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.composer_area.read(cx).cards_scroll.offset().y
+            })
+        };
+        assert_eq!(scrolled(&view, cx), px(0.));
+        scroll_wheel(cx, cards.center(), 0., -200.);
+        assert_eq!(scrolled(&view, cx), px(-200.));
+    }
+
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({
+                "a.rs": "", "b.rs": "", "c.rs": "", "d.rs": "", "e.rs": "",
+                "f.rs": "", "g.rs": "", "h.rs": "", "i.rs": "", "j.rs": "",
+            }),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1180.), px(620.)));
+    cx.run_until_parked();
+    for _ in 0..9 {
+        cx.simulate_input("message");
+        cx.simulate_keystrokes("shift-enter");
+    }
+    cx.simulate_input("message @");
+    cx.run_until_parked();
+    cx.executor().advance_clock(MENTION_SEARCH_DELAY);
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    let island = assert_bounds(cx, "thread-island");
+    let footer = assert_bounds(cx, "session-footer");
+    let composer = assert_bounds(cx, "thread-composer");
+    let send = assert_bounds(cx, "ICON-ArrowUp");
+    let suggestions = assert_bounds(cx, "SURFACE-Popup");
+    let first = assert_bounds(cx, "suggestion-0");
+    let second = assert_bounds(cx, "suggestion-1");
+    assert!(
+        footer.bottom() <= island.bottom() && footer.top() >= island.top(),
+        "the footer ends inside the island: {footer:?} in {island:?}"
+    );
+    assert!(
+        composer.top() >= island.top()
+            && composer.bottom() <= island.bottom()
+            && composer.left() >= island.left()
+            && composer.right() <= island.right(),
+        "the whole composer is visible: {composer:?} in {island:?}"
+    );
+    assert!(
+        send.top() >= composer.top() && send.bottom() <= composer.bottom(),
+        "the send button is in the composer: {send:?} in {composer:?}"
+    );
+    assert!(
+        suggestions.bottom() <= composer.top(),
+        "the list stays above the composer: {suggestions:?} {composer:?}"
+    );
+    assert!(
+        second.top() < suggestions.bottom() && second.top() > first.top(),
+        "the list is taller than one row: {suggestions:?} {first:?} {second:?}"
+    );
+    assert_eq!(
+        suggested(&view, cx).len(),
+        10,
+        "the list has at least eight items"
+    );
+
+    for _ in 0..9 {
+        cx.simulate_keystrokes("down");
+    }
+    draw(cx);
+    assert_eq!(selected(&view, cx), Some(9));
+    let last = assert_bounds(cx, "suggestion-9");
+    assert!(
+        last.top() >= suggestions.top() && last.bottom() <= suggestions.bottom() + px(1.),
+        "the selected row stays in view: {last:?} in {suggestions:?}"
+    );
+}
+
+#[gpui::test]
+async fn messages_with_keywords_are_set_like_the_others(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let message = |word: &str| user(&format!("{word} about this, please. ").repeat(20));
+    push_entries(
+        &view,
+        cx,
+        vec![user("first"), message("ultrathonk"), message("ultrathink")],
+    );
+    draw(cx);
+    let plain = assert_bounds(cx, "timeline-row-content-1");
+    let keyword = assert_bounds(cx, "timeline-row-content-2");
+    assert!(plain.size.height > px(80.), "the message wraps: {plain:?}");
+    assert_eq!(plain.size, keyword.size);
+}
+
+#[gpui::test]
+async fn the_way_back_to_the_end_shows_while_rows_below_are_unmeasured(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        (0..400)
+            .map(|id| read_tool(id, ToolCallStatus::Completed))
+            .collect(),
+    );
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-jump-to-latest"));
+
+    view.update(cx, |view, cx| {
+        view.timeline.update(cx, |timeline, cx| {
+            timeline.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        })
+    });
+    draw(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.timeline.read(cx).list.is_scrolled_to_end(),
+            None,
+            "the rows between here and the end were never measured"
+        );
+    });
+    click_at(cx, "thread-jump-to-latest");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-jump-to-latest"));
+    assert_eq!(painted_rows(cx).last(), Some(&400));
+
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., 300.);
+    draw(cx);
+    let button = assert_bounds(cx, "thread-jump-to-latest");
+    let covers_the_text = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            (quad.bounds.size.width.0 - button.size.width.as_f32() * scale).abs() < 1.
+                && (quad.bounds.origin.y.0 - button.top().as_f32() * scale).abs() < 1.
+                && quad
+                    .background
+                    .as_solid()
+                    .is_some_and(|color| color.is_opaque())
+        })
+    });
+    assert!(covers_the_text, "the transcript does not show through");
+}
+
+#[gpui::test]
+async fn the_wheel_over_an_open_diff_scrolls_the_transcript(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![edit_tool("edit", "/code/app/a.rs", 200)]);
+    toggle_entry(&view, 0, cx);
+    view.update(cx, |view, cx| {
+        view.timeline.update(cx, |timeline, cx| {
+            timeline.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        })
+    });
+    draw(cx);
+    let before = scroll_top(&view, cx);
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., -120.);
+    draw(cx);
+    let after = scroll_top(&view, cx);
+    assert_eq!((after.0, after.1 - before.1), (0, px(120.)));
+}
+
+pub(super) fn copied(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text())
+}
+
+/// Moves over the content whose copy button's selector starts with `prefix`, and clicks it.
+pub(super) fn click_copy(cx: &mut VisualTestContext, prefix: &str) {
+    draw(cx);
+    let button = cx
+        .debug_bounds_with_prefix(prefix)
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .next()
+        .expect("a copy button");
+    cx.simulate_mouse_move(button.center(), None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn answers_output_and_diffs_can_be_copied(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let mut shell = tool_entry(
+        "shell",
+        "ls",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    shell.output = Some("a.rs\nb.rs".into());
+    let entries = vec![
+        answer("An **answer**.", cx),
+        ThreadEntry::Tool(shell),
+        edit_tool("edit", "/code/app/a.rs", 2),
+    ];
+    push_entries(&view, cx, entries);
+    toggle_entry(&view, 1, cx);
+    toggle_entry(&view, 2, cx);
+
+    click_copy(cx, "copy-answer-");
+    assert_eq!(copied(cx).as_deref(), Some("An **answer**."));
+    click_copy(cx, "copy-tool-shell-");
+    assert_eq!(copied(cx).as_deref(), Some("a.rs\nb.rs"));
+    click_copy(cx, "copy-tool-edit-");
+    let diff = copied(cx).expect("the diff is copied");
+    assert!(diff.contains("+line 0\n+line 1\n"), "{diff}");
+}
+
+#[gpui::test]
+async fn a_file_link_in_a_thought_opens_the_editor_at_its_line(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({"src": {"main.rs": "one\ntwo\nthree\nfour\n"}}),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let thought = ThreadEntry::Thought {
+        text: "[wide wide wide wide wide link](src/main.rs:3)".to_string(),
+        started: Instant::now(),
+        duration: Some(Duration::from_secs(1)),
+    };
+    push_entries(&view, cx, vec![thought]);
+    toggle_entry(&view, 0, cx);
+    draw(cx);
+    let body = assert_bounds(cx, "thread-thought-body-0");
+    let on_the_link = gpui::point(body.left() + px(24.), body.center().y);
+    cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
+    cx.simulate_click(on_the_link, Modifiers::none());
+    cx.run_until_parked();
+
+    let editor_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+        .expect("an editor window opened");
+    let (title, row) = editor_window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let editor = workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the file is open");
+            let title = editor.read(cx).title(cx).to_string();
+            let row = editor.update(cx, |editor, cx| {
+                let snapshot = editor.snapshot(window, cx);
+                editor
+                    .selections
+                    .newest::<language::Point>(&snapshot.display_snapshot)
+                    .head()
+                    .row
+            });
+            (title, row)
+        })
+        .expect("the window is open");
+    assert_eq!(title, "main.rs");
+    assert_eq!(row, 2, "the third line");
+}
+
+#[gpui::test]
+async fn a_file_link_in_an_answer_opens_the_editor_at_its_line(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({"src": {"main.rs": "one\ntwo\nthree\nfour\n"}}),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let link = answer("[wide wide wide wide wide link](src/main.rs:3)", cx);
+    push_entries(&view, cx, vec![link]);
+    draw(cx);
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let on_the_link = gpui::point(row.left() + px(24.), row.center().y);
+    cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
+    cx.simulate_click(on_the_link, Modifiers::none());
+    cx.run_until_parked();
+
+    let editor_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+        .expect("an editor window opened");
+    let (title, row) = editor_window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let editor = workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the file is open");
+            let title = editor.read(cx).title(cx).to_string();
+            let row = editor.update(cx, |editor, cx| {
+                let snapshot = editor.snapshot(window, cx);
+                editor
+                    .selections
+                    .newest::<language::Point>(&snapshot.display_snapshot)
+                    .head()
+                    .row
+            });
+            (title, row)
+        })
+        .expect("the window is open");
+    assert_eq!(title, "main.rs");
+    assert_eq!(row, 2, "the third line");
+}
+
+#[gpui::test]
+async fn the_model_list_opens_on_the_model_in_use(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = (0..6)
+        .map(|index| json!({"value": format!("model-{index}"), "name": format!("Model {index}")}))
+        .collect::<Vec<_>>();
+    let launcher = agent(
+        json!([]),
+        json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "model-3", "options": options}]),
+    );
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_popover(cx, "thread-model-picker");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let set = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/set_config_option"))
+        .map(|message| message["params"]["value"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(set, [json!("model-4")]);
+
+    open_popover(cx, "thread-model-picker");
+    cx.simulate_keystrokes("pagedown enter");
+    cx.run_until_parked();
+    let set = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/set_config_option"))
+        .map(|message| message["params"]["value"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(set, [json!("model-4"), json!("model-5")]);
+}
+
+#[gpui::test]
+async fn an_unchanged_tool_is_worked_out_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![edit_tool("edit", "/code/app/a.rs", 5)]);
+    let summary = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            let timeline = view.timeline.read(cx);
+            let thread = view.thread.read(cx);
+            let tool = thread.tool("edit").expect("the tool");
+            timeline
+                .tools
+                .prepare(None, super::super::tool_body::ToolLook::Plain, tool, false)
+                .summary
+        })
+    };
+    let first = summary(&view, cx);
+    push_entries(&view, cx, vec![user("more")]);
+    assert!(std::rc::Rc::ptr_eq(&first, &summary(&view, cx)));
+
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            let mut entries = thread.entries.take();
+            entries[0] = edit_tool("edit", "/code/app/b.rs", 5);
+            thread.entries.replace(entries);
+            cx.notify();
+        })
+    });
+    let changed = summary(&view, cx);
+    assert!(!std::rc::Rc::ptr_eq(&first, &changed));
+    assert!(changed.label.contains("b.rs"));
+}

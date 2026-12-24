@@ -1,0 +1,3496 @@
+//! Every control of the conversation, used the way a person does: by clicking it or by its key.
+
+use agent_client_protocol_schema::v1::PermissionOptionId;
+use futures::future::BoxFuture;
+use gpui::Modifiers;
+use parking_lot::Mutex;
+
+use super::{
+    view_tests::{
+        answer, copied, edit_tool, open_popover, queued_messages, read_tool, sent_messages,
+        show_inspector, user,
+    },
+    *,
+};
+use crate::{
+    acp::tests::FakeAgentHandle,
+    inspector::Inspector,
+    thread::{ThreadStatus, omp::OmpCli},
+    thread_view::omp_panel::OmpTab,
+};
+
+fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some(name))
+        .map(|message| message["params"].clone())
+        .collect()
+}
+
+fn answers_to(launcher: &Arc<FakeLauncher>, id: &str) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| message["id"] == json!(id) && method(message).is_none())
+        .map(|message| message["result"].clone())
+        .collect()
+}
+
+fn idle_agent() -> Arc<FakeLauncher> {
+    agent(json!([]), json!([]))
+}
+
+fn right_click(cx: &mut VisualTestContext, selector: &str) {
+    draw(cx);
+    let position = assert_bounds(cx, selector).center();
+    right_click_at(cx, position);
+}
+
+fn right_click_at(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Right,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
+    cx.run_until_parked();
+    draw(cx);
+}
+
+/// Clicks beside the text of the transcript, which takes the focus from the composer.
+fn focus_transcript(cx: &mut VisualTestContext) {
+    draw(cx);
+    let timeline = assert_bounds(cx, "thread-timeline");
+    cx.simulate_click(
+        timeline.left_center() + gpui::point(px(3.), px(0.)),
+        Modifiers::none(),
+    );
+    draw(cx);
+}
+
+// Permissions
+
+fn permission_options() -> Value {
+    json!([
+        {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "always", "name": "Always Allow", "kind": "allow_always"},
+        {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+    ])
+}
+
+/// An agent that asks for approval of a command on every prompt.
+fn careful_agent(meta: Value) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => {
+                let mut request = json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "danger", "title": "rm -rf target",
+                        "kind": "execute", "status": "pending"},
+                    "options": permission_options(),
+                });
+                if !meta.is_null() {
+                    request["_meta"] = meta.clone();
+                }
+                agent.ask("ask-1", "session/request_permission", request);
+            }
+            _ => {}
+        }
+    }))
+}
+
+fn chosen(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
+    answers_to(launcher, "ask-1")
+        .into_iter()
+        .map(|result| result["outcome"]["optionId"].clone())
+        .collect()
+}
+
+#[gpui::test]
+async fn permission_buttons_answer_inside_the_tool_card(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for (button, option) in [(0, "yes"), (1, "always"), (2, "no")] {
+        let launcher = careful_agent(Value::Null);
+        let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        let card = assert_bounds(cx, "thread-tool-1");
+        let selector = format!("permission-option-0-{button}");
+        assert!(card.contains(&assert_bounds(cx, &selector).center()));
+        assert!(
+            !has_bounds(cx, "permission-card-0"),
+            "a card in sight needs no copy above the composer"
+        );
+        click_at(cx, &selector);
+        assert_eq!(chosen(&launcher), [json!(option)]);
+        draw(cx);
+        assert!(!has_bounds(cx, &selector));
+        view.read_with(cx, |view, cx| {
+            assert!(view.thread.read(cx).permissions.is_empty())
+        });
+    }
+}
+
+#[gpui::test]
+async fn permission_keys_answer_from_the_composer(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for (keys, option) in [
+        ("cmd-y", "yes"),
+        ("cmd-alt-y", "always"),
+        ("cmd-alt-z", "no"),
+    ] {
+        let launcher = careful_agent(Value::Null);
+        let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(chosen(&launcher), [json!(option)], "{keys}");
+    }
+}
+
+#[gpui::test]
+async fn permission_keys_answer_from_the_transcript(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = careful_agent(Value::Null);
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    focus_transcript(cx);
+    cx.simulate_keystrokes("cmd-y");
+    cx.run_until_parked();
+    assert_eq!(chosen(&launcher), [json!("yes")]);
+}
+
+#[gpui::test]
+async fn a_permission_scrolled_out_of_sight_floats_and_leads_back(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = careful_agent(Value::Null);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "permission-card-0"));
+
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let card = assert_bounds(cx, "permission-card-0");
+    let composer = assert_bounds(cx, "thread-composer");
+    assert!(card.bottom() <= composer.top());
+
+    click_at(cx, "show-permission-0");
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "permission-card-0"));
+    let answer = assert_bounds(cx, "permission-option-0-0");
+    assert!(answer.bottom() <= assert_bounds(cx, "thread-composer").top());
+
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    click_at(cx, "permission-option-0-2");
+    assert_eq!(chosen(&launcher), [json!("no")]);
+}
+
+#[gpui::test]
+async fn the_consent_scope_goes_with_an_always_answer(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = careful_agent(json!({"kiro": {"consent": {
+        "capability": "shell", "resource": "rm -rf target", "persistableConsent": true}}}));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, cx| thread.set_trust_all_tools(false, cx))
+    });
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "kiro-consent-scope-0");
+    let always = view.read_with(cx, |view, cx| {
+        let permission = &view.thread.read(cx).permissions[0];
+        permission
+            .options
+            .iter()
+            .position(|option| option.option_id == PermissionOptionId::new("always"))
+            .expect("the option is offered")
+    });
+    click_at(cx, &format!("permission-option-0-{always}"));
+    let answer = &answers_to(&launcher, "ask-1")[0];
+    assert_eq!(answer["outcome"]["optionId"], json!("always"));
+    assert_eq!(
+        answer["_meta"]["kiro"]["consent"]["scope"],
+        json!("workspace"),
+        "{answer}"
+    );
+}
+
+// The activity bar
+
+fn plan(items: &[(&str, PlanEntryStatus)]) -> Vec<PlanItem> {
+    items
+        .iter()
+        .map(|(content, status)| PlanItem {
+            content: content.to_string().into(),
+            status: status.clone(),
+        })
+        .collect()
+}
+
+/// The agent writes 60 lines to each of `names`.
+fn change_files(launcher: &Arc<FakeLauncher>, names: &[&str], cx: &mut VisualTestContext) {
+    for name in names {
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": name, "title": format!("Edit {name}"),
+                "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                    "path": format!("/code/app/{name}"), "oldText": null, "newText": "line\n".repeat(60)}]}),
+        );
+    }
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = careful_agent(Value::Null);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-activity"),
+        "there is nothing to say"
+    );
+
+    set_plan(
+        &view,
+        cx,
+        plan(&[
+            ("Read", PlanEntryStatus::Completed),
+            ("Write", PlanEntryStatus::InProgress),
+        ]),
+    );
+    change_files(&launcher, &["a.rs", "b.rs"], cx);
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("then this");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+
+    let bar = assert_bounds(cx, "thread-activity");
+    for part in ["thread-plan", "thread-edits", "thread-queue"] {
+        let part = assert_bounds(cx, part);
+        assert!(part.left() >= bar.left() && part.right() <= bar.right());
+        assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom());
+    }
+    for (header, row, is_open) in [
+        ("thread-plan-header", "thread-plan-item-1", true),
+        ("thread-edits-header", "thread-edit-1", false),
+        ("thread-queue-header", "thread-queue-item-0", true),
+    ] {
+        assert_eq!(has_bounds(cx, row), is_open, "{row}");
+        for step in [!is_open, is_open] {
+            // The bar stands on the composer, so a header moves as the rows under it come and go.
+            let position = assert_bounds(cx, header).left_center() + gpui::point(px(12.), px(0.));
+            cx.simulate_click(position, Modifiers::none());
+            draw(cx);
+            assert_eq!(has_bounds(cx, row), step, "{row}");
+        }
+    }
+}
+
+/// An agent that takes images and works on a prompt until the test ends the turn.
+fn busy_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"image": true}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }))
+}
+
+fn end_turn(launcher: &Arc<FakeLauncher>, reason: &str, cx: &mut VisualTestContext) {
+    let prompt = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| method(message) == Some("session/prompt"))
+        .map(|message| message["id"].clone())
+        .expect("a turn runs");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": reason}));
+    cx.run_until_parked();
+}
+
+fn type_and_send(cx: &mut VisualTestContext, texts: &[&str]) {
+    for text in texts {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+}
+
+fn paste_image(cx: &mut VisualTestContext, bytes: &[u8]) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        bytes.to_vec(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+}
+
+/// Of each prompt the agent got, the text and the data of its images.
+fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<(String, Vec<String>)> {
+    let part = |block: &Value, key: &str| block[key].as_str().map(str::to_string);
+    prompts(launcher)
+        .iter()
+        .map(|prompt| {
+            let blocks = prompt.as_array().expect("the prompt has blocks");
+            (
+                blocks
+                    .iter()
+                    .filter_map(|block| part(block, "text"))
+                    .collect(),
+                blocks
+                    .iter()
+                    .filter_map(|block| part(block, "data"))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn queued_messages_are_changed_and_removed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second", "third", "fourth"]);
+    assert_eq!(queued_messages(&view, cx), ["second", "third", "fourth"]);
+
+    click_at(cx, "thread-queue-remove-0");
+    assert_eq!(queued_messages(&view, cx), ["third", "fourth"]);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-item-2"));
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    assert_bounds(cx, "thread-queue-edit-0");
+    cx.simulate_input(" changed");
+    assert_eq!(composer_text(&view, cx), "", "the row has the focus");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth"]);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-edit-0"));
+    cx.simulate_input("a draft");
+    assert_eq!(composer_text(&view, cx), "a draft", "the focus is back");
+
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_input(" not this");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-edit-1"));
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth"]);
+    assert!(
+        requests(&launcher, "session/cancel").is_empty(),
+        "escape ends the change and not the turn"
+    );
+
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_input(" too");
+    click_at(cx, "thread-queue-edit-save");
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth too"]);
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_input(" not this");
+    click_at(cx, "thread-queue-edit-cancel");
+    assert_eq!(queued_messages(&view, cx), ["third changed", "fourth too"]);
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_input(" once more");
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["third changed once more", "fourth too"],
+        "going on to another message keeps the change"
+    );
+    cx.simulate_keystrokes("escape");
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(prompts(&launcher).len(), 1, "it waits while it is changed");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        sent_messages(&view, cx),
+        ["first", "third changed once more"]
+    );
+    assert_eq!(composer_text(&view, cx), "a draft");
+}
+
+#[gpui::test]
+async fn a_queued_message_is_sent_now(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    cx.simulate_input("third ");
+    paste_image(cx, b"shot");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "thread-queue-send-1");
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    end_turn(&launcher, "cancelled", cx);
+    assert_eq!(queued_messages(&view, cx), ["second"]);
+    end_turn(&launcher, "end_turn", cx);
+    let plain = |text: &str| (text.to_string(), Vec::new());
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            plain("first"),
+            ("third [Image #1]".to_string(), vec!["c2hvdA==".to_string()]),
+            plain("second")
+        ]
+    );
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue"), "nothing waits any more");
+}
+
+#[gpui::test]
+async fn a_screenshot_goes_once_with_its_own_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("see ");
+    paste_image(cx, b"one");
+    cx.simulate_keystrokes("enter");
+    type_and_send(cx, &["without"]);
+    cx.simulate_input("draft ");
+    paste_image(cx, b"two");
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_input(" please");
+    cx.simulate_keystrokes("enter");
+
+    end_turn(&launcher, "end_turn", cx);
+    end_turn(&launcher, "end_turn", cx);
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(composer_text(&view, cx), "draft [Image #1] ");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let plain = |text: &str| (text.to_string(), Vec::new());
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            plain("first"),
+            (
+                "see [Image #1] please".to_string(),
+                vec!["b25l".to_string()]
+            ),
+            plain("without"),
+            ("draft [Image #1]".to_string(), vec!["dHdv".to_string()]),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_queued_message_that_grows_keeps_the_composer_in_the_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    cx.simulate_keystrokes("cmd-.");
+    end_turn(&launcher, "cancelled", cx);
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    let footer = assert_bounds(cx, "session-footer");
+    let edit = assert_bounds(cx, "thread-queue-edit-0");
+
+    for _ in 0..3 {
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("more");
+    }
+    draw(cx);
+    assert!(assert_bounds(cx, "thread-queue-edit-0").size.height > edit.size.height);
+    assert_eq!(
+        assert_bounds(cx, "session-footer"),
+        footer,
+        "the bar grows upwards"
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["second\nmore\nmore\nmore"]);
+    draw(cx);
+    assert_eq!(assert_bounds(cx, "session-footer"), footer);
+}
+
+fn notices(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Notice { text, .. } => Some(text.to_string()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn an_image_with_a_command_does_not_go_with_a_later_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for (harness, command) in [
+        (Harness::Omp, "/btw what is wrong "),
+        (Harness::KiroCli, "/rename Broken "),
+    ] {
+        let launcher = busy_agent();
+        let (view, cx) = open(harness, &launcher, &app_state, cx);
+        cx.simulate_input(command);
+        paste_image(cx, b"shot");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(prompts(&launcher).is_empty(), "{command} is no message");
+        type_and_send(cx, &["now run the tests"]);
+        assert_eq!(
+            sent_prompts(&launcher),
+            [("now run the tests".to_string(), Vec::new())]
+        );
+        assert!(
+            notices(&view, cx)
+                .iter()
+                .any(|notice| notice == "Images do not go with this command, so it left them out."),
+            "{command} says that it left the image out"
+        );
+    }
+}
+
+#[gpui::test]
+async fn an_image_goes_with_the_message_omp_queues(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("/queue look at this ");
+    paste_image(cx, b"shot");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(queued_messages(&view, cx), ["look at this [Image #1]"]);
+    type_and_send(cx, &["without"]);
+    assert_eq!(notices(&view, cx), Vec::<String>::new());
+
+    end_turn(&launcher, "end_turn", cx);
+    end_turn(&launcher, "end_turn", cx);
+    let plain = |text: &str| (text.to_string(), Vec::new());
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            plain("first"),
+            (
+                "look at this [Image #1]".to_string(),
+                vec!["c2hvdA==".to_string()]
+            ),
+            plain("without"),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn an_image_goes_with_what_kiro_is_to_plan(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let modes = |current: &Value| {
+        json!([{"id": "mode", "name": "Agent", "category": "mode", "type": "select",
+            "currentValue": current,
+            "options": [{"value": "vibe", "name": "Default"}, {"value": "plan", "name": "Plan"}]}])
+    };
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"image": true}}}),
+            ),
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": "session-1", "configOptions": modes(&json!("vibe"))}),
+            ),
+            Some("session/set_config_option") => agent.respond(
+                id,
+                json!({"configOptions": modes(&message["params"]["value"])}),
+            ),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    let (_, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_input("/plan a page like ");
+    paste_image(cx, b"shot");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    type_and_send(cx, &["without"]);
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            (
+                "a page like [Image #1]".to_string(),
+                vec!["c2hvdA==".to_string()]
+            ),
+            ("without".to_string(), Vec::new()),
+        ]
+    );
+}
+
+fn shown_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Entity<Inspector> {
+    view.read_with(cx, |view, _| view.inspector.clone())
+        .expect("the review panel is open")
+}
+
+#[gpui::test]
+async fn changed_files_open_in_the_review_panel(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    change_files(&launcher, &["a.rs", "b.rs"], cx);
+    click_at(cx, "review-changes");
+    draw(cx);
+    assert_bounds(cx, "inspector-change-card-0");
+    click_at(cx, "inspector-change-0");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-change-diff-0"));
+    click_at(cx, "inspector-change-1");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-change-diff-1"));
+
+    let header = assert_bounds(cx, "thread-edits-header");
+    cx.simulate_click(
+        header.left_center() + gpui::point(px(12.), px(0.)),
+        Modifiers::none(),
+    );
+    click_at(cx, "thread-edit-1");
+    draw(cx);
+    let inspector = shown_inspector(&view, cx);
+    assert_bounds(cx, "inspector-change-diff-1");
+    inspector.read_with(cx, |inspector, _| assert_eq!(inspector.active_file(), None));
+    let list = assert_bounds(cx, "inspector-changes");
+    let card = assert_bounds(cx, "inspector-change-card-1");
+    assert!(
+        card.top() - list.top() < px(20.),
+        "the clicked file is at the top"
+    );
+}
+
+#[gpui::test]
+async fn the_review_panel_reads_files_again_once_an_allowed_edit_is_written(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree("/code/app", json!({"src": {"main.rs": "old\n"}}))
+        .await;
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "edit", "title": "Edit", "kind": "edit",
+                        "status": "pending", "content": [
+                            {"type": "diff", "path": "/code/app/src/main.rs",
+                                "oldText": "old\n", "newText": "new\n"},
+                            {"type": "diff", "path": "/code/app/src/new.rs",
+                                "oldText": null, "newText": "created\n"}]},
+                    "options": permission_options(),
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    show_inspector(&view, cx);
+    click_at(cx, "inspector-tree-src");
+    click_at(cx, "inspector-tree-main.rs");
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    type_and_send(cx, &["go"]);
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-new.rs"));
+
+    click_at(cx, "permission-option-0-0");
+    fs.insert_tree(
+        "/code/app",
+        json!({"src": {"main.rs": "new\n", "new.rs": "created\n"}}),
+    )
+    .await;
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit", "status": "completed"}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-new.rs");
+    let inspector = shown_inspector(&view, cx);
+    assert_eq!(
+        inspector.read_with(cx, |inspector, cx| inspector.active_file_text(cx)),
+        Some("new\n".to_string())
+    );
+}
+
+// The end of a turn
+
+#[gpui::test]
+async fn a_turns_footer_copies_its_answer_and_leads_to_its_prompt(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let long = answer(&"Some text.\n\n".repeat(80), cx);
+    let last = answer("The last word.", cx);
+    let first = answer("The first answer.", cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            user("one"),
+            first,
+            user("two"),
+            long,
+            read_tool(0, ToolCallStatus::Completed),
+            last,
+        ],
+    );
+    draw(cx);
+    click_at(cx, "copy-turn-6");
+    let text = copied(cx).expect("the answer is copied");
+    assert!(text.starts_with("Some text.") && text.ends_with("\n\nThe last word."));
+    assert!(!text.contains("The first answer."));
+
+    click_at(cx, "scroll-to-prompt-6");
+    assert_eq!(scroll_top(&view, cx), (2, px(0.)));
+
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.follow_end(cx))
+    });
+    click_at(cx, "scroll-to-top-6");
+    assert_eq!(scroll_top(&view, cx), (0, px(0.)));
+}
+
+#[gpui::test]
+async fn the_transcript_does_not_jump_when_the_font_size_changes(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let entries = (0..6)
+        .flat_map(|index| {
+            [
+                user(&format!("prompt {index}")),
+                answer(&"Some text.\n\n".repeat(30), cx),
+            ]
+        })
+        .collect();
+    push_entries(&view, cx, entries);
+    draw(cx);
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(2, cx));
+    });
+    draw(cx);
+    draw(cx);
+
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size + px(4.)));
+    draw(cx);
+    draw(cx);
+    let top_row = assert_bounds(cx, "timeline-row-2");
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., 10.);
+    draw(cx);
+    let moved = assert_bounds(cx, "timeline-row-2");
+    assert_eq!(
+        moved.top(),
+        top_row.top() + px(10.),
+        "the row at the top moved by 10 px"
+    );
+}
+
+#[gpui::test]
+async fn keys_scroll_the_transcript(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let entries = (0..6)
+        .flat_map(|index| {
+            [
+                user(&format!("prompt {index}")),
+                answer(&"Some text.\n\n".repeat(30), cx),
+            ]
+        })
+        .collect();
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+    let is_at_end = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.timeline.read(cx).list.is_following_tail()
+        })
+    };
+    assert!(is_at_end(&view, cx));
+
+    cx.simulate_keystrokes("pageup");
+    draw(cx);
+    assert!(!is_at_end(&view, cx), "the composer hands its page keys on");
+    cx.simulate_keystrokes("pagedown");
+    draw(cx);
+    assert!(is_at_end(&view, cx), "the end is followed again");
+
+    focus_transcript(cx);
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx), (0, px(0.)));
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    let after_lines = scroll_top(&view, cx);
+    assert!(after_lines > (0, px(0.)));
+    cx.simulate_keystrokes("pagedown");
+    draw(cx);
+    assert!(scroll_top(&view, cx) > after_lines);
+    cx.simulate_keystrokes("pageup up");
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx), (0, px(0.)));
+
+    cx.simulate_keystrokes("shift-pagedown shift-pagedown");
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx), (4, px(0.)));
+    cx.simulate_keystrokes("shift-pageup");
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx), (2, px(0.)));
+    cx.simulate_keystrokes("end");
+    draw(cx);
+    assert!(is_at_end(&view, cx));
+
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.composer.focus_handle(cx), cx)
+    });
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-home");
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx), (0, px(0.)));
+    cx.simulate_keystrokes("ctrl-end");
+    draw(cx);
+    assert!(is_at_end(&view, cx));
+}
+
+#[gpui::test]
+async fn the_scrollbar_drags_the_transcript(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let long = answer(&"Some text.\n\n".repeat(200), cx);
+    push_entries(&view, cx, vec![user("one"), long]);
+    draw(cx);
+    draw(cx);
+    let before = scroll_top(&view, cx);
+    let track = assert_bounds(cx, "thread-scrollbar");
+    cx.simulate_mouse_move(track.center(), None, Modifiers::none());
+    draw(cx);
+    let start = gpui::point(track.center().x, track.bottom() - px(8.));
+    let end = gpui::point(start.x, track.top() + px(8.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    draw(cx);
+    assert!(scroll_top(&view, cx) < before);
+
+    cx.simulate_mouse_down(end, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(start, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(start, gpui::MouseButton::Left, Modifiers::none());
+    draw(cx);
+    view.read_with(cx, |view, cx| {
+        assert!(
+            view.timeline.read(cx).list.is_following_tail(),
+            "the end of the scrollbar is the end of the transcript"
+        )
+    });
+}
+
+#[gpui::test]
+async fn the_rows_menu_copies_and_scrolls(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let mut shell = tool_entry(
+        "shell",
+        "ls",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    shell.output = Some("a.rs\nb.rs".into());
+    let last = answer("There are **two**.", cx);
+    push_entries(
+        &view,
+        cx,
+        vec![user("list the files"), ThreadEntry::Tool(shell), last],
+    );
+    right_click(cx, "timeline-row-content-2");
+    click_at(cx, "MENU_ITEM-Copy Message");
+    assert_eq!(copied(cx).as_deref(), Some("There are **two**."));
+
+    right_click(cx, "timeline-row-content-1");
+    click_at(cx, "MENU_ITEM-Copy Output");
+    assert_eq!(copied(cx).as_deref(), Some("a.rs\nb.rs"));
+
+    right_click(cx, "timeline-row-content-0");
+    click_at(cx, "MENU_ITEM-Copy Conversation as Markdown");
+    let conversation = copied(cx).expect("the conversation is copied");
+    let position = |text: &str| conversation.find(text).expect("it is all there");
+    assert!(position("list the files") < position("There are **two**."));
+
+    let selected = answer("Selected".repeat(3).as_str(), cx);
+    push_entries(&view, cx, vec![selected]);
+    draw(cx);
+    let text = assert_bounds(cx, "timeline-row-content-3");
+    let on_the_word = gpui::point(text.left() + px(24.), text.center().y);
+    for click_count in 1..=2 {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: on_the_word,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: on_the_word,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    right_click_at(cx, on_the_word);
+    click_at(cx, "MENU_ITEM-Copy Selection");
+    assert_eq!(copied(cx).as_deref(), Some("SelectedSelectedSelected"));
+
+    let long = answer(&"Some text.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![long]);
+    draw(cx);
+    right_click(cx, "thread-island");
+    click_at(cx, "MENU_ITEM-Scroll to Top");
+    assert_eq!(scroll_top(&view, cx), (0, px(0.)));
+    right_click(cx, "timeline-row-content-0");
+    click_at(cx, "MENU_ITEM-Scroll to Bottom");
+    view.read_with(cx, |view, cx| {
+        assert!(view.timeline.read(cx).list.is_following_tail())
+    });
+
+    let edit = edit_tool("edit-diff", "/code/app/a.rs", 2);
+    push_entries(&view, cx, vec![edit]);
+    draw(cx);
+    right_click(cx, "timeline-row-content-5");
+    click_at(cx, "MENU_ITEM-Copy Output");
+    let diff = copied(cx).expect("the diff is copied");
+    assert!(diff.contains("+line 0\n+line 1\n"), "{diff}");
+
+    let no_body = read_tool(99, ToolCallStatus::Completed);
+    push_entries(&view, cx, vec![no_body]);
+    draw(cx);
+    right_click(cx, "timeline-row-content-6");
+    assert!(
+        !has_bounds(cx, "MENU_ITEM-Copy Output"),
+        "a tool with no body offers no Copy Output"
+    );
+}
+
+// Tool calls, notices and failures
+
+#[gpui::test]
+async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let edit = edit_tool("edit", "/code/app/a.rs", 2);
+    push_entries(&view, cx, vec![edit]);
+    let windows = cx.windows().len();
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"a.rs": "one\n", "b.rs": "two\n"}))
+        .await;
+    click_at(cx, "thread-tool-location-0");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), windows + 1);
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-tool-body-0"),
+        "the name of the file does not open the card as well"
+    );
+
+    let mut edit = edit_tool("two", "/code/app/a.rs", 2);
+    let other = edit_tool("other", "/code/app/b.rs", 2);
+    if let (ThreadEntry::Tool(edit), ThreadEntry::Tool(other)) = (&mut edit, other) {
+        edit.diffs.extend(other.diffs);
+    }
+    push_entries(&view, cx, vec![edit]);
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
+    let name = cx
+        .debug_bounds_with_prefix("tool-two-")
+        .into_iter()
+        .map(|(name, _)| name)
+        .rfind(|name| name.ends_with("-file"))
+        .expect("the body names its files");
+    click_at(cx, &name);
+    let editor_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        .expect("the editor is open");
+    let title = editor_window
+        .update(cx, |multi_workspace, _, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let item = workspace.active_item(cx).expect("a file is open");
+            item.tab_content_text(0, cx).to_string()
+        })
+        .expect("the window is open");
+    assert_eq!(title, "/code/app/b.rs");
+}
+
+#[gpui::test]
+async fn a_permission_card_for_an_edit_names_the_file_before_it_is_allowed(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "edit", "title": "Edit files", "kind": "edit",
+                        "status": "pending", "content": [
+                            {"type": "diff", "path": "/code/app/src/main.rs",
+                                "oldText": "old\n", "newText": "new\n"}]},
+                    "options": permission_options(),
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "permission-card-0"));
+    assert_bounds(cx, "tool-edit-0-file");
+
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let card = assert_bounds(cx, "permission-card-0");
+    let path = assert_bounds(cx, "permission-\"ask-1\"-0-file");
+    assert!(card.contains(&path.center()));
+}
+
+#[gpui::test]
+async fn an_expanded_edit_card_leaves_out_redundant_output(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let mut repeated = edit_tool("repeat", "/code/app/a.rs", 2);
+    if let ThreadEntry::Tool(tool) = &mut repeated {
+        tool.output = Some("[a.rs]\n1:line 0\n2:line 1".into());
+    }
+    let mut succeeded = edit_tool("success", "/code/app/b.rs", 2);
+    if let ThreadEntry::Tool(tool) = &mut succeeded {
+        tool.output = Some("Replaced text in /code/app/b.rs".into());
+    }
+    push_entries(&view, cx, vec![repeated, succeeded]);
+    draw(cx);
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "diff-card");
+    assert!(
+        !has_bounds(cx, "thread-output"),
+        "the diff already shows the new content"
+    );
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
+    assert_bounds(cx, "diff-card");
+    assert!(
+        !has_bounds(cx, "thread-output"),
+        "the diff already says the edit succeeded"
+    );
+}
+
+#[gpui::test]
+async fn an_edit_card_leaves_out_the_numbered_lines_around_the_edit(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let edit = |id: &str, output: &str| {
+        let mut entry = edit_tool(id, "/code/app/sum.py", 0);
+        if let ThreadEntry::Tool(tool) = &mut entry {
+            tool.diffs = vec![crate::thread::ComputedDiff::new(crate::thread::FileDiff {
+                path: PathBuf::from("/code/app/sum.py"),
+                old_text: Some("def add(a, b):\n    return a - b\n\nprint(add(1, 2))\n".into()),
+                new_text: "def add(a, b):\n    return a + b\n\nprint(add(1, 2))\n".into(),
+            })];
+            tool.output = Some(output.to_string().into());
+        }
+        entry
+    };
+    push_entries(
+        &view,
+        cx,
+        vec![
+            edit(
+                "around",
+                "[src/sum.py]\n1:def add(a, b):\n2:    return a + b",
+            ),
+            edit("other", "[src/sum.py]\n1:def add(a, b):\n2:   return a + b"),
+        ],
+    );
+    draw(cx);
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "diff-card");
+    assert!(!has_bounds(cx, "thread-output"));
+    click_at(cx, "thread-tool-header-0");
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
+    assert_bounds(cx, "thread-output");
+}
+
+fn click_first_line(cx: &mut VisualTestContext, selector: &str) {
+    draw(cx);
+    let bounds = assert_bounds(cx, selector);
+    cx.simulate_click(
+        bounds.origin + gpui::point(px(10.), px(10.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn an_answer_keeps_the_line_breaks_of_the_agent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let flat = answer("1 2 3 4", cx);
+    let lines = answer("1\n2\n3\n4", cx);
+    push_entries(&view, cx, vec![flat, lines]);
+    draw(cx);
+    let flat = assert_bounds(cx, "timeline-row-content-0");
+    let lines = assert_bounds(cx, "timeline-row-content-1");
+    assert!(
+        lines.size.height > flat.size.height + px(30.),
+        "{lines:?} against {flat:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_long_notice_wraps_inside_its_row(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let notice = |text: String| ThreadEntry::Notice {
+        text: text.into(),
+        is_error: false,
+    };
+    push_entries(
+        &view,
+        cx,
+        vec![
+            notice("Short".into()),
+            notice("a long explanation ".repeat(60)),
+        ],
+    );
+    draw(cx);
+    let short = assert_bounds(cx, "notice-text-0");
+    let long = assert_bounds(cx, "notice-text-1");
+    let row = assert_bounds(cx, "timeline-row-content-1");
+    assert!(long.right() <= row.right(), "{long:?} in {row:?}");
+    assert!(long.size.height > short.size.height * 1.5, "{long:?}");
+}
+
+#[gpui::test]
+async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let mut plan = tool_entry(
+        "plan",
+        "Approve Plan",
+        ToolKind::SwitchMode,
+        ToolCallStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    plan.output = Some("[The plan](https://example.com/plan)\n\n- add `mul`".into());
+    push_entries(&view, cx, vec![ThreadEntry::Tool(plan)]);
+    click_at(cx, "thread-tool-header-0");
+    click_first_line(cx, "thread-plan-0");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
+    assert!(!has_bounds(cx, "thread-output"));
+}
+
+#[gpui::test]
+async fn an_expanded_subagent_shows_its_task_once_and_its_reply(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::Omp, &idle_agent(), &app_state, cx);
+    let task = tool_entry(
+        "task",
+        "task",
+        ToolKind::Other,
+        ToolCallStatus::Completed,
+        Some("task"),
+        None,
+        Some(json!({"details": {
+            "progress": [{"index": 0, "id": "Reader", "agent": "scout", "status": "completed",
+                "assignment": "# Target\nREADME.md\n# Change\nNone"}],
+            "results": [{"index": 0, "id": "Reader",
+                "output": "[The report](https://example.com/report)"}]
+        }})),
+    );
+    push_entries(&view, cx, vec![ThreadEntry::Tool(task)]);
+    draw(cx);
+    let preview = assert_bounds(cx, "thread-subagent-preview-0-Reader");
+    assert!(preview.size.height < px(30.), "one line: {preview:?}");
+
+    click_at(cx, "thread-subagent-header-0-Reader");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-subagent-preview-0-Reader"));
+    assert_bounds(cx, "thread-subagent-task-0-Reader");
+    click_first_line(cx, "thread-subagent-output-0-Reader");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/report")
+    );
+}
+
+#[gpui::test]
+async fn a_child_sessions_messages_and_thoughts_are_markdown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "**Looking**"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "[The spec](https://example.com/spec)"}}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-child-header-0-child-1");
+    draw(cx);
+    assert_bounds(cx, "thread-child-said-0-child-1-Thought(0)");
+    click_first_line(cx, "thread-child-said-0-child-1-Message(1)");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/spec"));
+}
+
+#[gpui::test]
+async fn the_context_ring_has_a_track_that_shows_on_light_themes(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let colors = cx.theme().colors();
+        assert_eq!(super::composer::context_ring_track(cx), colors.border);
+        assert_ne!(
+            super::composer::context_ring_track(cx),
+            colors.border_variant
+        );
+    });
+}
+
+#[gpui::test]
+async fn failures_can_be_copied_and_retried(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        if method(message) == Some("initialize") {
+            agent.fail(&message["id"], "no such agent");
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let reason = view.read_with(cx, |view, cx| match &view.thread.read(cx).status {
+        ThreadStatus::Failed(reason) => reason.to_string(),
+        status => panic!("the session should have failed, but is {status:?}"),
+    });
+    let retried = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.update(|_, cx| {
+        let retried = retried.clone();
+        cx.on_action(move |_: &crate::RetrySession, _| retried.set(true));
+    });
+    click_at(cx, "copy-failure");
+    assert_eq!(copied(cx), Some(reason));
+    click_at(cx, "retry-session");
+    assert!(retried.get());
+}
+
+#[gpui::test]
+async fn an_error_notice_can_be_copied(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![ThreadEntry::Notice {
+            text: "It went wrong".into(),
+            is_error: true,
+        }],
+    );
+    draw(cx);
+    let button = assert_bounds(cx, "copy-notice-0");
+    cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+    click_at(cx, "copy-notice-0");
+    assert_eq!(copied(cx).as_deref(), Some("It went wrong"));
+}
+
+#[gpui::test]
+async fn a_running_subagent_can_be_stopped(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.update(
+                "session-1",
+                json!({"sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "Scout",
+                    "capabilities": {"cancel": {}}, "state": {"background": [], "state": "running"}}),
+            ),
+            _ => {}
+        }
+    }));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "stop-subagent-child-1");
+    let cancelled = requests(&launcher, "session/cancel");
+    assert_eq!(cancelled, [json!({"sessionId": "child-1"})]);
+}
+
+// The composer
+
+fn session_options() -> Value {
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "haiku", "name": "Haiku"}]},
+        {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "ask",
+         "options": [{"value": "ask", "name": "Ask"}, {"value": "code", "name": "Code"}]},
+        {"id": "effort", "name": "Thinking", "category": "thought_level", "type": "select",
+         "currentValue": "low",
+         "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+    ])
+}
+
+#[gpui::test]
+async fn the_model_list_scrolls_to_a_current_model_far_down(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = (0..60)
+        .map(|index| {
+            json!({
+                "value": format!("anthropic/model-{index}"),
+                "name": format!("Model {index}"),
+            })
+        })
+        .collect::<Vec<_>>();
+    let launcher = agent(
+        json!([]),
+        json!([{
+            "id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "anthropic/model-55", "options": options,
+        }]),
+    );
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_popover(cx, "thread-model-picker");
+    draw(cx);
+    assert_bounds(cx, "model-choice-anthropic/model-55");
+}
+
+#[gpui::test]
+async fn the_mode_and_thinking_menus_switch_the_session(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), session_options());
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    for (trigger, item, option, value) in [
+        ("thread-option-mode", "Code", "mode", "code"),
+        ("thread-option-effort", "High", "effort", "high"),
+    ] {
+        open_popover(cx, trigger);
+        click_at(cx, &format!("MENU_ITEM-{item}"));
+        let request = requests(&launcher, "session/set_config_option")
+            .pop()
+            .expect("the agent is asked");
+        assert_eq!(request["configId"], json!(option));
+        assert_eq!(request["value"], json!(value));
+    }
+}
+
+#[gpui::test]
+async fn the_model_menu_opens_from_its_button(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), session_options());
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_popover(cx, "thread-model-picker");
+    cx.simulate_input("haiku");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "", "the list has the focus");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let request = requests(&launcher, "session/set_config_option")
+        .pop()
+        .expect("the agent is asked");
+    assert_eq!(request["value"], json!("haiku"));
+}
+
+#[gpui::test]
+async fn a_suggestion_is_taken_with_a_click(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([{"name": "compact", "description": "Summarize"}, {"name": "review", "description": "Look"}]),
+        json!([]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/rev");
+    click_at(cx, "suggestion-0");
+    assert_eq!(composer_text(&view, cx), "/review ");
+}
+
+#[gpui::test]
+async fn the_suggestions_stay_where_the_wheel_scrolled_them(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let commands = (0..20)
+        .map(|index| json!({"name": format!("command-{index:02}"), "description": "Run it"}))
+        .collect::<Vec<_>>();
+    let launcher = agent(json!(commands), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/");
+    draw(cx);
+    let first = assert_bounds(cx, "suggestion-0");
+    scroll_wheel(cx, first.center(), 0., -first.size.height.as_f32() * 5.);
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "suggestion-0"), "the list stays scrolled");
+    assert_bounds(cx, "suggestion-8");
+}
+
+#[gpui::test]
+async fn the_last_suggestion_is_in_full_view(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let commands = (0..5)
+        .map(|index| json!({"name": format!("command-{index}"), "description": "Run it"}))
+        .collect::<Vec<_>>();
+    let launcher = agent(json!(commands), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/command-");
+    cx.run_until_parked();
+    draw(cx);
+    let list = assert_bounds(cx, "composer-suggestion-list");
+    let first = assert_bounds(cx, "suggestion-0");
+    let last = assert_bounds(cx, "suggestion-4");
+    assert!(
+        first.top() >= list.top() && last.bottom() <= list.bottom(),
+        "{first:?} and {last:?} in {list:?}"
+    );
+}
+
+#[gpui::test]
+async fn enter_sends_a_command_typed_in_full_and_tab_completes_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let commands = json!([{"name": "context", "description": "Show the context"}]);
+    {
+        let launcher = agent(commands.clone(), json!([]));
+        let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input("/context");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(composer_text(&view, cx), "/context ");
+        assert!(prompts(&launcher).is_empty());
+    }
+
+    let launcher = agent(commands, json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/context");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "/context"}])]
+    );
+    assert_eq!(composer_text(&view, cx), "");
+}
+
+#[gpui::test]
+async fn images_are_attached_from_disk(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": true}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/shots", json!({"one.png": "png", "two.jpg": "jpeg"}))
+        .await;
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("Look at ");
+    click_at(cx, "attach-images");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple && !options.directories);
+        Some(vec!["/shots/one.png".into(), "/shots/two.jpg".into()])
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "Look at [Image #1] [Image #2] ");
+    cx.simulate_keystrokes("enter");
+    let types = prompts(&launcher)[0]
+        .as_array()
+        .expect("the prompt has blocks")
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .map(|block| block["mimeType"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(types, [json!("image/png"), json!("image/jpeg")]);
+
+    click_at(cx, "attach-images");
+    cx.simulate_path_prompt_response(|_| Some(vec!["/shots/notes.txt".into()]));
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "");
+    assert!(cx.has_pending_prompt(), "the reason is shown");
+}
+
+#[gpui::test]
+async fn agents_without_images_offer_no_attaching(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "attach-images"));
+}
+
+#[gpui::test]
+async fn the_context_ring_tells_its_numbers(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "context-usage"));
+    let composer = assert_bounds(cx, "thread-composer");
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "usage_update", "used": 9000, "size": 100000}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    let ring = assert_bounds(cx, "context-usage");
+    assert!(assert_bounds(cx, "thread-composer").contains(&ring.center()));
+    assert_eq!(
+        assert_bounds(cx, "thread-composer").size.height,
+        composer.size.height,
+        "the ring takes no height of its own"
+    );
+    let usage = view.read_with(cx, |view, cx| view.composer_area.read(cx).context_usage(cx));
+    assert_eq!(
+        usage,
+        Some((9., "Context: 9K of 100K tokens (9%)".to_string()))
+    );
+}
+
+#[gpui::test]
+async fn cmd_period_stops_the_turn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    {
+        let launcher = careful_agent(Value::Null);
+        let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("cmd-.");
+        cx.run_until_parked();
+        assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    }
+
+    let launcher = careful_agent(Value::Null);
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    focus_transcript(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+}
+
+#[gpui::test]
+async fn the_history_button_starts_a_new_conversation(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![user("old")]);
+    open_popover(cx, "thread-history");
+    view.read_with(cx, |view, cx| {
+        assert!(view.composer_area.read(cx).history_menu.is_deployed())
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/new").len(), 2);
+    view.read_with(cx, |view, cx| {
+        assert!(view.thread.read(cx).entries.is_empty())
+    });
+}
+
+fn talking_agent(commands: Value, config_options: Value) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => {
+                agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": config_options}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update",
+                        "availableCommands": commands}),
+                );
+            }
+            _ => {}
+        }
+    }))
+}
+
+fn named_commands(names: &[&str]) -> Value {
+    names
+        .iter()
+        .map(|name| json!({"name": name, "description": "Run it"}))
+        .collect()
+}
+
+#[gpui::test]
+async fn a_narrow_window_gives_the_review_panel_the_whole_conversation(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(px(600.), px(700.)));
+    push_entries(
+        &view,
+        cx,
+        (0..60)
+            .map(|index| user(&format!("message {index}")))
+            .collect(),
+    );
+    draw(cx);
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(10, cx));
+    });
+    draw(cx);
+    let scrolled = scroll_top(&view, cx);
+    let composer_has_focus = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.composer().focus_handle(cx).is_focused(window)
+        })
+    };
+    assert!(composer_has_focus(&view, cx));
+
+    for closes_with_button in [false, true] {
+        cx.simulate_keystrokes("cmd-shift-r");
+        draw(cx);
+        draw(cx);
+        assert!(!has_bounds(cx, "thread-island"), "the panel covers it");
+        let panel = assert_bounds(cx, "agents-inspector");
+        assert!(panel.size.width > px(590.), "{panel:?}");
+        assert!(!composer_has_focus(&view, cx));
+        if closes_with_button {
+            click_at(cx, "inspector-close");
+        } else {
+            cx.simulate_keystrokes("cmd-shift-r");
+        }
+        draw(cx);
+        assert_bounds(cx, "thread-island");
+        assert_eq!(scroll_top(&view, cx), scrolled);
+        assert!(composer_has_focus(&view, cx));
+    }
+
+    cx.simulate_keystrokes("cmd-shift-r");
+    draw(cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(700.)));
+    draw(cx);
+    draw(cx);
+    let panel = assert_bounds(cx, "agents-inspector");
+    let conversation = assert_bounds(cx, "thread-island");
+    assert!(conversation.right() <= panel.left(), "side by side again");
+    assert!(!has_bounds(cx, "inspector-close"));
+    assert!(composer_has_focus(&view, cx));
+}
+
+#[gpui::test]
+async fn a_narrow_composer_shrinks_its_drop_downs_and_keeps_the_footer_on_one_line(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let option = |id: &str, category: &str, name: &str| {
+        json!({"id": id, "name": id, "category": category, "type": "select",
+            "currentValue": "first",
+            "options": [{"value": "first", "name": name}, {"value": "other", "name": "Other"}]})
+    };
+    let options = json!([
+        option("model", "model", "Luna five point six"),
+        option("mode", "mode", "Bypass permissions"),
+        option("effort", "thought_level", "Extra high effort"),
+        option("tier", "other", "Standard tier"),
+        option("style", "other", "Default style"),
+    ]);
+    let launcher = agent(json!([]), options);
+    let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(400.), px(700.)));
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.credits = Some(1234.5);
+            thread.cost = Some(crate::thread::SessionCost {
+                amount: 123.45,
+                currency: "USD".into(),
+            });
+            thread.last_turn = Some(TurnStats {
+                duration: Duration::from_secs(1),
+                output_tokens: Some(19_300),
+                ..TurnStats::default()
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    let composer = assert_bounds(cx, "thread-composer");
+    let picker = assert_bounds(cx, "thread-model-picker");
+    for selector in [
+        "thread-option-mode",
+        "thread-option-effort",
+        "thread-option-tier",
+        "thread-option-style",
+    ] {
+        let option = assert_bounds(cx, selector);
+        assert_eq!(option.top(), picker.top(), "{selector} stays on one line");
+        assert!(option.right() <= composer.right(), "{selector}: {option:?}");
+    }
+    let footer = assert_bounds(cx, "session-footer");
+    assert!(footer.size.height < px(30.), "one line: {footer:?}");
+    let status = assert_bounds(cx, "footer-status");
+    assert!(status.right() <= footer.right(), "{status:?} in {footer:?}");
+    assert!(!has_bounds(cx, "footer-credits"), "dropped first");
+}
+
+#[gpui::test]
+async fn narrow_activity_rows_keep_their_buttons_and_cut_their_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(280.), px(700.)));
+    change_files(&launcher, &["a.rs"], cx);
+    type_and_send(
+        cx,
+        &["first", "a queued message that is far too long for the row"],
+    );
+    draw(cx);
+    draw(cx);
+    let bar = assert_bounds(cx, "thread-activity");
+    for selector in ["review-changes", "thread-queue-remove-0"] {
+        let button = assert_bounds(cx, selector);
+        assert!(button.right() <= bar.right(), "{selector}: {button:?}");
+    }
+    let text = assert_bounds(cx, "thread-queue-text-0");
+    assert!(text.size.width >= px(40.), "{text:?}");
+}
+
+#[gpui::test]
+async fn the_suggestions_cover_the_queued_messages_without_cutting_them(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let commands = named_commands(&[
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ]);
+    let launcher = talking_agent(commands, json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(900.), px(600.)));
+    change_files(&launcher, &["a.rs"], cx);
+    type_and_send(cx, &["first", "second", "third"]);
+    draw(cx);
+    draw(cx);
+    let cards = assert_bounds(cx, "thread-composer-cards");
+    let row = assert_bounds(cx, "thread-queue-item-1");
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    let list = assert_bounds(cx, "composer-suggestion-list");
+    assert!(list.bottom() <= assert_bounds(cx, "thread-composer").top());
+    assert_eq!(assert_bounds(cx, "thread-composer-cards"), cards);
+    assert_eq!(assert_bounds(cx, "thread-queue-item-1"), row);
+}
+
+#[gpui::test]
+async fn a_finished_plan_shows_only_in_the_turn_that_finished_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::Omp, &idle_agent(), &app_state, cx);
+    let set_status = |status: ThreadStatus, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                thread.status = status;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+    };
+    let working = || ThreadStatus::Working {
+        since: Instant::now(),
+    };
+    set_status(working(), cx);
+    set_plan(&view, cx, plan(&[("Read", PlanEntryStatus::InProgress)]));
+    set_plan(&view, cx, plan(&[("Read", PlanEntryStatus::Completed)]));
+    draw(cx);
+    assert_bounds(cx, "thread-plan");
+    set_status(ThreadStatus::Idle, cx);
+    assert!(!has_bounds(cx, "thread-plan"));
+    set_status(working(), cx);
+    assert!(!has_bounds(cx, "thread-plan"), "it was finished before");
+}
+
+#[gpui::test]
+async fn enter_sends_an_unknown_command_as_typed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let commands = named_commands(&["aws-billing-and-cost-management", "context", "aws-cost"]);
+    {
+        let launcher = agent(commands.clone(), json!([]));
+        let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input("/cost");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            prompts(&launcher),
+            [json!([{"type": "text", "text": "/cost"}])]
+        );
+        cx.simulate_input("/cost");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            composer_text(&view, cx),
+            "/aws-billing-and-cost-management "
+        );
+    }
+
+    let launcher = agent(commands, json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/cost");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/aws-cost ");
+    assert!(prompts(&launcher).is_empty());
+}
+
+#[gpui::test]
+async fn codex_offers_its_skills_in_the_middle_of_a_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(named_commands(&["$aws-amplify", "review"]), json!([]));
+    let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    cx.simulate_input("use $aws-a");
+    cx.run_until_parked();
+    assert_eq!(suggested(&view, cx), ["$aws-amplify"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "use $aws-amplify ");
+    assert!(prompts(&launcher).is_empty());
+}
+
+#[gpui::test]
+async fn a_taken_suggestion_is_part_of_the_editors_history(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(named_commands(&["review"]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/rev");
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.composer().update(cx, |editor, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.finalize_last_transaction(cx);
+                if let Some(buffer) = buffer.as_singleton() {
+                    buffer.update(cx, |buffer, _| {
+                        buffer.set_group_interval(Duration::from_secs(600))
+                    });
+                }
+            });
+        });
+    });
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("x");
+    view.update(cx, |view, cx| {
+        view.composer().update(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "/review x");
+            let transaction = editor
+                .buffer()
+                .read(cx)
+                .last_transaction_id(cx)
+                .expect("the text was typed");
+            assert!(
+                editor.modify_transaction_selection_history(transaction, |_| {}),
+                "the editor knows the transaction the typing joined"
+            );
+        });
+    });
+}
+
+#[gpui::test]
+async fn headings_in_a_subagents_task_are_as_small_as_its_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::Omp, &idle_agent(), &app_state, cx);
+    let words = "word ".repeat(150);
+    let task = |id: &str, assignment: String| {
+        ThreadEntry::Tool(tool_entry(
+            id,
+            "task",
+            ToolKind::Other,
+            ToolCallStatus::Completed,
+            Some("task"),
+            None,
+            Some(
+                json!({"details": {"progress": [{"index": 0, "id": id, "agent": "scout",
+                "status": "completed", "assignment": assignment}]}}),
+            ),
+        ))
+    };
+    push_entries(
+        &view,
+        cx,
+        vec![
+            task("Plain", words.clone()),
+            task("Heading", format!("# {words}")),
+        ],
+    );
+    click_at(cx, "thread-subagent-header-0-Plain");
+    draw(cx);
+    let plain = assert_bounds(cx, "thread-subagent-task-0-Plain");
+    click_at(cx, "thread-subagent-header-0-Plain");
+    click_at(cx, "thread-subagent-header-1-Heading");
+    draw(cx);
+    let heading = assert_bounds(cx, "thread-subagent-task-1-Heading");
+    assert!(
+        heading.size.height < plain.size.height * 1.5,
+        "{heading:?} against {plain:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_child_sessions_reply_is_markdown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Greeter", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "session_message", "messageId": "m1",
+            "senderSessionId": "child-1", "recipientSessionId": "session-1",
+            "content": [{"type": "text", "text": "[hello](https://example.com/hello)"}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-child-header-0-child-1");
+    click_first_line(cx, "thread-child-report-text-0-child-1");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/hello")
+    );
+}
+
+#[gpui::test]
+async fn an_approval_takes_the_room_of_a_covering_panel(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(600.), px(700.)));
+    draw(cx);
+    cx.simulate_keystrokes("cmd-shift-r");
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-island"));
+
+    launcher.agent().ask(
+        "ask-1",
+        "session/request_permission",
+        json!({"sessionId": "session-1",
+            "toolCall": {"toolCallId": "danger", "title": "rm -rf target",
+                "kind": "execute", "status": "pending"},
+            "options": permission_options()}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "thread-island");
+    assert!(!has_bounds(cx, "agents-inspector"));
+    cx.simulate_keystrokes("cmd-y");
+    cx.run_until_parked();
+    assert_eq!(chosen(&launcher), [json!("yes")]);
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "agents-inspector");
+    assert!(!has_bounds(cx, "thread-island"), "the panel is back");
+    view.update_in(cx, |view, _, _| assert!(view.review_open));
+}
+
+#[gpui::test]
+async fn closing_a_covering_panel_opened_from_outside_gives_the_composer_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(px(600.), px(700.)));
+    draw(cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle, cx);
+        view.show_panel(window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-island"));
+    click_at(cx, "inspector-close");
+    draw(cx);
+    view.update_in(cx, |view, window, cx| {
+        assert!(view.composer().focus_handle(cx).is_focused(window));
+    });
+}
+
+#[gpui::test]
+async fn a_child_sessions_task_is_markdown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "session_message", "messageId": "m1",
+            "senderSessionId": "session-1", "recipientSessionId": "child-1",
+            "content": [{"type": "text", "text": "[The task](https://example.com/task)"}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-child-header-0-child-1");
+    click_first_line(cx, "thread-child-task-text-0-child-1");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/task"));
+}
+
+fn listing_agent(
+    listing: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "loadSession": true, "sessionCapabilities": {"list": {}}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/list") => listing(id, agent),
+            Some("session/load") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn sessions_that_arrive_after_the_history_opens_are_drawn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = listing_agent(|id, agent| {
+        agent.respond(
+            id,
+            json!({"sessions": [
+                {"sessionId": "old-1", "cwd": "/code/app", "title": "Fix the build"},
+                {"sessionId": "old-2", "cwd": "/code/app", "title": "Write the docs"}]}),
+        )
+    });
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_popover(cx, "thread-history");
+    draw(cx);
+    assert_bounds(cx, "session-row-0");
+    assert_bounds(cx, "session-row-1");
+    assert_bounds(cx, "session-row-2");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let loads = requests(&launcher, "session/load");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["sessionId"], json!("old-1"));
+}
+
+#[gpui::test]
+async fn the_history_says_that_it_loads_and_why_listing_failed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    {
+        let launcher = listing_agent(|_, _| {});
+        let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        open_popover(cx, "thread-history");
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        draw(cx);
+        assert_bounds(cx, "session-row-0");
+        assert_bounds(cx, "session-list-loading");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(requests(&launcher, "session/new").len(), 2);
+    }
+
+    let launcher = listing_agent(|id, agent| agent.fail(id, "the store is locked"));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_popover(cx, "thread-history");
+    draw(cx);
+    assert_bounds(cx, "session-row-0");
+    assert_bounds(cx, "session-list-error");
+    assert!(!has_bounds(cx, "session-list-loading"));
+}
+
+// Signing in
+
+#[gpui::test]
+async fn a_past_conversation_picked_during_a_turn_says_why_it_does_not_open(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "loadSession": true, "sessionCapabilities": {"list": {}}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/list") => agent.respond(
+                id,
+                json!({"sessions": [
+                    {"sessionId": "old-1", "cwd": "/code/app", "title": "Write the docs"}]}),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("/resume");
+    cx.simulate_keystrokes("enter enter");
+    cx.run_until_parked();
+    // The list takes focus two frames after it opens.
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.simulate_input("docs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(requests(&launcher, "session/load").is_empty());
+    assert_eq!(
+        notices(&view, cx),
+        ["Stop the running turn before resuming another conversation."]
+    );
+}
+
+fn signed_out_agent(auth_method: Value) -> Arc<FakeLauncher> {
+    let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        use std::sync::atomic::Ordering;
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "authMethods": [auth_method]}),
+            ),
+            Some("authenticate") => {
+                signed_in.store(true, Ordering::Relaxed);
+                agent.respond(id, json!({}));
+            }
+            // A sign-in in the terminal shows when the session is asked for again.
+            Some("session/new") => {
+                if signed_in.swap(true, Ordering::Relaxed) {
+                    agent.respond(id, json!({"sessionId": "session-1"}))
+                } else {
+                    agent.fail(id, "Authentication required")
+                }
+            }
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn signing_in_starts_the_session(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = signed_out_agent(json!({"id": "browser", "name": "Sign in with a browser"}));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    click_at(cx, "sign-in-method-0");
+    assert_eq!(
+        requests(&launcher, "authenticate"),
+        [json!({"methodId": "browser"})]
+    );
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.thread.read(cx).status, ThreadStatus::Idle)
+    });
+    draw(cx);
+    assert!(!has_bounds(cx, "sign-in-method-0"));
+}
+
+#[gpui::test]
+async fn a_terminal_sign_in_copies_its_command_and_starts_the_session(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = signed_out_agent(
+        json!({"type": "terminal", "id": "login", "name": "Log in", "args": ["agent", "login"]}),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    click_at(cx, "sign-in-method-0");
+    assert_eq!(copied(cx).as_deref(), Some("agent login"));
+    click_at(cx, "sign-in-done");
+    assert!(requests(&launcher, "authenticate").is_empty());
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.thread.read(cx).status, ThreadStatus::Idle)
+    });
+}
+
+// What the agent asks
+
+fn ask(
+    request: Value,
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> (Arc<FakeLauncher>, VisualTestContext) {
+    let launcher = Arc::new(FakeLauncher::new(
+        move |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => agent.ask("ask-1", "elicitation/create", request.clone()),
+                _ => {}
+            }
+        },
+    ));
+    let (_view, cx) = open(Harness::Omp, &launcher, app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    (launcher, cx.clone())
+}
+
+fn form(properties: Value) -> Value {
+    json!({"mode": "form", "sessionId": "session-1", "message": "Tell me",
+        "requestedSchema": {"type": "object", "properties": properties}})
+}
+
+#[gpui::test]
+async fn a_form_is_filled_in_with_clicks(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, mut cx) = ask(
+        form(json!({
+            "database": {"type": "string", "title": "Database", "enum": ["pg", "sqlite"]},
+            "extras": {"type": "array", "title": "Extras",
+                "items": {"type": "string", "enum": ["cache", "queue"]}},
+            "tests": {"type": "boolean", "title": "Tests"},
+        })),
+        &app_state,
+        cx,
+    );
+    let cx = &mut cx;
+    for selector in [
+        "elicitation-option-0-1",
+        "elicitation-option-1-0",
+        "elicitation-option-1-1",
+        "elicitation-option-1-0",
+        "elicitation-bool-4",
+        "elicitation-submit",
+    ] {
+        click_at(cx, selector);
+    }
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept",
+            "content": {"database": "sqlite", "extras": ["queue"], "tests": true}})]
+    );
+    draw(cx);
+    assert!(!has_bounds(cx, "elicitation-submit"));
+}
+
+#[gpui::test]
+async fn a_plan_to_approve_is_read_as_markdown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut request = form(json!({"choice": {"type": "string", "enum": ["Approve", "Refine"]}}));
+    request["message"] = json!("[The plan](https://example.com/plan)\n\n- add `sub`");
+    let (_launcher, mut cx) = ask(request, &app_state, cx);
+    let cx = &mut cx;
+    draw(cx);
+    let message = assert_bounds(cx, "elicitation-message");
+    cx.simulate_click(
+        message.origin + gpui::point(px(10.), px(10.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
+}
+
+#[gpui::test]
+async fn a_form_can_be_dismissed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, mut cx) = ask(
+        form(json!({"name": {"type": "string", "title": "Name"}})),
+        &app_state,
+        cx,
+    );
+    click_at(&mut cx, "elicitation-decline");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "decline"})]
+    );
+}
+
+#[gpui::test]
+async fn a_confirmation_answers_at_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for answer in [true, false] {
+        let mut request = form(json!({"confirmed": {"type": "boolean", "title": "Go on?"}}));
+        request["requestedSchema"]["required"] = json!(["confirmed"]);
+        let (launcher, mut cx) = ask(request, &app_state, cx);
+        click_at(&mut cx, &format!("elicitation-confirm-{answer}"));
+        assert_eq!(
+            answers_to(&launcher, "ask-1"),
+            [json!({"action": "accept", "content": {"confirmed": answer}})]
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_page_the_agent_asks_for_opens_in_the_browser(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, mut cx) = ask(
+        json!({"mode": "url", "sessionId": "session-1", "message": "Open this",
+            "url": "https://example.com/login", "elicitationId": "page-1"}),
+        &app_state,
+        cx,
+    );
+    click_at(&mut cx, "elicitation-open");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/login")
+    );
+    assert_eq!(answers_to(&launcher, "ask-1").len(), 1);
+}
+
+// Kiro's panel
+
+/// A Kiro with something to show in each tab of its panel.
+fn kiro() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        let subcommand = &message["params"]["subcommand"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": {"list": {}},
+                    "_meta": {"kiro": {"checkpoints": true}}}}),
+            ),
+            Some("session/new") => {
+                agent.respond(id, json!({"sessionId": "session-1", "configOptions": [
+                    {"id": "memoryReflection", "name": "Memory reflection", "type": "select",
+                        "currentValue": "off",
+                        "options": [{"value": "on", "name": "On"}, {"value": "off", "name": "Off"}]}]}));
+                agent.update("session-1", json!({"sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "release-notes", "description": "Write them"}]}));
+                agent.ask("url-1", "_kiro/openExternalUrl",
+                    json!({"url": "https://example.com/one", "serverName": "docs"}));
+                agent.ask("url-2", "_kiro/openExternalUrl", json!({"url": "https://example.com/two"}));
+            }
+            Some("session/set_config_option") => {
+                agent.respond(id, json!({"configOptions": [
+                    {"id": "memoryReflection", "name": "Memory reflection", "type": "select",
+                        "currentValue": message["params"]["value"],
+                        "options": [{"value": "on", "name": "On"}, {"value": "off", "name": "Off"}]}]}));
+            }
+            Some("session/prompt") => {
+                agent.update("session-1", json!({"sessionUpdate": "session_info_update",
+                    "_meta": {"kiro": {"kind": "user_message_id_assigned", "userMessageId": "message-1"}}}));
+                agent.respond(id, json!({"stopReason": "end_turn"}));
+            }
+            Some("session/fork") => agent.respond(id, json!({"sessionId": "fork-1"})),
+            Some("session/list") => agent.respond(id, json!({"sessions": []})),
+            Some("_kiro/session/context") if subcommand == "show" => agent.respond(
+                id,
+                json!({"entries": [{"path": "docs/*.md", "matched": true}, {"path": "gone.md", "matched": false}]}),
+            ),
+            Some("_kiro/knowledge") if subcommand == "show" => {
+                agent.respond(id, json!({"entries": [{"name": "handbook", "path": "/docs"}]}))
+            }
+            Some("_kiro/hooks/list") => agent.respond(id, json!({"hooks": [{"name": "fmt"}]})),
+            Some(name) if name.starts_with("_kiro/") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }))
+}
+
+fn kiro_tab(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<KiroTab> {
+    view.read_with(cx, |view, cx| view.composer_area.read(cx).kiro_tab)
+}
+
+#[gpui::test]
+async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    click_at(cx, "kiro-panel-toggle");
+    assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
+    let mut tab_bar = None;
+    let mut body_height = None;
+    for tab in KiroTab::ALL.into_iter().rev() {
+        click_at(cx, &format!("kiro-tab-{}", tab.label()));
+        assert_eq!(kiro_tab(&view, cx), Some(tab));
+        draw(cx);
+        let bar = assert_bounds(cx, "kiro-tab-Context");
+        let body = assert_bounds(cx, "kiro-panel-body");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            body.top() >= px(0.) && body.bottom() <= viewport.height,
+            "the body stays in the window on {tab:?}"
+        );
+        if let Some(previous) = &tab_bar {
+            assert_eq!(&bar, previous, "the tab bar stays put on {tab:?}");
+        } else {
+            tab_bar = Some(bar);
+        }
+        if let Some(previous) = &body_height {
+            assert_eq!(
+                &body.size.height, previous,
+                "the body keeps one height on {tab:?}"
+            );
+        } else {
+            body_height = Some(body.size.height);
+        }
+    }
+    let shown = requests(&launcher, "_kiro/session/context");
+    assert_eq!(shown.len(), 2, "each visit reads the context again");
+    assert_eq!(requests(&launcher, "_kiro/hooks/list").len(), 1);
+    assert_eq!(requests(&launcher, "_kiro/knowledge").len(), 1);
+
+    click_at(cx, "kiro-panel-close");
+    assert_eq!(kiro_tab(&view, cx), None);
+    click_at(cx, "kiro-panel-toggle");
+    click_at(cx, "kiro-panel-toggle");
+    assert_eq!(kiro_tab(&view, cx), None);
+}
+
+fn settle_motion(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_wheel_over_kiros_panel_leaves_the_transcript_alone(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    let entries = (0..80)
+        .map(|id| read_tool(id, ToolCallStatus::Completed))
+        .collect();
+    push_entries(&view, cx, entries);
+    draw(cx);
+    let top = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            let top = view.timeline.read(cx).list.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    click_at(cx, "kiro-panel-toggle");
+    draw(cx);
+    let before = top(cx);
+    let body = assert_bounds(cx, "kiro-panel-body");
+    scroll_wheel(cx, body.center(), 0., 300.);
+    draw(cx);
+    assert_eq!(top(cx), before);
+
+    click_at(cx, "kiro-panel-close");
+    draw(cx);
+    let before = top(cx);
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., 300.);
+    draw(cx);
+    assert_ne!(top(cx), before, "the transcript itself still scrolls");
+}
+
+#[gpui::test]
+async fn kiros_panel_fits_a_small_window_with_its_tabs_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(900.), px(500.)));
+    click_at(cx, "kiro-panel-toggle");
+    settle_motion(cx);
+
+    let cards = assert_bounds(cx, "thread-composer-cards");
+    let tabs = assert_bounds(cx, "kiro-tab-Context");
+    let body = assert_bounds(cx, "kiro-panel-body");
+    assert!(tabs.top() >= cards.top(), "the tabs are in sight");
+    assert!(body.bottom() <= cards.bottom(), "the panel is not cut off");
+    assert!(body.size.height > px(0.));
+
+    scroll_wheel(cx, body.center(), 0., -500.);
+    draw(cx);
+    assert_eq!(assert_bounds(cx, "kiro-tab-Context"), tabs);
+}
+
+#[gpui::test]
+async fn omps_panel_fits_a_small_window_with_its_tabs_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(900.), px(360.)));
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    settle_motion(cx);
+
+    let cards = assert_bounds(cx, "thread-composer-cards");
+    let tabs = assert_bounds(cx, "omp-tab-Model roles");
+    let body = assert_bounds(cx, "omp-panel-body");
+    assert!(tabs.top() >= cards.top(), "the tabs are in sight");
+    assert!(body.bottom() <= cards.bottom(), "the panel is not cut off");
+}
+
+#[gpui::test]
+async fn kiros_panel_fades_out_over_the_transcript(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    draw(cx);
+    let composer = assert_bounds(cx, "thread-composer");
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+
+    click_at(cx, "kiro-panel-toggle");
+    draw(cx);
+    let entering = assert_bounds(cx, "kiro-tab-Context");
+    settle_motion(cx);
+    let settled = assert_bounds(cx, "kiro-tab-Context");
+    assert!(
+        entering.top() > settled.top(),
+        "the panel rises into place: {entering:?} then {settled:?}"
+    );
+
+    click_at(cx, "kiro-panel-close");
+    assert_eq!(kiro_tab(&view, cx), None);
+    draw(cx);
+    assert_eq!(
+        assert_bounds(cx, "kiro-tab-Context"),
+        settled,
+        "the closed panel fades where it stood"
+    );
+    assert_eq!(assert_bounds(cx, "thread-composer"), composer);
+    settle_motion(cx);
+    assert!(!has_bounds(cx, "kiro-tab-Context"));
+}
+
+#[gpui::test]
+async fn a_card_above_the_composer_rises_into_place_and_goes_once_answered(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = careful_agent(Value::Null);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let entering = assert_bounds(cx, "permission-card-0");
+    let composer = assert_bounds(cx, "thread-composer");
+    settle_motion(cx);
+    let settled = assert_bounds(cx, "permission-card-0");
+    assert_eq!(entering.size, settled.size);
+    assert!(entering.top() > settled.top());
+    assert_eq!(assert_bounds(cx, "thread-composer"), composer);
+
+    click_at(cx, "permission-option-0-2");
+    assert_eq!(chosen(&launcher), [json!("no")]);
+    draw(cx);
+    assert!(!has_bounds(cx, "permission-card-0"));
+}
+
+/// Opens the panel on `tab` and returns the requests of `name` once the tab has read its own.
+fn open_kiro(tab: KiroTab, cx: &mut VisualTestContext) {
+    click_at(cx, "kiro-panel-toggle");
+    click_at(cx, &format!("kiro-tab-{}", tab.label()));
+}
+
+#[gpui::test]
+async fn kiros_context_tab_changes_the_context(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    open_kiro(KiroTab::Context, cx);
+    let sent = |launcher: &Arc<FakeLauncher>, subcommand: &str| {
+        requests(launcher, "_kiro/session/context")
+            .into_iter()
+            .filter(|params| params["subcommand"] == subcommand)
+            .collect::<Vec<_>>()
+    };
+    click_at(cx, "kiro-context-remove-1");
+    assert_eq!(sent(&launcher, "remove")[0]["path"], json!("gone.md"));
+    click_at(cx, "kiro-context-clear");
+    assert_eq!(sent(&launcher, "clear").len(), 1);
+
+    click_at(cx, "kiro-context-add");
+    assert_eq!(composer_text(&view, cx), "/context add ");
+    cx.simulate_input("src");
+    assert_eq!(composer_text(&view, cx), "/context add src");
+
+    click_at(cx, "kiro-context-compact-with");
+    assert_eq!(composer_text(&view, cx), "/compact ");
+    click_at(cx, "kiro-context-compact");
+    assert_eq!(requests(&launcher, "_kiro/session/compact").len(), 1);
+}
+
+#[gpui::test]
+async fn kiros_mcp_tab_opens_and_dismisses_pages(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::KiroCli, &kiro(), &app_state, cx);
+    open_kiro(KiroTab::Mcp, cx);
+    let pages = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .kiro()
+                .map_or(0, |kiro| kiro.external_urls.len())
+        })
+    };
+    assert_eq!(pages(&view, cx), 2);
+    click_at(cx, "kiro-dismiss-url-1");
+    assert_eq!(pages(&view, cx), 1);
+    assert_eq!(cx.opened_url(), None);
+    click_at(cx, "kiro-open-url-0");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/one"));
+    assert_eq!(pages(&view, cx), 0);
+}
+
+#[gpui::test]
+async fn kiros_tools_tab_switches_trust_and_settings(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    open_kiro(KiroTab::Tools, cx);
+    draw(cx);
+    for selector in ["kiro-trust-all", "kiro-setting-memoryReflection"] {
+        let row = assert_bounds(cx, selector);
+        assert!(
+            row.size.width > px(80.),
+            "{selector} draws its label beside the switch"
+        );
+    }
+    let trusts = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .kiro()
+                .is_some_and(|kiro| kiro.trust_all_tools)
+        })
+    };
+    let before = trusts(&view, cx);
+    click_at(cx, "kiro-trust-all");
+    assert_eq!(trusts(&view, cx), !before);
+    click_at(cx, "kiro-trust-all");
+    assert_eq!(trusts(&view, cx), before);
+
+    click_at(cx, "kiro-setting-memoryReflection");
+    let request = requests(&launcher, "session/set_config_option")
+        .pop()
+        .expect("the agent is asked");
+    assert_eq!(request["configId"], json!("memoryReflection"));
+    assert_eq!(request["value"], json!("on"));
+}
+
+#[gpui::test]
+async fn kiros_hooks_steering_and_knowledge_tabs_work(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    open_kiro(KiroTab::Hooks, cx);
+    click_at(cx, "kiro-hooks-refresh");
+    assert_eq!(requests(&launcher, "_kiro/hooks/list").len(), 2);
+
+    click_at(cx, "kiro-tab-Steering");
+    click_at(cx, "kiro-prompt-0");
+    assert_eq!(composer_text(&view, cx), "/release-notes ");
+
+    click_at(cx, "kiro-tab-Knowledge");
+    click_at(cx, "kiro-knowledge-refresh");
+    click_at(cx, "kiro-knowledge-remove-0");
+    click_at(cx, "kiro-knowledge-clear");
+    let sent = requests(&launcher, "_kiro/knowledge");
+    let subcommands = sent
+        .iter()
+        .filter_map(|params| params["subcommand"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        subcommands
+            .iter()
+            .filter(|subcommand| **subcommand != "show")
+            .collect::<Vec<_>>(),
+        [&"remove", &"clear"]
+    );
+    assert_eq!(&subcommands[..2], ["show", "show"]);
+    let removed = sent
+        .iter()
+        .find(|params| params["subcommand"] == "remove")
+        .expect("it is removed");
+    assert_eq!(removed["target"], json!("handbook"));
+    click_at(cx, "kiro-knowledge-add");
+    assert_eq!(composer_text(&view, cx), "/knowledge add ");
+}
+
+#[gpui::test]
+async fn kiros_knowledge_tab_says_why_it_has_nothing_and_reads_it_again(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let asked = Arc::new(Mutex::new(0));
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("_kiro/knowledge") => {
+                *asked.lock() += 1;
+                match *asked.lock() {
+                    1 => agent.fail(id, "Method not found"),
+                    2 => agent.respond(id, json!({"success": false, "message": "Switched off"})),
+                    3 => agent.respond(id, json!({"entries": [{"name": "handbook"}]})),
+                    _ => agent.respond(id, json!({"success": false, "message": "Busy"})),
+                }
+            }
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    open_kiro(KiroTab::Knowledge, cx);
+    settle_motion(cx);
+    assert_bounds(cx, "kiro-knowledge-error");
+
+    click_at(cx, "kiro-knowledge-refresh");
+    settle_motion(cx);
+    assert_bounds(cx, "kiro-knowledge-error");
+    assert!(notices(&view, cx).contains(&"Switched off".to_string()));
+
+    click_at(cx, "kiro-knowledge-refresh");
+    settle_motion(cx);
+    assert!(!has_bounds(cx, "kiro-knowledge-error"));
+    assert_bounds(cx, "kiro-knowledge-remove-0");
+
+    click_at(cx, "kiro-knowledge-refresh");
+    settle_motion(cx);
+    assert_bounds(cx, "kiro-knowledge-remove-0");
+    assert!(
+        !has_bounds(cx, "kiro-knowledge-error"),
+        "what was read before stays"
+    );
+}
+
+#[gpui::test]
+async fn kiros_rewind_tab_forks_and_starts_sessions(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("enter");
+    let prompt = view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .entries
+            .iter()
+            .position(|entry| matches!(entry, ThreadEntry::User { .. }))
+            .expect("the prompt is in the transcript")
+    });
+    open_kiro(KiroTab::Rewind, cx);
+    click_at(cx, &format!("kiro-rewind-{prompt}"));
+    let fork = requests(&launcher, "session/fork");
+    assert_eq!(
+        fork[0]["_meta"]["kiro"]["messageId"],
+        json!("message-1"),
+        "{fork:?}"
+    );
+
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    open_kiro(KiroTab::Rewind, cx);
+    click_at(cx, "kiro-new-session");
+    assert_eq!(requests(&launcher, "session/new").len(), 2);
+    click_at(cx, "kiro-past-sessions");
+    view.read_with(cx, |view, cx| {
+        assert!(view.composer_area.read(cx).history_menu.is_deployed())
+    });
+}
+
+// omp's panel
+
+/// omp's settings, which remembers what is written to them. Only its first terminal opens.
+#[derive(Default)]
+struct RecordingCli {
+    terminals: Mutex<Vec<(PathBuf, Vec<String>)>>,
+    written: Mutex<Vec<(String, Value)>>,
+    reads: Mutex<usize>,
+}
+
+impl OmpCli for RecordingCli {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, anyhow::Result<String>> {
+        let argument = |index: usize| arguments.get(index).cloned().unwrap_or_default();
+        let value = if argument(1) == "set" {
+            self.written.lock().push((
+                argument(2),
+                serde_json::from_str(&argument(3)).unwrap_or(Value::Null),
+            ));
+            Value::Null
+        } else {
+            *self.reads.lock() += 1;
+            match argument(2).as_str() {
+                "modelRoles" => json!({"smol": "anthropic/claude-haiku-4-5"}),
+                "task.agentModelOverrides" => json!({"scout": "anthropic/claude-haiku-4-5"}),
+                "task.disabledAgents" => json!([]),
+                _ => Value::Null,
+            }
+        };
+        Box::pin(async move { Ok(json!({ "value": value }).to_string()) })
+    }
+
+    fn read_agent_files(
+        &self,
+        directories: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
+        let directory = directories.into_iter().next().unwrap_or_default();
+        Box::pin(async move {
+            vec![(
+                directory,
+                "scout.md".into(),
+                "---\nname: scout\nmodel: \"@smol\"\n---\n".into(),
+            )]
+        })
+    }
+
+    fn open_terminal(
+        &self,
+        directory: PathBuf,
+        command_line: Vec<String>,
+    ) -> BoxFuture<'static, anyhow::Result<()>> {
+        let mut terminals = self.terminals.lock();
+        terminals.push((directory, command_line));
+        let is_missing = terminals.len() > 1;
+        Box::pin(async move {
+            anyhow::ensure!(!is_missing, "no terminal");
+            Ok(())
+        })
+    }
+}
+
+fn omp() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/new") => {
+                agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": omp_models()}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+                        {"name": "flint-tree", "description": "Tree"}]}),
+                );
+            }
+            Some("session/load") => agent.respond(id, json!({"configOptions": omp_models()})),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("_omp/extensions") => agent.respond(
+                id,
+                json!({"extensions": [{"id": "rule-1", "kind": "rule", "name": "Style",
+                    "source": {"provider": "cursor", "providerName": "Cursor"}}]}),
+            ),
+            Some(name) if name.starts_with("_omp/") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }))
+}
+
+fn open_omp<'a>(
+    app_state: &Arc<AppState>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Arc<FakeLauncher>,
+    Arc<RecordingCli>,
+    Entity<ThreadView>,
+    &'a mut VisualTestContext,
+) {
+    let launcher = omp();
+    let cli = Arc::new(RecordingCli::default());
+    let (view, cx) = open(Harness::Omp, &launcher, app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, _| thread.set_omp_cli(cli.clone()))
+    });
+    (launcher, cli, view, cx)
+}
+
+fn omp_tab(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<OmpTab> {
+    view.read_with(cx, |view, cx| view.composer_area.read(cx).omp_tab)
+}
+
+struct UnansweringCli;
+
+impl OmpCli for UnansweringCli {
+    fn run(&self, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<String>> {
+        Box::pin(futures::future::pending())
+    }
+
+    fn read_agent_files(
+        &self,
+        _: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
+        Box::pin(futures::future::pending())
+    }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(futures::future::pending())
+    }
+}
+
+fn is_panel_revealed(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<bool> {
+    view.read_with(cx, |view, cx| {
+        view.composer_area
+            .read(cx)
+            .harness_panel_gate
+            .as_ref()
+            .map(ui::ReadyGate::is_revealed)
+    })
+}
+
+#[gpui::test]
+async fn omps_panel_with_its_settings_at_hand_is_seen_at_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    draw(cx);
+    assert_eq!(is_panel_revealed(&view, cx), Some(true));
+}
+
+#[gpui::test]
+async fn omps_panel_stays_unseen_while_its_settings_are_read(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, _| thread.set_omp_cli(Arc::new(UnansweringCli)))
+    });
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    draw(cx);
+    assert_eq!(is_panel_revealed(&view, cx), Some(false));
+
+    cx.executor().advance_clock(ui::READY_GATE_DEADLINE);
+    draw(cx);
+    assert_eq!(
+        is_panel_revealed(&view, cx),
+        Some(true),
+        "a slow read is not waited for"
+    );
+}
+
+#[gpui::test]
+async fn omps_menu_and_tabs_open_its_panel(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, cli, view, cx) = open_omp(&app_state, cx);
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    assert_eq!(omp_tab(&view, cx), Some(OmpTab::Roles));
+    for (label, tab) in [
+        ("Extensions", OmpTab::Extensions),
+        ("Session tree", OmpTab::Tree),
+        ("Task agents", OmpTab::Agents),
+        ("Model roles", OmpTab::Roles),
+    ] {
+        click_at(cx, &format!("omp-tab-{label}"));
+        assert_eq!(omp_tab(&view, cx), Some(tab));
+    }
+    let reads = *cli.reads.lock();
+    click_at(cx, "omp-panel-refresh");
+    assert!(*cli.reads.lock() > reads);
+    click_at(cx, "omp-tab-Extensions");
+    let listed = requests(&launcher, "_omp/extensions").len();
+    click_at(cx, "omp-panel-refresh");
+    assert_eq!(requests(&launcher, "_omp/extensions").len(), listed + 1);
+    click_at(cx, "omp-panel-close");
+    assert_eq!(omp_tab(&view, cx), None);
+}
+
+#[gpui::test]
+async fn omps_roles_are_set_and_cleared(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    draw(cx);
+
+    open_popover(cx, "omp-role-level-smol");
+    click_at(cx, "MENU_ITEM-high");
+    let last = |cli: &RecordingCli| cli.written.lock().last().cloned();
+    assert_eq!(
+        last(&cli),
+        Some((
+            "modelRoles".into(),
+            json!({"smol": "anthropic/claude-haiku-4-5:high"})
+        ))
+    );
+
+    open_popover(cx, "omp-role-smol");
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        last(&cli),
+        Some((
+            "modelRoles".into(),
+            json!({"smol": "anthropic/claude-opus-4-5:high"})
+        ))
+    );
+
+    click_at(cx, "omp-role-clear-smol");
+    assert_eq!(last(&cli), Some(("modelRoles".into(), json!({}))));
+}
+
+#[gpui::test]
+async fn omps_agents_are_switched_and_overridden(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, cli, view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Task agents");
+    draw(cx);
+    let index = view.read_with(cx, |view, cx| {
+        let config = view.thread.read(cx).omp.config.as_ref();
+        config
+            .and_then(|config| {
+                config
+                    .agents
+                    .iter()
+                    .position(|agent| agent.name.as_ref() == "scout")
+            })
+            .expect("the agent is listed")
+    });
+    let last = |cli: &RecordingCli| cli.written.lock().last().cloned();
+
+    click_at(cx, &format!("omp-agent-enabled-{index}"));
+    assert_eq!(
+        last(&cli),
+        Some(("task.disabledAgents".into(), json!(["scout"])))
+    );
+    click_at(cx, &format!("omp-agent-enabled-{index}"));
+    assert_eq!(last(&cli), Some(("task.disabledAgents".into(), json!([]))));
+
+    open_popover(cx, &format!("omp-agent-{index}"));
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        last(&cli),
+        Some((
+            "task.agentModelOverrides".into(),
+            json!({"scout": "anthropic/claude-opus-4-5"})
+        ))
+    );
+    click_at(cx, &format!("omp-agent-clear-{index}"));
+    assert_eq!(
+        last(&cli),
+        Some(("task.agentModelOverrides".into(), json!({})))
+    );
+}
+
+#[gpui::test]
+async fn omps_extensions_are_switched_by_provider(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Extensions");
+    click_at(cx, "omp-provider-0");
+    assert_eq!(
+        requests(&launcher, "_omp/extensions/toggle"),
+        [json!({"providerId": "cursor", "enabled": false})]
+    );
+}
+
+#[gpui::test]
+async fn omps_tree_goes_to_the_clicked_entry(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.omp.extension.tree = serde_json::from_value(json!({"leafId": "b", "entries": [
+                {"id": "a", "kind": "user", "text": "First", "depth": 0, "onPath": true},
+                {"id": "b", "kind": "assistant", "text": "Second", "depth": 1, "onPath": true}]}))
+            .ok();
+            assert!(thread.omp.extension.tree.is_some());
+            cx.notify();
+        });
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.omp_tab = Some(OmpTab::Tree);
+            cx.notify();
+        });
+    });
+    click_at(cx, "omp-tree-entry-0");
+    let sent = prompts(&launcher).pop().expect("omp is asked").to_string();
+    assert!(
+        sent.contains("/flint-navigate") && sent.contains(r#"\"id\":\"a\""#),
+        "{sent}"
+    );
+}
+
+#[gpui::test]
+async fn omps_terminal_hands_the_session_back(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, cli, view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(2000.)));
+    let is_in_terminal = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.thread.read(cx).omp.in_terminal)
+    };
+    cx.simulate_input("/settings");
+    cx.simulate_keystrokes("escape enter");
+    cx.run_until_parked();
+    click_at(cx, "omp-open-terminal");
+    let terminal = (
+        PathBuf::from("/code/app"),
+        ["agent", "--resume", "session-1"]
+            .map(String::from)
+            .to_vec(),
+    );
+    assert_eq!(*cli.terminals.lock(), std::slice::from_ref(&terminal));
+    assert!(is_in_terminal(cx));
+
+    click_at(cx, "omp-pick-up");
+    assert!(!is_in_terminal(cx));
+
+    open_popover(cx, "omp-menu");
+    click_at(
+        cx,
+        "MENU_ITEM-Continue in omp's terminal (tree, branch, settings…)",
+    );
+    assert_eq!(*cli.terminals.lock(), [terminal.clone(), terminal]);
+    view.read_with(cx, |view, cx| {
+        assert!(view.thread.read(cx).entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: true } if text.contains("no terminal")
+        )))
+    });
+}
+
+#[gpui::test]
+async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(2000.)));
+    let actions = crate::thread::omp::SESSION_ACTIONS
+        .iter()
+        .flat_map(|(_, actions)| *actions);
+    for action in actions {
+        open_popover(cx, "omp-menu");
+        click_at(cx, &format!("MENU_ITEM-{}", action.label));
+        let sent = prompts(&launcher).pop().expect("omp is asked");
+        assert_eq!(sent[0]["text"], json!(action.command), "{}", action.label);
+    }
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Fork into a copy");
+    assert_eq!(requests(&launcher, "session/fork").len(), 1);
+}
+
+#[gpui::test]
+async fn the_sources_of_a_web_search_open_in_the_browser(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    let search = tool_entry(
+        "search",
+        "Search",
+        ToolKind::Fetch,
+        ToolCallStatus::Completed,
+        Some("web_search"),
+        Some(json!({"query": "gpui"})),
+        Some(
+            json!({"details": {"response": {"answer": "It draws.", "sources": [
+            {"title": "GPUI", "url": "https://gpui.rs"}]}}}),
+        ),
+    );
+    push_entries(&view, cx, vec![ThreadEntry::Tool(search)]);
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    let source = cx
+        .debug_bounds_with_prefix("")
+        .into_iter()
+        .find(|(name, _)| name.ends_with("-source-0"))
+        .map(|(name, _)| name)
+        .expect("the source is listed");
+    click_at(cx, &source);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://gpui.rs"));
+}
+
+#[gpui::test]
+async fn an_omp_task_with_subagents_opens_only_their_cards(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _, view, cx) = open_omp(&app_state, cx);
+    let task = |raw_output: Value| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "task", "title": "task",
+            "kind": "other", "status": "completed", "rawInput": {"tasks": [{"name": "Reader"}]},
+            "content": [{"type": "content", "content": {"type": "text", "text": "All done"}}],
+            "rawOutput": raw_output})
+    };
+    let is_open = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.timeline.read(cx).is_entry_expanded(0, cx)
+        })
+    };
+    launcher.agent().update("session-1", task(json!({})));
+    cx.run_until_parked();
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "thread-tool-body-0");
+    click_at(cx, "thread-tool-header-0");
+    assert!(!is_open(cx));
+
+    launcher.agent().update(
+        "session-1",
+        task(json!({"details": {"results": [
+            {"index": 0, "id": "Reader", "agent": "task", "output": "# Readme"}]}})),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-tool-header-0");
+    assert!(!is_open(cx), "the cards show all there is");
+    click_at(cx, "thread-subagent-header-0-Reader");
+    draw(cx);
+    assert_bounds(cx, "thread-subagent-output-0-Reader");
+}
+
+// The review panel
+
+#[gpui::test]
+async fn the_review_key_shows_and_hides_the_panel(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    show_inspector(&view, cx);
+    draw(cx);
+    assert_bounds(cx, "agents-inspector");
+    for is_shown in [false, true] {
+        cx.simulate_keystrokes("cmd-shift-r");
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.review_panel().is_some(), is_shown)
+        });
+    }
+}
+
+/// Opens the panel on a folder with two files, in a window of `width`.
+async fn open_review(
+    width: f32,
+    cx: &mut TestAppContext,
+) -> (Entity<ThreadView>, &mut VisualTestContext) {
+    let app_state = init(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"a.rs": "one\n", "b.rs": "two\n"}))
+        .await;
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(px(width), px(900.)));
+    cx.simulate_keystrokes("cmd-shift-r");
+    draw(cx);
+    assert_bounds(cx, "agents-inspector");
+    (view, cx)
+}
+
+#[gpui::test]
+async fn hiding_the_review_panel_gives_the_keyboard_back_to_the_composer(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    click_at(cx, "inspector-tree-a.rs");
+    for part in [
+        "inspector-file-tab-0",
+        "inspector-filter",
+        "inspector-file-body",
+    ] {
+        click_at(cx, part);
+        cx.simulate_keystrokes("cmd-shift-r");
+        settle_motion(cx);
+        assert!(!has_bounds(cx, "agents-inspector"));
+        cx.simulate_input("typed");
+        assert_eq!(composer_text(&view, cx), "typed", "after a click on {part}");
+        clear(&view, cx);
+        cx.simulate_keystrokes("cmd-shift-r");
+        draw(cx);
+        assert_bounds(cx, "agents-inspector");
+        // Opening the panel shows the changes.
+        click_at(cx, "inspector-file-tab-0");
+    }
+}
+
+#[gpui::test]
+async fn hiding_the_review_panel_leaves_the_focus_outside_of_it_alone(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    focus_transcript(cx);
+    cx.simulate_keystrokes("cmd-shift-r");
+    settle_motion(cx);
+    cx.simulate_input("typed");
+    assert_eq!(composer_text(&view, cx), "");
+}
+
+#[gpui::test]
+async fn closing_a_file_keeps_the_keyboard_in_the_review_panel(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    click_at(cx, "inspector-tree-a.rs");
+    click_at(cx, "inspector-file-body");
+    click_at(cx, "inspector-close-tab-0");
+    draw(cx);
+    let inspector = shown_inspector(&view, cx);
+    cx.update(|window, cx| {
+        assert!(inspector.focus_handle(cx).contains_focused(window, cx));
+    });
+    cx.simulate_keystrokes("cmd-shift-r");
+    assert!(
+        view.read_with(cx, |view, _| view.review_panel().is_none()),
+        "the keys of the window still work"
+    );
+
+    cx.simulate_keystrokes("cmd-shift-r");
+    click_at(cx, "inspector-tree-b.rs");
+    click_at(cx, "inspector-filter");
+    click_at(cx, "inspector-close-tab-0");
+    cx.simulate_input("b");
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "inspector-tree-a.rs"),
+        "the filter still has the keyboard"
+    );
+}
+
+#[gpui::test]
+async fn hiding_the_file_tree_keeps_the_keyboard_in_the_review_panel(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1000., cx).await;
+    assert!(!has_bounds(cx, "inspector-filter"));
+    click_at(cx, "inspector-find-file");
+    draw(cx);
+    assert_bounds(cx, "inspector-filter");
+    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-filter"));
+    cx.simulate_keystrokes("cmd-shift-r");
+    assert!(
+        view.read_with(cx, |view, _| view.review_panel().is_none()),
+        "the keys of the window still work"
+    );
+}
+
+#[gpui::test]
+async fn a_wide_panels_file_tree_hides_and_shows_again(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    assert_bounds(cx, "inspector-tree-a.rs");
+    click_at(cx, "inspector-find-file");
+    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-filter"));
+    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
+    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-a.rs");
+    cx.simulate_keystrokes("cmd-shift-r");
+    assert!(
+        view.read_with(cx, |view, _| view.review_panel().is_none()),
+        "the keys of the window still work"
+    );
+}

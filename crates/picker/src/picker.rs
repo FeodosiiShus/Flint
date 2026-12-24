@@ -2,8 +2,9 @@ use anyhow::Result;
 use gpui::Action;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle,
-    Focusable, ListSizingBehavior, ListState, MouseButton, MouseUpEvent, Pixels, ScrollStrategy,
-    Task, UniformListScrollHandle, Window, actions, canvas, div, list, prelude::*, uniform_list,
+    Focusable, ListOffset, ListSizingBehavior, ListState, MouseButton, MouseUpEvent, Pixels,
+    ScrollStrategy, Task, UniformListScrollHandle, Window, actions, canvas, div, list, prelude::*,
+    uniform_list,
 };
 use head::Head;
 use schemars::JsonSchema;
@@ -45,6 +46,7 @@ pub use ui_input::ErasedEditor;
 
 pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
 pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
+const ITEMS_SHOWN_ABOVE_SELECTION: usize = 3;
 
 enum ElementContainer {
     List(ListState),
@@ -1336,8 +1338,11 @@ impl<D: PickerDelegate> Picker<D> {
             ElementContainer::List(state) => match scroll_behavior {
                 ScrollBehavior::RevealSelected => {
                     state.reset(match_count);
-                    let index = self.delegate.selected_index();
-                    self.scroll_to_item_index(index);
+                    let selected_index = self.delegate.selected_index();
+                    state.scroll_to(ListOffset {
+                        item_ix: selected_index.saturating_sub(ITEMS_SHOWN_ABOVE_SELECTION),
+                        offset_in_item: Pixels::ZERO,
+                    });
                 }
                 ScrollBehavior::PreserveOffset => {
                     let offset = state.logical_scroll_top();
@@ -1386,7 +1391,17 @@ impl<D: PickerDelegate> Picker<D> {
 
     fn scroll_to_item_index(&mut self, ix: usize) {
         match &mut self.element_container {
-            ElementContainer::List(state) => state.scroll_to_reveal_item(ix),
+            ElementContainer::List(state) => {
+                let first_shown = state.logical_scroll_top().item_ix;
+                if (first_shown..=ix).all(|row| state.bounds_for_item(row).is_some()) {
+                    state.scroll_to_reveal_item(ix);
+                } else {
+                    state.scroll_to(ListOffset {
+                        item_ix: ix.saturating_sub(ITEMS_SHOWN_ABOVE_SELECTION),
+                        offset_in_item: Pixels::ZERO,
+                    });
+                }
+            }
             ElementContainer::UniformList(scroll_handle) => {
                 scroll_handle.scroll_to_item(ix, ScrollStrategy::Nearest)
             }
@@ -2001,6 +2016,43 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_picker_in_a_popover_fades_in_and_takes_keys_from_its_first_frame(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new("down", menu::SelectNext, None)]);
+            ui::enable_surface_motion(true, cx);
+        });
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::uniform_list(TestDelegate::new(vec![true, true]), window, cx).popover()
+        });
+        picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
+        let glass_opacity = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window
+                    .painted_backdrops()
+                    .into_iter()
+                    .map(|backdrop| backdrop.opacity)
+                    .fold(0., f32::max)
+            })
+        };
+        let entering = glass_opacity(cx);
+        assert!(entering < 0.5, "it does not pop in: {entering}");
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            picker.read_with(cx, |picker, _| picker.delegate.selected_index),
+            1
+        );
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(glass_opacity(cx), 1.);
+    }
+
+    #[gpui::test]
     async fn test_multi_select_mode_routes_clicks(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -2104,6 +2156,38 @@ mod tests {
         plain_picker.update(cx, |picker, _cx| {
             assert!(!picker.select_instead_of_open);
             assert_eq!(picker.delegate.selected_item_count(), 0);
+        });
+    }
+
+    #[gpui::test]
+    async fn selecting_a_row_not_yet_drawn_brings_it_into_view(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::list(TestDelegate::new(vec![true; 200]), window, cx)
+        });
+        cx.run_until_parked();
+
+        picker.update_in(cx, |picker, window, cx| {
+            picker.select_last(&menu::SelectLast, window, cx);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        picker.read_with(cx, |picker, _| {
+            let ElementContainer::List(state) = &picker.element_container else {
+                panic!("a list picker");
+            };
+            let viewport = state.viewport_bounds();
+            let row = state
+                .bounds_for_item(199)
+                .expect("the selected row is drawn");
+            assert!(
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+                "{row:?} in {viewport:?}"
+            );
         });
     }
 

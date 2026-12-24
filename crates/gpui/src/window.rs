@@ -204,6 +204,13 @@ impl WindowInvalidator {
         }
     }
 
+    /// Has the view drawn anew in the next frame without telling its observers: the view itself
+    /// did not change, something it reads did.
+    pub fn invalidate_reader(&self, view: EntityId) {
+        self.inner.borrow_mut().dirty_views.insert(view);
+        self.set_dirty(true);
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.inner.borrow().dirty
     }
@@ -982,6 +989,8 @@ pub(crate) struct DeferredDraw {
     text_style_stack: Vec<TextStyleRefinement>,
     content_mask: Option<ContentMask<Pixels>>,
     rem_size: Pixels,
+    /// How far the surface this was deferred from has faded out, while it is inert.
+    leaving_opacity: Option<f32>,
     element: Option<AnyElement>,
     absolute_offset: Point<Pixels>,
     prepaint_range: Range<PrepaintStateIndex>,
@@ -993,6 +1002,9 @@ pub(crate) struct Frame {
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
+    /// The entities each cached view read when it was last rendered. A cached view inside another
+    /// one that was reused is missing, and the outer view stands for it.
+    pub(crate) cached_view_reads: Vec<(EntityId, Rc<FxHashSet<EntityId>>)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
@@ -1049,6 +1061,7 @@ impl Frame {
             window_active: false,
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
+            cached_view_reads: Vec::new(),
             mouse_listeners: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
@@ -1076,6 +1089,7 @@ impl Frame {
     pub(crate) fn clear(&mut self) {
         self.element_states.clear();
         self.accessed_element_states.clear();
+        self.cached_view_reads.clear();
         self.mouse_listeners.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
@@ -2250,6 +2264,14 @@ impl Window {
         {
             if !self.dirty_views.insert(view_id) {
                 break;
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_readers(&self, entity_id: EntityId) {
+        for (view_id, reads) in &self.rendered_frame.cached_view_reads {
+            if reads.contains(&entity_id) {
+                self.invalidator.invalidate_reader(*view_id);
             }
         }
     }
@@ -3977,7 +3999,15 @@ impl Window {
             traversal_order.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
 
             for deferred_draw_ix in traversal_order {
-                let (element, parent_node, current_view, rem_size, absolute_offset, prepaint_range) = {
+                let (
+                    element,
+                    parent_node,
+                    current_view,
+                    rem_size,
+                    leaving_opacity,
+                    absolute_offset,
+                    prepaint_range,
+                ) = {
                     let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                     self.element_id_stack
                         .clone_from(&deferred_draw.element_id_stack);
@@ -3988,6 +4018,7 @@ impl Window {
                         deferred_draw.parent_node,
                         deferred_draw.current_view,
                         deferred_draw.rem_size,
+                        deferred_draw.leaving_opacity,
                         deferred_draw.absolute_offset,
                         deferred_draw.prepaint_range.clone(),
                     )
@@ -3999,7 +4030,11 @@ impl Window {
                     self.with_rendered_view(current_view, |window| {
                         window.with_rem_size(Some(rem_size), |window| {
                             window.with_absolute_element_offset(absolute_offset, |window| {
-                                element.prepaint(window, cx);
+                                window.with_inert(leaving_opacity.is_some(), |window| {
+                                    window.with_element_opacity(leaving_opacity, |window| {
+                                        element.prepaint(window, cx);
+                                    });
+                                });
                             });
                         });
                     });
@@ -4043,7 +4078,9 @@ impl Window {
                 self.with_rendered_view(deferred_draw.current_view, |window| {
                     window.with_content_mask(content_mask, |window| {
                         window.with_rem_size(Some(deferred_draw.rem_size), |window| {
-                            element.paint(window, cx);
+                            window.with_element_opacity(deferred_draw.leaving_opacity, |window| {
+                                element.paint(window, cx);
+                            });
                         });
                     })
                 })
@@ -4117,6 +4154,7 @@ impl Window {
                     text_style_stack: deferred_draw.text_style_stack.clone(),
                     content_mask: deferred_draw.content_mask,
                     rem_size: deferred_draw.rem_size,
+                    leaving_opacity: deferred_draw.leaving_opacity,
                     priority: deferred_draw.priority,
                     element: None,
                     absolute_offset: deferred_draw.absolute_offset,
@@ -4600,6 +4638,8 @@ impl Window {
             text_style_stack: self.text_style_stack.clone(),
             content_mask,
             rem_size: self.rem_size(),
+            // Content that is only dimmed keeps what it defers, such as its menus, solid.
+            leaving_opacity: (self.inert_depth > 0).then_some(self.element_opacity),
             priority,
             element: Some(element),
             absolute_offset,
@@ -6833,8 +6873,42 @@ impl Window {
     }
 
     /// Focus the current window and bring it to the foreground at the platform level.
+    ///
+    /// A window that another one took the place of (see [`Self::take_place_of`]) swaps back.
     pub fn activate_window(&self) {
         self.platform_window.activate();
+    }
+
+    /// Shows this window instead of `other`: with the same frame, on the same screen and with
+    /// `other` hidden, like switching between the two in one window. `other` comes back when it
+    /// is activated, or when this window closes or takes the place of yet another one.
+    ///
+    /// Platforms that cannot hide windows activate this window and leave `other` as it is.
+    pub fn take_place_of(&self, other: AnyWindowHandle) {
+        self.platform_window.take_place_of(other, false);
+    }
+
+    /// Like [`Self::take_place_of`], but if this window is on screen already, it stays where it
+    /// is and only `other` is hidden.
+    pub fn take_over_from(&self, other: AnyWindowHandle) {
+        self.platform_window.take_place_of(other, true);
+    }
+
+    /// Keeps this window, which was opened without `show`, hidden in the place of `other` as if
+    /// `other` had taken its place. Activating it then swaps the two. Only has an effect if
+    /// [`Self::can_take_places`].
+    pub fn wait_behind(&self, other: AnyWindowHandle) {
+        self.platform_window.wait_behind(other);
+    }
+
+    /// Whether [`Self::take_place_of`] and [`Self::wait_behind`] hide windows on this platform.
+    pub fn can_take_places(&self) -> bool {
+        self.platform_window.can_take_places()
+    }
+
+    /// The window that took the place of this one, while this one is hidden.
+    pub fn displaced_by(&self) -> Option<AnyWindowHandle> {
+        self.platform_window.displaced_by()
     }
 
     /// Requests that the operating system draw attention to this window.
@@ -6886,6 +6960,10 @@ impl Window {
     where
         T: Clone + Into<PromptButton>,
     {
+        if self.displaced_by().is_some() {
+            // The user would never see a question asked in a hidden window.
+            self.activate_window();
+        }
         let prompt_builder = cx.prompt_builder.take();
         let Some(prompt_builder) = prompt_builder else {
             unreachable!("Re-entrant window prompting is not supported by GPUI");

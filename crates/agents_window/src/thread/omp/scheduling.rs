@@ -4,22 +4,27 @@
 
 use std::{
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use agent_client_protocol_schema::v1 as schema;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, Utc};
+use futures::{AsyncRead, AsyncReadExt as _, FutureExt, future::FusedFuture as _};
 use gpui::{AppContext as _, Context, Task};
 
-use super::super::{AgentThread, ThreadEntry, ThreadStatus, UserMessage};
+use super::super::{AgentThread, ThreadStatus};
 
 /// How long the terminal waits after an answer before sending the loop's
 /// prompt again, so that Esc can stop it in between.
 pub const LOOP_DELAY: Duration = Duration::from_millis(800);
 /// omp's `loop.conditionTimeoutMs`.
 const CONDITION_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long after the condition's exit its output may still arrive.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
+/// How much of each output is kept, in bytes.
+const OUTPUT_KEPT: usize = 64 * 1024;
 /// `/schedule reset` sends this long after the limit lifts.
 const RESET_GRACE: Duration = Duration::from_secs(30);
 /// How far ahead a scheduled time shows its weekday.
@@ -278,34 +283,80 @@ pub enum ConditionExit {
 /// Runs a loop's condition command; tests answer without a shell.
 pub type ConditionRunner = Arc<dyn Fn(&str, &Path) -> Result<ConditionExit> + Send + Sync>;
 
+// It blocks a background thread, off GPUI's executor.
 #[allow(clippy::disallowed_methods)]
 fn run_condition_in_shell(command: &str, directory: &Path) -> Result<ConditionExit> {
-    let mut child = util::command::new_std_command("sh")
-        .arg("-c")
-        .arg(command)
-        .current_dir(directory)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .with_context(|| format!("starting {command}"))?;
-    let started = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            let output = child.wait_with_output()?;
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            return Ok(ConditionExit::Exited {
-                code: output.status.code(),
-                output: text,
-            });
+    let mut shell = util::command::new_std_command("sh");
+    shell.arg("-c").arg(command).current_dir(directory);
+    let mut child =
+        util::process::Child::spawn(shell, Stdio::null(), Stdio::piped(), Stdio::piped())
+            .with_context(|| format!("starting {command}"))?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    let status = smol::block_on(async {
+        let reading = async {
+            futures::join!(
+                read_beginning(stdout, &mut output),
+                read_beginning(stderr, &mut errors)
+            )
         }
-        if started.elapsed() >= CONDITION_TIMEOUT {
+        .fuse();
+        let exit = child.status().fuse();
+        let timeout = FutureExt::fuse(smol::Timer::after(CONDITION_TIMEOUT));
+        futures::pin_mut!(reading, exit, timeout);
+        let status = loop {
+            futures::select_biased! {
+                status = exit => break Some(status?),
+                _ = reading => {}
+                _ = timeout => break None,
+            }
+        };
+        if status.is_none() {
             child.kill()?;
-            child.wait()?;
-            return Ok(ConditionExit::TimedOut);
+            exit.await?;
+        } else if !reading.is_terminated() {
+            // A job the condition left in the background keeps its output
+            // open. The next iteration would start another, so it goes.
+            let grace = FutureExt::fuse(smol::Timer::after(OUTPUT_GRACE));
+            futures::pin_mut!(grace);
+            futures::select_biased! {
+                _ = reading => {}
+                _ = grace => child.kill()?,
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
+        anyhow::Ok(status)
+    })?;
+    Ok(match status {
+        Some(status) => {
+            output.extend(errors);
+            ConditionExit::Exited {
+                code: status.code(),
+                output: String::from_utf8_lossy(&output).into_owned(),
+            }
+        }
+        None => ConditionExit::TimedOut,
+    })
+}
+
+/// Reads `source` to its end, so that its writer never waits, and keeps what
+/// a notice can use of it.
+async fn read_beginning(source: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
+    let Some(mut source) = source else {
+        return;
+    };
+    let mut buffer = [0; 8192];
+    loop {
+        match source.read(&mut buffer).await {
+            Ok(0) => return,
+            Ok(count) => {
+                let room = OUTPUT_KEPT.saturating_sub(kept.len());
+                kept.extend(buffer.iter().take(count.min(room)));
+            }
+            Err(error) => {
+                log::warn!("reading a loop condition's output: {error}");
+                return;
+            }
+        }
     }
 }
 
@@ -438,7 +489,6 @@ impl LoopBudget {
 pub struct ScheduledPrompt {
     pub id: u64,
     pub text: String,
-    pub images: Vec<schema::ImageContent>,
     pub due: DateTime<Utc>,
 }
 
@@ -710,22 +760,16 @@ impl AgentThread {
         &mut self,
         name: &str,
         arguments: &str,
-        images: &mut Vec<schema::ImageContent>,
         cx: &mut Context<Self>,
     ) {
         match name {
-            "loop" => self.run_loop_command(arguments, images, cx),
-            "queue" => self.run_queue_command(arguments, images, cx),
-            _ => self.run_schedule_command(arguments, images, cx),
+            "loop" => self.run_loop_command(arguments, cx),
+            "queue" => self.run_queue_command(arguments, cx),
+            _ => self.run_schedule_command(arguments, cx),
         }
     }
 
-    fn run_loop_command(
-        &mut self,
-        arguments: &str,
-        images: &mut Vec<schema::ImageContent>,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_loop_command(&mut self, arguments: &str, cx: &mut Context<Self>) {
         let parsed = match parse_loop_arguments(arguments) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -741,11 +785,7 @@ impl AgentThread {
                 Some(prompt) => {
                     scheduling.loop_prompt = Some(prompt.clone());
                     scheduling.loop_paused = false;
-                    let message = UserMessage {
-                        text: prompt,
-                        images: std::mem::take(images),
-                    };
-                    self.send_user_message(message, cx);
+                    self.send(prompt, cx);
                 }
                 None => self.disable_omp_loop("Loop mode disabled."),
             }
@@ -765,11 +805,7 @@ impl AgentThread {
         scheduling.loop_condition = parsed.condition;
         self.push_notice("Loop mode enabled.", false);
         if let Some(prompt) = parsed.prompt {
-            let message = UserMessage {
-                text: prompt,
-                images: std::mem::take(images),
-            };
-            self.send_user_message(message, cx);
+            self.send(prompt, cx);
         }
     }
 
@@ -887,29 +923,15 @@ impl AgentThread {
         self.send(prompt, cx);
     }
 
-    fn run_queue_command(
-        &mut self,
-        text: &str,
-        images: &mut Vec<schema::ImageContent>,
-        cx: &mut Context<Self>,
-    ) {
-        if text.is_empty() {
+    fn run_queue_command(&mut self, message: &str, cx: &mut Context<Self>) {
+        if message.is_empty() {
             self.push_notice(QUEUE_USAGE, false);
             return;
         }
-        let message = UserMessage {
-            text: text.to_string(),
-            images: std::mem::take(images),
-        };
-        self.send_follow_up(message, cx);
+        self.send_follow_up(message.to_string(), cx);
     }
 
-    fn run_schedule_command(
-        &mut self,
-        arguments: &str,
-        images: &mut Vec<schema::ImageContent>,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_schedule_command(&mut self, arguments: &str, cx: &mut Context<Self>) {
         let now = Utc::now();
         match parse_schedule_command(arguments) {
             ScheduleCommand::List => {
@@ -935,7 +957,6 @@ impl AgentThread {
                         let prompt = ScheduledPrompt {
                             id: scheduling.next_scheduled_id,
                             text,
-                            images: std::mem::take(images),
                             due,
                         };
                         scheduling.next_scheduled_id += 1;
@@ -1033,11 +1054,7 @@ impl AgentThread {
                     .drain(..due)
                     .collect::<Vec<_>>();
                 for prompt in sent {
-                    let message = UserMessage {
-                        text: prompt.text,
-                        images: prompt.images,
-                    };
-                    this.send_follow_up(message, cx);
+                    this.send_follow_up(prompt.text, cx);
                 }
                 this.arm_schedule(cx);
                 cx.notify();
@@ -1046,32 +1063,45 @@ impl AgentThread {
         });
     }
 
+    pub fn take_schedule(&mut self, cx: &mut Context<Self>) -> Vec<ScheduledPrompt> {
+        self.omp.scheduling._schedule_timer = Task::ready(());
+        let schedule = std::mem::take(&mut self.omp.scheduling.scheduled);
+        self.publish(cx);
+        schedule
+    }
+
+    pub fn inherit_schedule(&mut self, schedule: Vec<ScheduledPrompt>, cx: &mut Context<Self>) {
+        if schedule.is_empty() {
+            return;
+        }
+        let scheduling = &mut self.omp.scheduling;
+        if let Some(largest) = schedule.iter().map(|prompt| prompt.id).max() {
+            scheduling.next_scheduled_id =
+                scheduling.next_scheduled_id.max(largest.saturating_add(1));
+        }
+        scheduling.scheduled.extend(schedule);
+        scheduling
+            .scheduled
+            .sort_by(|a, b| a.due.cmp(&b.due).then(a.id.cmp(&b.id)));
+        self.arm_schedule(cx);
+        self.publish(cx);
+        cx.notify();
+    }
+
     /// A message for after the agent yields, as Ctrl+Enter sends it in the
-    /// terminal: omp holds it as a follow-up, other agents get it once the
-    /// turn ends.
-    pub fn send_follow_up(&mut self, message: UserMessage, cx: &mut Context<Self>) {
-        let UserMessage { text, images } = message;
+    /// terminal.
+    pub fn send_follow_up(&mut self, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         if text.is_empty() {
             return;
         }
-        let in_turn = matches!(
-            self.status,
-            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
-        );
-        if !in_turn {
-            self.send_user_message(UserMessage { text, images }, cx);
+        if !self.is_in_turn() {
+            self.send(text, cx);
             return;
         }
-        self.entries.push(ThreadEntry::User {
-            text: text.clone().into(),
-        });
-        let message = UserMessage { text, images };
-        if self.harness == crate::harness::Harness::Omp && self.supports_steering {
-            self.steer_as(message, Some("followUp"), cx);
-        } else {
-            self.queue(message);
-        }
+        let message = self.message_with_images(text);
+        self.queue.push(message);
+        self.publish(cx);
         cx.notify();
     }
 }
@@ -1251,6 +1281,32 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_that_prints_a_lot_does_not_hang() {
+        let started = Instant::now();
+        let exit = run_condition_in_shell(
+            "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2; exit 4",
+            Path::new("/"),
+        )
+        .unwrap();
+        assert!(
+            matches!(exit, ConditionExit::Exited { code: Some(4), .. }),
+            "{exit:?}"
+        );
+        assert!(started.elapsed() < CONDITION_TIMEOUT);
+    }
+
+    #[test]
+    fn a_condition_ends_although_its_background_job_goes_on() {
+        let started = Instant::now();
+        let exit = run_condition_in_shell("sleep 60 & echo ready", Path::new("/")).unwrap();
+        assert!(
+            matches!(&exit, ConditionExit::Exited { code: Some(0), output } if output == "ready\n"),
+            "{exit:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
     fn budgets_count_down_and_describe_themselves() {
         let start = Instant::now();
         let mut budget = LoopBudget::new(LoopLimit::Iterations(2), start);
@@ -1360,13 +1416,11 @@ mod tests {
             ScheduledPrompt {
                 id: 1,
                 text: "check\nthe build".into(),
-                images: Vec::new(),
                 due: now + chrono::Duration::minutes(90),
             },
             ScheduledPrompt {
                 id: 2,
                 text: "now".into(),
-                images: Vec::new(),
                 due: now,
             },
         ];
@@ -1411,7 +1465,6 @@ mod tests {
         ScheduledPrompt {
             id,
             text: text.to_string(),
-            images: Vec::new(),
             due,
         }
     }

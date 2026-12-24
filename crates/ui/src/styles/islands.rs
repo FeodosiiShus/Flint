@@ -70,6 +70,27 @@ pub fn frame_glass_layer(fill: Hsla, corner_radius: Pixels) -> impl IntoElement 
     .size_full()
 }
 
+const DARK_CARD_SHADE: f32 = 0.3;
+const LIGHT_CARD_SHADE: f32 = 0.05;
+
+pub fn flat_card_fill(cx: &App) -> Hsla {
+    let shade = if cx.theme().appearance().is_light() {
+        LIGHT_CARD_SHADE
+    } else {
+        DARK_CARD_SHADE
+    };
+    gpui::black().opacity(shade)
+}
+
+pub fn flat_card(corner_radius: Pixels, cx: &App) -> Div {
+    div()
+        .relative()
+        .rounded(corner_radius)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(flat_card_fill(cx))
+}
+
 fn paint_frame_glass(
     bounds: Bounds<Pixels>,
     tint: Hsla,
@@ -175,9 +196,13 @@ pub fn island_edge(corner_radius: Pixels, cx: &App) -> impl IntoElement + use<> 
 }
 
 pub fn island_cover_layer() -> impl IntoElement {
+    fading_island_cover_layer(1.)
+}
+
+pub fn fading_island_cover_layer(strength: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        |bounds, _, window, cx| paint_island_cover(bounds, window, cx),
+        move |bounds, _, window, cx| paint_fading_island_cover(bounds, strength, window, cx),
     )
     .absolute()
     .top_0()
@@ -186,8 +211,19 @@ pub fn island_cover_layer() -> impl IntoElement {
 }
 
 pub fn paint_island_cover(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    paint_fading_island_cover(bounds, 1., window, cx);
+}
+
+fn paint_fading_island_cover(
+    bounds: Bounds<Pixels>,
+    strength: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let background = cx.theme().colors().editor_background;
-    window.with_kept_glass_fills(|window| window.paint_quad(gpui::fill(bounds, background)));
+    window.with_kept_glass_fills(|window| {
+        window.paint_quad(gpui::fill(bounds, background.opacity(strength)))
+    });
     if !background.is_opaque() {
         return;
     }
@@ -196,10 +232,12 @@ pub fn paint_island_cover(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut 
         BackgroundImageLayers::layer(window_id, BackgroundImageTarget::EditorAndTools, cx)
     {
         let area = window_background_image_area(window);
+        let picture_left_under_cover = layer.opacity * (1. - strength);
+        let opacity = layer.opacity * strength / (1. - picture_left_under_cover);
         paint_layer_picture(
             layer,
             &layer.image,
-            layer.opacity,
+            opacity,
             bounds,
             area,
             Corners::default(),

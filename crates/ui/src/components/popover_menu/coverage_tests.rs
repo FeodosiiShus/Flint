@@ -459,3 +459,55 @@ fn opening_a_popover_menu_does_not_redraw_unrelated_cached_views(cx: &mut TestAp
         "reopening the menu redrew a view that does not present it"
     );
 }
+
+#[gpui::test]
+fn closing_a_refreshed_menu_focuses_what_had_the_focus_before_the_first_one(
+    cx: &mut TestAppContext,
+) {
+    init_test_theme(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| PopoverHost {
+        handle: PopoverMenuHandle::default(),
+        probe: cx.new(|_| CachedProbe(Rc::default())),
+        previous_focus: cx.focus_handle(),
+    });
+    let (handle, previous_focus) = cx.read(|cx| {
+        let host = host.read(cx);
+        (host.handle.clone(), host.previous_focus.clone())
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        draw(cx);
+    };
+    cx.update(|window, cx| window.focus(&previous_focus, cx));
+    draw(cx);
+    let trigger = cx
+        .debug_bounds("popover-trigger")
+        .expect("the trigger is painted");
+    cx.simulate_click(trigger.center(), Modifiers::none());
+    settle(cx);
+    assert!(cx.update(|window, cx| handle.is_focused(window, cx)));
+
+    let first_menu_focus = cx.update(|window, cx| window.focused(cx));
+    cx.update(|window, cx| {
+        handle.refresh_menu(
+            window,
+            cx,
+            Rc::new(|_, cx| Some(cx.new(|cx| TestPopoverMenu(cx.focus_handle())))),
+        )
+    });
+    settle(cx);
+    assert!(cx.update(|window, cx| handle.is_focused(window, cx)));
+    assert_ne!(
+        cx.update(|window, cx| window.focused(cx)),
+        first_menu_focus,
+        "another menu is open now"
+    );
+
+    cx.update(|_, cx| handle.hide(cx));
+    draw(cx);
+    assert!(!handle.is_deployed());
+    assert!(cx.update(|window, _| previous_focus.is_focused(window)));
+}

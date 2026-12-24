@@ -143,8 +143,10 @@ dependencies = [
  "language",
  "log",
  "markdown",
+ "menu",
  "parking_lot",
  "picker",
+ "platform_title_bar",
  "project",
  "proptest",
  "release_channel",
@@ -15039,7 +15041,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.28.0"
+version = "1.29.0"
 dependencies = [
  "agents_window",
  "anyhow",

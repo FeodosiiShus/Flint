@@ -256,6 +256,16 @@ pub struct SpringState {
     pub velocity: f32,
 }
 
+impl SpringState {
+    /// A spring that stands still at `position`.
+    pub const fn at_rest(position: f32) -> Self {
+        Self {
+            position,
+            velocity: 0.,
+        }
+    }
+}
+
 /// A value that can be targeted by a one-dimensional spring.
 ///
 /// Implementations may project the spring coordinate into a richer output,

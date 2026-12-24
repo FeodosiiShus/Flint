@@ -6,19 +6,18 @@
 //! choice that takes a typed answer too comes with a `<key>__other` text
 //! property beside it, which is shown inside the choice instead of as a
 //! question of its own. Claude Code's AskUserQuestion does the same with a
-//! `<question>_custom` property that names its question in `_meta`, and
-//! gives its options a preview there.
-
-use std::time::Instant;
+//! `<question>_custom` property that names its question in `_meta`, or by its
+//! key when the marker is absent, and gives its options a preview there.
 
 use gpui::{Context, SharedString};
 use serde_json::{Map, Value};
 use util::ResultExt as _;
 
-use super::{AgentThread, ThreadEvent, ThreadStatus};
+use super::AgentThread;
 
 /// The property omp puts beside a choice for an answer of the user's own.
 const OTHER_SUFFIX: &str = "__other";
+const CUSTOM_ANSWER_SUFFIX: &str = "_custom";
 /// Where Claude Code's free-text answer names the question it belongs to.
 const CUSTOM_ANSWER_META: &str = "_askUserQuestionCustomAnswer";
 /// Where Claude Code puts an option's preview.
@@ -426,6 +425,7 @@ fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
                 .and_then(|answer| answer.get("questionId"))
                 .and_then(Value::as_str)
                 .or_else(|| key.strip_suffix(OTHER_SUFFIX))
+                .or_else(|| key.strip_suffix(CUSTOM_ANSWER_SUFFIX))
                 .filter(|_| matches!(input, FieldInput::Text { .. }))
                 .map(ToOwned::to_owned),
         );
@@ -540,9 +540,13 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) {
         match Elicitation::parse(request_id.clone(), &params) {
+            Ok(elicitation) if self.is_stopping() => {
+                self.cancel_elicitation(elicitation.request_id)
+            }
             Ok(elicitation) => {
+                self.note_elicitation_update(&elicitation);
                 self.elicitations.push(elicitation);
-                self.wait_for_approval(cx);
+                self.settle_status(cx);
             }
             Err(reason) => {
                 // An error, not a decline: the agent then tells the model the
@@ -576,54 +580,13 @@ impl AgentThread {
             return;
         };
         let elicitation = self.elicitations.remove(index);
+        self.note_elicitation_update(&elicitation);
         if let Some(connection) = &self.connection {
             connection
                 .respond(elicitation.request_id, response.to_json())
                 .log_err();
         }
-        self.resume_after_answer(cx);
-        cx.notify();
-    }
-
-    pub(super) fn wait_for_approval(&mut self, cx: &mut Context<Self>) {
-        if self.status != ThreadStatus::NeedsApproval {
-            self.status_before_approval = Some(std::mem::replace(
-                &mut self.status,
-                ThreadStatus::NeedsApproval,
-            ));
-        }
-        cx.emit(ThreadEvent::StatusChanged);
-    }
-
-    /// Takes the status back to what it was once nothing waits on the user.
-    pub(super) fn resume_after_answer(&mut self, cx: &mut Context<Self>) {
-        if self.permissions.is_empty()
-            && self.elicitations.is_empty()
-            && self.status == ThreadStatus::NeedsApproval
-        {
-            self.status =
-                self.status_before_approval
-                    .take()
-                    .unwrap_or_else(|| ThreadStatus::Working {
-                        since: Instant::now(),
-                    });
-            cx.emit(ThreadEvent::StatusChanged);
-            self.run_queued_messages(cx);
-        }
-    }
-
-    /// Answers every open form as cancelled, as when the turn stops.
-    pub(super) fn cancel_elicitations(&mut self) {
-        for elicitation in self.elicitations.drain(..) {
-            if let Some(connection) = &self.connection {
-                connection
-                    .respond(
-                        elicitation.request_id,
-                        ElicitationResponse::Cancel.to_json(),
-                    )
-                    .log_err();
-            }
-        }
+        self.settle_status(cx);
     }
 
     /// `elicitation/complete`: the page a url elicitation opened is done, so
@@ -632,14 +595,20 @@ impl AgentThread {
         let Some(id) = params.get("elicitationId").and_then(Value::as_str) else {
             return;
         };
-        self.elicitations.retain(|elicitation| {
-            !matches!(
-                &elicitation.kind,
-                ElicitationKind::Url { elicitation_id: Some(elicitation_id), .. }
-                    if elicitation_id.as_ref() == id
-            )
-        });
-        self.resume_after_answer(cx);
+        let (completed, waiting) = std::mem::take(&mut self.elicitations)
+            .into_iter()
+            .partition::<Vec<_>, _>(|elicitation| {
+                matches!(
+                    &elicitation.kind,
+                    ElicitationKind::Url { elicitation_id: Some(elicitation_id), .. }
+                        if elicitation_id.as_ref() == id
+                )
+            });
+        self.elicitations = waiting;
+        for elicitation in completed {
+            self.note_elicitation_update(&elicitation);
+        }
+        self.settle_status(cx);
     }
 }
 
@@ -769,6 +738,52 @@ mod tests {
         assert_eq!(
             Value::Object(typed),
             json!({"Which layout?_custom": "Masonry", "Extras": ["Dark"]})
+        );
+    }
+
+    #[test]
+    fn claude_codes_ask_user_question_merges_a_custom_answer_without_meta() {
+        let params = json!({
+            "sessionId": "child-session",
+            "toolCallId": "toolu_1",
+            "mode": "form",
+            "message": "Claude has questions",
+            "requestedSchema": {"type": "object", "properties": {
+                "question_0": {"type": "string", "title": "Which layout?", "oneOf": [
+                    {"const": "Grid", "title": "Grid", "description": "Cards in rows",
+                     "_meta": {"_claude/askUserQuestionOption": {"preview": "[ ][ ]\n[ ][ ]"}}},
+                    {"const": "List", "title": "List"}
+                ]},
+                "question_0_custom": {"type": "string", "title": "Other"},
+                "Extras": {"type": "array", "title": "Extras", "items": {"type": "string", "enum": ["Dark", "Light"]}}
+            }, "required": ["question_0"]}
+        });
+        let form = Elicitation::parse(json!("r1"), &params).unwrap();
+        assert_eq!(form.session_id.as_deref(), Some("child-session"));
+        assert_eq!(form.tool_call_id.as_deref(), Some("toolu_1"));
+        let fields = form.fields();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].other_key.as_deref(), Some("question_0_custom"));
+        let FieldInput::Choice { options, .. } = &fields[0].input else {
+            panic!("expected a choice, got {:?}", fields[0].input);
+        };
+        assert_eq!(options[0].preview.as_deref(), Some("[ ][ ]\n[ ][ ]"));
+        assert_eq!(options[0].description.as_deref(), Some("Cards in rows"));
+        assert!(
+            matches!(&fields[1].input, FieldInput::MultiChoice { options, .. } if options.len() == 2)
+        );
+        let typed = form
+            .content(
+                &[
+                    FieldValue::Choice(None),
+                    FieldValue::MultiChoice(vec!["Dark".into()]),
+                ],
+                &["Masonry".into(), String::new()],
+            )
+            .unwrap();
+        assert_eq!(
+            Value::Object(typed),
+            json!({"question_0_custom": "Masonry", "Extras": ["Dark"]})
         );
     }
 

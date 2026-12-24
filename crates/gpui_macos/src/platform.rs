@@ -35,7 +35,7 @@ use gpui::{
     CursorStyle, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem,
     OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
     PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Result, SystemMenuType, Task,
-    ThermalState, WindowAppearance, WindowKind, WindowParams, WindowingRequest,
+    ThermalState, WindowAppearance, WindowKind, WindowParams, WindowPlaces, WindowingRequest,
     popup::PopupNotSupportedError,
 };
 use gpui_util::{ResultExt, new_std_command};
@@ -114,7 +114,7 @@ fn build_classes() -> AppClasses {
             );
             decl.add_method(
                 sel!(applicationShouldHandleReopen:hasVisibleWindows:),
-                should_handle_reopen as extern "C" fn(&mut Object, Sel, id, bool),
+                should_handle_reopen as extern "C" fn(&mut Object, Sel, id, BOOL) -> BOOL,
             );
             decl.add_method(
                 sel!(applicationWillTerminate:),
@@ -222,6 +222,7 @@ pub(crate) struct MacPlatformState {
     keyboard_mapper: Rc<MacKeyboardMapper>,
     /// Mirrors `[NSCursor setHiddenUntilMouseMoves:]` state, which AppKit doesn't expose.
     cursor_visible: Arc<AtomicBool>,
+    window_places: Arc<Mutex<WindowPlaces>>,
     system_notifications: crate::system_notifications::SystemNotificationState,
 }
 
@@ -289,6 +290,7 @@ impl MacPlatform {
             menus: None,
             keyboard_mapper,
             cursor_visible: Arc::new(AtomicBool::new(true)),
+            window_places: Default::default(),
             system_notifications: crate::system_notifications::SystemNotificationState::new(),
         });
         Self(state, marker)
@@ -674,10 +676,19 @@ impl Platform for MacPlatform {
     }
 
     fn activate(&self, ignoring_other_apps: bool) {
-        unsafe {
-            let app = NSApplication::sharedApplication(nil);
-            app.activateIgnoringOtherApps_(ignoring_other_apps.to_objc());
-        }
+        // Activating brings the key window forward. This runs on the same queue as
+        // `MacWindow::activate`, so that a window activated first is the key window by then.
+        self.foreground_executor()
+            .spawn(async move {
+                unsafe {
+                    let app = NSApplication::sharedApplication(nil);
+                    let is_active: BOOL = msg_send![app, isActive];
+                    if is_active == NO {
+                        app.activateIgnoringOtherApps_(ignoring_other_apps.to_objc());
+                    }
+                }
+            })
+            .detach();
     }
 
     fn set_activation_policy(&self, policy: ActivationPolicy) {
@@ -773,7 +784,9 @@ impl Platform for MacPlatform {
     // Returns the windows ordered front-to-back, meaning that the active
     // window is the first one in the returned vec.
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
-        Some(MacWindow::ordered_windows())
+        let window_places = self.0.lock().window_places.clone();
+        let ordered_windows = MacWindow::ordered_windows();
+        Some(window_places.lock().with_displaced_windows(ordered_windows))
     }
 
     fn open_window(
@@ -787,10 +800,17 @@ impl Platform for MacPlatform {
             return Err(PopupNotSupportedError.into());
         }
 
-        let (cursor_visible, foreground_executor, background_executor, renderer_context) = {
+        let (
+            cursor_visible,
+            window_places,
+            foreground_executor,
+            background_executor,
+            renderer_context,
+        ) = {
             let guard = self.0.lock();
             (
                 guard.cursor_visible.clone(),
+                guard.window_places.clone(),
                 guard.foreground_executor.clone(),
                 guard.background_executor.clone(),
                 guard.renderer_context.clone(),
@@ -801,6 +821,7 @@ impl Platform for MacPlatform {
             handle,
             options,
             cursor_visible,
+            window_places,
             foreground_executor,
             background_executor,
             renderer_context,
@@ -1487,16 +1508,27 @@ fn register_system_power_observers(observer: &AnyObject) {
     }
 }
 
-extern "C" fn should_handle_reopen(this: &mut Object, _: Sel, _: id, has_open_windows: bool) {
-    if !has_open_windows {
-        let platform = unsafe { get_mac_platform(this) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.reopen.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().reopen.get_or_insert(callback);
-        }
+extern "C" fn should_handle_reopen(
+    this: &mut Object,
+    _: Sel,
+    _: id,
+    has_visible_windows: BOOL,
+) -> BOOL {
+    if has_visible_windows == YES {
+        return YES;
     }
+    let platform = unsafe { get_mac_platform(this) };
+    let window_places = platform.0.lock().window_places.clone();
+    if MacWindow::restore_front_window(&window_places) {
+        return NO;
+    }
+    let mut lock = platform.0.lock();
+    if let Some(mut callback) = lock.reopen.take() {
+        drop(lock);
+        callback();
+        platform.0.lock().reopen.get_or_insert(callback);
+    }
+    YES
 }
 
 extern "C" fn will_terminate(this: &mut Object, _: Sel, _: id) {

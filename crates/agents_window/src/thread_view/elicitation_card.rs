@@ -3,12 +3,15 @@
 //! sign-in pages.
 
 use editor::Editor;
-use gpui::{Entity, WeakEntity};
+use gpui::{Entity, FocusHandle, Focusable, WeakEntity};
+use markdown::{Markdown, MarkdownElement};
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 
+use super::{links, named};
 use crate::{
     composer_card,
+    text_style::{AgentText, StyledAgentText as _, markdown_style, text_field},
     thread::{
         AgentThread,
         elicitation::{
@@ -20,12 +23,14 @@ use crate::{
 pub struct ElicitationCard {
     thread: WeakEntity<AgentThread>,
     elicitation: Elicitation,
+    message: Entity<Markdown>,
     pub(super) values: Vec<FieldValue>,
     /// The editor of each text or number field.
     pub(super) text_editors: Vec<Option<Entity<Editor>>>,
     /// The editor for the typed answer of each choice that takes one.
     other_editors: Vec<Option<Entity<Editor>>>,
     pub(super) error: Option<SharedString>,
+    focus_handle: FocusHandle,
 }
 
 impl ElicitationCard {
@@ -67,18 +72,75 @@ impl ElicitationCard {
                 })
             }));
         }
+        let message = if elicitation.message.is_empty() {
+            SharedString::from("The agent asks")
+        } else {
+            elicitation.message.clone()
+        };
+        let message = cx.new(|cx| Markdown::new(message, None, None, cx));
         Self {
             thread,
             elicitation,
+            message,
             values,
             text_editors,
             other_editors,
             error: None,
+            focus_handle: cx.focus_handle(),
         }
     }
 
     pub fn request_id(&self) -> &serde_json::Value {
         &self.elicitation.request_id
+    }
+
+    /// The fields text can be typed in, from top to bottom.
+    fn editors(&self) -> Vec<Entity<Editor>> {
+        self.text_editors
+            .iter()
+            .zip(&self.other_editors)
+            .flat_map(|(text, other)| text.iter().chain(other))
+            .cloned()
+            .collect()
+    }
+
+    /// Moves to the next or previous field text can be typed in, around the ends.
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let editors = self.editors();
+        let Some(last) = editors.len().checked_sub(1) else {
+            return;
+        };
+        let focused = editors
+            .iter()
+            .position(|editor| editor.focus_handle(cx).is_focused(window));
+        let next = match (focused, forward) {
+            (Some(index), true) if index < last => index + 1,
+            (Some(_) | None, true) => 0,
+            (Some(index), false) if index > 0 => index - 1,
+            (Some(_) | None, false) => last,
+        };
+        if let Some(editor) = editors.get(next) {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+    }
+
+    /// Whether the card ends in a Submit button, rather than in buttons that answer at once.
+    fn has_submit(&self) -> bool {
+        match self.elicitation.kind {
+            ElicitationKind::Url { .. } => false,
+            ElicitationKind::Form(_) => {
+                self.elicitation.single_pick().is_none()
+                    && self.elicitation.single_confirmation().is_none()
+            }
+        }
+    }
+
+    fn confirm(&mut self, _: &menu::Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_submit() {
+            self.submit(cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn respond(&mut self, response: ElicitationResponse, cx: &mut Context<Self>) {
@@ -159,20 +221,23 @@ impl ElicitationCard {
         let buttons = options.iter().enumerate().map(|(option_index, option)| {
             let value = option.value.clone();
             let is_selected = selected(&option.value);
-            Button::new(
-                ("elicitation-option", field_index * 64 + option_index),
-                option.title.clone(),
+            named(
+                format!("elicitation-option-{field_index}-{option_index}"),
+                Button::new(
+                    SharedString::from(format!("elicitation-option-{field_index}-{option_index}")),
+                    option.title.clone(),
+                )
+                .style(if is_selected {
+                    ButtonStyle::Filled
+                } else {
+                    ButtonStyle::Outlined
+                })
+                .toggle_state(is_selected)
+                .when_some(option.description.clone(), |button, description| {
+                    button.tooltip(Tooltip::text(description))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, &value, cx))),
             )
-            .style(if is_selected {
-                ButtonStyle::Filled
-            } else {
-                ButtonStyle::Outlined
-            })
-            .toggle_state(is_selected)
-            .when_some(option.description.clone(), |button, description| {
-                button.tooltip(Tooltip::text(description))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, &value, cx)))
         });
         v_flex()
             .gap_1()
@@ -181,10 +246,9 @@ impl ElicitationCard {
                 this.child(
                     div()
                         .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().colors().editor_background.opacity(0.7))
-                        .font_buffer(cx)
-                        .text_xs()
+                        .rounded(ui::GLASS_RADIUS_MEDIUM)
+                        .bg(ui::flat_card_fill(cx))
+                        .agent_text(AgentText::Code, cx)
                         .child(preview),
                 )
             })
@@ -220,7 +284,12 @@ impl ElicitationCard {
                     .children(yes_no.into_iter().enumerate().map(|(index, option)| {
                         let picked = option.value == "true";
                         let value = option.value.clone();
-                        Button::new(("elicitation-bool", field_index * 2 + index), option.title)
+                        named(
+                            format!("elicitation-bool-{}", field_index * 2 + index),
+                            Button::new(
+                                ("elicitation-bool", field_index * 2 + index),
+                                option.title,
+                            )
                             .style(if answer == Some(picked) {
                                 ButtonStyle::Filled
                             } else {
@@ -231,7 +300,8 @@ impl ElicitationCard {
                                 cx.listener(move |this, _, _, cx| {
                                     this.pick(field_index, &value, cx)
                                 }),
-                            )
+                            ),
+                        )
                     }))
                     .into_any_element()
             }
@@ -271,7 +341,7 @@ impl ElicitationCard {
                     |this, description| {
                         this.child(
                             Label::new(description)
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
                     },
@@ -283,22 +353,36 @@ impl ElicitationCard {
     }
 }
 
+impl Focusable for ElicitationCard {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    div()
+    crate::field(cx)
         .w_full()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.border_variant)
-        .bg(colors.editor_background.opacity(0.7))
-        .child(editor)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(text_field(&editor, AgentText::Body, cx)),
+        )
 }
 
 impl Render for ElicitationCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = self.elicitation.message.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let thread = self.thread.clone();
+        let message = MarkdownElement::new(
+            self.message.clone(),
+            markdown_style(AgentText::Body, window, cx),
+        )
+        .on_url_click(move |url, window, cx| {
+            if let Some(thread) = thread.upgrade() {
+                let directory = thread.read(cx).directory.clone();
+                links::open(&url, &directory, window, cx);
+            }
+        });
         let from_subagent = self
             .elicitation
             .session_id
@@ -310,18 +394,24 @@ impl Render for ElicitationCard {
                     .session_id()
                     .is_some_and(|own| own != session.as_ref())
             });
-        let decline = Button::new("elicitation-decline", "Dismiss")
-            .style(ButtonStyle::Subtle)
-            .tooltip(Tooltip::text(
-                "Answer nothing; the agent goes on without it",
-            ))
-            .on_click(cx.listener(|this, _, _, cx| this.respond(ElicitationResponse::Decline, cx)));
+        let decline = named(
+            "elicitation-decline",
+            Button::new("elicitation-decline", "Dismiss")
+                .style(ButtonStyle::Subtle)
+                .tooltip(Tooltip::text(
+                    "Answer nothing; the agent goes on without it",
+                ))
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.respond(ElicitationResponse::Decline, cx)),
+                ),
+        );
 
         let actions = if let ElicitationKind::Url { url, .. } = &self.elicitation.kind {
             let url = url.clone();
             h_flex()
                 .gap_1()
-                .child(
+                .child(named(
+                    "elicitation-open",
                     Button::new("elicitation-open", "Open")
                         .style(ButtonStyle::Filled)
                         .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
@@ -330,7 +420,7 @@ impl Render for ElicitationCard {
                             cx.open_url(&url);
                             this.respond(ElicitationResponse::Opened, cx);
                         })),
-                )
+                ))
                 .child(decline)
                 .into_any_element()
         } else if let Some((field, options)) = self.elicitation.single_pick() {
@@ -357,9 +447,7 @@ impl Render for ElicitationCard {
                             content.insert(key.clone(), serde_json::Value::String(value.clone()));
                             this.respond(ElicitationResponse::Accept(content), cx);
                         }));
-                    div()
-                        .debug_selector(move || format!("elicitation-pick-{index}"))
-                        .child(button)
+                    named(format!("elicitation-pick-{index}"), button)
                 }))
                 .child(decline)
                 .into_any_element()
@@ -372,17 +460,21 @@ impl Render for ElicitationCard {
                         .into_iter()
                         .map(|(answer, title)| {
                             let key = key.clone();
-                            Button::new(("elicitation-confirm", answer as usize), title)
-                                .style(if answer {
-                                    ButtonStyle::Filled
-                                } else {
-                                    ButtonStyle::Outlined
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut content = serde_json::Map::new();
-                                    content.insert(key.clone(), serde_json::Value::Bool(answer));
-                                    this.respond(ElicitationResponse::Accept(content), cx);
-                                }))
+                            named(
+                                format!("elicitation-confirm-{answer}"),
+                                Button::new(("elicitation-confirm", answer as usize), title)
+                                    .style(if answer {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut content = serde_json::Map::new();
+                                        content
+                                            .insert(key.clone(), serde_json::Value::Bool(answer));
+                                        this.respond(ElicitationResponse::Accept(content), cx);
+                                    })),
+                            )
                         }),
                 )
                 .child(decline)
@@ -397,11 +489,12 @@ impl Render for ElicitationCard {
                 .child(
                     h_flex()
                         .gap_1()
-                        .child(
+                        .child(named(
+                            "elicitation-submit",
                             Button::new("elicitation-submit", "Submit")
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                        )
+                        ))
                         .child(decline)
                         .when_some(self.error.clone(), |this, error| {
                             this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
@@ -411,10 +504,17 @@ impl Render for ElicitationCard {
         };
 
         composer_card(cx)
+            .key_context("Elicitation")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
+                this.move_focus(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menu::SelectPrevious, window, cx| {
+                this.move_focus(false, window, cx)
+            }))
             .gap_2()
             .p_3()
-            .border_1()
-            .border_color(cx.theme().status().info_border)
             .child(
                 h_flex()
                     .gap_2()
@@ -434,15 +534,17 @@ impl Render for ElicitationCard {
                             .when(from_subagent, |this| {
                                 this.child(
                                     Label::new("A subagent asks")
-                                        .size(LabelSize::XSmall)
+                                        .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 )
                             })
-                            .child(Label::new(if message.is_empty() {
-                                SharedString::from("The agent asks")
-                            } else {
-                                message
-                            })),
+                            .child(
+                                div()
+                                    .debug_selector(|| "elicitation-message".into())
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(message),
+                            ),
                     ),
             )
             .child(actions)

@@ -169,10 +169,14 @@ impl RenderOnce for SpinnerLabel {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let frames = self.frames.clone();
         let duration = self.duration;
+        // A glyph stays for several ticks of a spinner, and drawing it again shows nothing new.
+        let glyphs_per_second = frames.len() as f32 / duration.as_secs_f32();
 
         self.base.with_animation(
             self.variant.animation_id(),
-            Animation::new(duration).repeat(),
+            Animation::new(duration)
+                .repeat_synced()
+                .with_max_fps(glyphs_per_second.min(crate::SPINNER_MAX_FPS)),
             move |mut label, delta| {
                 let frame_index = (delta * frames.len() as f32) as usize % frames.len();
 

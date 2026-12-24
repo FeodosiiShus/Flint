@@ -8,7 +8,8 @@ use crate::{
     PlatformHeadlessRenderer, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PromptButton, ScreenCaptureFrame, ScreenCaptureSource, ScreenCaptureStream, SharedString,
     SourceMetadata, SystemNotification, SystemNotificationResponse, Task, TestDisplay, TestWindow,
-    ThermalState, WindowAppearance, WindowParams, size,
+    TestWindowState, ThermalState, WindowAppearance, WindowParams, WindowPlaces, WindowSwap,
+    WindowSwapId, WindowVisibility, size,
 };
 use anyhow::Result;
 #[cfg(any(test, feature = "test-support"))]
@@ -32,6 +33,15 @@ pub(crate) struct TestPlatform {
     foreground_executor: ForegroundExecutor,
 
     pub(crate) active_window: RefCell<Option<TestWindow>>,
+    /// The normal windows on screen, front to back. Weak so that a closed window's callbacks
+    /// are released with it.
+    window_stack: RefCell<Vec<Weak<Mutex<TestWindowState>>>>,
+    /// Every window, also the ones that are not on screen.
+    windows: RefCell<Vec<Weak<Mutex<TestWindowState>>>>,
+    window_places: RefCell<WindowPlaces>,
+    cannot_take_places: Cell<bool>,
+    #[cfg(any(test, feature = "test-support"))]
+    activations: RefCell<Vec<TestActivation>>,
     active_display: Rc<dyn PlatformDisplay>,
     active_cursor: Mutex<CursorStyle>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
@@ -56,6 +66,17 @@ pub(crate) struct TestPlatform {
         Option<Box<dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>>>,
     weak: Weak<Self>,
     menus: RefCell<Vec<OwnedMenu>>,
+}
+
+/// A request to bring something to the front, recorded by the test platform.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestActivation {
+    /// [`App::activate`](crate::App::activate) asked for the foreground.
+    App,
+    /// [`Window::activate_window`](crate::Window::activate_window), or opening the window with
+    /// both `show` and `focus`, asked for this window to be in front of the app's other windows.
+    Window(AnyWindowHandle),
 }
 
 #[derive(Clone, Default)]
@@ -159,6 +180,12 @@ impl TestPlatform {
             active_cursor: Default::default(),
             active_display: Rc::new(TestDisplay::new()),
             active_window: Default::default(),
+            window_stack: Default::default(),
+            windows: Default::default(),
+            window_places: Default::default(),
+            cannot_take_places: Cell::new(false),
+            #[cfg(any(test, feature = "test-support"))]
+            activations: Default::default(),
             expect_restart: Default::default(),
             current_clipboard_item: Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -294,6 +321,312 @@ impl TestPlatform {
         _answers: &[PromptButton],
     ) -> oneshot::Receiver<usize> {
         oneshot::channel().1
+    }
+
+    /// Makes the window key and puts it in front of the others, restoring it if it was minimized.
+    /// A window that is hidden in the place of another one swaps with it.
+    pub(crate) fn activate_window(&self, window: TestWindow) {
+        self.record_activation(&window);
+        let swap = self.window_places.borrow_mut().show(window.handle());
+        match swap {
+            Some(swap) => self.swap_windows(window, swap),
+            None => self.bring_to_front(window),
+        }
+    }
+
+    pub(crate) fn set_cannot_take_places(&self) {
+        self.cannot_take_places.set(true);
+    }
+
+    pub(crate) fn can_take_places(&self) -> bool {
+        !self.cannot_take_places.get()
+    }
+
+    pub(crate) fn take_place(&self, window: TestWindow, other: AnyWindowHandle, stays: bool) {
+        if !self.can_take_places() {
+            self.activate_window(window);
+            return;
+        }
+        self.record_activation(&window);
+        let stays = stays && self.stack_index(&window).is_some();
+        let swap = self
+            .window_places
+            .borrow_mut()
+            .swap(window.handle(), other, stays);
+        match swap {
+            Some(swap) => self.swap_windows(window, swap),
+            None => self.bring_to_front(window),
+        }
+    }
+
+    pub(crate) fn wait_behind(&self, window: &TestWindow, other: AnyWindowHandle) {
+        if let Some(other) = self.window(other) {
+            window.place_at(other.0.lock().bounds);
+        }
+        self.window_places
+            .borrow_mut()
+            .displace(window.handle(), other);
+        self.remove_from_window_stack(window);
+    }
+
+    pub(crate) fn displaced_by(&self, window: AnyWindowHandle) -> Option<AnyWindowHandle> {
+        self.window_places.borrow().replacer_of(window)
+    }
+
+    /// Shows the windows again that are hidden in the place of a window that closes.
+    pub(crate) fn window_removed(&self, window: &TestWindow) {
+        self.window_places.borrow_mut().forget(window.handle());
+        self.windows
+            .borrow_mut()
+            .retain(|candidate| !std::ptr::eq(candidate.as_ptr(), Rc::as_ptr(&window.0)));
+        let is_replacer = self
+            .window_places
+            .borrow()
+            .displaced_by(window.handle())
+            .next()
+            .is_some();
+        if !is_replacer {
+            return;
+        }
+        let was_active = self.is_active(window);
+        let bounds = window.0.lock().bounds;
+        let window = window.clone();
+        let platform = self.weak.clone();
+        self.foreground_executor
+            .spawn(async move {
+                let Some(platform) = platform.upgrade() else {
+                    return;
+                };
+                let returning = platform
+                    .window_places
+                    .borrow_mut()
+                    .take_displaced_by(window.handle());
+                for returning in returning {
+                    let Some(returning) = platform.window(returning) else {
+                        continue;
+                    };
+                    returning.place_at(bounds);
+                    if was_active {
+                        platform.bring_to_front(returning.clone());
+                    } else {
+                        let index = platform.stack_index(&window).unwrap_or_default();
+                        platform.insert_into_window_stack(index, &returning);
+                    }
+                    returning.simulate_shown();
+                }
+                platform.remove_from_window_stack(&window);
+            })
+            .detach();
+    }
+
+    fn swap_windows(&self, target: TestWindow, swap: WindowSwap) {
+        let Some(source) = self.window(swap.source) else {
+            self.window_places.borrow_mut().forget(swap.source);
+            self.bring_to_front(target);
+            return;
+        };
+        if source.0.lock().minimized {
+            // It is out of the way already and keeps its place in the dock.
+            self.window_places.borrow_mut().forget(swap.source);
+        }
+        let returning = swap
+            .returning
+            .into_iter()
+            .filter_map(|(returning, place_of)| {
+                Some((
+                    self.window(returning)?,
+                    self.window(place_of)?.0.lock().bounds,
+                ))
+            })
+            .collect::<Vec<_>>();
+
+        if swap.takes_frame && !target.0.lock().is_fullscreen {
+            let (bounds, is_fullscreen, is_simple_fullscreen) = {
+                let source = source.0.lock();
+                (
+                    source.bounds,
+                    source.is_fullscreen,
+                    source.is_simple_fullscreen,
+                )
+            };
+            target.place_at(bounds);
+            let mut target = target.0.lock();
+            target.is_fullscreen = is_fullscreen;
+            target.is_simple_fullscreen = is_simple_fullscreen;
+        }
+        self.bring_to_front(target.clone());
+        for (returning, bounds) in &returning {
+            returning.place_at(*bounds);
+            self.insert_into_window_stack(1, returning);
+        }
+
+        let platform = self.weak.clone();
+        self.foreground_executor
+            .spawn(async move {
+                target.simulate_shown();
+                for (returning, _) in returning {
+                    returning.simulate_shown();
+                }
+                let Some(this) = platform.upgrade() else {
+                    return;
+                };
+                // Hidden in a step of its own, as the platform waits for the frame that is on
+                // screen by now.
+                this.foreground_executor
+                    .spawn(async move {
+                        if let Some(platform) = platform.upgrade() {
+                            platform.hide_displaced_window(&source, swap.id);
+                        }
+                    })
+                    .detach();
+            })
+            .detach();
+    }
+
+    /// The windows whose place a window took in full screen leave it together with that window,
+    /// and can only be hidden then.
+    pub(crate) fn left_fullscreen(&self, window: &TestWindow) {
+        let displaced = self
+            .window_places
+            .borrow()
+            .displaced_by(window.handle())
+            .collect::<Vec<_>>();
+        for displaced in displaced {
+            let swap = self.window_places.borrow().swap_of(displaced);
+            if let Some(displaced) = self.window(displaced)
+                && let Some(swap) = swap
+            {
+                displaced.0.lock().is_fullscreen = false;
+                let platform = self.weak.clone();
+                self.foreground_executor
+                    .spawn(async move {
+                        if let Some(platform) = platform.upgrade() {
+                            platform.hide_displaced_window(&displaced, swap);
+                        }
+                    })
+                    .detach();
+            }
+        }
+    }
+
+    fn hide_displaced_window(&self, window: &TestWindow, swap: WindowSwapId) {
+        let is_displaced = self
+            .window_places
+            .borrow()
+            .is_displaced_by_swap(window.handle(), swap);
+        if !is_displaced || window.0.lock().is_fullscreen {
+            return;
+        }
+        self.remove_from_window_stack(window);
+        window.0.lock().is_simple_fullscreen = false;
+        window.simulate_visibility_change(WindowVisibility::Hidden);
+    }
+
+    /// Whether the user can see the window, unless another one covers it. Full screen windows
+    /// are on a screen of their own.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_window_on_screen(&self, window: &TestWindow) -> bool {
+        let front_window = self
+            .window_stack
+            .borrow()
+            .first()
+            .and_then(|window| window.upgrade());
+        let is_front_window = front_window
+            .as_ref()
+            .is_some_and(|front_window| Rc::ptr_eq(front_window, &window.0));
+        let is_front_window_fullscreen =
+            front_window.is_some_and(|front_window| front_window.lock().is_fullscreen);
+        is_front_window
+            || (!is_front_window_fullscreen
+                && !window.0.lock().is_fullscreen
+                && self.stack_index(window).is_some())
+    }
+
+    fn window(&self, handle: AnyWindowHandle) -> Option<TestWindow> {
+        self.windows
+            .borrow()
+            .iter()
+            .filter_map(|window| window.upgrade())
+            .map(TestWindow)
+            .find(|window| window.handle() == handle)
+    }
+
+    fn is_active(&self, window: &TestWindow) -> bool {
+        self.active_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|active_window| Rc::ptr_eq(&active_window.0, &window.0))
+    }
+
+    fn record_activation(&self, _window: &TestWindow) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.activations
+            .borrow_mut()
+            .push(TestActivation::Window(_window.handle()));
+    }
+
+    fn bring_to_front(&self, window: TestWindow) {
+        window.0.lock().minimized = false;
+        self.insert_into_window_stack(0, &window);
+        self.set_active_window(Some(window));
+    }
+
+    fn stack_index(&self, window: &TestWindow) -> Option<usize> {
+        self.window_stack
+            .borrow()
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate.as_ptr(), Rc::as_ptr(&window.0)))
+    }
+
+    fn insert_into_window_stack(&self, index: usize, window: &TestWindow) {
+        self.remove_from_window_stack(window);
+        if window.is_in_window_stack() {
+            self.window_stack
+                .borrow_mut()
+                .insert(index, Rc::downgrade(&window.0));
+        }
+    }
+
+    pub(crate) fn minimize_window(&self, window: &TestWindow) {
+        window.0.lock().minimized = true;
+        self.remove_from_window_stack(window);
+        if self.is_active(window) {
+            self.set_active_window(None);
+        }
+    }
+
+    fn remove_from_window_stack(&self, window: &TestWindow) {
+        self.window_stack
+            .borrow_mut()
+            .retain(|candidate| !std::ptr::eq(candidate.as_ptr(), Rc::as_ptr(&window.0)));
+    }
+
+    /// Orders a window that was opened with `show`. Without `focus` it goes behind the window
+    /// the user is working in.
+    fn show_new_window(&self, window: &TestWindow, focus: bool) {
+        if !window.is_in_window_stack() {
+            return;
+        }
+        let active_window = self.active_window.borrow();
+        let mut window_stack = self.window_stack.borrow_mut();
+        let index = active_window
+            .as_ref()
+            .filter(|_| !focus)
+            .and_then(|active_window| {
+                window_stack.iter().position(|candidate| {
+                    std::ptr::eq(candidate.as_ptr(), Rc::as_ptr(&active_window.0))
+                })
+            })
+            .map_or(0, |active_index| active_index + 1);
+        window_stack.insert(index, Rc::downgrade(&window.0));
+        if focus {
+            self.record_activation(window);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn take_activations(&self) -> Vec<TestActivation> {
+        std::mem::take(&mut *self.activations.borrow_mut())
     }
 
     pub(crate) fn set_active_window(&self, window: Option<TestWindow>) {
@@ -451,7 +784,8 @@ impl Platform for TestPlatform {
     }
 
     fn activate(&self, _ignoring_other_apps: bool) {
-        //
+        #[cfg(any(test, feature = "test-support"))]
+        self.activations.borrow_mut().push(TestActivation::App);
     }
 
     fn hide(&self) {
@@ -499,6 +833,20 @@ impl Platform for TestPlatform {
             .map(|window| window.0.lock().handle)
     }
 
+    fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
+        let window_stack = self
+            .window_stack
+            .borrow()
+            .iter()
+            .filter_map(|window| Some(window.upgrade()?.lock().handle))
+            .collect();
+        Some(
+            self.window_places
+                .borrow()
+                .with_displaced_windows(window_stack),
+        )
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -508,6 +856,7 @@ impl Platform for TestPlatform {
             Some(factory) => factory()?,
             None => None,
         };
+        let WindowParams { focus, show, .. } = params;
         let window = TestWindow::new(
             handle,
             params,
@@ -515,6 +864,13 @@ impl Platform for TestPlatform {
             self.active_display.clone(),
             renderer,
         );
+        self.windows
+            .borrow_mut()
+            .retain(|window| window.strong_count() > 0);
+        self.windows.borrow_mut().push(Rc::downgrade(&window.0));
+        if show {
+            self.show_new_window(&window, focus);
+        }
         Ok(Box::new(window))
     }
 

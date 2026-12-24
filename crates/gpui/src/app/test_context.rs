@@ -5,8 +5,8 @@ use crate::{
     InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformHeadlessRenderer, PlatformTextSystem,
     Point, Render, Result, SharedString, Size, SystemNotification, SystemNotificationResponse,
-    Task, TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem,
-    VisualContext, Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
+    Task, TestActivation, TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow,
+    TextSystem, VisualContext, Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
     app::GpuiMode, window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
@@ -425,6 +425,12 @@ impl TestAppContext {
         self.test_platform.read_from_clipboard()
     }
 
+    /// Makes windows behave as on Linux and Windows, where one cannot be hidden in the place of
+    /// another: [`Window::take_place_of`] only activates the window.
+    pub fn simulate_no_window_places(&self) {
+        self.test_platform.set_cannot_take_places();
+    }
+
     /// Simulates choosing a File in the platform's "Open" dialog.
     pub fn simulate_new_path_selection(
         &self,
@@ -502,6 +508,41 @@ impl TestAppContext {
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>) {
         self.test_window(window_handle).simulate_resize(size);
+    }
+
+    /// The windows on screen, front to back.
+    pub fn window_stack(&self) -> Vec<AnyWindowHandle> {
+        self.app.borrow().window_stack().unwrap_or_default()
+    }
+
+    /// Whether the window is on screen, though other windows may cover it. Not the case for a
+    /// window that another one took the place of (see [`Window::take_place_of`]).
+    pub fn is_window_on_screen(&self, window_handle: AnyWindowHandle) -> bool {
+        self.test_platform
+            .is_window_on_screen(&self.test_window(window_handle))
+    }
+
+    /// The frame of the window, also while it is hidden.
+    pub fn window_bounds(&self, window_handle: AnyWindowHandle) -> Bounds<Pixels> {
+        self.test_window(window_handle).0.lock().bounds
+    }
+
+    /// Simulates the user moving and resizing the window.
+    pub fn simulate_window_move(&self, window_handle: AnyWindowHandle, bounds: Bounds<Pixels>) {
+        let mut window = self.test_window(window_handle);
+        window.0.lock().bounds.origin = bounds.origin;
+        window.simulate_resize(bounds.size);
+    }
+
+    /// Whether the window is minimized. Activating the window restores it.
+    pub fn is_window_minimized(&self, window_handle: AnyWindowHandle) -> bool {
+        self.test_window(window_handle).is_minimized()
+    }
+
+    /// Takes the requests to bring a window or the app to the front made since the last call,
+    /// in the order they were made.
+    pub fn take_activations(&self) -> Vec<TestActivation> {
+        self.test_platform.take_activations()
     }
 
     /// Simulates a change in whether the platform is presenting the window.
@@ -1305,12 +1346,514 @@ impl AnyWindowHandle {
 #[cfg(test)]
 mod tests {
     use crate::{
-        PathPromptOptions, SystemNotification, SystemNotificationAction,
-        SystemNotificationResponse, TestAppContext,
+        AnyWindowHandle, AppContext as _, Bounds, Context, Empty, IntoElement, ParentElement as _,
+        PathPromptOptions, Pixels, PromptLevel, Render, SystemNotification,
+        SystemNotificationAction, SystemNotificationResponse, TestActivation, TestAppContext,
+        Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, div,
+        point, px, size,
     };
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    fn open_window(
+        focus: bool,
+        show: bool,
+        kind: WindowKind,
+        cx: &mut TestAppContext,
+    ) -> AnyWindowHandle {
+        cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    focus,
+                    show,
+                    kind,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Empty),
+            )
+            .expect("the test platform opens windows")
+            .into()
+        })
+    }
+
+    fn activate(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn test_activating_a_window_puts_it_in_front(cx: &mut TestAppContext) {
+        assert!(cx.window_stack().is_empty());
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        assert_eq!(cx.window_stack(), [second, first]);
+        assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+        activate(first, cx);
+        assert_eq!(cx.window_stack(), [first, second]);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(first));
+
+        let behind = open_window(false, true, WindowKind::Normal, cx);
+        assert_eq!(cx.window_stack(), [first, behind, second]);
+
+        let hidden = open_window(false, false, WindowKind::Normal, cx);
+        assert_eq!(cx.window_stack(), [first, behind, second]);
+        activate(hidden, cx);
+        assert_eq!(cx.window_stack(), [hidden, first, behind, second]);
+
+        let popup = open_window(false, true, WindowKind::PopUp, cx);
+        activate(popup, cx);
+        assert_eq!(cx.window_stack(), [hidden, first, behind, second]);
+    }
+
+    #[gpui::test]
+    fn test_activating_a_minimized_window_restores_it(cx: &mut TestAppContext) {
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        activate(first, cx);
+        first
+            .update(cx, |_, window, _| window.minimize_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(cx.is_window_minimized(first));
+        assert_eq!(cx.window_stack(), [second]);
+        assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+        activate(first, cx);
+        assert!(!cx.is_window_minimized(first));
+        assert_eq!(cx.window_stack(), [first, second]);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(first));
+    }
+
+    #[gpui::test]
+    fn test_closed_windows_leave_the_window_stack(cx: &mut TestAppContext) {
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        activate(second, cx);
+        second
+            .update(cx, |_, window, cx| {
+                assert_eq!(
+                    cx.window_stack(),
+                    Some(vec![second, first]),
+                    "a window being updated is still in the stack"
+                );
+                window.remove_window();
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert_eq!(cx.window_stack(), [first]);
+    }
+
+    #[gpui::test]
+    fn test_activations_are_recorded_in_order(cx: &mut TestAppContext) {
+        let first = open_window(true, true, WindowKind::Normal, cx);
+        let second = open_window(true, true, WindowKind::Normal, cx);
+        open_window(false, true, WindowKind::Normal, cx);
+        open_window(false, false, WindowKind::Normal, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [
+                TestActivation::Window(first),
+                TestActivation::Window(second)
+            ],
+            "only a window that is shown and focused comes to the front by itself"
+        );
+
+        first
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                cx.activate(true);
+            })
+            .expect("the window is open");
+        activate(second, cx);
+        assert_eq!(
+            cx.take_activations(),
+            [
+                TestActivation::Window(first),
+                TestActivation::App,
+                TestActivation::Window(second)
+            ]
+        );
+        assert_eq!(cx.take_activations(), []);
+    }
+
+    /// Shows the text it was last given and counts how often it is rendered.
+    struct Counted {
+        text: &'static str,
+        rendered: Rc<Cell<(usize, &'static str)>>,
+    }
+
+    impl Render for Counted {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.rendered.set((self.rendered.get().0 + 1, self.text));
+            div().child(self.text)
+        }
+    }
+
+    fn frame(left: f32, top: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    }
+
+    /// Opens a hidden window with a frame of its own.
+    fn open_counted_window(
+        bounds: Bounds<Pixels>,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Counted>, Rc<Cell<(usize, &'static str)>>) {
+        let rendered = Rc::new(Cell::new((0, "")));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(300.), px(200.))),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                |_, cx| {
+                    let rendered = rendered.clone();
+                    cx.new(|_| Counted {
+                        text: "first",
+                        rendered,
+                    })
+                },
+            )
+            .expect("the test platform opens windows")
+        });
+        (window, rendered)
+    }
+
+    fn take_place(window: AnyWindowHandle, other: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.take_place_of(other))
+            .expect("the window is open");
+    }
+
+    #[track_caller]
+    fn assert_swapped(
+        shown: AnyWindowHandle,
+        hidden: AnyWindowHandle,
+        bounds: Bounds<Pixels>,
+        cx: &mut TestAppContext,
+    ) {
+        assert!(cx.is_window_on_screen(shown), "the window is shown");
+        assert!(!cx.is_window_on_screen(hidden), "the other one is hidden");
+        assert_eq!(cx.window_bounds(shown), bounds);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(shown));
+        assert_eq!(cx.window_stack().first(), Some(&shown));
+        assert!(cx.window_stack().contains(&hidden), "but still listed");
+        let read = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| {
+                    (
+                        window.viewport_size(),
+                        window.visibility(),
+                        window.displaced_by(),
+                    )
+                })
+                .expect("the window is open")
+        };
+        assert_eq!(
+            read(shown, cx),
+            (bounds.size, WindowVisibility::Visible, None)
+        );
+        let (_, visibility, displaced_by) = read(hidden, cx);
+        assert_eq!(visibility, WindowVisibility::Hidden);
+        assert_eq!(displaced_by, Some(shown));
+    }
+
+    #[gpui::test]
+    fn test_a_window_takes_the_place_of_another(cx: &mut TestAppContext) {
+        let first_frame = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(first_frame, cx);
+        let (second, _) = open_counted_window(frame(300., 300., 400., 300.), cx);
+        let (first, second): (AnyWindowHandle, AnyWindowHandle) = (first.into(), second.into());
+        activate(first, cx);
+
+        take_place(second, first, cx);
+        cx.run_until_parked();
+        assert_swapped(second, first, first_frame, cx);
+
+        let moved_frame = frame(50., 60., 700., 500.);
+        cx.simulate_window_move(second, moved_frame);
+        activate(first, cx);
+        assert_swapped(first, second, moved_frame, cx);
+
+        let small_frame = frame(5., 6., 200., 100.);
+        cx.simulate_window_move(first, small_frame);
+        take_place(second, first, cx);
+        cx.run_until_parked();
+        assert_swapped(second, first, frame(5., 6., 300., 200.), cx);
+    }
+
+    #[gpui::test]
+    fn test_a_swap_never_leaves_the_place_empty(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(bounds, cx);
+        let (second, _) = open_counted_window(frame(0., 0., 400., 300.), cx);
+        activate(first.into(), cx);
+
+        take_place(second.into(), first.into(), cx);
+        while cx.is_window_on_screen(first.into()) {
+            assert!(cx.is_window_on_screen(second.into()));
+            assert!(cx.executor().tick(), "the first window is hidden");
+        }
+        let drawn_size = second
+            .update(cx, |_, window, _| {
+                assert!(!window.invalidator.is_dirty(), "the new frame is drawn");
+                window.viewport_size()
+            })
+            .expect("the window is open");
+        assert_eq!(drawn_size, bounds.size);
+        assert!(cx.is_window_on_screen(second.into()));
+    }
+
+    #[gpui::test]
+    fn test_quick_swaps_leave_one_window_on_screen(cx: &mut TestAppContext) {
+        for swaps in 1..=20 {
+            let bounds = frame(10., 20., 900., 600.);
+            let (first, _) = open_counted_window(bounds, cx);
+            let (second, _) = open_counted_window(frame(0., 0., 400., 300.), cx);
+            let windows: [AnyWindowHandle; 2] = [first.into(), second.into()];
+            activate(first.into(), cx);
+            for swap in 1..=swaps {
+                take_place(windows[swap % 2], windows[(swap + 1) % 2], cx);
+                if swap % 3 == 0 {
+                    cx.executor().tick();
+                }
+            }
+            cx.run_until_parked();
+            assert_swapped(windows[swaps % 2], windows[(swaps + 1) % 2], bounds, cx);
+            for window in windows {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .expect("the window is open");
+            }
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_displaced_window_returns_when_its_replacer_leaves(cx: &mut TestAppContext) {
+        let first_frame = frame(10., 20., 900., 600.);
+        let second_frame = frame(500., 300., 800., 500.);
+        let (first, _) = open_counted_window(first_frame, cx);
+        let (second, _) = open_counted_window(second_frame, cx);
+        let (agents, _) = open_counted_window(frame(0., 0., 400., 300.), cx);
+        let first: AnyWindowHandle = first.into();
+        let second: AnyWindowHandle = second.into();
+        let agents: AnyWindowHandle = agents.into();
+        activate(second, cx);
+        activate(first, cx);
+
+        take_place(agents, first, cx);
+        cx.run_until_parked();
+        assert_swapped(agents, first, first_frame, cx);
+        assert!(cx.is_window_on_screen(second));
+
+        let moved_frame = frame(30., 40., 850., 550.);
+        cx.simulate_window_move(agents, moved_frame);
+        take_place(agents, second, cx);
+        cx.run_until_parked();
+        assert_swapped(agents, second, second_frame, cx);
+        assert!(cx.is_window_on_screen(first), "the first window returns");
+        assert_eq!(cx.window_bounds(first), moved_frame);
+        assert_eq!(cx.window_stack(), [agents, second, first]);
+
+        first
+            .update(cx, |_, window, _| window.take_over_from(agents))
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert_swapped(first, agents, moved_frame, cx);
+        assert!(cx.is_window_on_screen(second));
+        assert_eq!(cx.window_bounds(second), second_frame);
+
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(cx.is_window_on_screen(agents), "its replacer closed");
+        assert_eq!(cx.window_bounds(agents), moved_frame);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(agents));
+    }
+
+    #[gpui::test]
+    fn test_a_hidden_window_is_shown_before_it_asks_something(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(bounds, cx);
+        let (second, _) = open_counted_window(bounds, cx);
+        activate(first.into(), cx);
+        take_place(second.into(), first.into(), cx);
+        cx.run_until_parked();
+
+        let answer = first
+            .update(cx, |_, window, cx| {
+                window.prompt(PromptLevel::Info, "Save?", None, &["Save", "Cancel"], cx)
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        assert_swapped(first.into(), second.into(), bounds, cx);
+        drop(answer);
+    }
+
+    #[gpui::test]
+    fn test_a_hidden_window_draws_nothing_until_it_is_shown(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, rendered) = open_counted_window(bounds, cx);
+        let (second, _) = open_counted_window(bounds, cx);
+        activate(first.into(), cx);
+        take_place(second.into(), first.into(), cx);
+        cx.run_until_parked();
+
+        let (count, _) = rendered.get();
+        for text in ["second", "third"] {
+            first
+                .update(cx, |counted, _, cx| {
+                    counted.text = text;
+                    cx.notify();
+                })
+                .expect("the window is open");
+            cx.run_until_parked();
+        }
+        assert_eq!(rendered.get(), (count, "first"), "nothing is drawn");
+
+        first
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        while cx.is_window_on_screen(second.into()) {
+            assert!(cx.executor().tick(), "the second window is hidden");
+        }
+        assert_eq!(rendered.get().1, "third", "it shows its current content");
+    }
+
+    #[gpui::test]
+    fn test_full_screen_windows_are_not_hidden(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(bounds, cx);
+        let (second, _) = open_counted_window(frame(0., 0., 400., 300.), cx);
+        let (first, second): (AnyWindowHandle, AnyWindowHandle) = (first.into(), second.into());
+        let is_fullscreen = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .expect("the window is open")
+        };
+        let toggle_fullscreen = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .expect("the window is open");
+        };
+        activate(first, cx);
+        toggle_fullscreen(first, cx);
+
+        take_place(second, first, cx);
+        cx.run_until_parked();
+        assert!(is_fullscreen(second, cx), "it is full screen too");
+        assert!(is_fullscreen(first, cx));
+        assert!(cx.is_window_on_screen(second));
+        assert!(!cx.is_window_on_screen(first), "it is on its own screen");
+        assert_eq!(cx.window_bounds(second), bounds);
+
+        toggle_fullscreen(second, cx);
+        cx.run_until_parked();
+        assert_swapped(second, first, bounds, cx);
+        activate(first, cx);
+        assert!(!is_fullscreen(first, cx), "they left it together");
+        assert_swapped(first, second, bounds, cx);
+
+        toggle_fullscreen(second, cx);
+        activate(second, cx);
+        assert!(is_fullscreen(second, cx), "it is shown where it is");
+        assert_swapped(second, first, bounds, cx);
+    }
+
+    #[gpui::test]
+    fn test_simple_full_screen_moves_with_the_place(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(bounds, cx);
+        let (second, _) = open_counted_window(bounds, cx);
+        let (first, second): (AnyWindowHandle, AnyWindowHandle) = (first.into(), second.into());
+        let is_simple_fullscreen = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.is_simple_fullscreen())
+                .expect("the window is open")
+        };
+        activate(first, cx);
+        first
+            .update(cx, |_, window, _| window.toggle_simple_fullscreen())
+            .expect("the window is open");
+
+        take_place(second, first, cx);
+        cx.run_until_parked();
+        assert!(is_simple_fullscreen(second, cx));
+        assert_swapped(second, first, bounds, cx);
+
+        second
+            .update(cx, |_, window, _| window.toggle_simple_fullscreen())
+            .expect("the window is open");
+        activate(first, cx);
+        assert!(!is_simple_fullscreen(first, cx));
+        assert_swapped(first, second, bounds, cx);
+    }
+
+    #[gpui::test]
+    fn test_minimized_windows_swap(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(bounds, cx);
+        let (second, _) = open_counted_window(frame(0., 0., 400., 300.), cx);
+        let (first, second): (AnyWindowHandle, AnyWindowHandle) = (first.into(), second.into());
+        let minimize = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.minimize_window())
+                .expect("the window is open");
+            cx.run_until_parked();
+        };
+        activate(first, cx);
+        minimize(first, cx);
+
+        take_place(second, first, cx);
+        cx.run_until_parked();
+        assert!(cx.is_window_minimized(first), "it is left alone");
+        assert_eq!(cx.window_stack(), [second]);
+        assert_eq!(cx.window_bounds(second), bounds);
+
+        take_place(first, second, cx);
+        cx.run_until_parked();
+        assert!(!cx.is_window_minimized(first));
+        assert_swapped(first, second, bounds, cx);
+
+        // The hidden window can be asked for while the one in its place is minimized.
+        minimize(first, cx);
+        activate(second, cx);
+        assert!(cx.is_window_minimized(first));
+        assert!(cx.is_window_on_screen(second));
+        assert_eq!(cx.window_bounds(second), bounds);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(second));
+    }
+
+    #[gpui::test]
+    fn test_a_window_can_wait_in_the_place_of_another(cx: &mut TestAppContext) {
+        let bounds = frame(10., 20., 900., 600.);
+        let (first, _) = open_counted_window(bounds, cx);
+        let (waiting, _) = open_counted_window(frame(0., 0., 400., 300.), cx);
+        let (first, waiting): (AnyWindowHandle, AnyWindowHandle) = (first.into(), waiting.into());
+        activate(first, cx);
+        waiting
+            .update(cx, |_, window, _| {
+                assert!(window.can_take_places());
+                window.wait_behind(first);
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(!cx.is_window_on_screen(waiting));
+        assert_eq!(cx.window_stack(), [first, waiting]);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(first));
+
+        activate(waiting, cx);
+        assert_swapped(waiting, first, bounds, cx);
+    }
 
     #[gpui::test]
     async fn test_system_notifications_require_identity_and_replace_matching_tags(

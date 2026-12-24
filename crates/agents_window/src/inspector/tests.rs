@@ -309,14 +309,14 @@ async fn closing_tabs_shows_a_neighbor_then_the_changes(cx: &mut TestAppContext)
         inspector.open_file(path("b.txt"), window, cx);
         inspector.open_file(path("src/main.rs"), window, cx);
 
-        inspector.close_file(&path("src/main.rs"), cx);
+        inspector.close_file(&path("src/main.rs"), window, cx);
         assert_eq!(inspector.active_file, Some(path("b.txt")));
 
-        inspector.close_file(&path("A.md"), cx);
+        inspector.close_file(&path("A.md"), window, cx);
         assert_eq!(inspector.active_file, Some(path("b.txt")));
         assert_eq!(tab_paths(inspector), [path("b.txt")]);
 
-        inspector.close_file(&path("b.txt"), cx);
+        inspector.close_file(&path("b.txt"), window, cx);
         assert_eq!(inspector.active_file, None);
         assert!(inspector.tabs.is_empty());
     });
@@ -483,45 +483,9 @@ fn changed(path: &str, old_text: Option<&str>, added: usize, removed: usize) -> 
         diff: Arc::new(diff),
         added,
         removed,
+        writes: 1,
         state: DiffState::Ready,
     }
-}
-
-#[test]
-fn a_diff_that_finishes_computing_replaces_the_placeholder_counts() {
-    let ready = ComputedDiff::new(FileDiff {
-        path: path("src/x.rs"),
-        old_text: Some("a\n".into()),
-        new_text: "b\nc\n".into(),
-    });
-    assert_eq!((ready.added, ready.removed), (2, 1));
-    let placeholder = ChangedFile {
-        diff: ready.file.clone(),
-        lines: ready.lines.clone(),
-        added: 0,
-        removed: 0,
-        state: DiffState::Pending,
-    };
-    let resolved = changed_file_from(&ready, Some(&placeholder));
-    assert_eq!(
-        (resolved.added, resolved.removed, resolved.state),
-        (2, 1, DiffState::Ready)
-    );
-}
-
-#[test]
-fn a_pending_diff_keeps_the_placeholder_counts_hidden() {
-    let pending = ComputedDiff::deferred(FileDiff {
-        path: path("src/big.rs"),
-        old_text: Some("a".repeat(80 * 1024)),
-        new_text: "b".repeat(80 * 1024),
-    });
-    assert_eq!(pending.state, DiffState::Pending);
-    let change = changed_file_from(&pending, None);
-    assert_eq!(
-        (change.added, change.removed, change.state),
-        (0, 0, DiffState::Pending)
-    );
 }
 
 #[test]
@@ -695,6 +659,43 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut TestAppContext) {
+    use theme::ActiveTheme as _;
+
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (_inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(760.)));
+    let border = gpui::red();
+    cx.update(|_, cx| {
+        let mut theme = cx.theme().as_ref().clone();
+        theme.appearance = theme::Appearance::Light;
+        theme.styles.colors.border = border;
+        theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let quads = cx.update(|window, _| window.painted_quads());
+    let dividers = quads
+        .iter()
+        .filter(|quad| quad.border_color == border)
+        .map(|quad| quad.border_widths)
+        .collect::<Vec<_>>();
+    assert!(
+        dividers
+            .iter()
+            .any(|widths| widths.bottom.as_f32() > 0. && widths.top.as_f32() == 0.),
+        "under the tabs and the header: {dividers:?}"
+    );
+    assert!(
+        dividers
+            .iter()
+            .any(|widths| widths.left.as_f32() > 0. && widths.right.as_f32() == 0.),
+        "beside the tree: {dividers:?}"
+    );
+}
+
+#[gpui::test]
 async fn find_file_button_focuses_filter_without_terminal_button(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
@@ -764,7 +765,14 @@ fn changed_file(relative: &str, old_text: Option<&str>, new_text: &str) -> Chang
         old_text: old_text.map(str::to_string),
         new_text: new_text.to_string(),
     });
-    changed_file_from(&computed, None)
+    ChangedFile {
+        diff: computed.file,
+        lines: computed.lines,
+        added: computed.added,
+        removed: computed.removed,
+        writes: 1,
+        state: computed.state,
+    }
 }
 
 fn open_inspector_with_thread(
@@ -798,7 +806,7 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
             changed_file("src/main.rs", Some("fn main() {}\n"), &main_text),
             changed_file("notes.md", None, "# Notes\n\nBody\n"),
         ];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     cx.run_until_parked();
@@ -808,14 +816,15 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
     assert!(inspector_bounds.size.width.as_f32() >= 560.);
     assert!(inspector_bounds.size.width.as_f32() <= INSPECTOR_WIDTH);
     let card0 = assert_bounds(cx, "inspector-change-card-0");
-    let card1 = assert_bounds(cx, "inspector-change-card-1");
     assert!(card0.size.width.as_f32() > 380.);
     assert!(card0.right() <= inspector_bounds.right());
-    assert!(card1.right() <= inspector_bounds.right());
     assert_bounds(cx, "inspector-changes-header");
     assert_bounds(cx, "inspector-change-0");
-    assert_bounds(cx, "inspector-change-1");
     assert_bounds(cx, "inspector-change-diff-0");
+    assert!(
+        !has_bounds(cx, "inspector-change-1"),
+        "files far below the panel are not drawn"
+    );
     let tree = assert_bounds(cx, "inspector-tree");
     assert!(tree.right() <= inspector_bounds.right());
     let diff_scroll = assert_bounds(cx, "diff-scroll");
@@ -842,11 +851,13 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
         "long diff lines should scroll horizontally: {before_x:?} -> {after_x:?}"
     );
 
-    let before_changes_y =
-        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let before_changes_y = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     scroll_wheel(cx, scroll_position, 0., -180.);
-    let after_changes_y =
-        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_changes_y = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     let after_x2 = inspector.read_with(cx, |inspector, _| {
         inspector
             .diff_scrolls
@@ -862,6 +873,12 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
         after_x2, after_x,
         "vertical wheel over a diff must not scroll it sideways"
     );
+
+    scroll_wheel(cx, scroll_position, 0., -5000.);
+    draw(cx);
+    let card1 = assert_bounds(cx, "inspector-change-card-1");
+    assert!(card1.right() <= inspector_bounds.right());
+    assert_bounds(cx, "inspector-change-1");
 }
 
 #[gpui::test]
@@ -890,7 +907,7 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
         .collect::<Vec<_>>();
     inspector.update(cx, |inspector, cx| {
         inspector.changes = changes;
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     cx.run_until_parked();
@@ -905,18 +922,25 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
     assert!(tree_bounds.size.height < viewport.height);
     assert_bounds(cx, "inspector-tree-row");
 
-    let before_changes =
-        inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let before_changes = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     scroll_wheel(cx, changes_bounds.center(), 0., -300.);
-    let after_changes = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_changes = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     assert!(
         after_changes < before_changes,
         "changes scroll handle should move: {before_changes:?} -> {after_changes:?}"
     );
 
-    let before_tree = inspector.read_with(cx, |inspector, _| inspector.tree_scroll.offset().y);
+    let before_tree = inspector.read_with(cx, |inspector, _| {
+        inspector.tree_scroll.0.borrow().base_handle.offset().y
+    });
     scroll_wheel(cx, tree_bounds.center(), 0., -300.);
-    let after_tree = inspector.read_with(cx, |inspector, _| inspector.tree_scroll.offset().y);
+    let after_tree = inspector.read_with(cx, |inspector, _| {
+        inspector.tree_scroll.0.borrow().base_handle.offset().y
+    });
     assert!(
         after_tree < before_tree,
         "tree scroll handle should move: {before_tree:?} -> {after_tree:?}"
@@ -929,9 +953,13 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
     assert!(narrow_inspector.size.width.as_f32() <= 380.);
     assert!(!has_bounds(cx, "inspector-tree"));
     let narrow_changes = assert_bounds(cx, "inspector-changes");
-    let before_narrow = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let before_narrow = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     scroll_wheel(cx, narrow_changes.center(), 0., 120.);
-    let after_narrow = inspector.read_with(cx, |inspector, _| inspector.changes_scroll.offset().y);
+    let after_narrow = inspector.read_with(cx, |inspector, _| {
+        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    });
     assert!(after_narrow != before_narrow);
 }
 
@@ -977,6 +1005,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 lines: too_large.lines,
                 added: too_large.added,
                 removed: too_large.removed,
+                writes: 1,
                 state: too_large.state,
             },
             ChangedFile {
@@ -984,10 +1013,11 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 lines: pending.lines,
                 added: pending.added,
                 removed: pending.removed,
+                writes: 1,
                 state: pending.state,
             },
         ];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         assert!(!inspector.counts_ready());
         cx.notify();
     });
@@ -1010,8 +1040,8 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
     assert!(body.size.width.as_f32() > 300.);
     assert!(body.right() <= inspector_bounds.right());
 
-    inspector.update_in(cx, |inspector, _window, cx| {
-        inspector.close_file(&path("src/main.rs"), cx);
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.close_file(&path("src/main.rs"), window, cx);
     });
     cx.run_until_parked();
     draw(cx);
@@ -1272,7 +1302,7 @@ async fn closing_an_inactive_tab_keeps_the_active_one(cx: &mut TestAppContext) {
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("A.md"), window, cx);
         inspector.open_file(path("b.txt"), window, cx);
-        inspector.close_file(&path("A.md"), cx);
+        inspector.close_file(&path("A.md"), window, cx);
     });
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file, Some(path("b.txt")));
@@ -1288,7 +1318,7 @@ async fn closing_a_missing_tab_changes_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("A.md"), window, cx);
-        inspector.close_file(&path("missing.txt"), cx);
+        inspector.close_file(&path("missing.txt"), window, cx);
         inspector.show_changes(cx);
     });
     inspector.read_with(cx, |inspector, _| {
@@ -1322,9 +1352,9 @@ async fn diff_scroll_handles_track_current_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
         inspector.changes = vec![changed_file("src/a.rs", None, "a\n")];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         inspector.changes = vec![changed_file("src/b.rs", None, "b\n")];
-        inspector.ensure_diff_scrolls();
+        inspector.sync_changes();
         cx.notify();
     });
     inspector.read_with(cx, |inspector, _| {
@@ -1382,6 +1412,140 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
         );
         assert_eq!(inspector.total_line_counts(), (3, 1));
     });
+}
+
+#[gpui::test]
+async fn a_changed_files_diff_can_be_copied(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![changed_file("notes.md", Some("old\n"), "new\n")];
+        inspector.sync_changes();
+        cx.notify();
+    });
+    draw(cx);
+    let copy = assert_bounds(cx, "copy-inspector-diff-0");
+    cx.simulate_mouse_move(
+        copy.center(),
+        None::<gpui::MouseButton>,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    let copied = cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text())
+        .expect("the diff is copied");
+    assert!(copied.contains("-old\n+new\n"), "{copied}");
+}
+
+#[gpui::test]
+async fn files_are_opened_shown_and_closed_with_clicks(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![changed_file("b.txt", Some("old\n"), "new\n")];
+        inspector.sync_changes();
+        cx.notify();
+    });
+    let click = |cx: &mut VisualTestContext, selector: &str| {
+        draw(cx);
+        let bounds = assert_bounds(cx, selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        inspector.read_with(cx, |inspector, _| {
+            (tab_paths(inspector), inspector.active_file.clone())
+        })
+    };
+
+    click(cx, "inspector-change-0");
+    assert!(!has_bounds(cx, "inspector-change-diff-0"));
+    click(cx, "inspector-change-0");
+    assert_bounds(cx, "inspector-change-diff-0");
+    let name = assert_bounds(cx, "inspector-change-name-0");
+    cx.simulate_click(
+        name.left_center() + gpui::point(px(4.), px(0.)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (vec![path("b.txt")], Some(path("b.txt"))));
+
+    click(cx, "inspector-tree-src");
+    click(cx, "inspector-tree-main.rs");
+    let both = vec![path("b.txt"), path("src/main.rs")];
+    assert_eq!(shown(cx), (both.clone(), Some(path("src/main.rs"))));
+    click(cx, "inspector-copy-path");
+    let copied = cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text());
+    assert_eq!(
+        copied,
+        Some(path("src/main.rs").to_string_lossy().into_owned())
+    );
+    click(cx, "inspector-tree-src");
+    assert!(!has_bounds(cx, "inspector-tree-main.rs"));
+
+    click(cx, "inspector-changes-tab");
+    assert_eq!(shown(cx), (both.clone(), None));
+    click(cx, "inspector-file-tab-0");
+    assert_eq!(shown(cx), (both, Some(path("b.txt"))));
+    click(cx, "inspector-close-tab-0");
+    assert_eq!(
+        shown(cx),
+        (vec![path("src/main.rs")], Some(path("src/main.rs")))
+    );
+
+    click(cx, "inspector-find-file");
+    cx.simulate_input("widget");
+    cx.run_until_parked();
+    click(cx, "inspector-tree-widget.rs");
+    assert_eq!(shown(cx).1, Some(path("src/deep/widget.rs")));
+}
+
+#[gpui::test]
+async fn a_folder_that_takes_long_to_read_says_so_and_a_quick_one_does_not(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    let read_again = |cx: &mut VisualTestContext| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.listings.insert(root(), Listing::Loading);
+            inspector.tree_rows = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    read_again(cx);
+    assert_eq!(
+        cx.debug_bounds("inspector-tree-loading"),
+        None,
+        "nothing says that it loads until that takes a while"
+    );
+    cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("inspector-tree-loading").is_some());
+
+    inspector.update(cx, |inspector, cx| {
+        inspector
+            .listings
+            .insert(root(), Listing::Loaded(Vec::new()));
+        inspector.tree_rows = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("inspector-tree-loading"), None);
 }
 
 #[gpui::test]

@@ -19,8 +19,8 @@ use settings::{Settings, TerminalApp, TerminalDockPosition};
 use task::RevealStrategy;
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
-    ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, PopoverMenu,
-    SplitButton, Toggleable, Tooltip, prelude::*,
+    ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, LoadingGate,
+    PopoverMenu, SplitButton, Toggleable, Tooltip, prelude::*,
 };
 use util::{
     ResultExt, TryFutureExt, defer,
@@ -113,6 +113,7 @@ pub struct TerminalPanel {
     pending_serialization: Task<Option<()>>,
     pending_terminals_to_add: usize,
     restoring: bool,
+    loading: LoadingGate,
     _restoration: Task<()>,
     active: bool,
 }
@@ -131,6 +132,7 @@ impl TerminalPanel {
             pending_serialization: Task::ready(None),
             pending_terminals_to_add: 0,
             restoring: false,
+            loading: LoadingGate::new(),
             _restoration: Task::ready(()),
             active: false,
         };
@@ -258,6 +260,7 @@ impl TerminalPanel {
 
         terminal_panel.update_in(&mut cx, |panel, window, cx| {
             panel.restoring = true;
+            panel.update_loading(cx);
             panel._restoration = cx.spawn_in(window, {
                 let workspace = workspace.clone();
                 async move |terminal_panel, cx| {
@@ -289,6 +292,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<WeakEntity<Terminal>>>> {
         self.restoring = false;
+        self.update_loading(cx);
         let has_terminals = self
             .center
             .panes()
@@ -882,6 +886,7 @@ impl TerminalPanel {
         + 'static,
     ) -> Task<Result<WeakEntity<Terminal>>> {
         self.pending_terminals_to_add += 1;
+        self.update_loading(cx);
         cx.notify();
         let decrement_when_cancelled = defer({
             let terminal_panel = cx.weak_entity();
@@ -914,7 +919,13 @@ impl TerminalPanel {
 
     fn finish_pending_terminal(&mut self, cx: &mut Context<Self>) {
         self.pending_terminals_to_add = self.pending_terminals_to_add.saturating_sub(1);
+        self.update_loading(cx);
         cx.notify();
+    }
+
+    fn update_loading(&mut self, cx: &mut Context<Self>) {
+        let loading = self.restoring || self.pending_terminals_to_add > 0;
+        self.loading.set_loading(loading, cx);
     }
 
     fn serialize(&mut self, cx: &mut Context<Self>) {
@@ -1230,14 +1241,15 @@ impl Render for TerminalPanel {
             .panes()
             .into_iter()
             .all(|pane| pane.read(cx).items_len() == 0);
-        let waiting_for_terminals = self.restoring || self.pending_terminals_to_add > 0;
-        let restoring_placeholder = (waiting_for_terminals && no_items_in_panes).then(|| {
+        let placeholder_visible = self.loading.placeholder_visible() && no_items_in_panes;
+        let restoring_placeholder = placeholder_visible.then(|| {
             let label = if self.restoring {
                 "Restoring terminals…"
             } else {
                 "Starting terminal…"
             };
             h_flex()
+                .debug_selector(|| "terminal-panel-loading".into())
                 .absolute()
                 .inset_0()
                 .justify_center()
@@ -2359,6 +2371,38 @@ mod tests {
             .expect("Failed to initialize workspace with terminal panel");
 
         (window_handle, terminal_panel)
+    }
+
+    #[gpui::test]
+    async fn only_a_terminal_that_takes_long_shows_a_placeholder(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window is open");
+        let (finish, finished) = futures::channel::oneshot::channel::<()>();
+        // The count starts before the panel opens, which would start a shell of its own.
+        let terminal = terminal_panel.update_in(cx, |terminal_panel, window, cx| {
+            terminal_panel.spawn_pending_terminal(window, cx, async move |_, _| {
+                finished.await?;
+                anyhow::bail!("no terminal")
+            })
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TerminalPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("terminal-panel-loading"), None);
+
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("terminal-panel-loading").is_some());
+
+        finish.send(()).expect("the terminal is still starting");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("terminal-panel-loading"), None);
+        assert!(terminal.await.is_err());
     }
 
     #[gpui::test]

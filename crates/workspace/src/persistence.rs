@@ -4790,6 +4790,66 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_hidden_window_is_restored_in_the_place_it_shares(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+
+        let fs = fs::FakeFs::new(cx.executor());
+        let dir = tempfile::TempDir::with_prefix("hidden_window_test").unwrap();
+        fs.insert_tree(dir.path(), json!({})).await;
+        let project = Project::test(fs.clone(), [dir.path()], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let db = cx.update(|cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let session_id = window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().update(cx, |workspace, _| {
+                    workspace.set_database_id(workspace_id);
+                    workspace.session_id()
+                })
+            })
+            .unwrap()
+            .unwrap();
+
+        let front_window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
+        front_window
+            .update(cx, |_, front_window, _| {
+                front_window.take_place_of(window.into())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let moved_bounds = gpui::Bounds::new(point(px(70.), px(90.)), size(px(900.), px(640.)));
+        cx.simulate_window_move(front_window, moved_bounds);
+        assert!(!cx.is_window_on_screen(window.into()));
+        assert_ne!(cx.window_bounds(window.into()), moved_bounds);
+
+        cx.update(|cx| crate::flush_windows_serialization_on_quit(cx))
+            .await;
+
+        let restored = db
+            .last_session_workspace_locations(&session_id, None, fs.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            restored
+                .iter()
+                .map(|workspace| workspace.workspace_id)
+                .collect::<Vec<_>>(),
+            [workspace_id],
+            "a hidden window is not a closed one"
+        );
+        let saved = db
+            .workspace_for_id(workspace_id)
+            .expect("the workspace was saved");
+        assert_eq!(
+            saved.window_bounds,
+            Some(SerializedWindowBounds(WindowBounds::Windowed(moved_bounds)))
+        );
+    }
+
+    #[gpui::test]
     async fn test_empty_window_without_items_stays_in_session(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
 

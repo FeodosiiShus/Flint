@@ -164,7 +164,8 @@ impl RenderOnce for AiSettingItem {
                 .with_animation(
                     format!("icon-pulse-{}", id),
                     Animation::new(Duration::from_secs(2))
-                        .repeat()
+                        .repeat_synced()
+                        .with_max_fps(crate::SPINNER_MAX_FPS)
                         .with_easing(pulsating_between(0.4, 0.8)),
                     |element, delta| element.opacity(delta),
                 )

@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -10,36 +12,46 @@ use file_icons::FileIcons;
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
-    ScrollHandle, SharedString, Stateful, Subscription, Task, TextStyle, Window, px,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
+    Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
-use settings::Settings as _;
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, GLASS_RADIUS_SMALL, IconButtonShape, ToolbarWidgetColors,
-    Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, GLASS_RADIUS_SMALL, IconButtonShape, LoadingGate,
+    ToolbarWidgetColors, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use crate::{
-    SESSION_HEADER_HEIGHT,
-    thread::{AgentThread, ComputedDiff, DiffLine, DiffState, FileDiff},
-    thread_view::{files_changed_label, line_counts, relative_path, render_diff_tracked},
+    ToggleReview,
+    sidebar::search_field,
+    text_style::AgentText,
+    thread::{AgentThread, DiffLine, DiffState, FileDiff},
+    thread_view::{
+        PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
+        relative_path, render_diff,
+    },
 };
 
 #[cfg(test)]
 mod tests;
 
 pub const INSPECTOR_WIDTH: f32 = 640.;
-const INSPECTOR_MIN_WIDTH: f32 = 360.;
+pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 const TREE_WIDTH: f32 = 180.;
+/// How much of a narrow panel the tree takes once it was asked for.
+const TREE_MAX_FRACTION: f32 = 0.5;
+/// In a panel at least this wide the tree always shows.
 const TREE_VISIBLE_MIN_WIDTH: f32 = 560.;
 /// Files larger than this are not shown; they are rarely source code.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// How many bytes are checked for a NUL byte to tell binary files apart.
 const BINARY_PROBE_BYTES: usize = 8 * 1024;
+/// How far past the panel's edges changed files are laid out.
+const CHANGES_OVERDRAW: Pixels = px(300.);
 const MAX_WALK_ENTRIES: usize = 20_000;
 const MAX_FILTER_RESULTS: usize = 200;
 /// Directories the filter does not search: they are large and rarely what
@@ -54,6 +66,7 @@ pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
 
 pub enum InspectorEvent {
     OpenInFlint(PathBuf),
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +96,36 @@ struct FileTab {
     _load: Task<()>,
 }
 
+/// One line of the folder's tree or of the files found in it.
+#[derive(Clone, Debug, PartialEq)]
+enum TreeRow {
+    Directory {
+        path: PathBuf,
+        depth: usize,
+        expanded: bool,
+        changed: bool,
+    },
+    File {
+        path: PathBuf,
+        depth: usize,
+        status: Option<Color>,
+    },
+    Match {
+        path: PathBuf,
+        parent: SharedString,
+        status: Option<Color>,
+    },
+    Message {
+        text: SharedString,
+        depth: usize,
+    },
+    /// Holds the place of rows that are not there yet, and says so once that takes a while.
+    Loading {
+        text: &'static str,
+        depth: usize,
+    },
+}
+
 struct ChangedFile {
     /// Shared with the thread: every streamed chunk refreshes the changes, which must not copy
     /// the files' texts each time.
@@ -90,6 +133,8 @@ struct ChangedFile {
     lines: Arc<[DiffLine]>,
     added: usize,
     removed: usize,
+    /// How often the agent has written the file; the tool that will write it is announced before.
+    writes: usize,
     state: DiffState,
 }
 
@@ -113,10 +158,22 @@ pub struct Inspector {
     filter_results: Vec<PathBuf>,
     filter_searching: bool,
     filter_walk: Task<()>,
+    loading: LoadingGate,
     focus_handle: FocusHandle,
-    changes_scroll: ScrollHandle,
-    tree_scroll: ScrollHandle,
+    changes_list: ListState,
+    text_metrics: Option<TextMetrics>,
+    /// The diffs drawn so far, ready to draw again.
+    prepared_diffs: HashMap<PathBuf, Rc<PreparedDiff>>,
+    tree_scroll: UniformListScrollHandle,
+    /// Whether the user last asked to show the tree or to hide it.
+    tree_shown_by_choice: Option<bool>,
+    placed_width: Option<Pixels>,
+    covers_conversation: bool,
+    /// The lines of the tree, until something they are made of changes.
+    tree_rows: Option<Rc<[TreeRow]>>,
     diff_scrolls: HashMap<PathBuf, ScrollHandle>,
+    #[cfg(test)]
+    pub(crate) renders: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -164,28 +221,113 @@ impl Inspector {
             filter_results: Vec::new(),
             filter_searching: false,
             filter_walk: Task::ready(()),
+            loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
-            changes_scroll: ScrollHandle::new(),
-            tree_scroll: ScrollHandle::new(),
+            changes_list: ListState::new(0, ListAlignment::Top, CHANGES_OVERDRAW).measure_all(),
+            text_metrics: None,
+            prepared_diffs: HashMap::default(),
+            tree_scroll: UniformListScrollHandle::new(),
+            tree_shown_by_choice: None,
+            placed_width: None,
+            covers_conversation: false,
+            tree_rows: None,
             diff_scrolls: HashMap::default(),
+            #[cfg(test)]
+            renders: 0,
             _subscriptions: subscriptions,
         };
         this.changes = this.read_changes(cx);
-        this.ensure_diff_scrolls();
+        this.sync_changes();
         this.load_directory(directory, cx);
         this
     }
 
-    fn ensure_diff_scrolls(&mut self) {
+    /// Brings what is kept for each changed file in line with the files.
+    fn sync_changes(&mut self) {
         let paths = self
             .changes
             .iter()
             .map(|change| change.diff.path.clone())
             .collect::<HashSet<_>>();
         self.diff_scrolls.retain(|path, _| paths.contains(path));
+        self.prepared_diffs.retain(|path, _| paths.contains(path));
+        let previous_count = self.changes_list.item_count();
+        let count = self.changes.len();
+        if count > previous_count {
+            self.changes_list
+                .splice(previous_count..previous_count, count - previous_count);
+        } else if count < previous_count {
+            self.changes_list.splice(count..previous_count, 0);
+        }
+        self.changes_list.remeasure();
         for path in paths {
             self.diff_scrolls.entry(path).or_default();
         }
+        self.tree_rows = None;
+    }
+
+    /// The diff of a change, worked out again only once its lines are others.
+    fn prepared_diff(&mut self, path: &Path, lines: &Arc<[DiffLine]>) -> Rc<PreparedDiff> {
+        if let Some(prepared) = self
+            .prepared_diffs
+            .get(path)
+            .filter(|prepared| prepared.is_of(lines))
+        {
+            return prepared.clone();
+        }
+        let prepared = PreparedDiff::new(lines.clone());
+        self.prepared_diffs
+            .insert(path.to_path_buf(), prepared.clone());
+        prepared
+    }
+
+    pub(crate) fn request_tree(
+        &mut self,
+        requested: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tree_shown_by_choice = Some(requested);
+        if !self.shows_tree(window) {
+            self.keep_focus_of(&self.filter_editor.focus_handle(cx), window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn shows_tree(&self, window: &Window) -> bool {
+        self.tree_shown_by_choice
+            .unwrap_or_else(|| self.width(window) >= px(TREE_VISIBLE_MIN_WIDTH))
+    }
+
+    pub(crate) fn place(
+        &mut self,
+        width: Pixels,
+        covers_conversation: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.placed_width == Some(width) && self.covers_conversation == covers_conversation {
+            return;
+        }
+        self.placed_width = Some(width);
+        self.covers_conversation = covers_conversation;
+        cx.notify();
+    }
+
+    fn width(&self, window: &Window) -> Pixels {
+        self.placed_width
+            .unwrap_or_else(|| panel_width(window.viewport_size().width))
+    }
+
+    /// Takes the focus from a part of the panel that goes, so that the keys keep working.
+    fn keep_focus_of(&self, part: &FocusHandle, window: &mut Window, cx: &mut App) {
+        if part.contains_focused(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_tree(true, window, cx);
+        self.filter_editor.focus_handle(cx).focus(window, cx);
     }
 
     /// Opens a file in a tab, or shows its tab if it is open already.
@@ -202,11 +344,14 @@ impl Inspector {
         cx.notify();
     }
 
-    pub fn close_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn close_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        if let FileContent::Loaded { editor, .. } = &closed.content {
+            self.keep_focus_of(&editor.focus_handle(cx), window, cx);
+        }
         if self.active_file.as_deref() == Some(path) {
             // The tab that slides into the closed one's place, as browsers do.
             self.active_file = self
@@ -223,9 +368,36 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Shows the changes with those of `path` open and at the top.
+    pub(crate) fn show_change(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.show_changes(cx);
+        self.collapsed_changes.remove(path);
+        if let Some(index) = self
+            .changes
+            .iter()
+            .position(|change| change.diff.path == path)
+        {
+            self.changes_list.remeasure_items(index..index + 1);
+            self.changes_list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn active_file(&self) -> Option<&Path> {
         self.active_file.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_file_text(&self, cx: &App) -> Option<String> {
+        let path = self.active_file.as_ref()?;
+        let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
+        match &tab.content {
+            FileContent::Loaded { buffer, .. } => Some(buffer.read(cx).text()),
+            FileContent::Loading | FileContent::Failed(_) => None,
+        }
     }
 
     /// Opens a terminal in the session's folder: Ghostty when it is
@@ -238,18 +410,29 @@ impl Inspector {
         .detach_and_log_err(cx);
     }
 
-    /// The thread notifies for every streamed chunk, so a file whose texts did not change keeps
-    /// the line counts diffed before instead of being diffed again.
+    /// A file whose lines are still the ones counted before keeps its counts.
     fn read_changes(&self, cx: &App) -> Vec<ChangedFile> {
-        self.thread
-            .read(cx)
+        let thread = self.thread.read(cx);
+        thread
             .changed_diffs()
             .iter()
-            .map(|computed| {
-                let previous = self.changes.iter().find(|previous| {
-                    Arc::ptr_eq(&previous.diff, &computed.file) || previous.diff == computed.file
-                });
-                changed_file_from(computed, previous)
+            .zip(thread.changed_file_writes())
+            .map(|(computed, writes)| {
+                let diff = computed.file.clone();
+                let (added, removed) = self
+                    .changes
+                    .iter()
+                    .find(|previous| Arc::ptr_eq(&previous.lines, &computed.lines))
+                    .map(|previous| (previous.added, previous.removed))
+                    .unwrap_or((computed.added, computed.removed));
+                ChangedFile {
+                    diff,
+                    lines: computed.lines.clone(),
+                    added,
+                    removed,
+                    writes,
+                    state: computed.state,
+                }
             })
             .collect()
     }
@@ -266,7 +449,16 @@ impl Inspector {
 
     fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changes = self.read_changes(cx);
-        let mut new_files = Vec::new();
+        let unchanged = changes.len() == self.changes.len()
+            && changes.iter().zip(&self.changes).all(|(change, previous)| {
+                Arc::ptr_eq(&change.diff, &previous.diff)
+                    && Arc::ptr_eq(&change.lines, &previous.lines)
+                    && change.writes == previous.writes
+            });
+        if unchanged {
+            return;
+        }
+        let mut written_files = Vec::new();
         let mut edited_files = Vec::new();
         for change in &changes {
             let previous = self
@@ -274,21 +466,23 @@ impl Inspector {
                 .iter()
                 .find(|previous| previous.diff.path == change.diff.path);
             match previous {
-                Some(previous)
-                    if Arc::ptr_eq(&previous.diff, &change.diff)
-                        || previous.diff.new_text == change.diff.new_text => {}
-                Some(_) => edited_files.push(change.diff.path.clone()),
-                None => {
-                    new_files.push(change.diff.path.clone());
+                Some(previous) if previous.writes == change.writes => {
+                    if !Arc::ptr_eq(&previous.diff, &change.diff)
+                        && previous.diff.new_text != change.diff.new_text
+                    {
+                        edited_files.push(change.diff.path.clone());
+                    }
+                }
+                Some(_) | None => {
+                    written_files.push(change.diff.path.clone());
                     edited_files.push(change.diff.path.clone());
                 }
             }
         }
         self.changes = changes;
-        self.ensure_diff_scrolls();
+        self.sync_changes();
 
-        // A new file can come with new folders, so the nearest listed one is read again.
-        let new_parents = new_files
+        let written_parents = written_files
             .iter()
             .filter_map(|path| {
                 path.ancestors()
@@ -297,7 +491,7 @@ impl Inspector {
             })
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
-        for parent in new_parents {
+        for parent in written_parents {
             self.load_directory(parent, cx);
         }
         for path in edited_files {
@@ -378,6 +572,7 @@ impl Inspector {
                 this.update(cx, |this, cx| {
                     this.listings.insert(directory.clone(), listing);
                     this.listing_tasks.remove(&directory);
+                    this.tree_rows = None;
                     cx.notify();
                 })
                 .log_err();
@@ -393,11 +588,13 @@ impl Inspector {
             }
             self.expanded.insert(directory);
         }
+        self.tree_rows = None;
         cx.notify();
     }
 
     fn set_filter(&mut self, query: String, cx: &mut Context<Self>) {
         self.filter_query = query;
+        self.tree_rows = None;
         let query = self.filter_query.trim().to_lowercase();
         if query.is_empty() {
             self.filter_results.clear();
@@ -416,11 +613,24 @@ impl Inspector {
             this.update(cx, |this, cx| {
                 this.filter_results = results;
                 this.filter_searching = false;
+                this.tree_rows = None;
                 cx.notify();
             })
             .log_err();
         });
         cx.notify();
+    }
+
+    /// Whether something the panel shows is still being read.
+    fn is_loading(&self) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| matches!(tab.content, FileContent::Loading))
+            || self
+                .listings
+                .values()
+                .any(|listing| matches!(listing, Listing::Loading))
+            || self.filter_searching
     }
 
     fn change_status(&self, path: &Path) -> Option<Color> {
@@ -432,7 +642,6 @@ impl Inspector {
     }
 
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let changes_tab = tab_pill("inspector-changes-tab", self.active_file.is_none(), cx)
             .debug_selector(|| "inspector-changes-tab".into())
             .child(
@@ -469,15 +678,16 @@ impl Inspector {
                             this.color(color)
                         }),
                 )
-                .child(
+                .child(named(
+                    format!("inspector-close-tab-{index}"),
                     CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
                         .aria_label("Close tab")
                         .tooltip(Tooltip::text("Close Tab"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_file(&close_path, cx);
+                            this.close_file(&close_path, window, cx);
                         })),
-                )
+                ))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_file(open_path.clone(), window, cx)
                 }))
@@ -491,7 +701,7 @@ impl Inspector {
             .py_1p5()
             .gap_1()
             .border_b_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(divider_color(cx))
             .child(
                 h_flex()
                     .id("inspector-tabs")
@@ -502,33 +712,155 @@ impl Inspector {
                     .child(changes_tab)
                     .children(file_tabs)
                     .child(
-                        IconButton::new("inspector-find-file", IconName::Plus)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Find a File"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.filter_editor.focus_handle(cx).focus(window, cx);
-                            })),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "inspector-find-file".into())
+                            .child(
+                                IconButton::new("inspector-find-file", IconName::Plus)
+                                    .shape(IconButtonShape::Square)
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(Color::Muted)
+                                    .tooltip(Tooltip::text("Find a File"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_file(window, cx)
+                                    })),
+                            ),
                     ),
             )
+            .when(self.covers_conversation, |this| {
+                this.child(named(
+                    "inspector-close",
+                    CloseButton::new("inspector-close", CloseButtonSize::Header)
+                        .aria_label("Close Panel")
+                        .tooltip(Tooltip::for_action_title("Close Panel", &ToggleReview))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn render_change(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((path, lines)) = self
+            .changes
+            .get(index)
+            .map(|change| (change.diff.path.clone(), change.lines.clone()))
+        else {
+            return gpui::Empty.into_any_element();
+        };
+        let prepared =
+            (!self.collapsed_changes.contains(&path)).then(|| self.prepared_diff(&path, &lines));
+        let diff_scroll = self.diff_scrolls.get(&path).cloned().unwrap_or_default();
+        let Some(change) = self.changes.get(index) else {
+            return gpui::Empty.into_any_element();
+        };
+        let colors = cx.theme().colors();
+        let collapsed = self.collapsed_changes.contains(&change.diff.path);
+        let toggle_path = change.diff.path.clone();
+        let open_path = change.diff.path.clone();
+        let card_selector = format!("inspector-change-card-{index}");
+        let header_selector = format!("inspector-change-{index}");
+        let diff_selector = format!("inspector-change-diff-{index}");
+        let card = ui::flat_card(ui::GLASS_RADIUS_MEDIUM, cx)
+            .v_flex()
+            .debug_selector(move || card_selector)
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .id(("inspector-change", index))
+                    .debug_selector(move || header_selector)
+                    .w_full()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                    )
+                    .child(file_icon(&change.diff.path, cx))
+                    // Only the name opens the file; the rest of the header folds the diff.
+                    .child(
+                        h_flex().flex_1().min_w_0().child(
+                            div()
+                                .id(("inspector-change-name", index))
+                                .debug_selector(move || format!("inspector-change-name-{index}"))
+                                .min_w_0()
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .child(
+                                    Label::new(relative_path(&change.diff.path, &self.directory))
+                                        .size(LabelSize::Default)
+                                        .truncate(),
+                                )
+                                .tooltip(Tooltip::text("Open File"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file(open_path.clone(), window, cx);
+                                })),
+                        ),
+                    )
+                    .when(change.state == DiffState::Ready, |header| {
+                        header.child(line_counts(change.added, change.removed))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed_changes.remove(&toggle_path) {
+                            this.collapsed_changes.insert(toggle_path.clone());
+                        }
+                        this.changes_list.remeasure_items(index..index + 1);
+                        cx.notify();
+                    })),
+            )
+            .when_some(prepared, |this, prepared| {
+                this.child(
+                    div()
+                        .debug_selector(move || diff_selector)
+                        .w_full()
+                        .min_w_0()
+                        .border_t_1()
+                        .border_color(colors.border_variant.opacity(0.4))
+                        .child(copyable(
+                            format!("inspector-diff-{index}"),
+                            render_diff(
+                                format!("inspector-diff-{index}"),
+                                &prepared,
+                                Some(&diff_scroll),
+                                window,
+                                cx,
+                            ),
+                            move |_| prepared.text(),
+                            cx,
+                        )),
+                )
+            });
+        // The gap belongs to the row, so that rows only depend on themselves.
+        div()
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .pb_3()
+            .when(index == 0, |this| this.pt_3())
+            .child(card)
             .into_any_element()
     }
 
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let (added, removed) = self.total_line_counts();
         let counts_ready = self.counts_ready();
-        let diff_scrolls = self
-            .changes
-            .iter()
-            .map(|change| {
-                self.diff_scrolls
-                    .get(&change.diff.path)
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>();
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -538,7 +870,7 @@ impl Inspector {
             .py_2()
             .gap_2()
             .border_b_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(divider_color(cx))
             .child(
                 Icon::new(IconName::FileDiff)
                     .size(IconSize::Small)
@@ -547,95 +879,35 @@ impl Inspector {
             .child(Label::new(files_changed_label(self.changes.len())).size(LabelSize::Default))
             .when(counts_ready, |this| this.child(line_counts(added, removed)));
 
-        let files = self.changes.iter().enumerate().zip(diff_scrolls).map(
-            |((index, change), diff_scroll)| {
-                let collapsed = self.collapsed_changes.contains(&change.diff.path);
-                let toggle_path = change.diff.path.clone();
-                let open_path = change.diff.path.clone();
-                let card_selector = format!("inspector-change-card-{index}");
-                let header_selector = format!("inspector-change-{index}");
-                let diff_selector = format!("inspector-change-diff-{index}");
-                v_flex()
-                    .debug_selector(move || card_selector)
-                    .w_full()
-                    .min_w_0()
-                    .flex_none()
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(colors.border_variant.opacity(0.6))
-                    .bg(colors.editor_background.opacity(0.35))
-                    .child(
-                        h_flex()
-                            .id(("inspector-change", index))
-                            .debug_selector(move || header_selector)
-                            .w_full()
-                            .min_w_0()
-                            .px_3()
-                            .py_2()
-                            .gap_2()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
-                            .child(
-                                Icon::new(if collapsed {
-                                    IconName::ChevronRight
-                                } else {
-                                    IconName::ChevronDown
-                                })
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                            )
-                            .child(file_icon(&change.diff.path, cx))
-                            .child(
-                                div()
-                                    .id(("inspector-change-name", index))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor_pointer()
-                                    .hover(|style| style.underline())
-                                    .child(
-                                        Label::new(relative_path(
-                                            &change.diff.path,
-                                            &self.directory,
-                                        ))
-                                        .size(LabelSize::Default)
-                                        .truncate(),
-                                    )
-                                    .tooltip(Tooltip::text("Open File"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.open_file(open_path.clone(), window, cx);
-                                    })),
-                            )
-                            .when(change.state == DiffState::Ready, |header| {
-                                header.child(line_counts(change.added, change.removed))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.collapsed_changes.remove(&toggle_path) {
-                                    this.collapsed_changes.insert(toggle_path.clone());
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .when(!collapsed, |this| {
-                        this.child(
-                            div()
-                                .debug_selector(move || diff_selector)
-                                .w_full()
-                                .min_w_0()
-                                .border_t_1()
-                                .border_color(colors.border_variant.opacity(0.4))
-                                .child(render_diff_tracked(
-                                    format!("inspector-diff-{index}"),
-                                    &change.lines,
-                                    &diff_scroll,
-                                    Some(&self.changes_scroll),
-                                    cx,
-                                )),
+        let changes = if self.changes.is_empty() {
+            div()
+                .p_3()
+                .child(
+                    v_flex()
+                        .debug_selector(|| "inspector-changes-empty".into())
+                        .w_full()
+                        .p_4()
+                        .gap_1()
+                        .child(
+                            Label::new("No changes yet")
+                                .size(LabelSize::Default)
+                                .color(Color::Default),
                         )
-                    })
-            },
-        );
+                        .child(
+                            Label::new("The agent has not changed any files yet.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            list(
+                self.changes_list.clone(),
+                cx.processor(|this, index, window, cx| this.render_change(index, window, cx)),
+            )
+            .size_full()
+            .into_any_element()
+        };
 
         v_flex()
             .w_full()
@@ -645,44 +917,20 @@ impl Inspector {
             .overflow_hidden()
             .child(header)
             .child(
-                v_flex()
+                div()
                     .id("inspector-changes")
                     .debug_selector(|| "inspector-changes".into())
                     .w_full()
                     .min_w_0()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&self.changes_scroll)
-                    .p_3()
-                    .gap_3()
-                    .when(self.changes.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .debug_selector(|| "inspector-changes-empty".into())
-                                .w_full()
-                                .p_4()
-                                .gap_1()
-                                .child(
-                                    Label::new("No changes yet")
-                                        .size(LabelSize::Default)
-                                        .color(Color::Default),
-                                )
-                                .child(
-                                    Label::new("The agent has not changed any files yet.")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                        )
-                    })
-                    .children(files),
+                    .overflow_hidden()
+                    .child(changes),
             )
             .into_any_element()
     }
 
     fn render_file(&self, tab: &FileTab, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let copy_path = tab.path.clone();
         let flint_path = tab.path.clone();
         let header = h_flex()
@@ -694,7 +942,7 @@ impl Inspector {
             .py_2()
             .gap_2()
             .border_b_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(divider_color(cx))
             .child(file_icon(&tab.path, cx))
             .child(
                 Label::new(relative_path(&tab.path, &self.directory))
@@ -702,7 +950,8 @@ impl Inspector {
                     .size(LabelSize::Default)
                     .truncate(),
             )
-            .child(
+            .child(named(
+                "inspector-copy-path",
                 IconButton::new("inspector-copy-path", IconName::Copy)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Small)
@@ -713,8 +962,9 @@ impl Inspector {
                             copy_path.to_string_lossy().into_owned(),
                         ));
                     })),
-            )
-            .child(
+            ))
+            .child(named(
+                "inspector-open-in-flint",
                 IconButton::new("inspector-open-in-flint", IconName::ArrowUpRight)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Small)
@@ -723,9 +973,13 @@ impl Inspector {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(InspectorEvent::OpenInFlint(flint_path.clone()));
                     })),
-            );
+            ));
         let body = match &tab.content {
-            FileContent::Loading => message("Loading…").into_any_element(),
+            FileContent::Loading => div()
+                .when(self.loading.placeholder_visible(), |this| {
+                    this.child(message("Loading…"))
+                })
+                .into_any_element(),
             FileContent::Failed(error) => message(error.clone()).into_any_element(),
             FileContent::Loaded { editor, .. } => div()
                 .size_full()
@@ -751,45 +1005,37 @@ impl Inspector {
             .into_any_element()
     }
 
-    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows = Vec::new();
-        if self.filter_query.trim().is_empty() {
-            self.tree_rows(&self.directory, 0, &mut rows, cx);
-        } else {
-            self.filter_rows(&mut rows, cx);
-        }
-
-        let colors = cx.theme().colors();
-        let filter = h_flex()
-            .m_1p5()
-            .px_2()
-            .py_1()
-            .gap_1p5()
-            .rounded_lg()
-            .border_1()
-            .border_color(colors.border_variant.opacity(0.6))
-            .bg(colors.element_background.opacity(0.35))
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(filter_editor_element(&self.filter_editor, cx)),
-            );
+    fn render_tree(
+        &mut self,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = match &self.tree_rows {
+            Some(rows) => rows.clone(),
+            None => {
+                let mut rows = Vec::new();
+                if self.filter_query.trim().is_empty() {
+                    self.collect_tree_rows(&self.directory, 0, &mut rows);
+                } else {
+                    self.collect_matches(&mut rows);
+                }
+                let rows = Rc::<[TreeRow]>::from(rows);
+                self.tree_rows = Some(rows.clone());
+                rows
+            }
+        };
+        let filter = search_field(&self.filter_editor, None, window, cx).mt_1p5();
 
         v_flex()
-            .w(px(TREE_WIDTH))
+            .w(width)
             .min_w_0()
             .h_full()
             .min_h_0()
             .flex_none()
             .overflow_hidden()
             .border_l_1()
-            .border_color(colors.border_variant.opacity(0.6))
+            .border_color(divider_color(cx))
             .child(
                 div()
                     .flex_none()
@@ -797,157 +1043,202 @@ impl Inspector {
                     .child(filter),
             )
             .child(
-                v_flex()
-                    .id("inspector-tree")
+                div()
                     .debug_selector(|| "inspector-tree".into())
                     .w_full()
                     .min_w_0()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&self.tree_scroll)
                     .px_1()
-                    .pb_2()
-                    .children(rows),
+                    .child(
+                        uniform_list(
+                            "inspector-tree-rows",
+                            rows.len(),
+                            cx.processor(move |this, range: Range<usize>, _, cx| {
+                                rows.get(range)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .map(|row| this.render_tree_row(row, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.tree_scroll)
+                        .size_full()
+                        .pb_2(),
+                    ),
             )
             .into_any_element()
     }
 
-    fn tree_rows(
-        &self,
-        directory: &Path,
-        depth: usize,
-        rows: &mut Vec<AnyElement>,
-        cx: &mut Context<Self>,
-    ) {
+    fn collect_tree_rows(&self, directory: &Path, depth: usize, rows: &mut Vec<TreeRow>) {
         let entries = match self.listings.get(directory) {
             Some(Listing::Loaded(entries)) => entries,
             Some(Listing::Failed(error)) => {
-                rows.push(tree_message(error.clone(), depth).into_any_element());
+                rows.push(TreeRow::Message {
+                    text: error.clone(),
+                    depth,
+                });
                 return;
             }
             Some(Listing::Loading) | None => {
-                rows.push(tree_message("Loading…", depth).into_any_element());
+                rows.push(TreeRow::Loading {
+                    text: "Loading…",
+                    depth,
+                });
                 return;
             }
         };
         for entry in entries {
-            let name = entry
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let row_id = SharedString::from(format!("tree:{}", entry.path.to_string_lossy()));
-            let path = entry.path.clone();
             if entry.is_dir {
                 let expanded = self.expanded.contains(&entry.path);
-                let color = if self.contains_changes(&entry.path) {
-                    Color::Modified
-                } else {
-                    Color::Default
-                };
-                rows.push(
-                    tree_row(row_id, depth, cx)
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                        )
-                        .child(folder_icon(&entry.path, expanded, cx))
-                        .child(
-                            Label::new(name)
-                                .flex_1()
-                                .size(LabelSize::Default)
-                                .color(color)
-                                .truncate(),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_directory(path.clone(), cx)
-                        }))
-                        .into_any_element(),
-                );
+                rows.push(TreeRow::Directory {
+                    path: entry.path.clone(),
+                    depth,
+                    expanded,
+                    changed: self.contains_changes(&entry.path),
+                });
                 if expanded {
-                    self.tree_rows(&entry.path, depth + 1, rows, cx);
+                    self.collect_tree_rows(&entry.path, depth + 1, rows);
                 }
             } else {
-                let status = self.change_status(&entry.path);
-                let is_active = self.active_file.as_ref() == Some(&entry.path);
-                rows.push(
-                    tree_row(row_id, depth, cx)
-                        .when(is_active, |this| {
-                            this.bg(cx.theme().colors().element_selected.opacity(0.5))
-                        })
-                        // Lines file names up with the folder names beside
-                        // their chevrons.
-                        .child(div().w(IconSize::XSmall.rems()).flex_none())
-                        .child(file_icon(&entry.path, cx))
-                        .child(
-                            Label::new(name)
-                                .flex_1()
-                                .size(LabelSize::Default)
-                                .when_some(status, |this, color| this.color(color))
-                                .truncate(),
-                        )
-                        .when_some(status, |this, color| this.child(status_letter(color)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_file(path.clone(), window, cx)
-                        }))
-                        .into_any_element(),
-                );
+                rows.push(TreeRow::File {
+                    path: entry.path.clone(),
+                    depth,
+                    status: self.change_status(&entry.path),
+                });
             }
         }
     }
 
-    fn filter_rows(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    fn collect_matches(&self, rows: &mut Vec<TreeRow>) {
         if self.filter_results.is_empty() {
-            let text = if self.filter_searching {
-                "Searching…"
+            rows.push(if self.filter_searching {
+                TreeRow::Loading {
+                    text: "Searching…",
+                    depth: 0,
+                }
             } else {
-                "No matching files"
-            };
-            rows.push(tree_message(text, 0).into_any_element());
+                TreeRow::Message {
+                    text: "No matching files".into(),
+                    depth: 0,
+                }
+            });
             return;
         }
-        for path in &self.filter_results {
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let parent = path
-                .parent()
-                .map(|parent| relative_path(parent, &self.directory))
-                .unwrap_or_default();
-            let status = self.change_status(path);
-            let open_path = path.clone();
-            rows.push(
-                tree_row(
-                    SharedString::from(format!("match:{}", path.to_string_lossy())),
-                    0,
-                    cx,
-                )
-                .child(file_icon(path, cx))
-                .child(
-                    Label::new(name)
-                        .size(LabelSize::Default)
-                        .when_some(status, |this, color| this.color(color)),
-                )
-                .child(
-                    Label::new(parent)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                )
-                .tooltip(Tooltip::text(relative_path(path, &self.directory)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_file(open_path.clone(), window, cx)
-                }))
-                .into_any_element(),
-            );
+        rows.extend(self.filter_results.iter().map(|path| {
+            TreeRow::Match {
+                path: path.clone(),
+                parent: path
+                    .parent()
+                    .map(|parent| relative_path(parent, &self.directory))
+                    .unwrap_or_default()
+                    .into(),
+                status: self.change_status(path),
+            }
+        }));
+    }
+
+    fn render_tree_row(&self, row: &TreeRow, cx: &Context<Self>) -> AnyElement {
+        match row {
+            TreeRow::Directory {
+                path,
+                depth,
+                expanded,
+                changed,
+            } => {
+                let toggled = path.clone();
+                tree_row(path, *depth, cx)
+                    .child(
+                        Icon::new(if *expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                    )
+                    .child(named(tree_selector(path), folder_icon(path, *expanded, cx)))
+                    .child(
+                        Label::new(file_name(path))
+                            .flex_1()
+                            .size(LabelSize::Default)
+                            .color(if *changed {
+                                Color::Modified
+                            } else {
+                                Color::Default
+                            })
+                            .truncate(),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_directory(toggled.clone(), cx)
+                        }),
+                    )
+                    .into_any_element()
+            }
+            TreeRow::File {
+                path,
+                depth,
+                status,
+            } => {
+                let is_active = self.active_file.as_ref() == Some(path);
+                let opened = path.clone();
+                tree_row(path, *depth, cx)
+                    .when(is_active, |this| {
+                        this.bg(cx.theme().colors().element_selected.opacity(0.5))
+                    })
+                    // Lines file names up with the folder names beside
+                    // their chevrons.
+                    .child(div().w(IconSize::XSmall.rems()).flex_none())
+                    .child(named(tree_selector(path), file_icon(path, cx)))
+                    .child(
+                        Label::new(file_name(path))
+                            .flex_1()
+                            .size(LabelSize::Default)
+                            .when_some(*status, |this, color| this.color(color))
+                            .truncate(),
+                    )
+                    .when_some(*status, |this, color| this.child(status_letter(color)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_file(opened.clone(), window, cx)
+                    }))
+                    .into_any_element()
+            }
+            TreeRow::Match {
+                path,
+                parent,
+                status,
+            } => {
+                let opened = path.clone();
+                tree_row(path, 0, cx)
+                    .child(named(tree_selector(path), file_icon(path, cx)))
+                    .child(
+                        Label::new(file_name(path))
+                            .size(LabelSize::Default)
+                            .when_some(*status, |this, color| this.color(color)),
+                    )
+                    .child(
+                        Label::new(parent.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+                    .tooltip(Tooltip::text(relative_path(path, &self.directory)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_file(opened.clone(), window, cx)
+                    }))
+                    .into_any_element()
+            }
+            TreeRow::Message { text, depth } => {
+                tree_message(text.clone(), *depth).into_any_element()
+            }
+            TreeRow::Loading { text, depth } => {
+                if self.loading.placeholder_visible() {
+                    named("inspector-tree-loading", tree_message(*text, *depth)).into_any_element()
+                } else {
+                    tree_message("", *depth).into_any_element()
+                }
+            }
         }
     }
 }
@@ -960,8 +1251,21 @@ impl Focusable for Inspector {
 
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = panel_width(window.viewport_size().width);
-        let show_tree = width >= px(TREE_VISIBLE_MIN_WIDTH);
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        let text_metrics = TextMetrics::current(window, cx);
+        let text_size_changed = self
+            .text_metrics
+            .is_some_and(|previous| previous != text_metrics);
+        self.text_metrics = Some(text_metrics);
+        if text_size_changed {
+            self.changes_list.remeasure();
+        }
+        self.loading.set_loading(self.is_loading(), cx);
+        let width = self.width(window);
+        let show_tree = self.shows_tree(window);
         let content = match self
             .active_file
             .as_ref()
@@ -971,20 +1275,14 @@ impl Render for Inspector {
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(cx);
-        let tree = show_tree.then(|| self.render_tree(cx));
+        let tree_width = px(TREE_WIDTH).min(width * TREE_MAX_FRACTION);
+        let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
         let panel = v_flex()
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
             .uncovered_surface(cx)
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(SESSION_HEADER_HEIGHT))
-                    .border_b_1()
-                    .border_color(ToolbarWidgetColors::on_frame(cx).hairline),
-            )
             .child(tab_strip)
             .child(
                 h_flex()
@@ -1042,24 +1340,13 @@ fn read_only_editor(
 
 fn file_editor(editor: &Entity<Editor>, cx: &App) -> EditorElement {
     let colors = cx.theme().colors();
-    let settings = theme_settings::ThemeSettings::get_global(cx);
-    let text_style = TextStyle {
-        color: colors.editor_foreground,
-        font_family: settings.buffer_font.family.clone(),
-        font_features: settings.buffer_font.features.clone(),
-        font_fallbacks: settings.buffer_font.fallbacks.clone(),
-        font_size: px(13.).into(),
-        font_weight: settings.buffer_font.weight,
-        line_height: relative(settings.buffer_line_height.value()),
-        ..Default::default()
-    };
     EditorElement::new(
         editor,
         EditorStyle {
             background: colors.editor_background.opacity(0.35),
             border: colors.border_variant,
             local_player: cx.theme().players().local(),
-            text: text_style,
+            text: AgentText::Code.text_style(colors.editor_foreground, cx),
             scrollbar_width: ui::EDITOR_SCROLLBAR_WIDTH,
             syntax: cx.theme().syntax().clone(),
             status: cx.theme().status().clone(),
@@ -1068,28 +1355,13 @@ fn file_editor(editor: &Entity<Editor>, cx: &App) -> EditorElement {
     )
 }
 
-fn filter_editor_element(editor: &Entity<Editor>, cx: &App) -> EditorElement {
+fn divider_color(cx: &App) -> Hsla {
     let colors = cx.theme().colors();
-    let settings = theme_settings::ThemeSettings::get_global(cx);
-    let text_style = TextStyle {
-        color: colors.text,
-        font_family: settings.ui_font.family.clone(),
-        font_features: settings.ui_font.features.clone(),
-        font_fallbacks: settings.ui_font.fallbacks.clone(),
-        font_size: px(13.).into(),
-        font_weight: settings.ui_font.weight,
-        line_height: relative(1.4),
-        ..Default::default()
-    };
-    EditorElement::new(
-        editor,
-        EditorStyle {
-            background: gpui::transparent_black(),
-            local_player: cx.theme().players().local(),
-            text: text_style,
-            ..Default::default()
-        },
-    )
+    if cx.theme().appearance().is_light() {
+        colors.border
+    } else {
+        colors.border_variant
+    }
 }
 
 fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div> {
@@ -1102,22 +1374,26 @@ fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div
         .pr_1()
         .gap_1()
         .rounded(GLASS_RADIUS_SMALL)
-        .border_1()
         .cursor_pointer()
         .map(|this| {
             if is_active {
-                this.bg(fills.open).border_color(fills.hairline)
+                this.bg(fills.open)
             } else {
-                this.border_color(gpui::transparent_black())
-                    .hover(move |style| style.bg(fills.hover))
+                this.hover(move |style| style.bg(fills.hover))
             }
         })
 }
 
-fn tree_row(id: SharedString, depth: usize, cx: &App) -> Stateful<Div> {
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn tree_row(path: &Path, depth: usize, cx: &App) -> Stateful<Div> {
     let colors = cx.theme().colors();
     h_flex()
-        .id(ElementId::Name(id))
+        .id(ElementId::Name(path.to_string_lossy().into_owned().into()))
         .debug_selector(|| "inspector-tree-row".into())
         .flex_none()
         .w_full()
@@ -1126,14 +1402,19 @@ fn tree_row(id: SharedString, depth: usize, cx: &App) -> Stateful<Div> {
         .pl(px(6. + depth as f32 * 12.))
         .pr_1p5()
         .gap_1()
-        .rounded_md()
+        .rounded(GLASS_RADIUS_SMALL)
         .cursor_pointer()
         .hover(|style| style.bg(colors.element_hover.opacity(0.5)))
+}
+
+fn tree_selector(path: &Path) -> String {
+    format!("inspector-tree-{}", file_name(path))
 }
 
 fn tree_message(text: impl Into<SharedString>, depth: usize) -> impl IntoElement {
     div()
         .flex_none()
+        .h_7()
         .pl(px(6. + depth as f32 * 12.))
         .py_0p5()
         .child(
@@ -1156,7 +1437,7 @@ fn status_letter(color: Color) -> impl IntoElement {
     Label::new(letter).size(LabelSize::Small).color(color)
 }
 
-fn file_icon(path: &Path, cx: &App) -> Icon {
+pub(crate) fn file_icon(path: &Path, cx: &App) -> Icon {
     FileIcons::get_icon(path, cx)
         .map(Icon::from_path)
         .unwrap_or_else(|| Icon::new(IconName::File))
@@ -1176,24 +1457,6 @@ fn folder_icon(path: &Path, expanded: bool, cx: &App) -> Icon {
         })
         .size(IconSize::XSmall)
         .color(Color::Muted)
-}
-
-fn changed_file_from(computed: &ComputedDiff, previous: Option<&ChangedFile>) -> ChangedFile {
-    let (added, removed) = if computed.state == DiffState::Ready {
-        previous
-            .filter(|previous| previous.state == DiffState::Ready)
-            .map(|previous| (previous.added, previous.removed))
-            .unwrap_or((computed.added, computed.removed))
-    } else {
-        (computed.added, computed.removed)
-    };
-    ChangedFile {
-        diff: computed.file.clone(),
-        lines: computed.lines.clone(),
-        added,
-        removed,
-        state: computed.state,
-    }
 }
 
 fn total_line_counts(changes: &[ChangedFile]) -> (usize, usize) {

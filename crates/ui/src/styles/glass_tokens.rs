@@ -1,6 +1,4 @@
-use std::time::Duration;
-
-use gpui::{App, BoxShadow, Hsla, Pixels, hsla, px};
+use gpui::{App, Hsla, Pixels, hsla, px};
 use theme::ActiveTheme as _;
 
 /// The corner radii of Liquid Glass, from the smallest control to the largest card. A control
@@ -15,10 +13,6 @@ pub const GLASS_RADIUS_XLARGE: Pixels = px(16.);
 /// How far glass blurs what lies behind it.
 pub const GLASS_BLUR_RADIUS: Pixels = px(20.);
 pub const GLASS_TINT: f32 = 0.5;
-
-/// The composer floats over a timeline of text, so it blurs a little further to keep the lines
-/// scrolling under it from reading through.
-pub const GLASS_COMPOSER_BLUR_RADIUS: Pixels = px(24.);
 
 /// The specular rim along the top edge of the glass Flint draws itself.
 pub const GLASS_HIGHLIGHT_OPACITY: f32 = 0.08;
@@ -37,37 +31,9 @@ const FRAME_HAIRLINE_STRENGTH: f32 = 0.5;
 pub const GLASS_TEXT_SIZE: Pixels = px(15.);
 pub const GLASS_LINE_HEIGHT: f32 = 1.5;
 
-/// The two durations of glass motion: a control's state changing, and a surface or row coming
-/// in. Both decelerate with `ease_out_quint`.
-pub const GLASS_MOTION_SHORT: Duration = Duration::from_millis(120);
-pub const GLASS_MOTION_LONG: Duration = Duration::from_millis(220);
-
-/// How long a glass motion of `duration` runs: Reduce Motion asks for state changes to happen at
-/// once.
-pub fn glass_motion_duration(duration: Duration, reduce_motion: bool) -> Duration {
-    if reduce_motion {
-        Duration::ZERO
-    } else {
-        duration
-    }
-}
-
 /// The specular rim of glass, drawn as a 1 px inset shadow along the top edge.
 pub fn glass_highlight() -> Hsla {
     hsla(0., 0., 1., GLASS_HIGHLIGHT_OPACITY)
-}
-
-/// The shadow of glass that floats over content, like the composer: a wide soft drop and a tight
-/// contact shadow.
-pub fn glass_floating_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.18))
-            .blur_radius(px(24.))
-            .spread_radius(px(-4.)),
-        BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.12))
-            .blur_radius(px(6.))
-            .spread_radius(px(-2.)),
-    ]
 }
 
 /// The fills of a control on glass: a translucent fill with a hairline edge. With Reduce
@@ -190,47 +156,9 @@ mod tests {
     }
 
     #[test]
-    fn floating_glass_casts_a_wide_and_a_contact_shadow() {
-        let shadows = glass_floating_shadow();
-        let described = shadows
-            .iter()
-            .map(|shadow| {
-                (
-                    shadow.offset.y,
-                    shadow.blur_radius,
-                    shadow.spread_radius,
-                    shadow.color.a,
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            described,
-            [
-                (px(8.), px(24.), px(-4.), 0.18),
-                (px(2.), px(6.), px(-2.), 0.12)
-            ]
-        );
-        assert!(shadows.iter().all(|shadow| !shadow.inset));
-    }
-
-    #[test]
     fn text_reads_at_fifteen_with_room_between_lines() {
         assert_eq!(GLASS_TEXT_SIZE, px(15.));
         assert_eq!(GLASS_TEXT_SIZE * GLASS_LINE_HEIGHT, px(22.5));
-    }
-
-    #[test]
-    fn reduce_motion_makes_glass_motion_instant() {
-        assert_eq!(GLASS_MOTION_SHORT, Duration::from_millis(120));
-        assert_eq!(GLASS_MOTION_LONG, Duration::from_millis(220));
-        assert_eq!(
-            glass_motion_duration(GLASS_MOTION_LONG, false),
-            GLASS_MOTION_LONG
-        );
-        assert_eq!(
-            glass_motion_duration(GLASS_MOTION_LONG, true),
-            Duration::ZERO
-        );
     }
 }
 

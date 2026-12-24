@@ -6,8 +6,8 @@ use editor::Editor;
 use fs::RealFs;
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, TestAppContext,
-    VisualTestContext, Window,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render,
+    SharedString, TestAppContext, VisualTestContext, Window,
 };
 use project::Project;
 use project::git_store::Repository;
@@ -364,6 +364,20 @@ impl Scenario {
             let focus_handle = tab.focus_handle(cx);
             window.focus(&focus_handle, cx);
         });
+        self.cx.run_until_parked();
+    }
+
+    fn activate_log(&mut self) {
+        let item = self
+            .workspace
+            .read_with(&self.cx, |workspace, cx| {
+                workspace.items_of_type::<LogItem>(cx).next()
+            })
+            .expect("the log item is open");
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                workspace.activate_item(&item, true, true, window, cx);
+            });
         self.cx.run_until_parked();
     }
 
@@ -1540,6 +1554,76 @@ async fn a_diff_of_two_selected_commits_starts_before_the_older_one(cx: &mut Tes
     scenario.double_click("CHANGE_ROW-a.txt").await;
 
     scenario.expect_diff_base("one\n").await;
+}
+
+#[gpui::test]
+async fn a_file_opened_while_its_commits_load_shows_those_commits(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "a.txt", "one\n");
+    write(&repository, "b.txt", "b one\n");
+    git(&repository, &["add", "--", "a.txt", "b.txt"]);
+    git(&repository, &["commit", "-q", "-m", "first"]);
+
+    write(&repository, "a.txt", "two\n");
+    write(&repository, "b.txt", "b two\n");
+    git(&repository, &["add", "--", "a.txt", "b.txt"]);
+    git(&repository, &["commit", "-q", "-m", "second"]);
+    let second = head(&repository);
+
+    write(&repository, "a.txt", "three\n");
+    write(&repository, "c.txt", "c three\n");
+    git(&repository, &["add", "--", "a.txt", "c.txt"]);
+    git(&repository, &["commit", "-q", "-m", "third"]);
+    let third = head(&repository);
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    scenario.click_commit(&third, Modifiers::none()).await;
+    scenario.click("CHANGE_ROW-a.txt", Modifiers::none()).await;
+
+    // Unlike a simulated click, this leaves no time for git to answer.
+    let click_at_once = |scenario: &mut Scenario, button, position, modifiers, click_count| {
+        scenario.cx.update(|window, cx| {
+            let down = MouseDownEvent {
+                position,
+                modifiers,
+                button,
+                click_count,
+                first_mouse: false,
+            };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent {
+                position,
+                modifiers,
+                button,
+                click_count,
+            };
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    };
+    let (left, right) = (MouseButton::Left, MouseButton::Right);
+    let none = Modifiers::none();
+
+    let second_row = scenario.center_of(&format!("COMMIT_ROW-{second}")).await;
+    let changed_file = scenario.center_of("CHANGE_ROW-a.txt").await;
+    click_at_once(&mut scenario, left, second_row, Modifiers::shift(), 1);
+    click_at_once(&mut scenario, left, changed_file, none, 1);
+    click_at_once(&mut scenario, left, changed_file, none, 2);
+
+    scenario.expect_diff_base("one\n").await;
+
+    scenario.activate_log();
+    let second_row = scenario.center_of(&format!("COMMIT_ROW-{second}")).await;
+    let changed_file = scenario.center_of("CHANGE_ROW-b.txt").await;
+    click_at_once(&mut scenario, left, second_row, none, 1);
+    click_at_once(&mut scenario, right, changed_file, none, 1);
+    scenario
+        .wait_for("the second commit's files", |scenario| {
+            scenario.bounds_center("CHANGE_ROW-c.txt").is_none()
+        })
+        .await;
+    scenario.choose("Show Diff").await;
+    scenario.expect_diff_base("b one\n").await;
 }
 
 #[gpui::test]

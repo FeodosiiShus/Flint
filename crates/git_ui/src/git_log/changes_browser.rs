@@ -3,32 +3,29 @@ mod model;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
 use git::Oid;
-use git::repository::CommitData;
+use git::repository::{CommitData, RepoPath};
 use git::status::{DiffTreeType, TreeDiff, TreeDiffStatus};
 use gpui::{
-    Anchor, AnyElement, App, AsyncApp, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, ScrollWheelEvent,
-    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions,
-    anchored, deferred, px, uniform_list,
+    Anchor, AnyElement, AnyWindowHandle, App, AsyncApp, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
+    ScrollStrategy, ScrollWheelEvent, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, actions, anchored, deferred, px, uniform_list,
 };
 use project::git_store::{CommitDataState, Repository};
-use ui::{
-    CommonAnimationExt as _, ContextMenu, IconButton, IconButtonShape, PopoverMenu, Tooltip,
-    prelude::*,
-};
+use ui::{ContextMenu, IconButton, IconButtonShape, LoadingGate, PopoverMenu, Tooltip, prelude::*};
+use util::ResultExt as _;
 use workspace::Workspace;
 
 use self::model::{
     Change, ChangeKind, ChangesData, ChangesState, CommitChanges, NodeKind, StatusAction, TreeNode,
     TreeRow, affected_paths, all_container_ids, ancestors_of, build_tree, changes_state,
-    default_expanded, find_node, flatten, ids_of_changes, merge_parent_changes, parent_label,
-    status_text,
+    default_expanded, find_node, flatten, ids_of_changes, ids_of_path, merge_parent_changes,
+    parent_label, status_text,
 };
 use super::properties::{LogAppProperties, LogTabProperties};
 use crate::commit_view::CommitView;
@@ -47,8 +44,6 @@ actions!(
 const KEY_CONTEXT: &str = "GitLogChanges";
 const TREE_KEY_CONTEXT: &str = "GitLogChangesTree menu";
 const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const LOADING_TEXT: &str = "Loading…";
-const LOADING_DELAY: Duration = Duration::from_millis(300);
 const ROW_HEIGHT: Pixels = px(24.);
 const TREE_LEFT_INSET: Pixels = px(12.);
 const TREE_INDENT: Pixels = px(18.);
@@ -66,6 +61,13 @@ const INACTIVE_SELECTION_OPACITY: f32 = 0.5;
 pub(crate) enum ChangesBrowserEvent {
     TabPropertiesChanged(LogTabProperties),
     AppPropertiesChanged(LogAppProperties),
+}
+
+/// What the user asked for a file whose commits were still being read.
+struct AfterLoad {
+    path: Option<RepoPath>,
+    window: AnyWindowHandle,
+    action: fn(&mut ChangesBrowser, &mut Window, &mut Context<ChangesBrowser>),
 }
 
 pub(crate) struct ChangesBrowser {
@@ -87,10 +89,9 @@ pub(crate) struct ChangesBrowser {
     expanded: HashSet<SharedString>,
     selection: Vec<SharedString>,
     selection_anchor: Option<SharedString>,
-    loading: bool,
-    loading_visible: bool,
+    loading: LoadingGate,
+    after_load: Option<AfterLoad>,
     _load_task: Task<()>,
-    _loading_indicator_task: Task<()>,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
 }
 
@@ -119,10 +120,9 @@ impl ChangesBrowser {
             expanded: HashSet::default(),
             selection: Vec::new(),
             selection_anchor: None,
-            loading: false,
-            loading_visible: false,
+            loading: LoadingGate::new(),
+            after_load: None,
             _load_task: Task::ready(()),
-            _loading_indicator_task: Task::ready(()),
             context_menu: None,
         }
     }
@@ -145,9 +145,18 @@ impl ChangesBrowser {
         self.repository = repository;
         self.commits = commits;
         self.show_anyway = false;
+        if !same_repository {
+            self.clear(ChangesState::Empty, cx);
+        }
+        self.load(cx);
+    }
+
+    fn clear(&mut self, state: ChangesState, cx: &mut Context<Self>) {
         self.loaded.clear();
         self.parent_labels.clear();
-        self.load(cx);
+        self.range_base = None;
+        self.state = state;
+        self.rebuild(true, cx);
     }
 
     pub(crate) fn set_properties(
@@ -189,6 +198,15 @@ impl ChangesBrowser {
         let Some(repository) = self.repository.as_ref() else {
             return;
         };
+        if self.loading.is_loading() {
+            let path = self
+                .selected_changes()
+                .into_iter()
+                .next()
+                .map(|change| change.path);
+            self.run_after_load(path, Self::show_diff, window);
+            return;
+        }
         let Some((change, group)) = self.first_change_with_group() else {
             return;
         };
@@ -218,8 +236,23 @@ impl ChangesBrowser {
         }
     }
 
+    /// Until the selected commits are read, the files of those selected before stay on screen, and
+    /// their commits are not the ones to act on.
+    fn run_after_load(
+        &mut self,
+        path: Option<RepoPath>,
+        action: fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &Window,
+    ) {
+        self.after_load = Some(AfterLoad {
+            path,
+            window: window.window_handle(),
+            action,
+        });
+    }
+
     fn first_change_with_group(&self) -> Option<(Change, Option<SharedString>)> {
-        let candidates: Vec<&SharedString> = if self.selected_changes().is_empty() {
+        let candidates: Vec<&SharedString> = if self.selection.is_empty() {
             self.tree.iter().map(|node| &node.id).collect()
         } else {
             self.selection.iter().collect()
@@ -254,7 +287,10 @@ impl ChangesBrowser {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.context_menu = None;
-        self.range_base = None;
+        self.after_load = None;
+        self.selection.clear();
+        self.selection_anchor = None;
+        cx.notify();
         let repository = self
             .repository
             .as_ref()
@@ -262,33 +298,16 @@ impl ChangesBrowser {
             .map(Entity::downgrade);
         let Some(repository) = repository else {
             self._load_task = Task::ready(());
-            self._loading_indicator_task = Task::ready(());
-            self.loading = false;
-            self.loading_visible = false;
-            self.state = ChangesState::Changes(ChangesData::default());
-            self.rebuild(true, cx);
+            self.loading.set_loading(false, cx);
+            self.clear(ChangesState::Changes(ChangesData::default()), cx);
             return;
         };
-        self.state = ChangesState::Empty;
-        self.loading = true;
-        self.loading_visible = false;
-        self.rebuild(true, cx);
-        self._loading_indicator_task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOADING_DELAY).await;
-            this.update(cx, |this, cx| {
-                if this.loading {
-                    this.loading_visible = true;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
+        self.loading.set_loading(true, cx);
         let commits = self.commits.clone();
         self._load_task = cx.spawn(async move |this, cx| {
             let result = load_commit_changes(repository, commits, cx).await;
-            this.update(cx, |this, cx| {
-                this.loading = false;
-                this.loading_visible = false;
+            let after_load = this.update(cx, |this, cx| {
+                this.loading.set_loading(false, cx);
                 match result {
                     Ok((loaded, parent_labels, range_base)) => {
                         this.loaded = loaded;
@@ -296,15 +315,44 @@ impl ChangesBrowser {
                         this.range_base = range_base;
                         this.state =
                             changes_state(&this.loaded, &this.parent_labels, this.show_anyway);
+                        let selected = this
+                            .selection
+                            .iter()
+                            .flat_map(|id| this.selection_paths(id))
+                            .collect::<Vec<_>>();
+                        let anchor = this
+                            .selection_anchor
+                            .clone()
+                            .and_then(|id| this.selection_paths(&id).into_iter().next());
+                        this.rebuild(true, cx);
+                        this.restore_selection(selected, anchor, cx);
                     }
                     Err(error) => {
                         log::error!("error loading changes of the selected commits: {error:#}");
-                        this.state = ChangesState::Error;
+                        this.clear(ChangesState::Error, cx);
                     }
                 }
-                this.rebuild(true, cx);
-            })
-            .ok();
+                let after_load = this.after_load.take()?;
+                if let Some(path) = after_load.path.as_ref() {
+                    let mut ids = Vec::new();
+                    ids_of_path(&this.tree, path, &mut ids);
+                    let id = ids.into_iter().next()?;
+                    this.selection = vec![id.clone()];
+                    this.selection_anchor = Some(id);
+                } else {
+                    this.selection.clear();
+                    this.selection_anchor = None;
+                }
+                Some(after_load)
+            });
+            if let Ok(Some(AfterLoad { window, action, .. })) = after_load {
+                window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| action(this, window, cx))
+                    })
+                    .flatten()
+                    .log_err();
+            }
         });
     }
 
@@ -319,6 +367,44 @@ impl ChangesBrowser {
                     .map(|name| name.to_string_lossy().to_string())
             })
             .unwrap_or_default()
+    }
+
+    fn selection_paths(&self, id: &SharedString) -> Vec<(RepoPath, Option<SharedString>)> {
+        let Some(node) = find_node(&self.tree, id) else {
+            return Vec::new();
+        };
+        let previous_id = matches!(node.kind, NodeKind::Change { .. }).then(|| id.clone());
+        let mut changes = Vec::new();
+        node.changes(&mut changes);
+        changes
+            .into_iter()
+            .map(|change| (change.path, previous_id.clone()))
+            .collect()
+    }
+
+    fn restore_selection(
+        &mut self,
+        selected: Vec<(RepoPath, Option<SharedString>)>,
+        anchor: Option<(RepoPath, Option<SharedString>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection.clear();
+        self.selection_anchor = None;
+        for (path, previous_id) in selected {
+            let mut ids = Vec::new();
+            ids_of_path(&self.tree, &path, &mut ids);
+            if let Some(id) = ids.into_iter().next().or(previous_id)
+                && !self.selection.contains(&id)
+            {
+                self.selection.push(id);
+            }
+        }
+        if let Some((path, previous_id)) = anchor {
+            let mut ids = Vec::new();
+            ids_of_path(&self.tree, &path, &mut ids);
+            self.selection_anchor = ids.into_iter().next().or(previous_id);
+        }
+        cx.notify();
     }
 
     fn rebuild(&mut self, reset_tree_state: bool, cx: &mut Context<Self>) {
@@ -381,6 +467,11 @@ impl ChangesBrowser {
         let Some(repository) = self.repository.as_ref() else {
             return;
         };
+        if self.loading.is_loading() {
+            let path = change.path.clone();
+            self.run_after_load(Some(path), Self::show_history, window);
+            return;
+        }
         let repository_id = repository.read(cx).id;
         let log_source = crate::git_graph::path_history_source(
             change.commit.to_string().into(),
@@ -570,6 +661,9 @@ impl ChangesBrowser {
             if row.has_children {
                 self.set_node_expanded(&row.id, !row.expanded, cx);
             } else {
+                self.selection = vec![id.clone()];
+                self.selection_anchor = Some(id.clone());
+                cx.notify();
                 self.show_diff(window, cx);
             }
             return;
@@ -825,7 +919,7 @@ impl ChangesBrowser {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.rows.is_empty() || self.loading_visible {
+        if !self.rows.is_empty() || self.loading.is_loading() {
             return None;
         }
         let status = status_text(
@@ -857,25 +951,6 @@ impl ChangesBrowser {
                 .child(div().flex_1())
                 .into_any_element(),
         )
-    }
-
-    fn render_loading(&self) -> Option<AnyElement> {
-        self.loading_visible.then(|| {
-            h_flex()
-                .absolute()
-                .size_full()
-                .justify_center()
-                .items_center()
-                .gap_1()
-                .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .size(IconSize::Medium)
-                        .color(Color::Muted)
-                        .with_rotate_animation(2),
-                )
-                .child(Label::new(LOADING_TEXT).color(Color::Muted))
-                .into_any_element()
-        })
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -924,7 +999,7 @@ impl ChangesBrowser {
                 )
             })
             .children(self.render_status(cx))
-            .children(self.render_loading())
+            .children(super::render_loading(&self.loading))
     }
 
     fn render_rows(
@@ -1465,6 +1540,77 @@ mod tests {
                 path
             ))
         );
+    }
+
+    #[gpui::test]
+    async fn the_changes_stay_until_those_of_the_next_commit_are_loaded(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            editor::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        for root in ["/first", "/second"] {
+            fs.insert_tree(
+                Path::new(root),
+                serde_json::json!({ ".git": {}, "file.txt": "content" }),
+            )
+            .await;
+            fs.set_commit_data(&Path::new(root).join(".git"), [history_commit(8, &[])]);
+        }
+        let roots = [Path::new("/first"), Path::new("/second")];
+        let project = project::Project::test(fs.clone(), roots, cx).await;
+        cx.run_until_parked();
+        let repositories: Vec<_> = project.read_with(cx, |project, cx| {
+            project.repositories(cx).values().cloned().collect()
+        });
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let browser = cx
+            .new_window_entity(|window, cx| ChangesBrowser::new(workspace.downgrade(), window, cx));
+        let show_change = |browser: &mut ChangesBrowser| {
+            browser.tree = vec![TreeNode {
+                id: "change".into(),
+                kind: NodeKind::Change {
+                    change: Change {
+                        path: git::repository::repo_path("file.txt"),
+                        kind: ChangeKind::Modified,
+                        commit: oid(7),
+                    },
+                    name: "file.txt".into(),
+                    parent_path: None,
+                },
+                children: Vec::new(),
+            }];
+            browser.rows = flatten(&browser.tree, &browser.expanded);
+            assert_eq!(browser.rows.len(), 1);
+        };
+
+        browser.update(cx, |browser, cx| {
+            browser.repository = Some(repositories[0].clone());
+            show_change(browser);
+            browser.set_commits(Some(repositories[0].clone()), vec![oid(8)], cx);
+            assert_eq!(
+                browser.rows.len(),
+                1,
+                "the tree does not go blank for a moment"
+            );
+            assert!(browser.loading.is_loading());
+        });
+        cx.run_until_parked();
+        browser.update(cx, |browser, cx| {
+            assert!(!browser.loading.is_loading());
+            assert!(browser.rows.is_empty(), "the commit has no changes");
+
+            show_change(browser);
+            browser.set_commits(Some(repositories[1].clone()), vec![oid(8)], cx);
+            assert!(
+                browser.rows.is_empty(),
+                "files of another repository are not kept"
+            );
+        });
     }
 
     #[gpui::test]

@@ -1,30 +1,4 @@
 use super::*;
-use gpui::point;
-use std::time::Duration;
-
-macro_rules! motion_case {
-    ($name:ident, $millis:expr, $reduce:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            let duration = Duration::from_millis($millis);
-            assert_eq!(
-                glass_motion_duration(duration, $reduce),
-                Duration::from_millis($expected)
-            );
-        }
-    };
-}
-
-motion_case!(motion_zero_normal, 0, false, 0);
-motion_case!(motion_zero_reduced, 0, true, 0);
-motion_case!(motion_one_ms_normal, 1, false, 1);
-motion_case!(motion_one_ms_reduced, 1, true, 0);
-motion_case!(motion_short_normal, 120, false, 120);
-motion_case!(motion_short_reduced, 120, true, 0);
-motion_case!(motion_long_normal, 220, false, 220);
-motion_case!(motion_long_reduced, 220, true, 0);
-motion_case!(motion_hour_normal, 3_600_000, false, 3_600_000);
-motion_case!(motion_hour_reduced, 3_600_000, true, 0);
 
 #[test]
 fn glass_highlight_is_an_eight_percent_white_inset() {
@@ -50,11 +24,6 @@ glass_radius_case!(glass_radius_medium_is_eight, GLASS_RADIUS_MEDIUM, 8.);
 glass_radius_case!(glass_radius_large_is_twelve, GLASS_RADIUS_LARGE, 12.);
 glass_radius_case!(glass_radius_xlarge_is_sixteen, GLASS_RADIUS_XLARGE, 16.);
 glass_radius_case!(glass_bar_blur_is_twenty, GLASS_BLUR_RADIUS, 20.);
-glass_radius_case!(
-    glass_composer_blur_is_twenty_four,
-    GLASS_COMPOSER_BLUR_RADIUS,
-    24.
-);
 glass_radius_case!(glass_text_size_is_fifteen, GLASS_TEXT_SIZE, 15.);
 
 #[test]
@@ -69,26 +38,6 @@ fn glass_radii_are_strictly_ordered() {
     for pair in radii.windows(2) {
         assert!(pair[0] < pair[1]);
     }
-}
-
-#[test]
-fn glass_composer_blurs_four_pixels_more_than_a_bar() {
-    assert_eq!(GLASS_COMPOSER_BLUR_RADIUS - GLASS_BLUR_RADIUS, px(4.));
-}
-
-#[test]
-fn glass_motion_short_is_120_ms() {
-    assert_eq!(GLASS_MOTION_SHORT, Duration::from_millis(120));
-}
-
-#[test]
-fn glass_motion_long_is_220_ms() {
-    assert_eq!(GLASS_MOTION_LONG, Duration::from_millis(220));
-}
-
-#[test]
-fn glass_motion_long_is_slower_than_short() {
-    assert!(GLASS_MOTION_LONG > GLASS_MOTION_SHORT);
 }
 
 #[test]
@@ -128,29 +77,6 @@ fn light_glass_controls_keep_the_alpha_ladder() {
 fn light_glass_hairline_is_black_and_dark_glass_hairline_is_white() {
     assert_eq!(ToolbarWidgetColors::glass(true).hairline.l, 0.);
     assert_eq!(ToolbarWidgetColors::glass(false).hairline.l, 1.);
-}
-
-#[test]
-fn hero_glass_floating_shadow_has_two_non_inset_layers() {
-    let shadows = glass_floating_shadow();
-    assert_eq!(shadows.len(), 2);
-    assert!(shadows.iter().all(|shadow| !shadow.inset));
-    assert_eq!(shadows[0].offset, point(px(0.), px(8.)));
-    assert_eq!(shadows[0].blur_radius, px(24.));
-    assert_eq!(shadows[0].spread_radius, px(-4.));
-    assert_eq!(shadows[0].color.a, 0.18);
-    assert_eq!(shadows[1].offset, point(px(0.), px(2.)));
-    assert_eq!(shadows[1].blur_radius, px(6.));
-    assert_eq!(shadows[1].spread_radius, px(-2.));
-    assert_eq!(shadows[1].color.a, 0.12);
-}
-
-#[test]
-fn glass_floating_shadow_contact_layer_is_tighter_than_the_drop() {
-    let shadows = glass_floating_shadow();
-    assert!(shadows[0].offset.y > shadows[1].offset.y);
-    assert!(shadows[0].blur_radius > shadows[1].blur_radius);
-    assert!(shadows[0].color.a > shadows[1].color.a);
 }
 
 #[test]

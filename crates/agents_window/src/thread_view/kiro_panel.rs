@@ -5,22 +5,25 @@
 use gpui::{AnyElement, App, Context, Focusable as _, SharedString, Window};
 use serde_json::json;
 use ui::{
-    CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, ToggleState, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, SwitchLabelPosition, ToggleState,
+    Tooltip, prelude::*,
 };
+use util::ResultExt as _;
 
-use super::ThreadView;
+use super::{composer::ComposerArea, named};
 use crate::{
     harness::Harness,
+    open_in_editor,
     thread::{
-        PendingPermission, ThreadEntry,
-        kiro::{self, ConsentScope, KiroTab, McpState},
+        ThreadEntry,
+        kiro::{self, KiroTab, McpState},
     },
 };
 
 /// How much of a user message a rewind row shows.
 const REWIND_PREVIEW_CHARS: usize = 120;
 
-impl ThreadView {
+impl ComposerArea {
     fn is_kiro(&self, cx: &App) -> bool {
         self.thread.read(cx).harness == Harness::KiroCli
     }
@@ -33,7 +36,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.is_kiro(cx) || text.trim() != "/chat" {
+        if !self.is_kiro(cx) || !matches!(text.trim(), "/chat" | "/resume") {
             return false;
         }
         if self.thread.read(cx).can_resume() {
@@ -59,13 +62,20 @@ impl ThreadView {
         if files.is_empty() {
             return;
         }
-        match workspace::AppState::try_global(cx) {
-            Some(app_state) => {
-                workspace::open_paths(&files, app_state, workspace::OpenOptions::default(), cx)
-                    .detach_and_log_err(cx)
-            }
-            None => log::error!("no app state to open {} files", files.len()),
-        }
+        let open = open_in_editor::open_behind(files, cx);
+        self.thread.update(cx, |_, cx| {
+            cx.spawn(async move |thread, cx| {
+                if let Err(error) = open.await {
+                    thread
+                        .update(cx, |thread, cx| {
+                            thread.push_notice(format!("Could not open the file: {error:#}"), true);
+                            cx.notify();
+                        })
+                        .log_err();
+                }
+            })
+            .detach();
+        });
     }
 
     pub(super) fn open_kiro_tab(&mut self, tab: KiroTab, cx: &mut Context<Self>) {
@@ -109,55 +119,44 @@ impl ThreadView {
         thread.kiro()?;
         let open = self.kiro_tab.is_some();
         Some(
-            IconButton::new("kiro-panel-toggle", IconName::Settings)
-                .icon_size(IconSize::Small)
-                .icon_color(if open { Color::Accent } else { Color::Muted })
-                .toggle_state(open)
-                .tooltip(Tooltip::text(
-                    "Context, MCP servers, tools, hooks, steering, knowledge and rewind",
-                ))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_kiro_panel(cx)))
-                .into_any_element(),
+            named(
+                "kiro-panel-toggle",
+                IconButton::new("kiro-panel-toggle", IconName::Settings)
+                    .icon_size(IconSize::Small)
+                    .icon_color(if open { Color::Accent } else { Color::Muted })
+                    .toggle_state(open)
+                    .tooltip(Tooltip::text(
+                        "Context, MCP servers, tools, hooks, steering, knowledge and rewind",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_kiro_panel(cx))),
+            )
+            .into_any_element(),
         )
     }
 
-    /// What runs in the background of a Kiro turn: compaction, and the
-    /// messages waiting to join it.
+    /// What else Kiro does with the conversation: compaction.
     pub(super) fn render_kiro_status(&self, cx: &App) -> Option<AnyElement> {
         let kiro = self.thread.read(cx).kiro()?;
-        if !kiro.compacting && kiro.queued_steering.is_empty() {
-            return None;
-        }
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if kiro.compacting {
-            rows.push(status_row(
-                IconName::ArrowCircle,
-                "Compacting the conversation…".into(),
-            ));
-        }
-        for (_, content) in &kiro.queued_steering {
-            rows.push(status_row(
-                IconName::ListTodo,
-                format!("Joins the running turn: {content}").into(),
-            ));
-        }
-        Some(v_flex().gap_0p5().px_1().children(rows).into_any_element())
+        kiro.compacting
+            .then(|| status_row(IconName::ArrowCircle, "Compacting the conversation…".into()))
     }
 
-    pub(super) fn render_kiro_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let tab = self.kiro_tab?;
+    pub(super) fn render_kiro_panel(&self, tab: KiroTab, cx: &Context<Self>) -> Option<AnyElement> {
         self.thread.read(cx).kiro()?;
         let tabs = KiroTab::ALL
             .into_iter()
             .map(|each| {
-                Button::new(
-                    SharedString::from(format!("kiro-tab-{}", each.label())),
-                    each.label(),
+                named(
+                    format!("kiro-tab-{}", each.label()),
+                    Button::new(
+                        SharedString::from(format!("kiro-tab-{}", each.label())),
+                        each.label(),
+                    )
+                    .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::Compact)
+                    .toggle_state(each == tab)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_kiro_tab(each, cx))),
                 )
-                .style(ButtonStyle::Subtle)
-                .size(ButtonSize::Compact)
-                .toggle_state(each == tab)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_kiro_tab(each, cx)))
             })
             .collect::<Vec<_>>();
         let body = match tab {
@@ -170,30 +169,34 @@ impl ThreadView {
             KiroTab::Rewind => self.render_kiro_rewind(cx),
         };
         Some(
-            v_flex()
+            crate::floating_card(cx)
                 .id("kiro-panel")
-                .popup_surface(cx)
-                .w_full()
+                .min_h_0()
                 .p_2()
                 .gap_2()
                 .child(
                     h_flex()
+                        .flex_none()
                         .gap_0p5()
                         .child(h_flex().flex_1().flex_wrap().gap_0p5().children(tabs))
-                        .child(
+                        .child(named(
+                            "kiro-panel-close",
                             CloseButton::new("kiro-panel-close", CloseButtonSize::Header)
                                 .aria_label("Close the Kiro panel")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.kiro_tab = None;
                                     cx.notify();
                                 })),
-                        ),
+                        )),
                 )
                 .child(
                     v_flex()
                         .id("kiro-panel-body")
-                        .max_h(rems(18.))
+                        .debug_selector(|| "kiro-panel-body".into())
+                        .h(rems(18.))
+                        .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(&self.harness_panel_scroll)
                         .gap_1()
                         .child(body),
                 )
@@ -277,12 +280,13 @@ impl ThreadView {
                         .when(!rule.matched, |row| {
                             row.child(
                                 Label::new("matches no file")
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Warning),
                             )
                         })
                         .child(div().flex_1())
-                        .child(
+                        .child(named(
+                            format!("kiro-context-remove-{index}"),
                             IconButton::new(("kiro-context-remove", index), IconName::Trash)
                                 .icon_size(IconSize::Small)
                                 .icon_color(Color::Muted)
@@ -296,7 +300,7 @@ impl ThreadView {
                                         )
                                     });
                                 })),
-                        )
+                        ))
                         .into_any_element(),
                 );
             }
@@ -307,15 +311,17 @@ impl ThreadView {
             h_flex()
                 .gap_1()
                 .pt_1()
-                .child(
+                .child(named(
+                    "kiro-context-add",
                     Button::new("kiro-context-add", "Add path…")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prefill_composer("/context add ", window, cx)
                         })),
-                )
-                .child(
+                ))
+                .child(named(
+                    "kiro-context-clear",
                     Button::new("kiro-context-clear", "Clear added paths")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -324,8 +330,9 @@ impl ThreadView {
                                 thread.change_kiro_context(json!({"subcommand": "clear"}), cx)
                             })
                         })),
-                )
-                .child(
+                ))
+                .child(named(
+                    "kiro-context-compact",
                     Button::new("kiro-context-compact", "Compact")
                         .style(ButtonStyle::Filled)
                         .size(ButtonSize::Compact)
@@ -337,8 +344,9 @@ impl ThreadView {
                             this.thread
                                 .update(cx, |thread, cx| thread.compact_kiro(None, cx))
                         })),
-                )
-                .child(
+                ))
+                .child(named(
+                    "kiro-context-compact-with",
                     Button::new("kiro-context-compact-with", "Compact with instructions…")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -346,7 +354,7 @@ impl ThreadView {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prefill_composer("/compact ", window, cx)
                         })),
-                )
+                ))
                 .into_any_element(),
         );
         v_flex().gap_1().children(rows).into_any_element()
@@ -417,7 +425,8 @@ impl ThreadView {
                         .size(LabelSize::Small),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .child(named(
+                        format!("kiro-open-url-{index}"),
                         Button::new(("kiro-open-url", index), "Open")
                             .style(ButtonStyle::Filled)
                             .size(ButtonSize::Compact)
@@ -428,8 +437,9 @@ impl ThreadView {
                                 this.thread
                                     .update(cx, |thread, cx| thread.dismiss_kiro_url(&url, cx));
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(named(
+                        format!("kiro-dismiss-url-{index}"),
                         Button::new(("kiro-dismiss-url", index), "Dismiss")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
@@ -438,7 +448,7 @@ impl ThreadView {
                                 this.thread
                                     .update(cx, |thread, cx| thread.dismiss_kiro_url(&url, cx));
                             })),
-                    )
+                    ))
                     .into_any_element(),
             );
         }
@@ -451,20 +461,24 @@ impl ThreadView {
             return div().into_any_element();
         };
         let mut rows: Vec<AnyElement> = vec![
-            Switch::new(
+            named(
                 "kiro-trust-all",
-                if kiro.trust_all_tools {
-                    ToggleState::Selected
-                } else {
-                    ToggleState::Unselected
-                },
+                Switch::new(
+                    "kiro-trust-all",
+                    if kiro.trust_all_tools {
+                        ToggleState::Selected
+                    } else {
+                        ToggleState::Unselected
+                    },
+                )
+                .label("Trust all tools for this session (/tools trust-all, needs Autopilot)")
+                .label_position(SwitchLabelPosition::End)
+                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                    let trust = *state == ToggleState::Selected;
+                    this.thread
+                        .update(cx, |thread, cx| thread.set_trust_all_tools(trust, cx));
+                })),
             )
-            .label("Trust all tools for this session (/tools trust-all)")
-            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                let trust = *state == ToggleState::Selected;
-                this.thread
-                    .update(cx, |thread, cx| thread.set_trust_all_tools(trust, cx));
-            }))
             .into_any_element(),
         ];
         if !kiro.tool_tags.is_empty() {
@@ -506,21 +520,27 @@ impl ThreadView {
         }
         for (option_id, name, is_on, other) in settings {
             rows.push(
-                Switch::new(
-                    SharedString::from(format!("kiro-setting-{option_id}")),
-                    if is_on {
-                        ToggleState::Selected
-                    } else {
-                        ToggleState::Unselected
-                    },
+                named(
+                    format!("kiro-setting-{option_id}"),
+                    Switch::new(
+                        SharedString::from(format!("kiro-setting-{option_id}")),
+                        if is_on {
+                            ToggleState::Selected
+                        } else {
+                            ToggleState::Unselected
+                        },
+                    )
+                    .label(name)
+                    .label_position(SwitchLabelPosition::End)
+                    .on_click(cx.listener(
+                        move |this, _: &ToggleState, _, cx| {
+                            let option_id = option_id.clone();
+                            let value = other.clone();
+                            this.thread
+                                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx));
+                        },
+                    )),
                 )
-                .label(name)
-                .on_click(cx.listener(move |this, _: &ToggleState, _, cx| {
-                    let option_id = option_id.clone();
-                    let value = other.clone();
-                    this.thread
-                        .update(cx, |thread, cx| thread.set_option(&option_id, value, cx));
-                }))
                 .into_any_element(),
             );
         }
@@ -554,14 +574,17 @@ impl ThreadView {
             rows.push(value_row(hook.name.clone(), detail.join(" · ").into()));
         }
         rows.push(
-            Button::new("kiro-hooks-refresh", "Refresh")
-                .style(ButtonStyle::Subtle)
-                .size(ButtonSize::Compact)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.thread
-                        .update(cx, |thread, cx| thread.refresh_kiro_hooks(false, cx))
-                }))
-                .into_any_element(),
+            named(
+                "kiro-hooks-refresh",
+                Button::new("kiro-hooks-refresh", "Refresh")
+                    .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::Compact)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.thread
+                            .update(cx, |thread, cx| thread.refresh_kiro_hooks(false, cx))
+                    })),
+            )
+            .into_any_element(),
         );
         v_flex().gap_1().children(rows).into_any_element()
     }
@@ -595,14 +618,17 @@ impl ThreadView {
         for (index, prompt) in kiro.prompts.iter().enumerate() {
             let invocation = format!("{} ", prompt.invocation());
             rows.push(
-                Button::new(("kiro-prompt", index), prompt.invocation())
-                    .style(ButtonStyle::Subtle)
-                    .size(ButtonSize::Compact)
-                    .tooltip(Tooltip::text(prompt.description.clone()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.prefill_composer(&invocation, window, cx)
-                    }))
-                    .into_any_element(),
+                named(
+                    format!("kiro-prompt-{index}"),
+                    Button::new(("kiro-prompt", index), prompt.invocation())
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Compact)
+                        .tooltip(Tooltip::text(prompt.description.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.prefill_composer(&invocation, window, cx)
+                        })),
+                )
+                .into_any_element(),
             );
         }
         v_flex().gap_1().children(rows).into_any_element()
@@ -614,11 +640,24 @@ impl ThreadView {
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         match &kiro.knowledge {
-            None => rows.push(muted("Loading the knowledge bases…")),
-            Some(entries) if entries.is_empty() => rows.push(muted(
+            None if self.harness_panel_loading.placeholder_visible() => {
+                rows.push(muted("Loading the knowledge bases…"))
+            }
+            None => {}
+            Some(Err(error)) => rows.push(
+                div()
+                    .debug_selector(|| "kiro-knowledge-error".into())
+                    .child(
+                        Label::new(error.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Error),
+                    )
+                    .into_any_element(),
+            ),
+            Some(Ok(entries)) if entries.is_empty() => rows.push(muted(
                 "No knowledge bases. Add a folder to let Kiro search it.",
             )),
-            Some(entries) => {
+            Some(Ok(entries)) => {
                 for (index, entry) in entries.iter().enumerate() {
                     let name = entry.name.clone();
                     rows.push(
@@ -631,7 +670,8 @@ impl ThreadView {
                                     .color(Color::Muted)
                             }))
                             .child(div().flex_1())
-                            .child(
+                            .child(named(
+                                format!("kiro-knowledge-remove-{index}"),
                                 IconButton::new(("kiro-knowledge-remove", index), IconName::Trash)
                                     .icon_size(IconSize::Small)
                                     .icon_color(Color::Muted)
@@ -642,7 +682,7 @@ impl ThreadView {
                                             thread.run_kiro_knowledge_command(&command, cx)
                                         });
                                     })),
-                            )
+                            ))
                             .into_any_element(),
                     );
                 }
@@ -652,7 +692,8 @@ impl ThreadView {
             h_flex()
                 .gap_1()
                 .pt_1()
-                .child(
+                .child(named(
+                    "kiro-knowledge-add",
                     Button::new("kiro-knowledge-add", "Add…")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -660,8 +701,9 @@ impl ThreadView {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prefill_composer("/knowledge add ", window, cx)
                         })),
-                )
-                .child(
+                ))
+                .child(named(
+                    "kiro-knowledge-clear",
                     Button::new("kiro-knowledge-clear", "Clear all")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -670,8 +712,9 @@ impl ThreadView {
                                 thread.run_kiro_knowledge_command("clear", cx)
                             })
                         })),
-                )
-                .child(
+                ))
+                .child(named(
+                    "kiro-knowledge-refresh",
                     Button::new("kiro-knowledge-refresh", "Refresh")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -679,7 +722,7 @@ impl ThreadView {
                             this.thread
                                 .update(cx, |thread, cx| thread.refresh_kiro_knowledge(cx))
                         })),
-                )
+                ))
                 .into_any_element(),
         );
         v_flex().gap_1().children(rows).into_any_element()
@@ -713,7 +756,8 @@ impl ThreadView {
                             .min_w_0()
                             .child(Label::new(preview).size(LabelSize::Small).truncate()),
                     )
-                    .child(
+                    .child(named(
+                        format!("kiro-rewind-{index}"),
                         Button::new(("kiro-rewind", index), "Rewind here")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
@@ -725,7 +769,7 @@ impl ThreadView {
                                 this.thread
                                     .update(cx, |thread, cx| thread.rewind_kiro(index, cx));
                             })),
-                    )
+                    ))
                     .into_any_element(),
             );
         }
@@ -734,7 +778,8 @@ impl ThreadView {
             h_flex()
                 .gap_1()
                 .pt_1()
-                .child(
+                .child(named(
+                    "kiro-new-session",
                     Button::new("kiro-new-session", "New session")
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
@@ -744,9 +789,10 @@ impl ThreadView {
                             this.thread
                                 .update(cx, |thread, cx| thread.new_conversation(cx))
                         })),
-                )
+                ))
                 .when(thread.can_resume(), |row| {
-                    row.child(
+                    row.child(named(
+                        "kiro-past-sessions",
                         Button::new("kiro-past-sessions", "Past sessions…")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
@@ -754,84 +800,18 @@ impl ThreadView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.history_menu.show(window, cx)
                             })),
-                    )
+                    ))
                 })
                 .into_any_element(),
         );
         v_flex().gap_1().children(rows).into_any_element()
     }
-
-    /// What a Kiro permission covers, and how far its "always" answers
-    /// reach: this session, this workspace or every session of the user.
-    pub(super) fn render_kiro_consent(
-        &self,
-        index: usize,
-        permission: &PendingPermission,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let consent = permission.consent.as_ref()?;
-        let lasting = permission.options.iter().any(|option| {
-            matches!(
-                option.kind,
-                agent_client_protocol_schema::v1::PermissionOptionKind::AllowAlways
-                    | agent_client_protocol_schema::v1::PermissionOptionKind::RejectAlways
-            )
-        });
-        let subject = match (&consent.capability, &consent.resource) {
-            (Some(capability), Some(resource)) => Some(format!("{capability}: {resource}")),
-            (Some(capability), None) => Some(capability.to_string()),
-            (None, Some(resource)) => Some(resource.to_string()),
-            (None, None) => None,
-        };
-        let scope = self.kiro_consent_scope;
-        Some(
-            h_flex()
-                .gap_2()
-                .children(subject.map(|subject| {
-                    Label::new(subject)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate()
-                }))
-                .child(div().flex_1())
-                .when(lasting && consent.persistable, |row| {
-                    row.child(
-                        Button::new(
-                            ("kiro-consent-scope", index),
-                            format!("Always: {}", scope.label()),
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall))
-                        .tooltip(Tooltip::text(
-                            "Where an \"always\" answer is kept; click to change",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.kiro_consent_scope = next_scope(this.kiro_consent_scope);
-                            cx.notify();
-                        })),
-                    )
-                })
-                .into_any_element(),
-        )
-    }
-}
-
-fn next_scope(scope: ConsentScope) -> ConsentScope {
-    let index = ConsentScope::ALL
-        .iter()
-        .position(|each| *each == scope)
-        .unwrap_or(0);
-    ConsentScope::ALL
-        .get(index + 1)
-        .copied()
-        .unwrap_or(ConsentScope::Session)
 }
 
 fn heading(text: &'static str) -> AnyElement {
     div()
         .pt_1()
-        .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
+        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
         .into_any_element()
 }
 
@@ -871,14 +851,7 @@ mod tests {
     use serde_json::json;
 
     use crate::thread::ThreadOption;
-    use crate::thread::kiro::{self, Consent, Credits, KiroTab as Tab};
-
-    #[test]
-    fn the_consent_scope_cycles_through_session_workspace_and_user() {
-        assert_eq!(next_scope(ConsentScope::Session), ConsentScope::Workspace);
-        assert_eq!(next_scope(ConsentScope::Workspace), ConsentScope::User);
-        assert_eq!(next_scope(ConsentScope::User), ConsentScope::Session);
-    }
+    use crate::thread::kiro::{self, Consent, ConsentScope, Credits, KiroTab as Tab};
 
     #[test]
     fn kiro_tabs_keep_their_order() {
@@ -946,13 +919,6 @@ mod tests {
             ConsentScope::ALL.map(ConsentScope::label),
             ["for this session", "in this workspace", "for your user"]
         );
-    }
-
-    #[test]
-    fn cycling_consent_scope_three_times_returns_to_start() {
-        let start = ConsentScope::Workspace;
-        let twice = next_scope(next_scope(next_scope(start)));
-        assert_eq!(twice, start);
     }
 
     fn credits(value: f64, unit: &str, plural: &str) -> Credits {
@@ -1495,17 +1461,17 @@ mod tests {
     }
 
     #[test]
-    fn kiro_consent_prefers_resource_over_triggering_resource() {
+    fn kiro_consent_answers_for_the_part_kiro_asks_about() {
         let meta = json!({"kiro": {"consent": {
-            "resource": "direct",
-            "triggeringResource": "fallback",
+            "resource": "cd src && ls",
+            "triggeringResource": "ls",
             "persistableConsent": false
         }}})
         .as_object()
         .cloned()
         .unwrap_or_default();
         let consent = Consent::from_request_meta(Some(&meta)).expect("consent");
-        assert_eq!(consent.resource.as_deref(), Some("direct"));
+        assert_eq!(consent.resource.as_deref(), Some("ls"));
         assert!(!consent.persistable);
     }
 

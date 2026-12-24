@@ -1,12 +1,14 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     rc::Rc,
     sync::{
         Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -28,20 +30,42 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
+/// The code of the error for something the agent does not have, such as a deleted session.
+pub(crate) const RESOURCE_NOT_FOUND: i64 = -32002;
+
 /// How many lines of the agent's stderr are kept to explain why it stopped.
 const STDERR_LINES_KEPT: usize = 40;
 
 /// How long the agent may take to answer a request before the request fails,
-/// so that an agent that hangs does not leave the thread starting forever.
-/// Prompts and the rest wait as long as the agent works: a turn has no limit.
+/// so that an agent that hangs does not leave what waits on it stuck forever.
+/// A prompt and a message joining its turn wait as long as the turn lasts.
 fn request_timeout(method: &str) -> Option<Duration> {
-    match method {
-        "initialize" | "session/new" => Some(Duration::from_secs(60)),
-        // Replaying a long session takes a while.
-        "session/load" | "session/resume" => Some(Duration::from_secs(120)),
-        "session/list" | "_omp/usage" => Some(Duration::from_secs(20)),
-        _ => None,
-    }
+    let seconds = match method {
+        "session/prompt" | "_session/steering" | "_session/steer" => return None,
+        // The first prompt waits for the options chosen before it.
+        "session/set_config_option"
+        | "session/set_mode"
+        | "session/set_model"
+        | "session/list"
+        | "session/delete"
+        | "session/set_title"
+        | "_kiro/session/rename"
+        | "_omp/usage" => 20,
+        // Replaying or copying a long session takes a while.
+        "session/load" | "session/resume" | "session/fork" => 120,
+        // The user signs in in a browser meanwhile.
+        "authenticate" => 600,
+        // Kiro asks its model before it answers these.
+        "_kiro/session/compact"
+        | "_kiro/session/recap"
+        | "_kiro/memory/import"
+        | "_kiro/workflow/new"
+        | "_kiro/workflow/invoke"
+        | "_kiro/workflow/retry"
+        | "_kiro/workflow/resume" => 600,
+        _ => 60,
+    };
+    Some(Duration::from_secs(seconds))
 }
 
 /// A message from the agent that the window has to act on.
@@ -71,10 +95,20 @@ pub enum AgentEvent {
         method: String,
         params: Value,
     },
+    /// `$/cancel_request`: the agent no longer waits for an answer to one of
+    /// its requests, such as a permission its turn moved past.
+    RequestCancelled {
+        request_id: Value,
+    },
     Closed {
         reason: String,
     },
 }
+
+const METHOD_NOT_FOUND: i64 = -32601;
+/// ACP's code for a request that was cancelled.
+pub const REQUEST_CANCELLED: i64 = -32800;
+const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -90,7 +124,136 @@ impl std::fmt::Display for RpcError {
 
 impl std::error::Error for RpcError {}
 
-type PendingResponses = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
+/// Whether a request failed because the agent has no such method, which will
+/// not change while it runs. Some agents say so only in words: Kiro answers
+/// an unknown extension method with an internal error.
+pub fn is_method_missing(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RpcError>().is_some_and(|error| {
+        error.code == METHOD_NOT_FOUND || {
+            let message = error.message.to_ascii_lowercase();
+            message.contains("method not found")
+                || message.contains("has no persistence classification")
+        }
+    })
+}
+
+type ResponseSender = oneshot::Sender<Result<Value, RpcError>>;
+type PendingResponses = HashMap<u64, ResponseSender>;
+
+/// How far the events are applied, for the responses that wait for the events
+/// before them: the end of a turn must not overtake the turn's last words.
+#[derive(Default)]
+struct EventProgress {
+    sent: usize,
+    applied: usize,
+    /// Whether responses wait at all, which they do for [`EventBatches`].
+    is_ordered: bool,
+    waiting: VecDeque<(usize, ResponseSender, Result<Value, RpcError>)>,
+}
+
+impl EventProgress {
+    fn respond(&mut self, sender: ResponseSender, response: Result<Value, RpcError>) {
+        self.waiting.push_back((self.sent, sender, response));
+        self.release();
+    }
+
+    fn release(&mut self) {
+        while let Some((_, sender, response)) = self
+            .waiting
+            .pop_front_if(|(sent, ..)| !self.is_ordered || *sent <= self.applied)
+        {
+            // Nobody waits any more for a request that timed out.
+            sender.send(response).ok();
+        }
+    }
+}
+
+/// The sending end of [`AgentEvents`].
+struct EventSender {
+    events: mpsc::UnboundedSender<AgentEvent>,
+    progress: Arc<Mutex<EventProgress>>,
+}
+
+impl EventSender {
+    fn send(&self, event: AgentEvent) {
+        self.progress.lock().sent += 1;
+        // Without a receiver, as in a probe, the events are of no interest.
+        self.events.unbounded_send(event).ok();
+    }
+
+    fn respond(&self, sender: ResponseSender, response: Result<Value, RpcError>) {
+        self.progress.lock().respond(sender, response);
+    }
+}
+
+fn event_channel() -> (EventSender, AgentEvents) {
+    let (sender, events) = mpsc::unbounded();
+    let progress = Arc::new(Mutex::new(EventProgress::default()));
+    let sender = EventSender {
+        events: sender,
+        progress: progress.clone(),
+    };
+    (sender, AgentEvents { events, progress })
+}
+
+/// What the agent sends on its own, in order.
+pub struct AgentEvents {
+    events: mpsc::UnboundedReceiver<AgentEvent>,
+    progress: Arc<Mutex<EventProgress>>,
+}
+
+impl futures::Stream for AgentEvents {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> Poll<Option<AgentEvent>> {
+        self.events.poll_next_unpin(context)
+    }
+}
+
+impl AgentEvents {
+    /// Hands the events out in batches of up to `limit`. From then on a
+    /// response waits until the events before it are applied.
+    pub fn into_batches(self, limit: usize) -> EventBatches {
+        self.progress.lock().is_ordered = true;
+        EventBatches {
+            events: self,
+            limit,
+            taken: 0,
+        }
+    }
+}
+
+pub struct EventBatches {
+    events: AgentEvents,
+    limit: usize,
+    taken: usize,
+}
+
+impl EventBatches {
+    /// The events that arrived since the last batch, which counts as applied
+    /// now.
+    pub async fn next(&mut self) -> Option<Vec<AgentEvent>> {
+        {
+            let mut progress = self.events.progress.lock();
+            progress.applied += std::mem::take(&mut self.taken);
+            progress.release();
+        }
+        let batch = self.events.by_ref().ready_chunks(self.limit).next().await?;
+        self.taken = batch.len();
+        Some(batch)
+    }
+}
+
+impl Drop for EventBatches {
+    fn drop(&mut self) {
+        let mut progress = self.events.progress.lock();
+        progress.is_ordered = false;
+        progress.release();
+    }
+}
 
 /// Lines in and out of an agent, whatever carries them.
 pub struct AgentTransport {
@@ -117,8 +280,8 @@ impl AcpConnection {
     pub fn new(
         transport: AgentTransport,
         executor: &BackgroundExecutor,
-    ) -> (Rc<Self>, mpsc::UnboundedReceiver<AgentEvent>) {
-        let (events_sender, events) = mpsc::unbounded();
+    ) -> (Rc<Self>, AgentEvents) {
+        let (events_sender, events) = event_channel();
         let pending = Arc::new(Mutex::new(PendingResponses::default()));
         let reader = executor.spawn({
             let pending = pending.clone();
@@ -143,16 +306,13 @@ impl AcpConnection {
                 // made from here on fails to send instead of waiting forever.
                 outgoing.close_channel();
                 for (_, sender) in pending.lock().drain() {
-                    sender
-                        .send(Err(RpcError {
-                            code: -32000,
-                            message: reason.clone(),
-                        }))
-                        .ok();
+                    let error = RpcError {
+                        code: -32000,
+                        message: reason.clone(),
+                    };
+                    events_sender.respond(sender, Err(error));
                 }
-                events_sender
-                    .unbounded_send(AgentEvent::Closed { reason })
-                    .ok();
+                events_sender.send(AgentEvent::Closed { reason });
             }
         });
         let connection = Rc::new(Self {
@@ -231,6 +391,12 @@ impl AcpConnection {
         }))
     }
 
+    /// Whether the agent is gone. Requests that waited on it then fail before
+    /// [`AgentEvent::Closed`] is handled.
+    pub fn is_closed(&self) -> bool {
+        self.outgoing.is_closed()
+    }
+
     fn send(&self, message: Value) -> Result<()> {
         self.outgoing
             .unbounded_send(message.to_string())
@@ -244,9 +410,11 @@ impl AcpConnection {
         client_version: String,
         client_meta: Option<serde_json::Map<String, Value>>,
     ) -> Result<schema::InitializeResponse> {
+        let mut meta = client_meta.unwrap_or_default();
+        meta.insert("terminal_output_delta".to_string(), Value::Bool(true));
         let request =
             schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
-                .client_capabilities(client_capabilities().meta(client_meta))
+                .client_capabilities(client_capabilities().meta(Some(meta)))
                 .client_info(schema::Implementation::new("flint", client_version).title("Flint"));
         self.request(AGENT_METHOD_NAMES.initialize, request).await
     }
@@ -285,7 +453,7 @@ fn handle_message(
     message: Value,
     pending: &Mutex<PendingResponses>,
     outgoing: &mpsc::UnboundedSender<String>,
-    events: &mpsc::UnboundedSender<AgentEvent>,
+    events: &EventSender,
 ) {
     let method = message.get("method").and_then(Value::as_str);
     let id = message.get("id").cloned().filter(|id| !id.is_null());
@@ -295,31 +463,25 @@ fn handle_message(
             if method == CLIENT_METHOD_NAMES.session_request_permission {
                 match serde_json::from_value::<RequestPermissionRequest>(params) {
                     Ok(request) => {
-                        events
-                            .unbounded_send(AgentEvent::Permission {
-                                request_id: id,
-                                request: Box::new(request),
-                            })
-                            .ok();
+                        events.send(AgentEvent::Permission {
+                            request_id: id,
+                            request: Box::new(request),
+                        });
                     }
                     Err(error) => send_error(outgoing, id, -32602, &error.to_string()),
                 }
             } else if method == CLIENT_METHOD_NAMES.elicitation_create {
                 // Read as JSON: the form's schema is drawn from what it holds.
-                events
-                    .unbounded_send(AgentEvent::Elicitation {
-                        request_id: id,
-                        params,
-                    })
-                    .ok();
+                events.send(AgentEvent::Elicitation {
+                    request_id: id,
+                    params,
+                });
             } else if method.starts_with('_') {
-                events
-                    .unbounded_send(AgentEvent::ExtensionRequest {
-                        request_id: id,
-                        method: method.to_string(),
-                        params,
-                    })
-                    .ok();
+                events.send(AgentEvent::ExtensionRequest {
+                    request_id: id,
+                    method: method.to_string(),
+                    params,
+                });
             } else {
                 send_error(outgoing, id, -32601, &format!("{method} is not supported"));
             }
@@ -329,22 +491,24 @@ fn handle_message(
             if method == CLIENT_METHOD_NAMES.session_update {
                 match serde_json::from_value::<SessionNotification>(params) {
                     Ok(notification) => {
-                        events
-                            .unbounded_send(AgentEvent::Update(Box::new(notification)))
-                            .ok();
+                        events.send(AgentEvent::Update(Box::new(notification)));
                     }
                     // A newer agent may send updates this schema does not
                     // know yet; the rest of the session still works.
                     Err(error) => log::debug!("skipping an unknown session update: {error}"),
                 }
+            } else if method == CANCEL_REQUEST_METHOD {
+                if let Some(request_id) = params.get("requestId") {
+                    events.send(AgentEvent::RequestCancelled {
+                        request_id: request_id.clone(),
+                    });
+                }
             } else if method.starts_with('_') || method == CLIENT_METHOD_NAMES.elicitation_complete
             {
-                events
-                    .unbounded_send(AgentEvent::Extension {
-                        method: method.to_string(),
-                        params,
-                    })
-                    .ok();
+                events.send(AgentEvent::Extension {
+                    method: method.to_string(),
+                    params,
+                });
             }
         }
         (None, Some(id)) => {
@@ -365,7 +529,7 @@ fn handle_message(
                 }),
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
             };
-            sender.send(result).ok();
+            events.respond(sender, result);
         }
         (None, None) => {}
     }

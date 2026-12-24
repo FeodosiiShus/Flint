@@ -124,18 +124,17 @@ pub fn find_program(program: &str, search_path: Option<OsString>, cwd: &Path) ->
 }
 
 pub fn session_title(prompt: Option<&str>) -> SharedString {
-    const MAX_TITLE_CHARS: usize = 48;
+    const MAX_TITLE_CHARS: usize = 200;
     let Some(prompt) =
         prompt.and_then(|prompt| prompt.lines().map(str::trim).find(|line| !line.is_empty()))
     else {
         return crate::thread::UNTITLED.into();
     };
-    if prompt.chars().count() <= MAX_TITLE_CHARS {
-        return prompt.to_string().into();
-    }
-    let mut title: String = prompt.chars().take(MAX_TITLE_CHARS - 1).collect();
-    title.push('…');
-    title.into()
+    prompt
+        .chars()
+        .take(MAX_TITLE_CHARS)
+        .collect::<String>()
+        .into()
 }
 
 #[cfg(test)]
@@ -219,9 +218,9 @@ mod tests {
             "Add tests"
         );
         let long = "a".repeat(80);
-        let title = session_title(Some(&long));
-        assert_eq!(title.chars().count(), 48);
-        assert!(title.ends_with('…'));
+        assert_eq!(session_title(Some(&long)).as_ref(), long);
+        let longer = "a".repeat(250);
+        assert_eq!(session_title(Some(&longer)).as_ref(), "a".repeat(200));
     }
 
     fn installed(programs: &'static [&'static str]) -> impl Fn(&str) -> Option<PathBuf> {
@@ -365,22 +364,19 @@ mod tests {
 
     #[test]
     fn titles_up_to_the_limit_are_kept_whole() {
-        let exactly = "b".repeat(48);
+        let exactly = "b".repeat(200);
         assert_eq!(session_title(Some(&exactly)).as_ref(), exactly);
-        let one_over = "c".repeat(49);
-        assert_eq!(
-            session_title(Some(&one_over)).as_ref(),
-            format!("{}…", "c".repeat(47))
-        );
+        let one_over = "c".repeat(201);
+        assert_eq!(session_title(Some(&one_over)).as_ref(), "c".repeat(200));
     }
 
     #[test]
     fn long_unicode_titles_are_cut_by_character() {
-        let prompt = "Привет мир ".repeat(10);
+        let prompt = "Привет мир ".repeat(30);
         let title = session_title(Some(&prompt));
-        assert_eq!(title.chars().count(), 48);
+        assert_eq!(title.chars().count(), 200);
         assert!(title.starts_with("Привет мир Привет"));
-        assert!(title.ends_with('…'));
+        assert!(!title.ends_with('…'));
         assert_eq!(session_title(Some("🦀 crab")).as_ref(), "🦀 crab");
     }
 
@@ -693,28 +689,28 @@ mod tests {
     );
 
     #[test]
-    fn har_ext_title_keeps_forty_eight_characters_whole() {
-        let prompt = "é".repeat(48);
+    fn har_ext_title_keeps_two_hundred_characters_whole() {
+        let prompt = "é".repeat(200);
         assert_eq!(session_title(Some(&prompt)).as_ref(), prompt);
-        let prompt = "🦀".repeat(48);
+        let prompt = "🦀".repeat(200);
         assert_eq!(session_title(Some(&prompt)).as_ref(), prompt);
     }
 
     #[test]
-    fn har_ext_title_truncates_forty_nine_characters_by_character() {
-        let prompt = "é".repeat(49);
+    fn har_ext_title_truncates_two_hundred_one_characters_by_character() {
+        let prompt = "é".repeat(201);
         let title = session_title(Some(&prompt));
-        assert_eq!(title.chars().count(), 48);
-        assert!(title.ends_with('…'));
-        assert_eq!(title.as_ref(), format!("{}…", "é".repeat(47)));
+        assert_eq!(title.chars().count(), 200);
+        assert!(!title.ends_with('…'));
+        assert_eq!(title.as_ref(), "é".repeat(200));
     }
 
     #[test]
-    fn har_ext_title_truncates_forty_nine_emoji_without_splitting() {
-        let prompt = "🦀".repeat(49);
+    fn har_ext_title_truncates_two_hundred_one_emoji_without_splitting() {
+        let prompt = "🦀".repeat(201);
         let title = session_title(Some(&prompt));
-        assert_eq!(title.chars().count(), 48);
-        assert_eq!(title.as_ref(), format!("{}…", "🦀".repeat(47)));
+        assert_eq!(title.chars().count(), 200);
+        assert_eq!(title.as_ref(), "🦀".repeat(200));
     }
 
     #[test]

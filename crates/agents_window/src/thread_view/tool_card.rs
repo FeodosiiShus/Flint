@@ -1,0 +1,255 @@
+//! How a tool call looks in the transcript, the way Zed draws it: a quiet line for what only
+//! looks things up, and a card for what changes something or needs the user's answer.
+
+use std::path::Path;
+
+use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+use gpui::{AnyElement, Context, SharedString, Window};
+use theme::ActiveTheme as _;
+use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use util::paths::PathWithPosition;
+
+use super::{
+    format::{line_counts, tool_icon},
+    links,
+    permission_prompts::{PermissionPrompts, is_in_transcript},
+    timeline::{CardPart, EntryKey, Timeline, tool_detail},
+    tool_body::{ToolLook, ToolSummary, render_sections},
+};
+use crate::thread::ToolEntry;
+
+/// Whether a call gets a card although nobody has to answer it.
+fn changes_something(tool: &ToolEntry) -> bool {
+    !tool.diffs.is_empty()
+        || matches!(
+            tool.kind,
+            ToolKind::Edit | ToolKind::Delete | ToolKind::Move | ToolKind::Execute
+        )
+}
+
+impl Timeline {
+    pub(super) fn render_tool(
+        &self,
+        index: usize,
+        tool: &ToolEntry,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let thread = self.thread.read(cx);
+        let colors = cx.theme().colors();
+        let answers = thread
+            .permissions
+            .iter()
+            .enumerate()
+            .filter(|(_, permission)| {
+                permission.tool_call_id == tool.id && is_in_transcript(thread, permission)
+            })
+            .map(|(card, permission)| {
+                PermissionPrompts::render_placed_answers(
+                    &self.permission_prompts,
+                    card,
+                    permission,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
+        let needs_answer = !answers.is_empty();
+        let is_card = needs_answer || changes_something(tool);
+        let key = EntryKey::Tool(tool.id.clone());
+        // What the user is asked to allow is in view without a click.
+        let opened = self.is_expanded(&key, needs_answer);
+        let prepared = self
+            .tools
+            .prepare(None, ToolLook::of(thread.harness), tool, opened);
+        let summary = &prepared.summary;
+        let header =
+            self.render_tool_header(index, tool, summary, (is_card, needs_answer), opened, cx);
+        let plan = (tool.kind == ToolKind::SwitchMode)
+            .then(|| self.card_text(key, CardPart::Plan, cx))
+            .flatten();
+        // The subagents' cards say more than the call's own body.
+        let body = prepared
+            .sections
+            .as_ref()
+            .filter(|sections| !sections.is_empty() && prepared.subagents.is_empty())
+            .map(|sections| {
+                v_flex()
+                    .debug_selector(move || format!("thread-tool-body-{index}"))
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .map(|this| {
+                        if is_card {
+                            this.p_2()
+                                .border_t_1()
+                                .border_color(colors.border_variant.opacity(0.6))
+                        } else {
+                            this.ml(rems(0.4))
+                                .my_1()
+                                .pl_3p5()
+                                .border_l_1()
+                                .border_color(colors.border_variant)
+                        }
+                    })
+                    .map(|this| match plan {
+                        Some(plan) => this.child(
+                            div()
+                                .debug_selector(move || format!("thread-plan-{index}"))
+                                .w_full()
+                                .min_w_0()
+                                .child(plan),
+                        ),
+                        None => this.children(render_sections(
+                            &format!("tool-{}", tool.id),
+                            sections,
+                            &thread.directory,
+                            window,
+                            cx,
+                        )),
+                    })
+            });
+        let subagent_cards = (!prepared.subagents.is_empty()).then(|| {
+            v_flex()
+                .when(is_card, |this| this.px_2())
+                .when(!is_card, |this| this.pl_6())
+                .pb_2()
+                .gap_1()
+                .min_w_0()
+                .children(
+                    prepared
+                        .subagents
+                        .iter()
+                        .map(|subagent| self.render_subagent(index, &tool.id, subagent, cx)),
+                )
+        });
+        let failed = tool.status == ToolCallStatus::Failed;
+        let card = if is_card {
+            ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+                .my_1()
+                .overflow_hidden()
+                .when(failed, |this| this.border_dashed())
+                .when(needs_answer, |this| {
+                    this.border_color(cx.theme().status().warning_border)
+                })
+        } else {
+            div()
+        };
+        card.v_flex()
+            .debug_selector(move || format!("thread-tool-{index}"))
+            .w_full()
+            .min_w_0()
+            .child(header)
+            .children(body)
+            .children(subagent_cards)
+            .children(answers)
+            .into_any_element()
+    }
+
+    fn render_tool_header(
+        &self,
+        index: usize,
+        tool: &ToolEntry,
+        summary: &ToolSummary,
+        (is_card, needs_answer): (bool, bool),
+        opened: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors();
+        let key = EntryKey::Tool(tool.id.clone());
+        let trailing = match summary.counts {
+            Some((added, removed)) => Some(line_counts(added, removed)),
+            None => summary.detail.clone().map(tool_detail),
+        };
+        let label = Label::new(summary.label.clone())
+            .size(LabelSize::Default)
+            .color(if is_card {
+                Color::Default
+            } else {
+                Color::Muted
+            })
+            .truncate();
+        let label = match &summary.location {
+            Some(path) => self.render_location(index, path, label, cx),
+            None => div().min_w_0().child(label).into_any_element(),
+        };
+        h_flex()
+            .id(SharedString::from(format!("tool-{}", tool.id)))
+            .debug_selector(move || format!("thread-tool-header-{index}"))
+            .w_full()
+            .min_w_0()
+            .py_1()
+            .gap_2()
+            .map(|this| {
+                if is_card {
+                    this.px_2p5().py_1p5().rounded(GLASS_RADIUS_MEDIUM - px(1.))
+                } else {
+                    this.rounded(GLASS_RADIUS_SMALL)
+                }
+            })
+            .when(summary.expandable, |this| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(colors.ghost_element_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle(&key, opened, cx);
+                    }))
+            })
+            .child(self.tool_status_icon(tool, cx))
+            .child(label)
+            .child(div().flex_1())
+            .children(trailing)
+            .when(needs_answer, |this| {
+                this.child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+            })
+            .when(summary.expandable, |this| {
+                this.child(
+                    Icon::new(if opened {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(IconSize::Small)
+                    .color(Color::Placeholder),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The label of a call about one file, which opens that file.
+    fn render_location(&self, index: usize, path: &Path, label: Label, cx: &App) -> AnyElement {
+        let file = PathWithPosition::from_path(self.thread.read(cx).directory.join(path));
+        div()
+            .id(("tool-location", index))
+            .debug_selector(move || format!("thread-tool-location-{index}"))
+            .min_w_0()
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .tooltip(Tooltip::text("Open File"))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                links::open_file(file.clone(), window, cx);
+            })
+            .child(label)
+            .into_any_element()
+    }
+
+    pub(super) fn tool_status_icon(&self, tool: &ToolEntry, cx: &App) -> AnyElement {
+        match tool.status {
+            ToolCallStatus::Pending | ToolCallStatus::InProgress => self
+                .pulses
+                .icon(tool_icon(tool.kind), IconSize::Small, Color::Muted, cx)
+                .into_any_element(),
+            ToolCallStatus::Failed => Icon::new(IconName::XCircle)
+                .size(IconSize::Small)
+                .color(Color::Error)
+                .into_any_element(),
+            _ => Icon::new(tool_icon(tool.kind))
+                .size(IconSize::Small)
+                .color(Color::Muted)
+                .into_any_element(),
+        }
+    }
+}

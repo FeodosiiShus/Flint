@@ -43,6 +43,11 @@ pub struct UsageReport {
 pub enum UsageState {
     Loading,
     Ready(UsageReport),
+    /// The last numbers read, which the harness could not be asked for again.
+    Stale {
+        report: UsageReport,
+        reason: SharedString,
+    },
     Unavailable(SharedString),
 }
 
@@ -176,6 +181,9 @@ pub struct UsageMonitor {
     /// item of a harness the user does not have.
     watched: HashSet<Harness>,
     waiting_for_user: HashSet<Harness>,
+    fetches: u64,
+    /// The latest fetch each harness has answered.
+    answered_fetches: HashMap<Harness, u64>,
     sources: Arc<UsageSources>,
     _refresh: Task<()>,
 }
@@ -205,6 +213,8 @@ impl UsageMonitor {
                 .collect(),
             watched: HashSet::default(),
             waiting_for_user: HashSet::default(),
+            fetches: 0,
+            answered_fetches: HashMap::default(),
             sources: Arc::new(sources),
             _refresh: refresh,
         }
@@ -237,32 +247,62 @@ impl UsageMonitor {
     }
 
     fn fetch(&mut self, harnesses: Vec<Harness>, cx: &mut Context<Self>) -> Task<()> {
-        let sources = self.sources.clone();
         let now = Utc::now();
-        cx.spawn(async move |this, cx| {
-            let fetches = harnesses.into_iter().map(|harness| {
-                let sources = sources.clone();
-                cx.background_spawn(
-                    async move { (harness, fetch_usage(harness, &sources, now).await) },
-                )
-            });
-            for (harness, result) in futures::future::join_all(fetches).await {
-                this.update(cx, |this, cx| {
-                    let state = match result {
-                        Ok(report) => UsageState::Ready(report),
-                        Err(error) => {
-                            if matches!(error, UsageError::NeedsUser(_)) {
-                                this.waiting_for_user.insert(harness);
-                            }
-                            UsageState::Unavailable(error.to_string().into())
-                        }
-                    };
-                    this.states.insert(harness, state);
-                    cx.notify();
+        self.fetches += 1;
+        let fetch = self.fetches;
+        let answers = harnesses
+            .into_iter()
+            .map(|harness| {
+                let sources = self.sources.clone();
+                let usage =
+                    cx.background_spawn(async move { fetch_usage(harness, &sources, now).await });
+                // On its own, so that a slow harness does not hold up the
+                // others' numbers.
+                cx.spawn(async move |this, cx| {
+                    let result = usage.await;
+                    this.update(cx, |this, cx| {
+                        this.take_answer(harness, fetch, result);
+                        cx.notify();
+                    })
+                    .ok();
                 })
-                .ok();
-            }
+            })
+            .collect::<Vec<_>>();
+        cx.spawn(async move |_, _| {
+            futures::future::join_all(answers).await;
         })
+    }
+
+    fn take_answer(
+        &mut self,
+        harness: Harness,
+        fetch: u64,
+        result: std::result::Result<UsageReport, UsageError>,
+    ) {
+        let answered = self.answered_fetches.entry(harness).or_default();
+        if fetch < *answered {
+            // A retry was answered before the slower poll it overtook.
+            return;
+        }
+        *answered = fetch;
+        let state = match result {
+            Ok(report) => UsageState::Ready(report),
+            Err(error) => {
+                if matches!(error, UsageError::NeedsUser(_)) {
+                    self.waiting_for_user.insert(harness);
+                }
+                let reason = error.to_string().into();
+                match self.states.remove(&harness) {
+                    Some(UsageState::Ready(report) | UsageState::Stale { report, .. }) => {
+                        UsageState::Stale { report, reason }
+                    }
+                    Some(UsageState::Loading | UsageState::Unavailable(_)) | None => {
+                        UsageState::Unavailable(reason)
+                    }
+                }
+            }
+        };
+        self.states.insert(harness, state);
     }
 }
 
@@ -279,9 +319,10 @@ pub async fn fetch_usage(
                 None => {
                     let credentials = claude_credentials(sources).await?;
                     if credentials.is_expired(now) {
-                        return Err(UsageError::NeedsUser(
-                            "Claude Code's sign-in expired. Run claude once to refresh it.".into(),
-                        ));
+                        return Err(anyhow!(
+                            "Claude Code's sign-in expired. Usage comes back once Claude Code renews it."
+                        )
+                        .into());
                     }
                     *sources.claude_credentials.lock() = Some(credentials.clone());
                     credentials

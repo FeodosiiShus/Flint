@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use theme::ClientDecorationsExt as _;
-use ui::prelude::*;
+use ui::{PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
 use util::ResultExt;
 use util::path_list::PathList;
 use util::paths::PathExt as _;
@@ -235,7 +235,7 @@ pub struct MultiWorkspace {
     /// `active_workspace`.
     active_workspace_id: Rc<Cell<EntityId>>,
     sidebar: Option<Box<dyn SidebarHandle>>,
-    sidebar_open: bool,
+    sidebar_presence: SurfacePresence,
     sidebar_overlay: Option<AnyView>,
     pending_removal_tasks: Vec<Task<()>>,
     _serialize_task: Option<Task<()>>,
@@ -284,7 +284,7 @@ impl MultiWorkspace {
             project_groups: Vec::new(),
             active_workspace_id,
             sidebar: None,
-            sidebar_open: false,
+            sidebar_presence: SurfacePresence::new(),
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
             _serialize_task: None,
@@ -317,7 +317,7 @@ impl MultiWorkspace {
     }
 
     pub fn sidebar_open(&self) -> bool {
-        self.sidebar_open
+        self.sidebar_presence.is_shown()
     }
 
     pub fn multi_workspace_enabled(&self) -> bool {
@@ -390,7 +390,17 @@ impl MultiWorkspace {
     }
 
     pub fn open_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = true;
+        self.sidebar_presence.show();
+        self.sidebar_opened(cx);
+    }
+
+    /// Opens the sidebar the window had open when it was saved.
+    pub(crate) fn restore_open_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_presence.show_at_once();
+        self.sidebar_opened(cx);
+    }
+
+    fn sidebar_opened(&mut self, cx: &mut Context<Self>) {
         self.retain_active_workspace(cx);
         let sidebar_focus_handle = self.sidebar.as_ref().map(|s| s.focus_handle(cx));
         for workspace in self.workspaces().cloned().collect::<Vec<_>>() {
@@ -403,7 +413,10 @@ impl MultiWorkspace {
     }
 
     pub fn close_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_open = false;
+        self.sidebar_presence.hide(
+            SurfaceMotion::side_panel(panel_edge(self.sidebar_side(cx))),
+            cx,
+        );
         for workspace in self.workspaces().cloned().collect::<Vec<_>>() {
             workspace.update(cx, |workspace, _cx| {
                 workspace.set_sidebar_focus_handle(None);
@@ -1243,7 +1256,7 @@ impl MultiWorkspace {
                     )
                 })
                 .collect::<Vec<_>>(),
-            sidebar_open: self.sidebar_open,
+            sidebar_open: self.sidebar_open(),
             sidebar_state: self.sidebar.as_ref().and_then(|s| s.serialized_state(cx)),
             workspace_order: self
                 .held
@@ -1263,7 +1276,7 @@ impl MultiWorkspace {
     pub fn flush_serialization(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self._serialize_task.take();
         let serialization = self.serialize_now(cx);
-        cx.spawn(async move |_, _| serialization.await)
+        cx.background_spawn(serialization)
     }
 
     pub fn flush_pending_serialization(
@@ -2153,7 +2166,7 @@ impl EventEmitter<SidebarEvent> for TestSidebar {}
 #[cfg(any(test, feature = "test-support"))]
 impl Render for TestSidebar {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
+        div().size_full().debug_selector(|| "test_sidebar".into())
     }
 }
 
@@ -2170,6 +2183,13 @@ impl Sidebar for TestSidebar {
     }
 }
 
+fn panel_edge(side: SidebarSide) -> PanelEdge {
+    match side {
+        SidebarSide::Left => PanelEdge::Left,
+        SidebarSide::Right => PanelEdge::Right,
+    }
+}
+
 pub const WINDOW_FRAME_DEBUG_SELECTOR: &str = "window_frame";
 
 impl Render for MultiWorkspace {
@@ -2178,65 +2198,76 @@ impl Render for MultiWorkspace {
         let sidebar_side = self.sidebar_side(cx);
         let sidebar_on_right = sidebar_side == SidebarSide::Right;
 
-        let sidebar: Option<AnyElement> = if multi_workspace_enabled && self.sidebar_open() {
-            self.sidebar.as_ref().map(|sidebar_handle| {
-                let weak = cx.weak_entity();
+        let sidebar_open = self.sidebar_open();
+        let sidebar: Option<AnyElement> =
+            if multi_workspace_enabled && self.sidebar_presence.is_mounted() {
+                self.sidebar.as_ref().map(|sidebar_handle| {
+                    let weak = cx.weak_entity();
 
-                let sidebar_width = sidebar_handle.width(cx);
-                let resize_handle = deferred(
-                    div()
-                        .id("sidebar-resize-handle")
-                        .absolute()
-                        .when(!sidebar_on_right, |el| {
-                            el.right(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
-                        })
-                        .when(sidebar_on_right, |el| {
-                            el.left(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
-                        })
-                        .top(px(0.))
-                        .h_full()
-                        .w(SIDEBAR_RESIZE_HANDLE_SIZE)
-                        .cursor_col_resize()
-                        .on_drag(DraggedSidebar, |dragged, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.new(|_| dragged.clone())
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_mouse_up(MouseButton::Left, move |event, _, cx| {
-                            if event.click_count == 2 {
-                                weak.update(cx, |this, cx| {
-                                    if let Some(sidebar) = this.sidebar.as_mut() {
-                                        sidebar.set_width(None, cx);
-                                    }
-                                    this.serialize(cx);
-                                })
-                                .ok();
+                    let sidebar_width = sidebar_handle.width(cx);
+                    let resize_handle = deferred(
+                        div()
+                            .id("sidebar-resize-handle")
+                            .absolute()
+                            .when(!sidebar_on_right, |el| {
+                                el.right(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
+                            })
+                            .when(sidebar_on_right, |el| {
+                                el.left(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
+                            })
+                            .top(px(0.))
+                            .h_full()
+                            .w(SIDEBAR_RESIZE_HANDLE_SIZE)
+                            .cursor_col_resize()
+                            .on_drag(DraggedSidebar, |dragged, _, _, cx| {
                                 cx.stop_propagation();
-                            } else {
-                                weak.update(cx, |this, cx| {
-                                    this.serialize(cx);
-                                })
-                                .ok();
-                            }
-                        })
-                        .occlude(),
-                );
+                                cx.new(|_| dragged.clone())
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_mouse_up(MouseButton::Left, move |event, _, cx| {
+                                if event.click_count == 2 {
+                                    weak.update(cx, |this, cx| {
+                                        if let Some(sidebar) = this.sidebar.as_mut() {
+                                            sidebar.set_width(None, cx);
+                                        }
+                                        this.serialize(cx);
+                                    })
+                                    .ok();
+                                    cx.stop_propagation();
+                                } else {
+                                    weak.update(cx, |this, cx| {
+                                        this.serialize(cx);
+                                    })
+                                    .ok();
+                                }
+                            })
+                            .occlude(),
+                    );
 
-                div()
-                    .id("sidebar-container")
-                    .relative()
-                    .h_full()
-                    .w(sidebar_width)
-                    .flex_shrink_0()
-                    .child(sidebar_handle.to_any())
-                    .child(resize_handle)
-                    .into_any_element()
-            })
-        } else {
-            None
-        };
+                    div()
+                        .id("sidebar-container")
+                        .relative()
+                        .h_full()
+                        .w(if sidebar_open {
+                            sidebar_width
+                        } else {
+                            Pixels::ZERO
+                        })
+                        .flex_shrink_0()
+                        .child(self.sidebar_presence.present_side_panel(
+                            "sidebar",
+                            panel_edge(sidebar_side),
+                            sidebar_handle.to_any(),
+                            cx,
+                        ))
+                        .when(sidebar_open, |this| this.child(resize_handle))
+                        .into_any_element()
+                })
+            } else {
+                None
+            };
 
         let (left_sidebar, right_sidebar) = if sidebar_on_right {
             (None, sidebar)

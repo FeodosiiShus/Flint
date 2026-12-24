@@ -393,6 +393,8 @@ fn read_ranges_and_answers() {
         ]}})),
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
+        failure: None,
+        readings: Default::default(),
     };
     assert_eq!(
         tool_view(&ask).unwrap().body,
@@ -514,6 +516,10 @@ impl OmpCli for FakeOmpCli {
             .cloned()
             .collect();
         Box::pin(async move { files })
+    }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -1043,6 +1049,17 @@ fn prompt_texts(launcher: &Arc<FakeLauncher>) -> Vec<String> {
         .collect()
 }
 
+fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some(name))
+        .map(|message| message["params"].clone())
+        .collect()
+}
+
 fn count_requests(launcher: &Arc<FakeLauncher>, name: &str) -> usize {
     launcher
         .agent()
@@ -1369,6 +1386,8 @@ fn omp_tool(
         raw_output,
         raw_input: Some(input),
         tool_name: Some(name.to_string().into()),
+        failure: None,
+        readings: Default::default(),
     }
 }
 
@@ -2821,6 +2840,8 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
                     "exitCode": 0, "output": "# Flint", "tokens": 500, "durationMs": 100},
             ],
         }})),
+        failure: None,
+        readings: Default::default(),
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -8191,7 +8212,7 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
             }
         }
         Some("_session/steering") => {
-            agent.respond(&message["id"], json!({"outcome": "queued"}));
+            agent.respond(&message["id"], json!({"outcome": "promptRequired"}));
         }
         _ => {}
     });
@@ -8201,9 +8222,11 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
     thread.update(cx, |thread, cx| thread.send("/queue later".into(), cx));
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["work"]);
+    assert!(requests(&launcher, "_session/steering").is_empty());
     thread.read_with(cx, |thread, _| {
         assert!(thread.status.is_running());
-        assert!(thread.entries.iter().any(|entry| matches!(
+        assert_eq!(super::super::tests::queued_texts(thread), ["later"]);
+        assert!(!thread.entries.iter().any(|entry| matches!(
             entry,
             ThreadEntry::User { text } if text == "later"
         )));
@@ -8220,12 +8243,37 @@ async fn omp_matrix_queue_while_working_waits_for_turn(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn omp_reports_on_background_jobs_are_not_the_users_words(cx: &mut TestAppContext) {
+    let launcher = prompt_answering_omp();
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("work".into(), cx));
+    cx.run_until_parked();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text",
+            "text": "Background job sleep-4 finished after 15.0s: sleep 15"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let written = thread
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, ThreadEntry::User { .. }))
+            .count();
+        assert_eq!(written, 1);
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, is_error: false }
+                if text == "Background job sleep-4 finished after 15.0s: sleep 15"
+        )));
+    });
+}
+
+#[gpui::test]
 async fn omp_matrix_follow_up_when_idle_sends_directly(cx: &mut TestAppContext) {
     let launcher = prompt_answering_omp();
     let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| {
-        thread.send_follow_up("hi".to_string().into(), cx)
-    });
+    thread.update(cx, |thread, cx| thread.send_follow_up("hi".into(), cx));
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["hi"]);
     thread.read_with(cx, |thread, _| {
@@ -8491,6 +8539,10 @@ impl OmpCli for FailingOmpCli {
         _directories: Vec<PathBuf>,
     ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
         Box::pin(async { Vec::<(PathBuf, String, String)>::new() })
+    }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -8924,6 +8976,469 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
 }
 
 mod deep_omp_regression;
+
+#[gpui::test]
+async fn one_failed_usage_request_does_not_end_the_quota(cx: &mut TestAppContext) {
+    let answers = Arc::new(Mutex::new(vec![
+        Ok(json!({"reports": [{"provider": "one"}]})),
+        Err("omp is busy"),
+        Ok(json!({"reports": [{"provider": "three"}]})),
+    ]));
+    let launcher = omp_agent({
+        let answers = answers.clone();
+        move |message, agent| {
+            if method(message) == Some("_omp/usage") {
+                match answers.lock().remove(0) {
+                    Ok(answer) => agent.respond(&message["id"], answer),
+                    Err(error) => agent.fail(&message["id"], error),
+                }
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    let provider = |cx: &mut TestAppContext| {
+        thread.read_with(cx, |thread, _| {
+            thread.quota_reports.as_ref().unwrap()[0]["provider"].clone()
+        })
+    };
+    assert_eq!(provider(cx), "one");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(120));
+    cx.run_until_parked();
+    assert_eq!(provider(cx), "one", "the last good numbers stay");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(120));
+    cx.run_until_parked();
+    assert_eq!(provider(cx), "three");
+}
+
+/// An omp with Flint's extension whose answers to its commands wait for the
+/// returned function.
+fn held_flint_answers(answer: Value) -> (Arc<FakeLauncher>, impl Fn(&FakeLauncher)) {
+    let held = Arc::new(Mutex::new(None));
+    let launcher = omp_agent({
+        let held = held.clone();
+        move |message, _| {
+            let text = message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            if method(message) == Some("session/prompt") && text.starts_with("/flint-") {
+                *held.lock() = Some(message.clone());
+            }
+        }
+    });
+    (launcher, move |launcher: &FakeLauncher| {
+        let message = held.lock().take().unwrap();
+        let text = message["params"]["prompt"][0]["text"].as_str().unwrap();
+        let (_, arguments) = text.split_once(' ').unwrap();
+        let arguments: Value = serde_json::from_str(arguments).unwrap();
+        std::fs::write(arguments["out"].as_str().unwrap(), answer.to_string()).unwrap();
+        launcher
+            .agent()
+            .respond(&message["id"], json!({"stopReason": "end_turn"}));
+    })
+}
+
+#[gpui::test]
+async fn a_message_typed_while_omp_clears_its_context_is_kept(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (launcher, answer) = held_flint_answers(json!({"dropped": 2}));
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.send("/clear".into(), cx);
+        thread.send("what next?".into(), cx);
+    });
+    cx.run_until_parked();
+    answer(&launcher);
+    cx.run_until_parked();
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(
+        prompts.last().unwrap()["prompt"][0]["text"],
+        "what next?",
+        "{prompts:?}"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::User { text } if text == "what next?")),
+            "the message shows below the cleared transcript"
+        );
+        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
+    });
+}
+
+#[gpui::test]
+async fn stopping_drops_the_commands_that_waited(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.send("build".into(), cx);
+        thread.send("/btw how long?".into(), cx);
+    });
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.cancel(cx);
+    });
+    cx.run_until_parked();
+    let id = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .find(|message| method(message) == Some("session/prompt"))
+        .unwrap()["id"]
+        .clone();
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "cancelled"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.send("/btw how long?".into(), cx);
+        thread.cancel(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "session/prompt").len(),
+        1,
+        "a command stopped before it was sent is not sent"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn an_omp_that_ends_while_it_reads_its_tree_is_not_reading_any_more(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    add_flint_commands(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.refresh_omp_tree(cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    launcher.agent().exit();
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Closed(_)));
+        assert!(!thread.omp.extension.tree_loading);
+    });
+}
+
+#[gpui::test]
+async fn omp_is_starting_while_it_forks_and_a_message_waits_for_the_copy(cx: &mut TestAppContext) {
+    let held = Arc::new(Mutex::new(None));
+    let launcher = omp_agent({
+        let held = held.clone();
+        move |message, _| {
+            if method(message) == Some("session/fork") {
+                *held.lock() = Some(message["id"].clone());
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.fork_session(cx);
+        assert_eq!(thread.status, ThreadStatus::Starting);
+        thread.send("in the copy".into(), cx);
+    });
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/prompt").is_empty());
+    let id = held.lock().take().unwrap();
+    launcher.agent().respond(&id, json!({"sessionId": "copy"}));
+    cx.run_until_parked();
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts[0]["sessionId"], "copy");
+    assert_eq!(prompts[0]["prompt"][0]["text"], "in the copy");
+}
+
+/// An omp whose settings are written one by one, as slowly as asked.
+struct SlowOmpCli {
+    writes: Mutex<Vec<(String, futures::channel::oneshot::Sender<()>)>>,
+}
+
+impl OmpCli for SlowOmpCli {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<String>> {
+        match arguments.get(1).map(String::as_str) {
+            Some("set") => {
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                self.writes.lock().push((arguments[3].clone(), sender));
+                Box::pin(async move {
+                    receiver.await?;
+                    Ok("{}".to_string())
+                })
+            }
+            _ => Box::pin(futures::future::ready(Ok(json!({"value": {}}).to_string()))),
+        }
+    }
+
+    fn read_agent_files(
+        &self,
+        _directories: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
+        Box::pin(futures::future::ready(Vec::new()))
+    }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[gpui::test]
+async fn omp_settings_are_written_in_the_order_they_were_chosen(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let cli = Arc::new(SlowOmpCli {
+        writes: Mutex::new(Vec::new()),
+    });
+    thread.update(cx, |thread, _| {
+        thread.set_omp_cli(cli.clone());
+        thread.omp.config = Some(OmpConfig::default());
+    });
+    for models in [&["a/one"][..], &["a/two", "a/three"]] {
+        thread.update(cx, |thread, cx| {
+            for model in models {
+                thread.set_model_role("smol", Some(model.to_string()), cx);
+            }
+        });
+        cx.run_until_parked();
+    }
+    let (first, done) = cli.writes.lock().remove(0);
+    assert_eq!(first, json!({"smol": "a/one"}).to_string());
+    assert!(cli.writes.lock().is_empty(), "one write at a time");
+    done.send(()).unwrap();
+    cx.run_until_parked();
+    let (last, done) = cli.writes.lock().remove(0);
+    assert_eq!(last, json!({"smol": "a/three"}).to_string());
+    done.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(cli.writes.lock().is_empty());
+}
+
+#[gpui::test]
+async fn a_schedule_follows_a_thread_and_keeps_its_next_id(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.send("/schedule 10m first".into(), cx)
+    });
+    cx.run_until_parked();
+    let schedule = thread.update(cx, |thread, cx| thread.take_schedule(cx));
+    assert_eq!(schedule.len(), 1);
+    assert_eq!(schedule[0].text, "first");
+    assert_eq!(schedule[0].id, 1);
+    assert!(
+        thread
+            .update(cx, |thread, cx| thread.take_schedule(cx))
+            .is_empty()
+    );
+    let next = start_omp(&launcher, cx);
+    next.update(cx, |thread, cx| thread.inherit_schedule(schedule, cx));
+    cx.run_until_parked();
+    next.update(cx, |thread, cx| {
+        thread.send("/schedule 10m second".into(), cx)
+    });
+    cx.run_until_parked();
+    let all = next.update(cx, |thread, cx| thread.take_schedule(cx));
+    assert_eq!(
+        all.iter()
+            .map(|prompt| prompt.text.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    assert_eq!(
+        all.iter().map(|prompt| prompt.id).collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
+
+#[gpui::test]
+async fn an_omp_overwrite_counts_against_the_text_it_replaced(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        for (id, path, details) in [
+            (
+                "kept",
+                "/code/app/kept.rs",
+                json!({"resolvedPath": "/code/app/kept.rs", "flintBefore": "a\nb\nc\n"}),
+            ),
+            (
+                "unknown",
+                "/code/app/unknown.rs",
+                json!({"resolvedPath": "/code/app/unknown.rs"}),
+            ),
+        ] {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "write",
+                    "title": "Write", "kind": "edit", "status": "pending",
+                    "rawInput": {"path": path, "content": "x\n"}}),
+            );
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                    "status": "completed", "rawOutput": {"details": details}}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("overwrite".into(), cx));
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        let changed = thread
+            .changed_files()
+            .iter()
+            .map(|file| (file.path.clone(), file.old_text.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            [(
+                PathBuf::from("/code/app/kept.rs"),
+                Some("a\nb\nc\n".to_string())
+            )],
+            "a write whose earlier text is unknown claims no new file"
+        );
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!((diff.added, diff.removed), (1, 3));
+    });
+}
+
+#[gpui::test]
+async fn an_omp_edit_that_failed_in_part_counts_what_it_applied(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        for (id, path, details) in [
+            (
+                "part",
+                "/code/app/part.rs",
+                json!({"rejected": "Operation 2 makes no change."}),
+            ),
+            (
+                "none",
+                "/code/app/none.rs",
+                json!({"errorKind": "no-match"}),
+            ),
+        ] {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "edit",
+                    "title": "Edit", "kind": "edit", "status": "pending"}),
+            );
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed",
+                    "content": [{"type": "diff", "path": path, "oldText": "old\n", "newText": "new\n"}],
+                    "rawOutput": {"details": details}}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("edit".into(), cx));
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .changed_files()
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>(),
+            [PathBuf::from("/code/app/part.rs")]
+        );
+        assert_eq!(thread.changed_file_writes().collect::<Vec<_>>(), [1]);
+    });
+}
+
+#[gpui::test]
+async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/load") {
+            return;
+        }
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "sleep", "name": "bash",
+                "title": "sleep 12", "kind": "execute", "status": "completed",
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1"}}}}),
+        );
+        for (id, text) in [
+            (
+                "report",
+                "Background job sleep-1 finished after 12s: sleep 12",
+            ),
+            ("typed", "Background job nine is stuck, why?"),
+        ] {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "user_message_chunk", "messageId": id,
+                    "content": {"type": "text", "text": text}}),
+            );
+        }
+        agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+    });
+    let thread = cx.new(|cx| {
+        AgentThread::restore(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                client_version: "0.0.0".into(),
+            },
+            crate::thread::sessions::PastSession {
+                id: session_id().into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("sleep".into()),
+                updated_at: None,
+            },
+            launcher,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        let messages = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::User { text } => Some(format!("user: {text}")),
+                ThreadEntry::Notice { text, .. } => Some(format!("notice: {text}")),
+                ThreadEntry::Tool(_)
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Subagent(_)
+                | ThreadEntry::TurnEnd(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            [
+                "notice: Background job sleep-1 finished after 12s: sleep 12",
+                "user: Background job nine is stuck, why?",
+            ]
+        );
+    });
+}
 
 #[gpui::test]
 async fn a_scheduled_prompt_waits_while_the_session_is_in_the_terminal(cx: &mut TestAppContext) {

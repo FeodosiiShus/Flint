@@ -114,10 +114,17 @@ impl Child {
     #[cfg(not(windows))]
     pub fn kill(&mut self) -> Result<()> {
         let pid = self.process.id();
+        let descendants = unix_processes::descendants(pid as i32);
         // SAFETY: `killpg` takes no pointers. The child called `setsid` before exec,
         // so its pid is also its process group id.
         unsafe {
             libc::killpg(pid as i32, libc::SIGKILL);
+        }
+        for descendant in descendants {
+            // SAFETY: `kill` takes no pointers.
+            unsafe {
+                libc::kill(descendant, libc::SIGKILL);
+            }
         }
         Ok(())
     }
@@ -130,6 +137,89 @@ impl Child {
             self.process.kill()?;
             Ok(())
         }
+    }
+}
+
+#[cfg(not(windows))]
+mod unix_processes {
+    pub fn descendants(pid: i32) -> Vec<i32> {
+        let mut found = Vec::new();
+        let mut parents = vec![pid];
+        while let Some(parent) = parents.pop() {
+            for child in children(parent) {
+                if child != pid && !found.contains(&child) {
+                    found.push(child);
+                    parents.push(child);
+                }
+            }
+        }
+        found
+    }
+
+    #[cfg(target_os = "macos")]
+    fn children(parent: i32) -> Vec<i32> {
+        const MOST_CHILDREN: usize = 1024;
+        let mut children = vec![0i32; MOST_CHILDREN];
+        let size = std::mem::size_of_val(children.as_slice());
+        // SAFETY: the buffer is valid for writes of `size` bytes for the whole call.
+        let count = unsafe {
+            libc::proc_listchildpids(parent, children.as_mut_ptr().cast(), size as libc::c_int)
+        };
+        children.truncate(usize::try_from(count).unwrap_or_default());
+        children.retain(|child| *child > 0);
+        children
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn children(parent: i32) -> Vec<i32> {
+        let Ok(threads) = std::fs::read_dir(format!("/proc/{parent}/task")) else {
+            return Vec::new();
+        };
+        threads
+            .filter_map(|thread| std::fs::read_to_string(thread.ok()?.path().join("children")).ok())
+            .flat_map(|children| {
+                children
+                    .split_whitespace()
+                    .filter_map(|child| child.parse().ok())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use smol::io::{AsyncBufReadExt as _, BufReader};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn killing_a_process_ends_what_it_started_in_another_group() {
+        smol::block_on(async {
+            let mut command = std::process::Command::new("/bin/bash");
+            command.args(["-c", "set -m; sleep 60 & echo $!; wait"]);
+            let mut child = Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::null())
+                .expect("the shell starts");
+            let stdout = child.stdout.take().expect("the shell has an output");
+            let mut line = String::new();
+            BufReader::new(stdout)
+                .read_line(&mut line)
+                .await
+                .expect("the shell names its job");
+            let job: i32 = line.trim().parse().expect("a process id");
+            // SAFETY: neither call takes pointers.
+            let (runs, group) = unsafe { (libc::kill(job, 0) == 0, libc::getpgid(job)) };
+            assert!(runs);
+            assert_ne!(group, child.id() as i32, "the job has a group of its own");
+
+            child.kill().expect("the shell is killed");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // SAFETY: `kill` takes no pointers.
+            while unsafe { libc::kill(job, 0) } == 0 {
+                assert!(Instant::now() < deadline, "the job still runs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 }
 

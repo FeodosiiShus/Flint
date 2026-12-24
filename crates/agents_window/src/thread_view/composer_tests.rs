@@ -1,21 +1,35 @@
-use super::*;
+use super::{
+    format::{format_rate, subagent_stats, total_counts},
+    kiro_tools::{KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_view},
+    model_picker::ModelPickerDelegate,
+    suggestions::{MENTION_SEARCH_DELAY, Suggestion, SuggestionKind},
+    *,
+};
 use crate::{
+    SendMessage,
     acp::{
         AgentCommand,
         tests::{FakeLauncher, method},
     },
-    thread::{FileDiff, PlanItem, StartOptions},
+    harness::Harness,
+    thread::{
+        ComputedDiff, FileDiff, OptionCategory, PlanItem, StartOptions, ToolEntry, TurnStats,
+        kiro::KiroTab,
+    },
     usage::{UsageEnvironment, UsageSources, tests::FakeCommands},
 };
 use agent_client_protocol_schema::v1::{PlanEntryStatus, ToolCallStatus, ToolKind};
 use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
-use picker::PickerDelegate as _;
+use picker::{Picker, PickerDelegate as _};
 use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod controls_tests;
 mod deep_ui;
+mod view_tests;
 
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
@@ -87,6 +101,18 @@ fn omp_models() -> Value {
     }])
 }
 
+/// What the agents window puts around a chat: the context of its keys.
+struct ChatWindow(Entity<ThreadView>);
+
+impl Render for ChatWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("AgentsWindow")
+            .size_full()
+            .child(self.0.clone())
+    }
+}
+
 fn open<'a>(
     harness: Harness,
     launcher: &Arc<FakeLauncher>,
@@ -95,7 +121,7 @@ fn open<'a>(
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     let launcher = launcher.clone();
     let app_state = app_state.clone();
-    let (view, cx) = cx.add_window_view(move |window, cx| {
+    let (chat, cx) = cx.add_window_view(move |window, cx| {
         let thread = cx.new(|cx| {
             AgentThread::start(
                 StartOptions {
@@ -132,8 +158,9 @@ fn open<'a>(
                 cx,
             )
         });
-        ThreadView::new(thread, None, false, usage, window, cx)
+        ChatWindow(cx.new(|cx| ThreadView::new(thread, None, false, usage, window, cx)))
     });
+    let view = chat.read_with(cx, |chat, _| chat.0.clone());
     view.update_in(cx, |view, window, cx| {
         window.focus(&view.focus_handle(cx), cx)
     });
@@ -146,8 +173,10 @@ fn composer_text(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Strin
 }
 
 fn suggested(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
-    view.read_with(cx, |view, _| {
-        view.suggestions
+    view.read_with(cx, |view, cx| {
+        view.composer_area
+            .read(cx)
+            .suggestions
             .as_ref()
             .map(|suggestions| {
                 suggestions
@@ -165,8 +194,10 @@ fn suggested(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<Strin
 }
 
 fn selected(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<usize> {
-    view.read_with(cx, |view, _| {
-        view.suggestions
+    view.read_with(cx, |view, cx| {
+        view.composer_area
+            .read(cx)
+            .suggestions
             .as_ref()
             .map(|suggestions| suggestions.selected)
     })
@@ -233,7 +264,7 @@ async fn commands_complete_with_their_hints_from_the_keyboard(cx: &mut TestAppCo
         "choosing a command sends nothing"
     );
     view.read_with(cx, |view, cx| {
-        assert!(view.matching_commands(cx).is_empty());
+        assert!(view.composer_area.read(cx).matching_commands(cx).is_empty());
     });
 
     clear(&view, cx);
@@ -277,7 +308,7 @@ async fn codex_skills_complete_with_a_dollar(cx: &mut TestAppContext) {
     );
     let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
     cx.simulate_input("/");
-    assert_eq!(suggested(&view, cx), ["/review", "/new", "/diff"]);
+    assert_eq!(suggested(&view, cx), ["/review", "/clear", "/new", "/diff"]);
     clear(&view, cx);
     cx.simulate_input("$fr");
     assert_eq!(suggested(&view, cx), ["$frontend-design"]);
@@ -304,8 +335,9 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
 
     cx.simulate_input("explain @ma");
-    view.read_with(cx, |view, _| {
-        let suggestions = view.suggestions.as_ref().expect("a file list");
+    view.read_with(cx, |view, cx| {
+        let composer_area = view.composer_area.read(cx);
+        let suggestions = composer_area.suggestions.as_ref().expect("a file list");
         assert_eq!(suggestions.kind, SuggestionKind::Files);
         assert!(
             suggestions.searching && suggestions.items.is_empty(),
@@ -317,9 +349,13 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
         suggested(&view, cx).is_empty(),
         "the search waits until typing pauses"
     );
-    view.read_with(cx, |view, _| {
+    view.read_with(cx, |view, cx| {
         assert_eq!(
-            view.mention_index.as_ref().map(|index| index.len()),
+            view.composer_area
+                .read(cx)
+                .mention_index
+                .as_ref()
+                .map(|index| index.len()),
             Some(3)
         );
     });
@@ -344,8 +380,9 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
     cx.simulate_input("i");
     cx.executor().advance_clock(MENTION_SEARCH_DELAY);
     cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        let suggestions = view.suggestions.as_ref().expect("a file list");
+    view.read_with(cx, |view, cx| {
+        let composer_area = view.composer_area.read(cx);
+        let suggestions = composer_area.suggestions.as_ref().expect("a file list");
         assert_eq!(suggestions.query, "li");
         assert!(!suggestions.searching);
     });
@@ -403,11 +440,17 @@ async fn keywords_glow_only_for_harnesses_that_act_on_them(cx: &mut TestAppConte
     let launcher = agent(json!([]), json!([]));
     let (omp, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     cx.simulate_input("ultrathink about `ultrathink`");
-    omp.read_with(cx, |view, _| {
-        assert_eq!(view.highlighted_stops.len(), 10, "one colour per letter");
+    omp.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.composer_area.read(cx).highlighted_stops.len(),
+            10,
+            "one colour per letter"
+        );
     });
     clear(&omp, cx);
-    omp.read_with(cx, |view, _| assert!(view.highlighted_stops.is_empty()));
+    omp.read_with(cx, |view, cx| {
+        assert!(view.composer_area.read(cx).highlighted_stops.is_empty())
+    });
     cx.simulate_input("ultrathink, then send it");
     cx.simulate_keystrokes("enter");
     assert_eq!(
@@ -419,7 +462,9 @@ async fn keywords_glow_only_for_harnesses_that_act_on_them(cx: &mut TestAppConte
     let launcher = agent(json!([]), json!([]));
     let (kiro, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     cx.simulate_input("ultrathink");
-    kiro.read_with(cx, |view, _| assert!(view.highlighted_stops.is_empty()));
+    kiro.read_with(cx, |view, cx| {
+        assert!(view.composer_area.read(cx).highlighted_stops.is_empty())
+    });
 }
 
 #[gpui::test]
@@ -584,12 +629,14 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
 
     // Reading back stops following: new output does not pull the view away.
     view.update(cx, |view, cx| {
-        view.timeline.scroll_to(gpui::ListOffset {
-            item_ix: 0,
-            offset_in_item: px(0.),
+        let timeline = view.timeline.clone();
+        timeline.update(cx, |timeline, cx| {
+            timeline.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            timeline.toggle_entry(0, cx);
         });
-        view.expanded_entries.insert(0);
-        cx.notify();
     });
     cx.run_until_parked();
     let diff_lines = view.read_with(cx, |view, cx| {
@@ -612,7 +659,7 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
     assert_eq!(rows.first(), Some(&0), "{rows:?}");
     assert!(rows.len() < 80, "{rows:?}");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.timeline.item_count(), 222);
+        assert_eq!(view.timeline.read(cx).list.item_count(), 222);
         let thread = view.thread.read(cx);
         let diff = thread
             .tool("edit")
@@ -630,7 +677,7 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let rows = painted_rows(cx);
-    let last_row = view.read_with(cx, |view, _| view.timeline.item_count() - 1);
+    let last_row = view.read_with(cx, |view, cx| view.timeline.read(cx).list.item_count() - 1);
     assert_eq!(rows.last(), Some(&last_row), "{rows:?}");
     assert!(!rows.contains(&0));
 }
@@ -767,7 +814,11 @@ async fn resume_lists_past_conversations_to_pick_from(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter enter");
     cx.run_until_parked();
     assert!(
-        view.read_with(cx, |view, _| view.history_menu.is_deployed()),
+        view.read_with(cx, |view, cx| view
+            .composer_area
+            .read(cx)
+            .history_menu
+            .is_deployed()),
         "/resume opens the list"
     );
     assert!(prompts(&launcher).is_empty());
@@ -793,7 +844,7 @@ async fn resume_lists_past_conversations_to_pick_from(cx: &mut TestAppContext) {
         .collect::<Vec<_>>();
     assert_eq!(loads, [json!("old-2")]);
     view.read_with(cx, |view, cx| {
-        assert!(!view.history_menu.is_deployed());
+        assert!(!view.composer_area.read(cx).history_menu.is_deployed());
         let thread = view.thread.read(cx);
         assert_eq!(thread.session_id(), Some("old-2"));
         assert_eq!(thread.title.as_ref(), "Write the docs");
@@ -999,10 +1050,13 @@ async fn kiro_compact_updates_the_panel_immediately(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
-    view.update_in(cx, |view, _, cx| view.open_kiro_tab(KiroTab::Context, cx));
+    let composer_area = view.read_with(cx, |view, _| view.composer_area.clone());
+    composer_area.update(cx, |composer_area, cx| {
+        composer_area.open_kiro_tab(KiroTab::Context, cx)
+    });
     cx.run_until_parked();
     let notified = std::rc::Rc::new(std::cell::Cell::new(false));
-    let subscription = view.update(cx, |_, cx| {
+    let subscription = composer_area.update(cx, |_, cx| {
         let notified = notified.clone();
         cx.observe_self(move |_, _| notified.set(true))
     });
@@ -1024,8 +1078,10 @@ async fn kiro_compact_updates_the_panel_immediately(cx: &mut TestAppContext) {
                 .kiro()
                 .is_some_and(|kiro| kiro.compacting)
         );
+    });
+    composer_area.update(cx, |composer_area, cx| {
         assert!(
-            view.render_kiro_status(cx).is_some(),
+            composer_area.render_kiro_status(cx).is_some(),
             "the compacting status shows"
         );
     });
@@ -1054,13 +1110,15 @@ async fn omp_terminal_handoff_disables_sending(cx: &mut TestAppContext) {
     });
     assert!(command_line.is_some());
     cx.run_until_parked();
-    assert!(!view.read_with(cx, |view, cx| view.can_send(cx)));
+    assert!(!view.read_with(cx, |view, cx| view.composer_area.read(cx).can_send(cx)));
     view.update_in(cx, |view, window, cx| {
         view.composer
             .update(cx, |editor, cx| editor.set_text("hello", window, cx));
     });
     view.update_in(cx, |view, window, cx| {
-        view.send_message(&SendMessage, window, cx);
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.send_message(&SendMessage, window, cx)
+        });
     });
     cx.run_until_parked();
     assert!(prompts(&launcher).is_empty());
@@ -1096,7 +1154,10 @@ async fn omp_offers_history_and_resumes_past_sessions(cx: &mut TestAppContext) {
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     view.read_with(cx, |view, cx| {
         assert!(
-            view.render_history_button(cx).is_some(),
+            view.composer_area
+                .read(cx)
+                .render_history_button(cx)
+                .is_some(),
             "omp offers the history button with a session"
         );
         let thread = view.thread.read(cx);
@@ -1111,7 +1172,9 @@ async fn omp_offers_history_and_resumes_past_sessions(cx: &mut TestAppContext) {
     cx.simulate_input("/resume");
     cx.simulate_keystrokes("enter enter");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |view, _| view.history_menu.is_deployed()));
+    assert!(view.read_with(cx, |view, cx| {
+        view.composer_area.read(cx).history_menu.is_deployed()
+    }));
     assert!(prompts(&launcher).is_empty());
     for _ in 0..2 {
         cx.update(|window, cx| {
@@ -1133,7 +1196,7 @@ async fn omp_offers_history_and_resumes_past_sessions(cx: &mut TestAppContext) {
         .collect::<Vec<_>>();
     assert_eq!(loads, [json!("old-2")]);
     view.read_with(cx, |view, cx| {
-        assert!(!view.history_menu.is_deployed());
+        assert!(!view.composer_area.read(cx).history_menu.is_deployed());
         let thread = view.thread.read(cx);
         assert_eq!(thread.session_id(), Some("old-2"));
         assert_eq!(thread.title.as_ref(), "Write the docs");
@@ -1241,6 +1304,8 @@ fn tool_entry(
         raw_output,
         raw_input,
         tool_name: tool_name.map(|name| name.to_string().into()),
+        failure: None,
+        readings: Default::default(),
     }
 }
 
@@ -1265,8 +1330,8 @@ fn set_plan(view: &Entity<ThreadView>, cx: &mut VisualTestContext, plan: Vec<Pla
 }
 
 fn scroll_top(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> (usize, gpui::Pixels) {
-    view.read_with(cx, |view, _| {
-        let offset = view.timeline.logical_scroll_top();
+    view.read_with(cx, |view, cx| {
+        let offset = view.timeline.read(cx).list.logical_scroll_top();
         (offset.item_ix, offset.offset_in_item)
     })
 }
@@ -1380,7 +1445,9 @@ async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut T
     cx.run_until_parked();
     draw(cx);
 
-    assert!(view.read_with(cx, |view, _| view.collapsed_thoughts.is_empty()));
+    assert!(view.read_with(cx, |view, cx| {
+        view.timeline.read(cx).is_entry_expanded(0, cx)
+    }));
     assert_bounds(cx, "thread-thought-0");
     let initial_height = assert_bounds(cx, "thread-thought-body-0").size.height;
 
@@ -1406,7 +1473,9 @@ async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut T
 
     click_at(cx, "thread-thought-0");
     draw(cx);
-    assert!(view.read_with(cx, |view, _| view.collapsed_thoughts.contains(&0)));
+    assert!(view.read_with(cx, |view, cx| {
+        !view.timeline.read(cx).is_entry_expanded(0, cx)
+    }));
     assert!(!has_bounds(cx, "thread-thought-body-0"));
     assert!(has_bounds(cx, "thread-thought-0"));
 
@@ -1533,6 +1602,28 @@ async fn plan_card_tracks_unfinished_running_and_completed_lists(cx: &mut TestAp
         });
     });
     cx.run_until_parked();
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-plan"),
+        "it was finished before this turn"
+    );
+
+    for second in [PlanEntryStatus::InProgress, PlanEntryStatus::Completed] {
+        set_plan(
+            &view,
+            cx,
+            vec![
+                PlanItem {
+                    content: "Third".into(),
+                    status: PlanEntryStatus::Completed,
+                },
+                PlanItem {
+                    content: "Fourth".into(),
+                    status: second,
+                },
+            ],
+        );
+    }
     draw(cx);
     assert_bounds(cx, "thread-plan");
     assert_bounds(cx, "thread-plan-item-1");
@@ -1674,7 +1765,7 @@ async fn omp_tool_actions_and_subagent_cards_show_details_and_rates(cx: &mut Tes
                 .iter()
                 .any(|tool| tool.contains("bash"))
         );
-        assert!(subagent_stats(scanner).contains("1.1K tok/s"));
+        assert!(!subagent_stats(scanner).contains("tok/s"));
     } else {
         assert!(false, "Scanner subagent should be parsed");
     }
@@ -1728,6 +1819,26 @@ async fn omp_tool_actions_and_subagent_cards_show_details_and_rates(cx: &mut Tes
     draw(cx);
     assert_bounds(cx, "thread-subagent-task-0-Scanner");
     assert_bounds(cx, "thread-subagent-tool-0-Scanner-0");
+}
+
+#[gpui::test]
+async fn footer_says_that_plan_usage_could_not_be_read(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let usage = view.read_with(cx, |view, cx| view.composer_area.read(cx).usage.clone());
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "footer-usage-problem"),
+        "nothing was asked yet"
+    );
+
+    usage.update(cx, |usage, cx| {
+        usage.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-usage-problem");
 }
 
 #[gpui::test]
@@ -1808,7 +1919,7 @@ async fn kiro_tool_actions_render_command_read_write_and_edit_cards(cx: &mut Tes
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.simulate_resize(gpui::size(px(1400.), px(1100.)));
     cx.run_until_parked();
 
     let command = tool_entry(
@@ -2027,6 +2138,8 @@ async fn kiro_child_sessions_render_actions_task_report_and_errors(cx: &mut Test
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "thread-child-report-0-child-1");
+    view_tests::click_copy(cx, "copy-report-child-1");
+    assert_eq!(view_tests::copied(cx).as_deref(), Some("Spec says X"));
 
     agent.update(
         "session-1",
@@ -2499,8 +2612,8 @@ async fn kiro_chat_command_opens_rewind_when_sessions_cannot_resume(cx: &mut Tes
     cx.simulate_input("/chat");
     cx.simulate_keystrokes("enter enter");
     cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.kiro_tab, Some(KiroTab::Rewind));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.composer_area.read(cx).kiro_tab, Some(KiroTab::Rewind));
     });
     assert!(prompts(&launcher).is_empty());
 }
@@ -2523,12 +2636,8 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
 
     let viewport = cx.update(|window, _| window.viewport_size());
     let timeline = assert_bounds(cx, "thread-timeline");
-    assert!(
-        timeline.top() >= px(SESSION_HEADER_HEIGHT),
-        "timeline starts under the session header: {timeline:?}"
-    );
+    assert_eq!(timeline.top(), assert_bounds(cx, "thread-island").top());
     assert!(timeline.bottom() <= viewport.height);
-    assert!(timeline.size.height <= viewport.height - px(SESSION_HEADER_HEIGHT));
 
     let before = scroll_top(&view, cx);
     scroll_wheel(
@@ -2544,27 +2653,16 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
     assert_eq!(timeline_after.top(), timeline.top());
     assert_eq!(timeline_after.bottom(), timeline.bottom());
 
-    let before_header_scroll = scroll_top(&view, cx);
-    scroll_wheel(cx, gpui::point(timeline.center().x, px(8.)), 0., -240.);
-    draw(cx);
-    assert_eq!(
-        scroll_top(&view, cx),
-        before_header_scroll,
-        "the header strip above the timeline does not scroll it"
-    );
-
     view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
     cx.run_until_parked();
     draw(cx);
-    let timeline_open = assert_bounds(cx, "thread-timeline");
-    assert!(timeline_open.top() >= px(SESSION_HEADER_HEIGHT));
     let inspector = assert_bounds(cx, "agents-inspector");
     let conversation = assert_bounds(cx, "thread-island");
     let column_gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).column_gap);
     assert_eq!(inspector.top(), conversation.top());
     assert_eq!(inspector.bottom(), conversation.bottom());
     assert!((inspector.left() - conversation.right() - column_gap).abs() < px(1.));
-    assert!(assert_bounds(cx, "inspector-changes-tab").top() >= px(SESSION_HEADER_HEIGHT));
+    assert!(inspector.contains(&assert_bounds(cx, "inspector-changes-tab").center()));
 }
 
 #[gpui::test]

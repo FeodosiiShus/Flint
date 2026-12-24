@@ -1,24 +1,30 @@
-//! Pasting a screenshot into the composer, as the terminals of Claude Code
-//! and Codex take one: the image goes with the next message, and
-//! `[Image #1]` marks where it was pasted.
+//! Images for the next message: pasted into the composer, as the terminals of
+//! Claude Code and Codex take a screenshot, or picked from disk.
+//! `[Image #1]` marks where one belongs in the text.
 
-use agent_client_protocol_schema::v1 as schema;
-use base64::Engine as _;
-use gpui::{ClipboardEntry, Context, Window};
+use std::{path::Path, sync::Arc};
 
-use super::ThreadView;
+use anyhow::Context as _;
+use gpui::{
+    AnyElement, ClipboardEntry, Context, Focusable as _, Image, ImageFormat, PathPromptOptions,
+    Window,
+};
+use ui::{Tooltip, prelude::*};
+use workspace::{AppState, notifications::DetachAndPromptErr as _};
+
+use super::{composer::ComposerArea, named};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PastedImage {
     pub(crate) number: usize,
-    pub(crate) content: schema::ImageContent,
+    pub(crate) image: Arc<Image>,
 }
 
 pub(crate) fn image_marker(number: usize) -> String {
     format!("[Image #{number}]")
 }
 
-impl ThreadView {
+impl ComposerArea {
     /// Takes the images on the clipboard when the agent accepts images;
     /// returns whether there were any.
     pub(super) fn paste_images(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -29,38 +35,105 @@ impl ThreadView {
             return false;
         };
         let images = item
-            .entries()
-            .iter()
+            .into_entries()
             .filter_map(|entry| match entry {
-                ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(image.clone()),
+                ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(Arc::new(image)),
                 _ => None,
             })
             .collect::<Vec<_>>();
         if images.is_empty() {
             return false;
         }
+        self.insert_images(images, window, cx);
+        true
+    }
+
+    fn insert_images(
+        &mut self,
+        images: Vec<Arc<Image>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut markers = String::new();
         for image in images {
             let number = next_image_number(&self.pasted_images);
-            self.pasted_images.push(PastedImage {
-                number,
-                content: schema::ImageContent::new(
-                    base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-                    image.format.mime_type(),
-                ),
-            });
+            self.pasted_images.push(PastedImage { number, image });
             markers.push_str(&image_marker(number));
             markers.push(' ');
         }
         self.composer
             .update(cx, |editor, cx| editor.insert(&markers, window, cx));
-        true
+    }
+
+    pub(super) fn render_attach_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.thread.read(cx).accepts_images {
+            return None;
+        }
+        Some(
+            named(
+                "attach-images",
+                IconButton::new("attach-images", IconName::Image)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .aria_label("Attach Images")
+                    .tooltip(Tooltip::text("Attach Images"))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        let app_state = AppState::try_global(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = picked.await?? else {
+                return Ok(());
+            };
+            let fs = &app_state.context("Flint has not finished starting yet")?.fs;
+            let mut images = Vec::new();
+            for path in paths {
+                let format = image_format(&path).with_context(|| {
+                    format!("{} is not a PNG, JPEG, GIF or WebP image", path.display())
+                })?;
+                images.push(Arc::new(Image::from_bytes(
+                    format,
+                    fs.load_bytes(&path).await?,
+                )));
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.insert_images(images, window, cx);
+                window.focus(&this.composer.focus_handle(cx), cx);
+            })
+        })
+        .detach_and_prompt_err(
+            "Could not attach the images",
+            window,
+            cx,
+            |error, _, _| Some(error.to_string()),
+        );
     }
 
     /// The pasted images whose marker is still in `text`; the rest were
     /// deleted with their marker.
-    pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<schema::ImageContent> {
+    pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<Arc<Image>> {
         drain_marked_images(&mut self.pasted_images, text)
+    }
+}
+
+/// The formats every agent that takes images reads.
+fn image_format(path: &Path) -> Option<ImageFormat> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "gif" => Some(ImageFormat::Gif),
+        "webp" => Some(ImageFormat::Webp),
+        _ => None,
     }
 }
 
@@ -76,21 +149,15 @@ pub(crate) fn next_image_number(pasted: &[PastedImage]) -> usize {
 }
 
 /// The images whose marker `text` still holds, in the order they were pasted.
-pub(crate) fn images_still_marked(
-    pasted: Vec<PastedImage>,
-    text: &str,
-) -> Vec<schema::ImageContent> {
+pub(crate) fn images_still_marked(pasted: Vec<PastedImage>, text: &str) -> Vec<Arc<Image>> {
     pasted
         .into_iter()
         .filter(|image| text.contains(&image_marker(image.number)))
-        .map(|image| image.content)
+        .map(|pasted| pasted.image)
         .collect()
 }
 
-pub(crate) fn drain_marked_images(
-    pasted: &mut Vec<PastedImage>,
-    text: &str,
-) -> Vec<schema::ImageContent> {
+pub(crate) fn drain_marked_images(pasted: &mut Vec<PastedImage>, text: &str) -> Vec<Arc<Image>> {
     images_still_marked(std::mem::take(pasted), text)
 }
 
@@ -101,12 +168,18 @@ mod tests {
     fn pasted(number: usize) -> PastedImage {
         PastedImage {
             number,
-            content: schema::ImageContent::new(format!("data-{number}"), "image/png"),
+            image: Arc::new(Image::from_bytes(
+                gpui::ImageFormat::Png,
+                format!("data-{number}").into_bytes(),
+            )),
         }
     }
 
-    fn data(images: Vec<schema::ImageContent>) -> Vec<String> {
-        images.into_iter().map(|image| image.data).collect()
+    fn data(images: Vec<Arc<Image>>) -> Vec<String> {
+        images
+            .into_iter()
+            .map(|image| String::from_utf8(image.bytes.clone()).unwrap())
+            .collect()
     }
 
     #[test]
@@ -314,12 +387,13 @@ mod tests {
 
     #[test]
     fn images_still_marked_keeps_image_content_metadata() {
-        let image = PastedImage {
+        let image = Arc::new(Image::from_bytes(gpui::ImageFormat::Jpeg, b"abc".to_vec()));
+        let pasted = PastedImage {
             number: 1,
-            content: schema::ImageContent::new("abc", "image/jpeg"),
+            image: image.clone(),
         };
-        let images = images_still_marked(vec![image], "[Image #1]");
-        assert_eq!(images, [schema::ImageContent::new("abc", "image/jpeg")]);
+        let images = images_still_marked(vec![pasted], "[Image #1]");
+        assert_eq!(images, [image]);
     }
 
     #[test]

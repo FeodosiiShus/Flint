@@ -5,8 +5,8 @@ use git_ui::branch_operations::push_dialog::PushDialog;
 use gpui::{
     Action, App, AppContext as _, AssetSource as _, BorrowAppContext as _, Bounds, Context, Entity,
     EventEmitter, FocusHandle, Focusable, IntoElement, Modifiers, MouseButton, Pixels, Point,
-    Render, SharedString, Size, TestAppContext, TestDispatcher, Window, div, point, prelude::*, px,
-    size,
+    Render, SharedString, Size, TestAppContext, TestDispatcher, VisualTestContext, Window, div,
+    point, prelude::*, px, size,
 };
 use serde_json::json;
 use settings::{SettingsStore, UiDensity};
@@ -1564,13 +1564,109 @@ fn unrelated_cached_panes_are_not_rendered_again() {
     });
 }
 
+#[test]
+fn a_moving_tool_window_costs_the_editor_no_frame_more_than_a_still_one() {
+    run_design_test(async |cx| {
+        let (mut project, _) = open_design_project(cx).await;
+        apply(&mut project, DEFAULT_CONFIGURATION);
+        close_all(&mut project);
+        let item_renders = Rc::new(Cell::new(0));
+        project
+            .workspace
+            .update_in(&mut project.cx, |workspace, window, cx| {
+                let item = cx.new(|cx| Counting {
+                    focus_handle: cx.focus_handle(),
+                    renders: item_renders.clone(),
+                    position: DockPosition::Right,
+                });
+                workspace.split_item(SplitDirection::Right, Box::new(item), window, cx);
+            });
+        settle(&mut project);
+        focus_panel::<project_panel::ProjectPanel>(&mut project);
+        leave(&mut project);
+        settle(&mut project);
+
+        for open in [false, true] {
+            let still = film_left_dock_toggle(&mut project, &item_renders, false);
+            assert_eq!(
+                still.last().map(|frame| frame.left_edge.is_some()),
+                Some(open)
+            );
+            film_left_dock_toggle(&mut project, &item_renders, false);
+
+            let moving = film_left_dock_toggle(&mut project, &item_renders, true);
+            assert_eq!(
+                moving.last().map(|frame| frame.left_edge),
+                still.last().map(|frame| frame.left_edge),
+                "it ends in the same place"
+            );
+            assert!(
+                moving
+                    .windows(2)
+                    .any(|pair| pair[0].left_edge != pair[1].left_edge),
+                "the tool window moves or goes over several frames"
+            );
+            // The editor is drawn for its new size and for the focus that comes or goes, like
+            // beside a tool window that does not move, and from the cache in every other frame.
+            assert_eq!(
+                moving
+                    .iter()
+                    .map(|frame| frame.item_renders)
+                    .collect::<Vec<_>>(),
+                still
+                    .iter()
+                    .map(|frame| frame.item_renders)
+                    .collect::<Vec<_>>(),
+                "the editor's renders in each frame, with open = {open}"
+            );
+        }
+    });
+}
+
+struct DockToggleFrame {
+    left_edge: Option<Pixels>,
+    /// How often the counted item was rendered since the toggle.
+    item_renders: usize,
+}
+
+fn film_left_dock_toggle(
+    project: &mut Project,
+    item_renders: &Cell<usize>,
+    moving: bool,
+) -> Vec<DockToggleFrame> {
+    project
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(moving, cx));
+    let rendered = item_renders.get();
+    project.cx.dispatch_action(workspace::ToggleLeftDock);
+    let mut frames = Vec::new();
+    for _ in 0..30 {
+        frames.push(DockToggleFrame {
+            left_edge: find_bounds(project, "tool_window_left").map(|bounds| bounds.left()),
+            item_renders: item_renders.get() - rendered,
+        });
+        project
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(16));
+        project
+            .cx
+            .update(|window, cx| window.simulate_next_frame(cx));
+        project.cx.run_until_parked();
+    }
+    project
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(false, cx));
+    frames
+}
+
 mod design_pixels {
     use std::path::PathBuf;
 
     use gpui::{Hsla, Rgba};
     use ui::ActiveTheme as _;
 
-    use super::super::ui_script::{FilmVerdict, changed_pixels, film_verdict};
+    use super::super::ui_script::{FilmVerdict, changed_pixels, color_distance, film_verdict};
     use super::*;
 
     const FRAME: Duration = Duration::from_millis(16);
@@ -1598,7 +1694,11 @@ mod design_pixels {
     }
 
     fn capture(project: &mut Project) -> image::RgbaImage {
-        project.cx.update(|window, cx| {
+        capture_window(&mut project.cx)
+    }
+
+    fn capture_window(cx: &mut VisualTestContext) -> image::RgbaImage {
+        cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             window
                 .render_to_image()
@@ -1647,7 +1747,7 @@ mod design_pixels {
             .map(|last| {
                 frames
                     .iter()
-                    .map(|frame| changed_percent(frame, last))
+                    .map(|frame| color_distance(frame, last))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -2095,6 +2195,147 @@ mod design_pixels {
                     red_path.display(),
                     blue_path.display()
                 );
+            }
+        });
+    }
+
+    fn settle_window(cx: &mut VisualTestContext) {
+        for _ in 0..FRAMES_UNTIL_A_MENU_TAKES_FOCUS + 1 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SETTLE);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+    }
+
+    fn open_agents_window(project: &mut Project) -> VisualTestContext {
+        let code_window = project.cx.update(|window, _| window.window_handle());
+        let agents_window = TestAppContext::update(&mut project.cx, |cx| {
+            agents_window::test_support::open_with_conversation(code_window, cx)
+        })
+        .expect("the agents window opens");
+        let mut agents = VisualTestContext::from_window(agents_window, &project.cx);
+        let scale = project.cx.update(|window, _| window.scale_factor());
+        agents.simulate_scale_factor_change(scale);
+        settle_window(&mut agents);
+        agents
+    }
+
+    #[track_caller]
+    fn agents_bounds(agents: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+        agents
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    fn check_agents_surfaces(agents: &mut VisualTestContext, picture: Option<[u8; 3]>, name: &str) {
+        settle_window(agents);
+        let (background, editor_background, scale) = agents.update(|window, cx| {
+            let colors = cx.theme().colors();
+            (
+                rgb(colors.background),
+                rgb(colors.editor_background),
+                window.scale_factor(),
+            )
+        });
+        let picture = picture.map(|picture| picture.map(f32::from));
+        let picture_opacity = PICTURE_OPACITY * workspace::PICTURE_STRENGTH_UNDER_TEXT;
+        let frame = picture.map_or(background, |picture| {
+            mix(
+                background,
+                picture,
+                ui::frame_image_opacity(picture_opacity),
+            )
+        });
+        let island = picture.map_or(editor_background, |picture| {
+            mix(editor_background, picture, picture_opacity)
+        });
+        let title_row = agents_bounds(agents, "agents-title-row");
+        let sidebar = agents_bounds(agents, "agents-window-sidebar");
+        let conversation = agents_bounds(agents, "thread-island");
+        let composer = agents_bounds(agents, "thread-composer-column");
+        let shot = capture_window(agents);
+        let beside_the_text = conversation.left() + px(6.);
+        for (surface, position, expected) in [
+            (
+                "title-row",
+                point(title_row.left() + px(300.), title_row.top() + px(2.)),
+                frame,
+            ),
+            (
+                "sidebar-corner",
+                sidebar.origin + point(px(0.5), px(0.5)),
+                frame,
+            ),
+            (
+                "conversation-corner",
+                conversation.origin + point(px(0.5), px(0.5)),
+                frame,
+            ),
+            (
+                "sidebar",
+                point(sidebar.center().x, sidebar.bottom() - px(80.)),
+                island,
+            ),
+            (
+                "conversation",
+                point(beside_the_text, composer.top() - px(24.)),
+                island,
+            ),
+            (
+                "conversation-fade",
+                point(beside_the_text, composer.top() + px(12.)),
+                island,
+            ),
+        ] {
+            assert_color(
+                &shot,
+                sample(&shot, position, scale),
+                expected,
+                COLOR_TOLERANCE,
+                &format!("{name}-{surface}"),
+            );
+        }
+        assert_eq!(
+            title_row.bottom(),
+            conversation.top(),
+            "the islands start right under the title row"
+        );
+    }
+
+    #[test]
+    fn the_agents_window_shows_the_editors_picture_and_rounded_islands() {
+        run_pixel_test(async |cx| {
+            let (mut project, fs) = open_design_project(cx).await;
+            for density in DENSITIES {
+                apply(
+                    &mut project,
+                    Configuration {
+                        density,
+                        ..DEFAULT_CONFIGURATION
+                    },
+                );
+                set_picture(&mut project, &fs, Some(RED_PICTURE)).await;
+                let mut agents = open_agents_window(&mut project);
+                for (theme_name, theme_key) in [("Eva Dark", "dark"), ("One Light", "light")] {
+                    set_theme(&mut project, theme_name);
+                    for (picture, picture_key) in [
+                        (Some(RED_PICTURE), "red"),
+                        (Some(BLUE_PICTURE), "blue"),
+                        (None, "none"),
+                    ] {
+                        set_picture(&mut project, &fs, picture).await;
+                        check_agents_surfaces(
+                            &mut agents,
+                            picture.map(|(_, color)| color),
+                            &format!("agents-{density:?}-{theme_key}-{picture_key}"),
+                        );
+                    }
+                }
+                set_theme(&mut project, "Eva Dark");
             }
         });
     }
