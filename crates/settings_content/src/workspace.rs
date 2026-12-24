@@ -787,7 +787,7 @@ pub struct ProjectPanelSettingsContent {
     pub hide_gitignore: Option<bool>,
     /// Customize default width (in pixels) taken by project panel
     ///
-    /// Default: 240
+    /// Default: 300
     pub default_width: Option<crate::PixelSetting>,
     /// The position of project panel
     ///
