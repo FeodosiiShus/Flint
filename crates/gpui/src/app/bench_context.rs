@@ -663,6 +663,17 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         }
     }
 
+    /// Finishes the work that is there and keeps timers from firing after it, for benchmarks that
+    /// count instructions: clocks and delays would draw more frames the slower the machine is.
+    pub fn settle_and_hold_timers(&mut self) {
+        self.background_executor
+            .dispatcher()
+            .as_threaded()
+            .expect("validated in BenchAppContext::build")
+            .hold_timers();
+        self.settle();
+    }
+
     /// Runs main-thread tasks until `ready` returns a value.
     ///
     /// While incomplete, scheduled frames run after each task poll and while
