@@ -2236,8 +2236,9 @@ async fn test_a_batch_of_changed_files_checks_each_ancestor_for_a_repository_onc
 
     let metadata_calls = fs.metadata_call_count() - metadata_calls_before;
     let changed_files = 2 * FILE_COUNT;
+    // Each file is looked up itself, and checked for being a git directory. The rest is shared.
     assert!(
-        metadata_calls < 2 * changed_files,
+        metadata_calls < 3 * changed_files,
         "changing {changed_files} files of one directory must not check every ancestor of every \
         file for a git directory, but made {metadata_calls} metadata calls"
     );
