@@ -23,18 +23,35 @@ jobs:
     permissions:
       contents: read
       actions: read
+    env:
+      # Reading the manifests works with any version, and the runner already has this one.
+      RUSTUP_TOOLCHAIN: stable
     outputs:
-      rust: ${{ steps.plan.outputs.rust }}
+      format: ${{ steps.plan.outputs.format }}
+      check-app: ${{ steps.plan.outputs.check-app }}
+      clippy: ${{ steps.plan.outputs.clippy }}
       dylint: ${{ steps.plan.outputs.dylint }}
+      memory: ${{ steps.plan.outputs.memory }}
       performance: ${{ steps.plan.outputs.performance }}
       shards: ${{ steps.plan.outputs.shards }}
-      has_previous_timings: ${{ steps.plan.outputs.has_previous_timings }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 2
           persist-credentials: false
+
+      - name: Test the scripts
+        run: python3 -B -m unittest discover --start-directory script/tests
+
+      # Caches written by a pull request can only be read by the same pull request.
+      - name: Restore what already passed in this pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: passed-checks-
 
       - name: Download previous test timings
         env:
@@ -51,7 +68,7 @@ jobs:
               return 0
             fi
             gh api "repos/${GH_REPO}/actions/artifacts/${artifact_id}/zip" > "${RUNNER_TEMP}/test-timings.zip" &&
-              unzip -o "${RUNNER_TEMP}/test-timings.zip" -d "${RUNNER_TEMP}/previous-timings"
+              unzip -o "${RUNNER_TEMP}/test-timings.zip" -d "${RUNNER_TEMP}/plan"
           }
           if ! download_timings; then
             echo "::warning::Could not download previous test timings; planning shards without them."
@@ -62,30 +79,42 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          arguments=(plan)
-          timings="${RUNNER_TEMP}/previous-timings/test-timings.json"
-          if [ -f "$timings" ]; then
-            arguments+=(--timings "$timings")
-            echo "has_previous_timings=true" >> "$GITHUB_OUTPUT"
-          fi
+          mkdir -p "${RUNNER_TEMP}/plan"
+          arguments=(plan --timings "${RUNNER_TEMP}/plan/test-timings.json" --output "${RUNNER_TEMP}/plan/plan.json")
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            arguments+=(--base HEAD^1)
+            arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
           fi
           script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
-      - name: Keep previous test timings for this run
-        if: steps.plan.outputs.has_previous_timings == 'true'
+      - name: Keep the plan for the result
         uses: actions/upload-artifact@v7
         with:
-          name: previous-test-timings
-          path: ${{ runner.temp }}/previous-timings/test-timings.json
+          name: plan
+          path: ${{ runner.temp }}/plan
           retention-days: 1
           overwrite: true
 
-  check-app:
-    name: Format and check app
+  format:
+    name: Format
     needs: plan
-    if: needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.format == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check formatting
+        run: |
+          rustup toolchain install
+          cargo fmt --all -- --check
+
+  check-app:
+    name: Check app
+    needs: plan
+    if: needs.plan.outputs.check-app == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -97,10 +126,7 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-app
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+          cache-key: linux-check
 
       - name: Check app crates compile
         run: cargo check --locked --package zed --package cli
@@ -108,7 +134,7 @@ jobs:
   clippy:
     name: Clippy
     needs: plan
-    if: needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.clippy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -120,7 +146,7 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-clippy
+          cache-key: linux-check
 
       # The workspace lints in Cargo.toml only hold if something checks them.
       - name: Run clippy
@@ -180,7 +206,7 @@ jobs:
   memory:
     name: Memory
     needs: plan
-    if: needs.plan.outputs.performance != '[]'
+    if: needs.plan.outputs.memory == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -367,7 +393,11 @@ jobs:
           if [ -n "${SHARD_PARTITION}" ]; then
             arguments+=(--partition "${SHARD_PARTITION}")
           fi
-          cargo "${arguments[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest.log"
+          mkdir -p target/nextest/ci
+          exit_code=0
+          cargo "${arguments[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest.log" || exit_code=$?
+          echo "$exit_code" > target/nextest/ci/exit-code
+          exit "$exit_code"
 
       - name: Run gpui doctests
         if: >-
@@ -376,7 +406,12 @@ jobs:
           && (matrix.shard.partition == '' || startsWith(matrix.shard.partition, 'slice:1/'))
         run: |
           set -o pipefail
-          cargo test --locked --doc --package gpui 2>&1 | tee -a "${RUNNER_TEMP}/nextest.log"
+          exit_code=0
+          cargo test --locked --doc --package gpui 2>&1 | tee -a "${RUNNER_TEMP}/nextest.log" || exit_code=$?
+          if [ "$exit_code" -ne 0 ]; then
+            echo "$exit_code" > target/nextest/ci/exit-code
+          fi
+          exit "$exit_code"
 
       - name: Failure summary
         if: always()
@@ -390,7 +425,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: junit-${{ strategy.job-index }}
-          path: target/nextest/ci/junit.xml
+          path: |
+            target/nextest/ci/junit.xml
+            target/nextest/ci/exit-code
           retention-days: 1
           overwrite: true
 
@@ -398,6 +435,7 @@ jobs:
     name: Checks result
     needs:
       - plan
+      - format
       - check-app
       - clippy
       - dylint
@@ -414,35 +452,63 @@ jobs:
         if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
         run: exit 1
 
+      # The steps below also run after a failure or a newer push, so that the next run only
+      # repeats what has not passed yet.
       - name: Check out repository
-        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        if: always() && needs.plan.result == 'success'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Download previous test timings
-        if: ${{ !cancelled() && needs.test.result == 'success' && needs.plan.outputs.has_previous_timings == 'true' }}
+      - name: Download the plan
+        if: always() && needs.plan.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          name: previous-test-timings
-          path: ${{ runner.temp }}/previous-timings
+          name: plan
+          path: ${{ runner.temp }}/plan
 
       - name: Download test reports
-        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        if: always() && needs.plan.result == 'success'
         uses: actions/download-artifact@v8
         with:
           pattern: junit-*
-          path: ${{ runner.temp }}/junit
+          path: ${{ runner.temp }}/reports
+
+      - name: Restore what already passed in this pull request
+        if: always() && needs.plan.result == 'success' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: passed-checks-
+
+      - name: Record what passed
+        id: record
+        if: always() && needs.plan.result == 'success' && github.event_name == 'pull_request'
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/reports"
+          script/ci-plan record \
+            --plan "${RUNNER_TEMP}/plan/plan.json" \
+            --reports "${RUNNER_TEMP}/reports" \
+            --job-results "$JOB_RESULTS" \
+            --passed "${RUNNER_TEMP}/passed-checks.json"
+
+      - name: Save what passed
+        if: always() && steps.record.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Merge test timings
         if: ${{ !cancelled() && needs.test.result == 'success' }}
         run: |
-          arguments=(timings --junit "${RUNNER_TEMP}/junit" --output "${RUNNER_TEMP}/test-timings.json")
-          previous="${RUNNER_TEMP}/previous-timings/test-timings.json"
-          if [ -f "$previous" ]; then
-            arguments+=(--previous "$previous")
-          fi
-          script/ci-plan "${arguments[@]}"
+          script/ci-plan timings \
+            --junit "${RUNNER_TEMP}/reports" \
+            --previous "${RUNNER_TEMP}/plan/test-timings.json" \
+            --output "${RUNNER_TEMP}/test-timings.json"
 
       - name: Upload test timings
         if: ${{ !cancelled() && needs.test.result == 'success' }}

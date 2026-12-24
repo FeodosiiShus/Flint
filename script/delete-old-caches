@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Deletes the Rust caches of main that the cache about to be saved replaces. GitHub keeps 10 GB
+# for the whole repository, and old copies push out caches that are still in use.
+
+: "${GITHUB_REPOSITORY:?This script is for GitHub Actions}"
+[[ $# -eq 1 ]] || {
+  echo "Usage: ${0##*/} CACHE_KEY" >&2
+  exit 2
+}
+
+caches="$(gh api --paginate --method GET "repos/${GITHUB_REPOSITORY}/actions/caches" \
+  --raw-field ref=refs/heads/main --raw-field key="v0-rust-$1-" --field per_page=100 \
+  --jq '.actions_caches[] | "\(.id) \(.key)"')"
+while read -r id key; do
+  [[ -n "${id}" ]] || continue
+  echo "Deleting ${key}"
+  gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}"
+done <<<"${caches}"

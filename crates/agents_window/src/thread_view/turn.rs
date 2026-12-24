@@ -42,10 +42,11 @@ fn ends_without_numbers(thread: &AgentThread) -> bool {
             false
         }
     };
-    let turn = prompt_before(&thread.entries, thread.entries.len()).map_or(0, |prompt| prompt + 1);
+    let turn = prompt_before(thread.shown_entries(), thread.shown_entries().len())
+        .map_or(0, |prompt| prompt + 1);
     is_over
         && !thread
-            .entries
+            .shown_entries()
             .iter()
             .skip(turn)
             .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
@@ -59,7 +60,7 @@ impl Timeline {
         stats: Option<&TurnStats>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let entries = &self.thread.read(cx).entries;
+        let entries = self.thread.read(cx).shown_entries();
         let prompt = prompt_before(entries, end);
         let has_answer = answers_before(entries, end).next().is_some();
         if stats.is_none() && !has_answer {
@@ -75,7 +76,7 @@ impl Timeline {
         let copy = has_answer.then(|| {
             button("copy-turn", IconName::Copy, "Copy This Agent Response").on_click(cx.listener(
                 move |this, _, _, cx| {
-                    let answer = answers_before(&this.thread.read(cx).entries, end)
+                    let answer = answers_before(this.thread.read(cx).shown_entries(), end)
                         .collect::<Vec<_>>()
                         .join("\n\n");
                     cx.write_to_clipboard(ClipboardItem::new_string(answer));
@@ -132,7 +133,7 @@ impl Timeline {
         if !ends_without_numbers(thread) {
             return None;
         }
-        self.render_turn_footer(thread.entries.len(), None, cx)
+        self.render_turn_footer(thread.shown_entries().len(), None, cx)
     }
 
     /// That the agent still works on the turn, and for how long already.
@@ -142,7 +143,7 @@ impl Timeline {
             return None;
         };
         // A thought that is being written counts its own time.
-        if let Some(ThreadEntry::Thought { duration: None, .. }) = thread.entries.last() {
+        if let Some(ThreadEntry::Thought { duration: None, .. }) = thread.shown_entries().last() {
             return None;
         }
         Some(

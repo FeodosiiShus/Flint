@@ -166,6 +166,7 @@ dependencies = [
  "which",
  "workspace",
  "zed_actions",
+ "zstd",
 ]
 
 [[package]]

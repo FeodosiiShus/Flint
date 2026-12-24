@@ -24,7 +24,7 @@ use crate::{
 mod activity_bar;
 mod child_session_view;
 mod code_blocks;
-mod composer;
+pub(crate) mod composer;
 mod elicitation_card;
 mod format;
 mod image_paste;
@@ -245,7 +245,6 @@ impl ThreadView {
         }
     }
 
-    #[cfg(test)]
     pub fn composer(&self) -> &Entity<Editor> {
         &self.composer
     }

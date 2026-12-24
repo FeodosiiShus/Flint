@@ -327,6 +327,44 @@ async fn cmd_backtick_opens_the_agents_and_goes_on_to_the_editor(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn cmd_i_from_another_project_shows_the_last_session_and_starts_the_next_there(
+    cx: &mut TestAppContext,
+) {
+    let Setup { app_state, editor } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "quick fix", cx);
+    let left = agents
+        .update(cx, |this, window, _| {
+            window.remove_window();
+            this.active_session
+        })
+        .expect("the agents window is open");
+    assert!(left.is_some());
+    cx.run_until_parked();
+    thread_store::tests::restart(cx);
+
+    let lib_editor = open_editor(&app_state, "/code/lib", frame(500., 300., 1200., 700.), cx).await;
+    press(lib_editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    let shown = |cx: &mut TestAppContext| {
+        agents
+            .read_with(cx, |this, _| {
+                (this.active_session, this.selected_folder.clone())
+            })
+            .expect("the agents window is open")
+    };
+    let lib = Some(PathBuf::from("/code/lib"));
+    assert_eq!(shown(cx), (left, lib.clone()));
+    press(agents.into(), "cmd-n", cx);
+    assert_eq!(
+        shown(cx),
+        (None, lib),
+        "the project the user came from counts for the next session"
+    );
+}
+
+#[gpui::test]
 async fn cmd_backtick_goes_through_every_window(cx: &mut TestAppContext) {
     let Setup { app_state, editor } = setup(cx).await;
     let editor_frame = cx.window_bounds(editor);

@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -75,8 +75,8 @@ impl SessionSummary {
             worktree: thread
                 .is_linked_worktree
                 .then(|| session_worktree(&thread.directory, thread.branch.as_ref())),
-            lines_added: 0,
-            lines_removed: 0,
+            lines_added: thread.lines_added,
+            lines_removed: thread.lines_removed,
             last_interaction: thread.interacted_at,
         }
     }
@@ -130,6 +130,7 @@ pub(crate) enum AgentsSidebarEvent {
     OpenFolder(ThreadId),
     NewSession { project: Option<Arc<Path>> },
     ToggleHistory,
+    CollapsedProjectsChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,6 +539,21 @@ impl AgentsSidebar {
         } else {
             self.collapsed_projects.remove(project);
         }
+        cx.emit(AgentsSidebarEvent::CollapsedProjectsChanged);
+        self.update_entries(cx);
+    }
+
+    pub(crate) fn collapsed_projects(&self) -> &HashSet<Arc<Path>> {
+        &self.collapsed_projects
+    }
+
+    pub(crate) fn restore_collapsed_projects(
+        &mut self,
+        projects: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        self.collapsed_projects
+            .extend(projects.iter().map(|project| project.as_path().into()));
         self.update_entries(cx);
     }
 
@@ -745,8 +761,7 @@ impl AgentsSidebar {
         };
         let row = EntryId::Session(id);
         if self.index_of(&row).is_none() {
-            self.collapsed_projects.remove(&project);
-            self.update_entries(cx);
+            self.set_project_collapsed(&project, false, cx);
         }
         if self.index_of(&row).is_none() {
             self.clear_filter(window, cx);

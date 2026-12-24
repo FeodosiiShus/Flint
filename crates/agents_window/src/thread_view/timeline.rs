@@ -101,6 +101,8 @@ pub(crate) struct Timeline {
     pub(crate) list: ListState,
     /// The key of each entry that can be opened, for as many entries as the thread told of.
     keys: Vec<Option<EntryKey>>,
+    /// What the rows show of a stored conversation until all of it is there.
+    stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
     thoughts_started: HashMap<Instant, usize>,
     /// Whether the user left an entry open or closed, for those that were clicked. The others are
@@ -155,10 +157,12 @@ impl Timeline {
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
         ];
         let shown_status = thread.read(cx).status.clone();
+        let stored_tail = thread.read(cx).stored_tail().cloned();
         let mut this = Self {
             thread,
             list,
             keys: Vec::new(),
+            stored_tail,
             thoughts_started: HashMap::default(),
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
@@ -211,8 +215,12 @@ impl Timeline {
                 self.forget_missing_entries();
             }
             ThreadEvent::EntriesReset => {
+                let place = self.place_after_load(cx);
                 self.reset_rows(cx);
                 self.forget_missing_entries();
+                if let Some(place) = place {
+                    self.list.scroll_to(place);
+                }
             }
             ThreadEvent::QueueChanged
             | ThreadEvent::OptionsChanged
@@ -226,11 +234,26 @@ impl Timeline {
         cx.notify();
     }
 
+    /// Where the user, who scrolled back in the end of a stored conversation, goes on reading now
+    /// that all of it is there.
+    fn place_after_load(&mut self, cx: &App) -> Option<ListOffset> {
+        let tail = self.stored_tail.take()?;
+        if self.list.is_following_tail() {
+            return None;
+        }
+        let top = self.list.logical_scroll_top();
+        let entries = self.thread.read(cx).shown_entries();
+        Some(ListOffset {
+            item_ix: row_after_load(&tail, top.item_ix, entries)?,
+            offset_in_item: top.offset_in_item,
+        })
+    }
+
     fn reset_rows(&mut self, cx: &mut Context<Self>) {
         self.keys.clear();
         self.thoughts_started.clear();
         self.parsed_texts.clear();
-        let count = self.thread.read(cx).entries.len();
+        let count = self.thread.read(cx).shown_entries().len();
         self.list.reset(count + 1);
         for row in 0..count {
             self.push_key(cx);
@@ -240,7 +263,7 @@ impl Timeline {
 
     /// Notes the key of the first entry that has no row yet.
     fn push_key(&mut self, cx: &App) {
-        let key = match self.thread.read(cx).entries.get(self.keys.len()) {
+        let key = match self.thread.read(cx).shown_entries().get(self.keys.len()) {
             Some(ThreadEntry::Tool(tool)) => Some(EntryKey::Tool(tool.id.clone())),
             Some(ThreadEntry::Thought { started, .. }) => {
                 let count = self.thoughts_started.entry(*started).or_default();
@@ -285,7 +308,7 @@ impl Timeline {
         {
             self.rows_synced += 1;
         }
-        let markdown = match self.thread.read(cx).entries.get(row) {
+        let markdown = match self.thread.read(cx).shown_entries().get(row) {
             Some(ThreadEntry::Assistant { markdown, .. }) => markdown.clone(),
             Some(ThreadEntry::Thought {
                 text,
@@ -368,7 +391,7 @@ impl Timeline {
             (key, source)
         };
         let mut texts = Vec::new();
-        match thread.entries.get(row) {
+        match thread.shown_entries().get(row) {
             Some(ThreadEntry::Tool(tool)) => {
                 if tool.kind == ToolKind::SwitchMode
                     && let Some(plan) = &tool.output
@@ -536,7 +559,7 @@ impl Timeline {
         let row = self
             .thread
             .read(cx)
-            .entries
+            .shown_entries()
             .iter()
             .position(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.id == id));
         if let Some(row) = row {
@@ -580,7 +603,7 @@ impl Timeline {
         } else {
             top.item_ix
         };
-        let row = prompt_before(&self.thread.read(cx).entries, end).unwrap_or(0);
+        let row = prompt_before(self.thread.read(cx).shown_entries(), end).unwrap_or(0);
         self.scroll_to_row(row, cx);
     }
 
@@ -590,7 +613,7 @@ impl Timeline {
         let row = self
             .thread
             .read(cx)
-            .entries
+            .shown_entries()
             .iter()
             .skip(first)
             .position(|entry| matches!(entry, ThreadEntry::User { .. }));
@@ -605,7 +628,7 @@ impl Timeline {
         let thread = self.thread.read(cx);
         let has_clock = thread.children.any_running()
             || thread
-                .entries
+                .shown_entries()
                 .iter()
                 .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }));
         if has_clock {
@@ -638,7 +661,7 @@ impl Timeline {
     #[cfg(test)]
     fn is_thought_running(&self, index: usize, cx: &App) -> bool {
         matches!(
-            self.thread.read(cx).entries.get(index),
+            self.thread.read(cx).shown_entries().get(index),
             Some(ThreadEntry::Thought { duration: None, .. })
         )
     }
@@ -670,7 +693,7 @@ impl Timeline {
     ) -> AnyElement {
         let thread = self.thread.clone();
         let thread = thread.read(cx);
-        let row = match thread.entries.get(index) {
+        let row = match thread.shown_entries().get(index) {
             Some(entry) => self.render_entry(index, entry, window, cx),
             None => v_flex()
                 .pb_6()
@@ -734,7 +757,7 @@ impl Timeline {
             ThreadEntry::Assistant { text, .. }
                 if self.thread.read(cx).harness == Harness::Omp
                     && crate::thread::omp::is_command_report(
-                        &self.thread.read(cx).entries,
+                        self.thread.read(cx).shown_entries(),
                         index,
                     ) =>
             {
@@ -1230,6 +1253,8 @@ impl Timeline {
     fn render_start_state(&self, cx: &App) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
         match &thread.status {
+            // What is there of the conversation already shows, and the composer says the rest.
+            ThreadStatus::Starting if thread.stored_tail().is_some() => None,
             ThreadStatus::Starting => Some(self.render_starting(thread.harness, cx)),
             ThreadStatus::Failed(reason) => Some(render_failure(reason.clone(), cx)),
             ThreadStatus::Closed(reason) => Some(
@@ -1254,7 +1279,9 @@ impl Timeline {
                     .child(retry_button())
                     .into_any_element(),
             ),
-            ThreadStatus::Idle if thread.entries.is_empty() => Some(render_empty(thread.harness)),
+            ThreadStatus::Idle if thread.shown_entries().is_empty() => {
+                Some(render_empty(thread.harness))
+            }
             _ => None,
         }
     }
@@ -1282,6 +1309,42 @@ impl Timeline {
             .children(lines)
             .into_any_element()
     }
+}
+
+/// The row of `entries` that shows what `row` of `tail` did, which is the end of the same
+/// conversation. Agents do not replay every row, so it is found by the messages and tools near it.
+fn row_after_load(tail: &[ThreadEntry], row: usize, entries: &[ThreadEntry]) -> Option<usize> {
+    let row_of = |anchor: usize| match tail.get(anchor)? {
+        ThreadEntry::Tool(tool) => entries
+            .iter()
+            .rposition(|entry| matches!(entry, ThreadEntry::Tool(other) if other.id == tool.id)),
+        ThreadEntry::User { .. } => {
+            let is_message = |entry: &ThreadEntry| matches!(entry, ThreadEntry::User { .. });
+            let later = tail
+                .iter()
+                .skip(anchor + 1)
+                .filter(|entry| is_message(entry));
+            entries
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, entry)| is_message(entry))
+                .nth(later.count())
+                .map(|(row, _)| row)
+        }
+        ThreadEntry::Assistant { .. }
+        | ThreadEntry::Thought { .. }
+        | ThreadEntry::Notice { .. }
+        | ThreadEntry::TurnEnd(_)
+        | ThreadEntry::Subagent(_) => None,
+    };
+    (0..=row)
+        .rev()
+        .find_map(|anchor| Some(row_of(anchor)? + row - anchor))
+        .or_else(|| {
+            (row + 1..tail.len())
+                .find_map(|anchor| Some(row_of(anchor)?.saturating_sub(anchor - row)))
+        })
 }
 
 impl Render for Timeline {

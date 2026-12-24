@@ -17,6 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: read
 
 concurrency:
@@ -50,8 +51,14 @@ jobs:
         if: steps.setup.outputs.cache-hit != 'true'
         run: cargo nextest run --no-run --locked --workspace --tests --features fs/test-support,project/test-support,worktree/test-support
 
-  linux-clippy:
-    name: linux-clippy
+      - name: Make room for the new cache
+        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/delete-old-caches linux-tests
+
+  linux-check:
+    name: linux-check
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -64,33 +71,22 @@ jobs:
         id: setup
         uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-clippy
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run clippy
-        if: steps.setup.outputs.cache-hit != 'true'
-        run: cargo clippy --locked --workspace --all-targets
-
-  linux-app:
-    name: linux-app
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        id: setup
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-app
+          cache-key: linux-check
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check app crates compile
         if: steps.setup.outputs.cache-hit != 'true'
         run: cargo check --locked --package zed --package cli
+
+      - name: Run clippy
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: cargo clippy --locked --workspace --all-targets
+
+      - name: Make room for the new cache
+        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/delete-old-caches linux-check
 
   linux-performance:
     name: linux-performance
@@ -114,6 +110,12 @@ jobs:
       - name: Compile the benchmarks
         if: steps.setup.outputs.cache-hit != 'true'
         run: cargo bench --no-run --locked --package performance_checks --features bench-support --profile release-fast
+
+      - name: Make room for the new cache
+        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/delete-old-caches linux-performance
 
   linux-dylint:
     name: linux-dylint
@@ -144,3 +146,9 @@ jobs:
       - name: Run dylint once
         if: steps.setup.outputs.cache-hit != 'true'
         run: cargo dylint --all -- --locked -p title_bar
+
+      - name: Make room for the new cache
+        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/delete-old-caches linux-dylint

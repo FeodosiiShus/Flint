@@ -1,8 +1,10 @@
 //! The sessions the user has written in, kept across restarts: enough of each to list it and to
-//! have its agent load it again. The conversation itself stays with the agent.
+//! have its agent load it again. The conversation itself stays with the agent, but for its end, which
+//! shows until the agent has loaded the rest. Beside them is how the user left the window, so that
+//! it opens again as it was.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,22 +22,30 @@ use db::{
     sqlez_macros::sql,
     uuid::Uuid,
 };
-use futures::{StreamExt as _, channel::mpsc};
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, Global, ReadGlobal as _, SharedString, Task,
 };
+use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 
 use crate::{
     harness::Harness,
-    thread::{UNTITLED, sessions::ChosenOption},
+    thread::{
+        UNTITLED,
+        sessions::ChosenOption,
+        transcript_tail::{TAIL_FORMAT, TranscriptTail},
+    },
 };
 
 /// How many changes one write to the database takes at most.
 const WRITE_BATCH_SIZE: usize = 256;
 
 /// Tells a row from the others for good, while the agent's own id for its session may change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct ThreadId(Uuid);
 
 impl ThreadId {
@@ -81,6 +91,23 @@ pub(crate) struct ThreadMetadata {
     pub interacted_at: DateTime<Utc>,
     pub archived: bool,
     pub choices: Vec<ChosenOption>,
+    /// What the user wrote in the session's message field and did not send.
+    pub draft: Option<String>,
+    pub lines_added: usize,
+    pub lines_removed: usize,
+}
+
+/// How the user left the window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct WindowState {
+    /// The session that was shown, or `None` for the page that starts one.
+    pub active_session: Option<ThreadId>,
+    /// The folder chosen for the next session.
+    pub folder: Option<PathBuf>,
+    /// The task written for the next session.
+    pub draft: String,
+    pub collapsed_projects: Vec<PathBuf>,
 }
 
 impl ThreadMetadata {
@@ -109,6 +136,9 @@ struct StoredThread {
     interacted_at: String,
     archived: bool,
     choices: Option<String>,
+    draft: Option<String>,
+    lines_added: i64,
+    lines_removed: i64,
 }
 
 impl Column for StoredThread {
@@ -126,6 +156,9 @@ impl Column for StoredThread {
         let (interacted_at, next) = Column::column(statement, next)?;
         let (archived, next) = Column::column(statement, next)?;
         let (choices, next) = Column::column(statement, next)?;
+        let (draft, next) = Column::column(statement, next)?;
+        let (lines_added, next) = Column::column(statement, next)?;
+        let (lines_removed, next) = Column::column(statement, next)?;
         Ok((
             Self {
                 id,
@@ -141,6 +174,9 @@ impl Column for StoredThread {
                 interacted_at,
                 archived,
                 choices,
+                draft,
+                lines_added,
+                lines_removed,
             },
             next,
         ))
@@ -176,6 +212,9 @@ impl TryFrom<StoredThread> for ThreadMetadata {
                 .transpose()
                 .context("reading the session's options")?
                 .unwrap_or_default(),
+            draft: stored.draft,
+            lines_added: usize::try_from(stored.lines_added).unwrap_or_default(),
+            lines_removed: usize::try_from(stored.lines_removed).unwrap_or_default(),
         })
     }
 }
@@ -204,6 +243,20 @@ impl Domain for ThreadDatabase {
         sql!(
             ALTER TABLE agents_window_threads ADD COLUMN choices TEXT;
         ),
+        sql!(
+            ALTER TABLE agents_window_threads ADD COLUMN draft TEXT;
+            ALTER TABLE agents_window_threads ADD COLUMN lines_added INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE agents_window_threads ADD COLUMN lines_removed INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE agents_window_state(
+                id INTEGER PRIMARY KEY CHECK(id = 0),
+                state TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE agents_window_transcripts(
+                thread_id BLOB PRIMARY KEY,
+                format INTEGER NOT NULL,
+                tail BLOB NOT NULL
+            ) STRICT;
+        ),
     ];
 }
 
@@ -213,7 +266,8 @@ impl ThreadDatabase {
     fn list(&self) -> Result<Vec<ThreadMetadata>> {
         let stored = self.select::<StoredThread>(
             "SELECT thread_id, session_id, harness, title, title_override, project, directory, \
-                branch, is_linked_worktree, created_at, interacted_at, archived, choices \
+                branch, is_linked_worktree, created_at, interacted_at, archived, choices, \
+                draft, lines_added, lines_removed \
              FROM agents_window_threads",
         )?()?;
         Ok(stored
@@ -227,12 +281,30 @@ impl ThreadDatabase {
             .collect())
     }
 
+    fn window_state(&self) -> Result<Option<WindowState>> {
+        self.select_row::<String>("SELECT state FROM agents_window_state")?()?
+            .map(|state| serde_json::from_str(&state))
+            .transpose()
+            .context("reading how the window was left")
+    }
+
+    fn transcript(&self, id: ThreadId) -> Result<Option<TranscriptTail>> {
+        self.select_row_bound::<(ThreadId, i64), Vec<u8>>(
+            "SELECT tail FROM agents_window_transcripts WHERE thread_id = ? AND format = ?",
+        )?((id, TAIL_FORMAT))?
+        .map(|tail| TranscriptTail::decode(&tail))
+        .transpose()
+    }
+
     async fn apply(&self, operations: Vec<DbOperation>) {
+        let operations = deduplicated(operations);
         self.write(move |connection| {
-            for operation in deduplicated(operations) {
+            for operation in operations {
                 match operation {
                     DbOperation::Save(thread) => save(connection, &thread),
                     DbOperation::Delete(id) => delete(connection, id),
+                    DbOperation::SaveTranscript(id, tail) => save_transcript(connection, id, &tail),
+                    DbOperation::SaveWindow(state) => save_window_state(connection, &state),
                 }
                 .log_err();
             }
@@ -246,8 +318,8 @@ fn save(connection: &Connection, thread: &ThreadMetadata) -> Result<()> {
         connection,
         "INSERT INTO agents_window_threads(thread_id, session_id, harness, title, \
             title_override, project, directory, branch, is_linked_worktree, created_at, \
-            interacted_at, archived, choices) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+            interacted_at, archived, choices, draft, lines_added, lines_removed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
          ON CONFLICT(thread_id) DO UPDATE SET \
             session_id = excluded.session_id, \
             harness = excluded.harness, \
@@ -260,7 +332,10 @@ fn save(connection: &Connection, thread: &ThreadMetadata) -> Result<()> {
             created_at = excluded.created_at, \
             interacted_at = excluded.interacted_at, \
             archived = excluded.archived, \
-            choices = excluded.choices",
+            choices = excluded.choices, \
+            draft = excluded.draft, \
+            lines_added = excluded.lines_added, \
+            lines_removed = excluded.lines_removed",
     )?;
     let choices = serde_json::to_string(&thread.choices)?;
     let next = statement.bind(&thread.id, 1)?;
@@ -275,40 +350,87 @@ fn save(connection: &Connection, thread: &ThreadMetadata) -> Result<()> {
     let next = statement.bind(&thread.created_at.to_rfc3339(), next)?;
     let next = statement.bind(&thread.interacted_at.to_rfc3339(), next)?;
     let next = statement.bind(&thread.archived, next)?;
-    statement.bind(&choices, next)?;
+    let next = statement.bind(&choices, next)?;
+    let next = statement.bind(&thread.draft.as_deref(), next)?;
+    let next = statement.bind(&i64::try_from(thread.lines_added)?, next)?;
+    statement.bind(&i64::try_from(thread.lines_removed)?, next)?;
+    statement.exec()
+}
+
+fn save_window_state(connection: &Connection, state: &WindowState) -> Result<()> {
+    let state = serde_json::to_string(state)?;
+    let mut statement = Statement::prepare(
+        connection,
+        "INSERT OR REPLACE INTO agents_window_state(id, state) VALUES (0, ?)",
+    )?;
+    statement.bind(&state, 1)?;
+    statement.exec()
+}
+
+/// Keeps the end of a conversation for as long as its session is listed.
+fn save_transcript(connection: &Connection, id: ThreadId, tail: &TranscriptTail) -> Result<()> {
+    let mut statement = Statement::prepare(
+        connection,
+        "INSERT OR REPLACE INTO agents_window_transcripts(thread_id, format, tail) \
+         SELECT thread_id, ?2, ?3 FROM agents_window_threads WHERE thread_id = ?1",
+    )?;
+    let next = statement.bind(&id, 1)?;
+    let next = statement.bind(&TAIL_FORMAT, next)?;
+    statement.bind(&tail.encode()?, next)?;
     statement.exec()
 }
 
 fn delete(connection: &Connection, id: ThreadId) -> Result<()> {
-    let mut statement = Statement::prepare(
-        connection,
+    for query in [
         "DELETE FROM agents_window_threads WHERE thread_id = ?",
-    )?;
-    statement.bind(&id, 1)?;
-    statement.exec()
+        "DELETE FROM agents_window_transcripts WHERE thread_id = ?",
+    ] {
+        let mut statement = Statement::prepare(connection, query)?;
+        statement.bind(&id, 1)?;
+        statement.exec()?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum DbOperation {
     Save(Box<ThreadMetadata>),
     Delete(ThreadId),
+    SaveTranscript(ThreadId, TranscriptTail),
+    SaveWindow(WindowState),
+}
+
+/// What an operation writes. Rows come first, as the transcripts follow them.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Written {
+    Row(ThreadId),
+    Transcript(ThreadId),
+    Window,
 }
 
 impl DbOperation {
-    fn id(&self) -> ThreadId {
+    fn writes(&self) -> Written {
         match self {
-            DbOperation::Save(thread) => thread.id,
-            DbOperation::Delete(id) => *id,
+            DbOperation::Save(thread) => Written::Row(thread.id),
+            DbOperation::Delete(id) => Written::Row(*id),
+            DbOperation::SaveTranscript(id, _) => Written::Transcript(*id),
+            DbOperation::SaveWindow(_) => Written::Window,
         }
     }
 }
 
-/// The last change of each row, which holds all the ones before it.
+enum Queued {
+    Write(DbOperation),
+    /// Answered once everything queued before it is written.
+    Flush(oneshot::Sender<()>),
+}
+
+/// The last change of everything that is written, which holds all the ones before it.
 fn deduplicated(operations: Vec<DbOperation>) -> impl Iterator<Item = DbOperation> {
     operations
         .into_iter()
-        .map(|operation| (operation.id(), operation))
-        .collect::<HashMap<_, _>>()
+        .map(|operation| (operation.writes(), operation))
+        .collect::<BTreeMap<_, _>>()
         .into_values()
 }
 
@@ -321,7 +443,10 @@ pub(crate) struct ThreadStore {
     threads: HashMap<ThreadId, ThreadMetadata>,
     /// What was deleted before the stored rows were read, or `None` once they are.
     deleted_while_loading: Option<HashSet<ThreadId>>,
-    operations: mpsc::UnboundedSender<DbOperation>,
+    /// `None` until it is read, and when the window was never opened.
+    window_state: Option<WindowState>,
+    database: ThreadDatabase,
+    operations: mpsc::UnboundedSender<Queued>,
     _write: Task<()>,
     _load: Task<()>,
 }
@@ -350,23 +475,44 @@ impl ThreadStore {
             async move {
                 let mut batches = queued.ready_chunks(WRITE_BATCH_SIZE);
                 while let Some(batch) = batches.next().await {
-                    database.apply(batch).await;
+                    let mut operations = Vec::new();
+                    let mut flushes = Vec::new();
+                    for queued in batch {
+                        match queued {
+                            Queued::Write(operation) => operations.push(operation),
+                            Queued::Flush(written) => flushes.push(written),
+                        }
+                    }
+                    if !operations.is_empty() {
+                        database.apply(operations).await;
+                    }
+                    for written in flushes {
+                        // Whoever waited may be gone by now.
+                        written.send(()).ok();
+                    }
                 }
             }
         });
-        let load = cx.spawn(async move |this, cx| {
-            let stored = cx
-                .background_spawn(async move { database.list() })
-                .await
-                .context("reading the stored sessions")
-                .log_err()
-                .unwrap_or_default();
-            this.update(cx, |this, cx| this.merge_stored(stored, cx))
-                .ok();
+        let load = cx.spawn({
+            let database = database.clone();
+            async move |this, cx| {
+                let (stored, window_state) = cx
+                    .background_spawn(async move { (database.list(), database.window_state()) })
+                    .await;
+                let stored = stored
+                    .context("reading the stored sessions")
+                    .log_err()
+                    .unwrap_or_default();
+                let window_state = window_state.log_err().flatten();
+                this.update(cx, |this, cx| this.merge_stored(stored, window_state, cx))
+                    .ok();
+            }
         });
         Self {
             threads: HashMap::new(),
             deleted_while_loading: Some(HashSet::new()),
+            window_state: None,
+            database,
             operations,
             _write: write,
             _load: load,
@@ -374,14 +520,64 @@ impl ThreadStore {
     }
 
     /// Adds the rows of earlier runs. What changed while they were read is newer than they are.
-    fn merge_stored(&mut self, stored: Vec<ThreadMetadata>, cx: &mut Context<Self>) {
+    fn merge_stored(
+        &mut self,
+        stored: Vec<ThreadMetadata>,
+        window_state: Option<WindowState>,
+        cx: &mut Context<Self>,
+    ) {
         let deleted = self.deleted_while_loading.take().unwrap_or_default();
         for thread in stored {
             if !deleted.contains(&thread.id) {
                 self.threads.entry(thread.id).or_insert(thread);
             }
         }
+        if self.window_state.is_none() {
+            self.window_state = window_state;
+        }
         cx.notify();
+    }
+
+    /// Whether the rows of earlier runs are here.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.deleted_while_loading.is_none()
+    }
+
+    pub(crate) fn window_state(&self) -> Option<&WindowState> {
+        self.window_state.as_ref()
+    }
+
+    pub(crate) fn save_window_state(&mut self, state: WindowState) {
+        if self.window_state.as_ref() != Some(&state) {
+            self.window_state = Some(state.clone());
+            self.write(DbOperation::SaveWindow(state));
+        }
+    }
+
+    pub(crate) fn save_transcript(&self, id: ThreadId, tail: TranscriptTail) {
+        self.write(DbOperation::SaveTranscript(id, tail));
+    }
+
+    /// The end of the conversation of `id`. It is read when the session is opened and not before:
+    /// the list needs none of it.
+    pub(crate) fn transcript(&self, id: ThreadId, cx: &App) -> Task<Option<TranscriptTail>> {
+        let database = self.database.clone();
+        let is_written = self.flush();
+        cx.background_spawn(async move {
+            is_written.await;
+            database.transcript(id).log_err().flatten()
+        })
+    }
+
+    /// Resolves once every change made so far is in the database.
+    pub(crate) fn flush(&self) -> impl Future<Output = ()> + use<> {
+        let (written, is_written) = oneshot::channel();
+        self.operations
+            .unbounded_send(Queued::Flush(written))
+            .log_err();
+        async move {
+            is_written.await.log_err();
+        }
     }
 
     pub(crate) fn entry(&self, id: ThreadId) -> Option<&ThreadMetadata> {
@@ -432,6 +628,25 @@ impl ThreadStore {
         self.edit(id, cx, |thread| thread.choices = choices);
     }
 
+    /// Keeps the text the user has not sent, or forgets it when there is none.
+    pub(crate) fn set_draft(&mut self, id: ThreadId, draft: String, cx: &mut Context<Self>) {
+        let draft = Some(draft).filter(|draft| !draft.trim().is_empty());
+        self.edit(id, cx, |thread| thread.draft = draft);
+    }
+
+    pub(crate) fn set_changed_lines(
+        &mut self,
+        id: ThreadId,
+        lines_added: usize,
+        lines_removed: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(id, cx, |thread| {
+            thread.lines_added = lines_added;
+            thread.lines_removed = lines_removed;
+        });
+    }
+
     pub(crate) fn set_title(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {
         if title != UNTITLED {
             self.edit(id, cx, |thread| thread.title = Some(title));
@@ -470,7 +685,9 @@ impl ThreadStore {
     }
 
     fn write(&self, operation: DbOperation) {
-        self.operations.unbounded_send(operation).log_err();
+        self.operations
+            .unbounded_send(Queued::Write(operation))
+            .log_err();
     }
 }
 

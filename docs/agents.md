@@ -28,7 +28,11 @@ If Flint says that Claude Code or Codex was not found although it is installed, 
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
 3. Type a task, or leave it empty, and press `⌘Enter`.
 
-The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and its agent loads the conversation again. Double-click a session or press `F2` to rename it.
+The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
+
+`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. Choose others on the page if you want them.
+
+The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
 
 Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working.
 
@@ -36,7 +40,9 @@ Closing a session stops its agent and moves the session to the history. Flint as
 
 The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint.
 
-Flint stores the list of sessions, not the conversations, which belong to the agent. To continue a conversation you started outside Flint, start a session in the same folder and use the history button next to the message field.
+The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, this end is all you see of it. Deleting a session deletes it too.
+
+To continue a conversation you started outside Flint, start a session in the same folder and use the history button next to the message field.
 
 ## Approvals
 

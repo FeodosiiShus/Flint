@@ -22,6 +22,7 @@ use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
 use language::LanguageRegistry;
 use markdown::Markdown;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use util::ResultExt as _;
 
@@ -42,6 +43,7 @@ pub mod omp;
 pub mod sessions;
 mod streaming_text;
 mod transcript;
+pub(crate) mod transcript_tail;
 
 use activity::{Loading, MidTurnMessages, RunningTurn, SentMessage};
 use child_sessions::ChildSessions;
@@ -50,6 +52,7 @@ use message_queue::{MessageQueue, UserMessage};
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use transcript::Transcript;
+use transcript_tail::TranscriptTail;
 
 /// A request that sets an option, answered with the agent's options after it.
 type OptionRequest = LocalBoxFuture<'static, Result<Option<Vec<SessionConfigOption>>>>;
@@ -103,7 +106,7 @@ pub enum ThreadEntry {
 }
 
 /// What one turn took, as the agent reports it when the turn ends.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnStats {
     pub duration: Duration,
     pub input_tokens: Option<u64>,
@@ -181,7 +184,7 @@ impl PartialEq for ToolReadings {
 
 /// Why a tool with [`ToolCallStatus::Failed`], which is all the protocol has
 /// for it, did not run to its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolFailure {
     /// The turn was stopped, or the agent went away.
     Cancelled,
@@ -1161,6 +1164,9 @@ pub struct AgentThread {
     streamed_output_chars: u64,
     pub status: ThreadStatus,
     pub entries: Transcript,
+    /// The end of the stored conversation, which shows in the place of the entries until the
+    /// agent has replayed them.
+    stored_tail: Option<Rc<[ThreadEntry]>>,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
     /// The commands the agent offers, its own and those it lists through an
@@ -1346,6 +1352,7 @@ impl AgentThread {
             streamed_output_chars: 0,
             status: ThreadStatus::Starting,
             entries: Transcript::default(),
+            stored_tail: None,
             plan: Vec::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -2396,8 +2403,14 @@ impl AgentThread {
         if std::mem::take(&mut self.changed_files_are_stale) {
             self.refresh_changed_files(cx);
         }
-        for event in self.entries.take_events() {
-            cx.emit(event);
+        if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
+            self.stored_tail = None;
+            self.entries.tell_again();
+        }
+        if self.stored_tail.is_none() {
+            for event in self.entries.take_events() {
+                cx.emit(event);
+            }
         }
         if std::mem::take(&mut self.options_have_changed) {
             cx.emit(ThreadEvent::OptionsChanged);
@@ -2405,6 +2418,44 @@ impl AgentThread {
         if self.queue.take_change() {
             cx.emit(ThreadEvent::QueueChanged);
         }
+    }
+
+    /// Shows the end of the stored conversation until the agent has loaded all of it.
+    pub(crate) fn show_until_loaded(&mut self, tail: TranscriptTail, cx: &mut Context<Self>) {
+        if !tail.is_empty() {
+            let entries = tail.into_entries(self.language_registry.clone(), cx);
+            self.stored_tail = Some(entries.into());
+        }
+    }
+
+    pub(crate) fn stored_tail(&self) -> Option<&Rc<[ThreadEntry]>> {
+        self.stored_tail.as_ref()
+    }
+
+    /// The entries on screen.
+    pub(crate) fn shown_entries(&self) -> &[ThreadEntry] {
+        self.stored_tail.as_deref().unwrap_or(&self.entries)
+    }
+
+    /// The end of the conversation to keep, unless it is not all there yet.
+    pub(crate) fn tail_to_store(&self) -> Option<TranscriptTail> {
+        let is_whole = self.loading.is_none() && self.stored_tail.is_none();
+        (is_whole && self.session_id.is_some() && self.has_conversation())
+            .then(|| TranscriptTail::of(&self.entries))
+    }
+
+    /// Shows the conversation as the agent replayed it from now on. Some agents go on in a session
+    /// without replaying it, and then what was kept of it is all there is to show.
+    fn leave_stored_tail(&mut self) {
+        let Some(tail) = self.stored_tail.take() else {
+            return;
+        };
+        if !self.has_conversation() {
+            let replayed = self.entries.take();
+            self.entries.extend(tail.iter().cloned().chain(replayed));
+            self.changed_files_are_stale = true;
+        }
+        self.entries.tell_again();
     }
 
     /// Notes that the tool a permission is asked for shows something else.

@@ -27,6 +27,16 @@ The first build also downloads and compiles FFmpeg, which takes a few minutes. O
 
 ## Test
 
+The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. After pushing, wait for the result with:
+
+```sh
+script/ci-watch checks
+```
+
+It stops at the first failed job and prints the reason.
+
+To debug a test by hand:
+
 | What                                                          | Command                                                       |
 | ------------------------------------------------------------- | ------------------------------------------------------------- |
 | One crate, or one test in it                                  | `bash script/local-ci-tests -p <crate> [<test name>]`         |
@@ -35,6 +45,8 @@ The first build also downloads and compiles FFmpeg, which takes a few minutes. O
 | The same, compared with a branch                              | `bash script/local-ci-tests --affected --base origin/main`    |
 | Tests that need macOS, for crates changed since `origin/main` | `bash script/local-ci-tests --macos`                          |
 | All tests that need macOS                                     | `bash script/local-ci-tests --macos --all`                    |
+| The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
+| The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
 `bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 
@@ -50,10 +62,17 @@ exec bash script/check-static
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
-| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The app, and then the macOS tests, on one Mac runner                                                                    |
+| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
-Pushes to `main` and to branches without a pull request are not checked. [`script/ci-plan`](../script/ci-plan) decides which crates a pull request affects and splits their tests into at most 10 parallel jobs.
+Pushes to `main` and to branches without a pull request are not checked.
+
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 10 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+
+- A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
+- After a failure, the next push repeats what failed and what the push changed.
+- A new version number, or one updated dependency, only affects the crates that use it.
+- Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
 
@@ -88,9 +107,20 @@ On a Mac with `gh auth login` done and write access to the repository:
 script/publish-mac
 ```
 
-This takes the newest `main`, runs all macOS tests, builds the app and publishes it as the latest release, `vX.Y.Z`. The number is `version` in `crates/zed/Cargo.toml`, and the tag is created with the release. If a test fails, nothing is published. The build happens in a separate git worktree, `/Users/Shared/Flint-publish`, so your own checkout and its uncommitted changes don't matter. Set `FLINT_PUBLISH_WORKTREE` to use another folder outside your home directory.
+This takes the newest `main` and:
 
-`script/publish-mac --build-only` stops before publishing and prints where the DMG is.
+1. runs the tests that need macOS;
+2. builds the app once and packs it into a DMG;
+3. tests the app from that DMG: its signature, the programs inside it, and a [UI script](#check-the-interface-with-a-script) in the running app;
+4. publishes the same DMG as the latest release, `vX.Y.Z`.
+
+The number is `version` in `crates/zed/Cargo.toml`, and the tag is created with the release. If a test fails, nothing is published. If only the upload fails, run the script again: it publishes the DMG that was already tested, without another build.
+
+The tests in step 1 have their own debug build, because Rust compiles unit tests into separate programs. They can't run inside the released app.
+
+The build happens in a separate git worktree, `/Users/Shared/Flint-publish`, so your own checkout and its uncommitted changes don't matter. Set `FLINT_PUBLISH_WORKTREE` to use another folder outside your home directory.
+
+`script/publish-mac --build-only` stops before publishing and prints where the DMG is. Running `script/publish-mac` afterwards publishes that DMG.
 
 Each version is published once. Before the next release, raise `version` in `crates/zed/Cargo.toml`, update `Cargo.lock` and get both files into `main`:
 
@@ -98,7 +128,15 @@ Each version is published once. Before the next release, raise `version` in `cra
 cargo update --workspace --offline
 ```
 
-Without a Mac, open Actions → Build macOS → Run workflow. Run from `main` it publishes the same release as `script/publish-mac`. From any other branch, take the `flint-macos-aarch64` artifact from the run. The artifact is there as soon as the app is built; the tests run after that, and a failed test keeps the release from being published.
+Without a Mac, build in GitHub Actions:
+
+```sh
+script/ci-watch build
+```
+
+It starts the "Build macOS" workflow on `main`, waits for it, and starts it again when GitHub has no Mac runner. The workflow takes the same steps as `script/publish-mac` and publishes the same release. You can also start it under Actions → Build macOS → Run workflow.
+
+`script/ci-watch build --ref <branch>` builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`. A branch gets both even when one of the macOS tests fails; from `main` nothing is published then.
 
 ### The signing certificate
 

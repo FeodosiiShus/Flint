@@ -44,6 +44,9 @@ jobs:
     needs: version
     runs-on: macos-26
     timeout-minutes: 120
+    permissions:
+      actions: write
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -51,6 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           cache-key: macos
@@ -67,20 +71,21 @@ jobs:
           FLINT_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.FLINT_SIGNING_CERTIFICATE_PASSWORD }}
         run: script/import-signing-certificate
 
+      # These need their own debug build, because Cargo compiles unit tests into separate
+      # programs. They run first, so that a failure shows before the long release build.
+      - name: Run the tests that need macOS
+        run: |
+          rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
+          script/local-ci-tests --macos --all
+
+      # A branch gets its app and the test of that app even when a unit test failed.
       - name: Bundle app
+        id: bundle
+        if: ${{ !cancelled() && (success() || github.ref != 'refs/heads/main') }}
         run: script/bundle-mac -s
 
-      - name: Verify document icon
-        run: |
-          shopt -s nullglob
-          apps=(target/aarch64-apple-darwin/release/dmg/*.app)
-          if [[ ${#apps[@]} -ne 1 ]]; then
-            echo "Expected exactly one app bundle in target/aarch64-apple-darwin/release/dmg, found ${#apps[@]}" >&2
-            exit 1
-          fi
-          script/verify-macos-document-icon "${apps[0]}"
-
       - name: Upload DMG
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: flint-macos-aarch64
@@ -88,10 +93,24 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - name: Run the tests that need macOS
-        run: |
-          rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
-          script/local-ci-tests --macos --all
+      - name: Test the app from the DMG
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: script/test-mac-app target/aarch64-apple-darwin/release/Flint-aarch64.dmg "${RUNNER_TEMP}/app-test"
+
+      - name: Upload screenshots of the app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: flint-macos-screenshots
+          path: ${{ runner.temp }}/app-test
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Make room for the new cache
+        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/delete-old-caches macos
 
       - name: Show disk usage
         if: always()

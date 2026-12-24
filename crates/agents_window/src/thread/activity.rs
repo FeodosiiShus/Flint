@@ -906,6 +906,7 @@ impl AgentThread {
             self.stop_unfinished_tools();
         }
         self.end_thoughts_for(replayed);
+        self.leave_stored_tail();
         match &end {
             LoadingEnd::Opened => {}
             LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),

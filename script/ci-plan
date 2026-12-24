@@ -1,31 +1,35 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 import xml.etree.ElementTree as ElementTree
 from collections import defaultdict
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import cache, cached_property
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
-NEXTEST_CONFIG = REPOSITORY_ROOT / ".config" / "nextest.toml"
+ROOT_MANIFEST = "Cargo.toml"
+LOCKFILE = "Cargo.lock"
+NEXTEST_CONFIG = ".config/nextest.toml"
 
 FULL_RUN_FILES = frozenset(
     {
-        "Cargo.toml",
-        "Cargo.lock",
         "rust-toolchain.toml",
-        ".config/nextest.toml",
         "script/ci-plan",
-        "script/ci-failure-summary.py",
+        ".github/workflows/checks.yml",
     }
 )
-FULL_RUN_PREFIXES = (".cargo/", ".github/")
+FULL_RUN_PREFIXES = (".cargo/", ".github/actions/")
 LINTS_PREFIX = "tooling/lints/"
 PACKAGES_READING_PATH_PREFIXES = {
     "assets/": ("settings", "assets"),
@@ -52,16 +56,33 @@ UNCHECKED_FILES = frozenset(
         "corgi.toml",
     }
 )
-UNCHECKED_PREFIXES = (".agents/", ".claude/", ".zed/", "script/")
+UNCHECKED_PREFIXES = (".agents/", ".claude/", ".github/", ".zed/", "script/")
 UNCHECKED_SUFFIXES = (".md",)
 
 DYLINT_PACKAGE = "title_bar"
 PERFORMANCE_PACKAGE = "performance_checks"
+APP_PACKAGES = ("zed", "cli")
 BENCHMARKS = REPOSITORY_ROOT / "crates" / PERFORMANCE_PACKAGE / "benches" / "foreground.rs"
 BENCHMARK_GROUP = re.compile(
     r"library_benchmark_group!\(\s*name = (\w+),\s*benchmarks = \[([^\]]*)\]"
 )
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
+JOBS = ("format", "check-app", "clippy", "dylint", "memory", "performance")
+
+TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
+TEST_ATTRIBUTE = "#[cfg(test)]"
+INLINE_TEST_MODULE = re.compile(
+    r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\([^)\n]*\))? )?mod \w+ \{\n.*?^\}\n?",
+    re.DOTALL | re.MULTILINE,
+)
+MODULE_DECLARATION = re.compile(
+    r"^(?P<attributes>(?:[ \t]*#\[[^\n]*\][ \t]*\n)*)"
+    r"[ \t]*(?:pub(?:\([^)\n]*\))?\s+)?mod\s+(?P<name>\w+)\s*;",
+    re.MULTILINE,
+)
+MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+
+NEXTEST_TESTS_FAILED = 100
 
 SOURCE_BYTES_PER_COMPILE_SECOND = 29_000
 MINIMUM_SHARD_BUDGET_SECONDS = 600
@@ -69,11 +90,90 @@ MAXIMUM_SHARDS = 10
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
 
 
+def digest(content: object) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
-class Workspace:
-    directories: dict[str, str]
-    names_by_directory: dict[str, str]
-    dependents: dict[str, set[str]]
+class Package:
+    name: str
+    directory: str
+    # Every dependency this workspace declares for the package, as Cargo reads it.
+    declarations: list[dict]
+
+    def dependency_names(self, include_development: bool) -> set[str]:
+        return {
+            declaration["name"]
+            for declaration in self.declarations
+            if include_development or declaration["kind"] != "dev"
+        }
+
+    def declarations_digest(self, include_development: bool) -> str:
+        return digest(
+            [
+                declaration
+                for declaration in self.declarations
+                if include_development or declaration["kind"] != "dev"
+            ]
+        )
+
+
+@dataclass(frozen=True)
+class LockedPackage:
+    identity: str
+    dependencies: list[str]
+
+
+class Snapshot:
+    """What every check depends on in one state of the repository, so that a check is only
+    repeated when something it depends on is different."""
+
+    def __init__(
+        self,
+        packages: dict[str, Package],
+        lockfile: dict,
+        global_inputs: dict[str, str],
+        sources: dict[str, bytes],
+    ):
+        self.packages = packages
+        self.global_inputs = global_inputs
+        self.source_digests = {
+            path: hashlib.sha256(content).hexdigest() for path, content in sources.items()
+        }
+        self.locked: dict[str, dict[str, LockedPackage]] = defaultdict(dict)
+        for entry in lockfile.get("package", []):
+            identity = " ".join(
+                str(entry.get(key, "")) for key in ("name", "version", "source", "checksum")
+            )
+            self.locked[entry["name"]][entry["version"]] = LockedPackage(
+                identity, entry.get("dependencies", [])
+            )
+        self.names_by_directory = {package.directory: name for name, package in packages.items()}
+        self.shipped_files: dict[str, dict[str, str]] = {name: {} for name in packages}
+        self.all_files: dict[str, dict[str, str]] = {name: {} for name in packages}
+        self.lint_files: dict[str, str] = {}
+        test_only = test_only_files(sources)
+        for path, content in sources.items():
+            if path.startswith(LINTS_PREFIX):
+                self.lint_files[path] = self.source_digests[path]
+            for name in self.packages_using(path):
+                self.all_files[name][path] = self.source_digests[path]
+                if path not in test_only and not self.is_in_test_target(path):
+                    self.shipped_files[name][path] = shipped_digest(path, content)
+        if SOURCE_SCANNING_PACKAGE in packages:
+            self.all_files[SOURCE_SCANNING_PACKAGE].update(self.rust_files)
+
+    @cached_property
+    def global_digest(self) -> str:
+        return digest(self.global_inputs)
+
+    @cached_property
+    def rust_files(self) -> dict[str, str]:
+        return {
+            path: content_digest
+            for path, content_digest in self.source_digests.items()
+            if path.startswith(SCANNED_SOURCE_PREFIX) and path.endswith(SCANNED_SOURCE_SUFFIX)
+        }
 
     def package_containing(self, path: str) -> str | None:
         for parent in Path(path).parents:
@@ -81,22 +181,102 @@ class Workspace:
                 return name
         return None
 
-    def with_dependents(self, changed: set[str]) -> set[str]:
-        affected = set(changed)
-        pending = list(changed)
+    def packages_using(self, path: str) -> set[str]:
+        users = {
+            name
+            for prefix, names in PACKAGES_READING_PATH_PREFIXES.items()
+            if path.startswith(prefix)
+            for name in names
+            if name in self.packages
+        }
+        if owner := self.package_containing(path):
+            users.add(owner)
+        return users
+
+    def is_in_test_target(self, path: str) -> bool:
+        owner = self.package_containing(path)
+        if owner is None:
+            return False
+        inside = path.removeprefix(self.packages[owner].directory + "/")
+        return inside.startswith(TEST_TARGET_DIRECTORIES)
+
+    def locked_dependency(self, reference: str) -> LockedPackage | None:
+        name, _, version = reference.partition(" ")
+        versions = self.locked.get(name, {})
+        if version:
+            return versions.get(version.split(" ")[0])
+        return next(iter(versions.values()), None)
+
+    def reachable(self, name: str, with_tests: bool) -> tuple[set[str], set[str]]:
+        """The workspace packages and the locked external packages that `name` is built from.
+        Development dependencies only count for the package whose tests are built."""
+        members = {name}
+        external: set[str] = set()
+        pending = [(name, name)]
+        seen = {name}
         while pending:
-            for dependent in self.dependents[pending.pop()] - affected:
-                affected.add(dependent)
-                pending.append(dependent)
-        return affected
+            reference, package_name = pending.pop()
+            package = self.packages.get(package_name)
+            locked = self.locked_dependency(reference)
+            if package is None:
+                if locked is None:
+                    continue
+                external.add(locked.identity)
+                references = locked.dependencies
+            else:
+                members.add(package_name)
+                allowed = package.dependency_names(with_tests and package_name == name)
+                references = [
+                    dependency
+                    for dependency in (locked.dependencies if locked else sorted(allowed))
+                    if dependency.partition(" ")[0] in allowed
+                ]
+            for dependency in references:
+                if dependency not in seen:
+                    seen.add(dependency)
+                    pending.append((dependency, dependency.partition(" ")[0]))
+        return members, external
 
+    def inputs(self, name: str, with_tests: bool) -> dict[str, object]:
+        members, external = self.reachable(name, with_tests)
+        return {
+            "global": self.global_digest,
+            "locked": sorted(external),
+            "packages": {
+                member: self.package_digest(member, with_tests and member == name)
+                for member in members
+            },
+        }
 
-@dataclass
-class ChangeSet:
-    packages: set[str] = field(default_factory=set)
-    packages_tested_without_dependents: set[str] = field(default_factory=set)
-    lints: bool = False
-    full_run_reason: str | None = None
+    @cache
+    def package_digest(self, name: str, with_tests: bool) -> str:
+        files = self.all_files if with_tests else self.shipped_files
+        return digest([self.packages[name].declarations_digest(with_tests), files[name]])
+
+    def test_key(self, name: str) -> str:
+        return digest(["test", name, self.inputs(name, with_tests=True)])
+
+    def job_key(self, job: str) -> str | None:
+        """None when the workspace has nothing for the job to check."""
+        match job:
+            case "format":
+                inputs: object = [self.global_digest, self.rust_files, self.lint_files]
+            case "check-app":
+                names = [name for name in APP_PACKAGES if name in self.packages]
+                inputs = [self.inputs(name, with_tests=False) for name in names]
+            case "clippy":
+                inputs = [self.inputs(name, with_tests=True) for name in sorted(self.packages)]
+            case "dylint":
+                if DYLINT_PACKAGE not in self.packages:
+                    return None
+                inputs = [self.inputs(DYLINT_PACKAGE, with_tests=False), self.lint_files]
+            case "memory" | "performance":
+                if PERFORMANCE_PACKAGE not in self.packages:
+                    return None
+                inputs = self.inputs(PERFORMANCE_PACKAGE, with_tests=True)
+            case _:
+                raise ValueError(f"unknown job {job}")
+        return digest([job, inputs])
 
 
 @dataclass(frozen=True)
@@ -130,42 +310,12 @@ def report(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def command_output(*command: str) -> bytes:
-    completed = subprocess.run(command, cwd=REPOSITORY_ROOT, capture_output=True, check=False)
+def command_output(*command: str, directory: Path = REPOSITORY_ROOT) -> bytes:
+    completed = subprocess.run(command, cwd=directory, capture_output=True, check=False)
     if completed.returncode != 0:
         sys.stderr.buffer.write(completed.stderr)
         sys.exit(completed.returncode)
     return completed.stdout
-
-
-def relative_directory(directory: str | Path) -> str:
-    return Path(os.path.relpath(Path(directory).resolve(), REPOSITORY_ROOT)).as_posix()
-
-
-def load_workspace() -> Workspace:
-    metadata = json.loads(
-        command_output("cargo", "metadata", "--no-deps", "--locked", "--format-version", "1")
-    )
-    member_ids = set(metadata["workspace_members"])
-    members = [package for package in metadata["packages"] if package["id"] in member_ids]
-    directories = {
-        package["name"]: relative_directory(Path(package["manifest_path"]).parent)
-        for package in members
-    }
-    names_by_directory = {directory: name for name, directory in directories.items()}
-    dependents: dict[str, set[str]] = {name: set() for name in directories}
-    for package in members:
-        for dependency in package["dependencies"]:
-            if path := dependency.get("path"):
-                if dependency_name := names_by_directory.get(relative_directory(path)):
-                    dependents[dependency_name].add(package["name"])
-    return Workspace(directories, names_by_directory, dependents)
-
-
-def changed_paths(base: str) -> list[str]:
-    tracked = command_output("git", "diff", "--name-only", "-z", "--no-renames", base, "--")
-    untracked = command_output("git", "ls-files", "-z", "--others", "--exclude-standard")
-    return [os.fsdecode(path) for path in (tracked + untracked).split(b"\0") if path]
 
 
 def is_unchecked(path: str) -> bool:
@@ -176,32 +326,169 @@ def is_unchecked(path: str) -> bool:
     )
 
 
-def packages_using(path: str, workspace: Workspace) -> set[str]:
-    users = {
-        name
-        for prefix, names in PACKAGES_READING_PATH_PREFIXES.items()
-        if path.startswith(prefix)
-        for name in names
+def without_test_modules(text: str) -> str:
+    return INLINE_TEST_MODULE.sub("", text)
+
+
+def shipped_digest(path: str, content: bytes) -> str:
+    if path.endswith(".rs"):
+        content = without_test_modules(content.decode(errors="surrogateescape")).encode(
+            errors="surrogateescape"
+        )
+    return hashlib.sha256(content).hexdigest()
+
+
+def test_only_files(sources: dict[str, bytes]) -> set[str]:
+    """The files of modules that only exist while their own package is tested."""
+    declarations: dict[str, list[tuple[str, bool]]] = defaultdict(list)
+    for path, content in sources.items():
+        if not path.endswith(".rs"):
+            continue
+        directory = os.path.dirname(path)
+        # Which of the two applies depends on how this file itself is included.
+        module_directories = (directory, os.path.splitext(path)[0])
+        for declaration in MODULE_DECLARATION.finditer(content.decode(errors="replace")):
+            attributes = declaration["attributes"]
+            if explicit := MODULE_PATH.search(attributes):
+                candidates = [os.path.join(directory, explicit[1])]
+            else:
+                candidates = [
+                    os.path.join(module_directory, file)
+                    for module_directory in module_directories
+                    for file in (f"{declaration['name']}.rs", f"{declaration['name']}/mod.rs")
+                ]
+            for candidate in candidates:
+                target = os.path.normpath(candidate)
+                if target in sources and target != path:
+                    declarations[target].append((path, TEST_ATTRIBUTE in attributes))
+
+    test_only: set[str] = set()
+    while True:
+        found = {
+            path
+            for path, declared_in in declarations.items()
+            if path not in test_only
+            and all(is_test or parent in test_only for parent, is_test in declared_in)
+        }
+        if not found:
+            return test_only
+        test_only |= found
+
+
+def read_file(path: Path) -> bytes | None:
+    if path.is_symlink():
+        return os.fsencode(os.readlink(path))
+    return path.read_bytes() if path.is_file() else None
+
+
+def root_manifest_without_dependencies(content: bytes) -> dict:
+    # The packages that use a workspace dependency carry its declaration in their own inputs.
+    manifest = tomllib.loads(content.decode())
+    workspace = manifest.get("workspace", {})
+    workspace.pop("dependencies", None)
+    workspace.pop("members", None)
+    workspace.pop("default-members", None)
+    return manifest
+
+
+def nextest_config_for_linux(content: bytes) -> dict:
+    config = tomllib.loads(content.decode())
+    config.get("profile", {}).pop("macos", None)
+    return config
+
+
+def take_snapshot(root: Path) -> Snapshot:
+    root = root.resolve()
+    listing = command_output(
+        "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", directory=root
+    )
+    paths = sorted({os.fsdecode(path) for path in listing.split(b"\0") if path})
+    sources = {path: content for path in paths if (content := read_file(root / path)) is not None}
+
+    metadata = json.loads(
+        command_output(
+            "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1", directory=root
+        )
+    )
+    member_ids = set(metadata["workspace_members"])
+    packages = {
+        package["name"]: Package(
+            package["name"],
+            Path(package["manifest_path"]).parent.resolve().relative_to(root).as_posix(),
+            [
+                {
+                    **dependency,
+                    "path": os.path.relpath(dependency["path"], root)
+                    if dependency.get("path")
+                    else None,
+                }
+                for dependency in package["dependencies"]
+            ],
+        )
+        for package in metadata["packages"]
+        if package["id"] in member_ids
     }
-    if owner := workspace.package_containing(path):
-        users.add(owner)
-    return users
+
+    special = {
+        ROOT_MANIFEST: root_manifest_without_dependencies,
+        NEXTEST_CONFIG: nextest_config_for_linux,
+    }
+    global_inputs = {
+        path: digest(reduce(sources[path])) for path, reduce in special.items() if path in sources
+    }
+    snapshot = Snapshot(packages, tomllib.loads(sources[LOCKFILE].decode()), global_inputs, sources)
+    for path, content in sources.items():
+        if path in special or path == LOCKFILE:
+            continue
+        is_global = path in FULL_RUN_FILES or path.startswith(FULL_RUN_PREFIXES)
+        is_known = (
+            path.startswith(LINTS_PREFIX) or snapshot.packages_using(path) or is_unchecked(path)
+        )
+        if is_global or not is_known:
+            global_inputs[path] = snapshot.source_digests[path]
+    return snapshot
 
 
-def classify(paths: list[str], workspace: Workspace) -> ChangeSet:
-    changes = ChangeSet()
-    for path in paths:
-        if path in FULL_RUN_FILES or path.startswith(FULL_RUN_PREFIXES):
-            changes.full_run_reason = f"{path} changed"
-        elif path.startswith(LINTS_PREFIX):
-            changes.lints = True
-        elif users := packages_using(path, workspace):
-            changes.packages.update(users)
-        elif not is_unchecked(path):
-            changes.full_run_reason = f"{path} is not classified"
-        if path.startswith(SCANNED_SOURCE_PREFIX) and path.endswith(SCANNED_SOURCE_SUFFIX):
-            changes.packages_tested_without_dependents.add(SOURCE_SCANNING_PACKAGE)
-    return changes
+@contextmanager
+def checked_out(revision: str) -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix="ci-plan-") as temporary:
+        directory = Path(temporary).resolve() / "base"
+        command_output("git", "worktree", "add", "--quiet", "--detach", str(directory), revision)
+        try:
+            yield directory
+        finally:
+            command_output("git", "worktree", "remove", "--force", str(directory))
+
+
+def snapshot_of(revision: str | None) -> Snapshot | None:
+    if revision is None:
+        return None
+    with checked_out(revision) as directory:
+        return take_snapshot(directory)
+
+
+@dataclass(frozen=True)
+class PendingChecks:
+    tests: dict[str, str]
+    jobs: dict[str, str]
+
+
+def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]) -> PendingChecks:
+    def is_pending(key: str, base_key: str | None) -> bool:
+        return key != base_key and key not in passed
+
+    tests = {}
+    for name in sorted(head.packages):
+        key = head.test_key(name)
+        base_key = base.test_key(name) if base and name in base.packages else None
+        if is_pending(key, base_key):
+            tests[name] = key
+    jobs = {}
+    for job in JOBS:
+        key = head.job_key(job)
+        if key is not None and is_pending(key, base.job_key(job) if base else None):
+            jobs[job] = key
+    return PendingChecks(tests, jobs)
 
 
 def is_valid_seconds(value: object) -> bool:
@@ -239,14 +526,14 @@ def source_bytes(directory: Path, package_roots: set[str]) -> int:
 
 
 def package_costs(
-    workspace: Workspace, names: set[str], timings: dict[str, float]
+    snapshot: Snapshot, names: Iterable[str], timings: dict[str, float]
 ) -> list[PackageCost]:
     package_roots = {
-        str(REPOSITORY_ROOT / directory) for directory in workspace.directories.values()
+        str(REPOSITORY_ROOT / package.directory) for package in snapshot.packages.values()
     }
     costs = []
     for name in names:
-        directory = REPOSITORY_ROOT / workspace.directories[name]
+        directory = REPOSITORY_ROOT / snapshot.packages[name].directory
         compile_seconds = source_bytes(directory, package_roots) / SOURCE_BYTES_PER_COMPILE_SECOND
         costs.append(PackageCost(name, compile_seconds, timings.get(name, compile_seconds)))
     return costs
@@ -321,30 +608,18 @@ def test_support_features(packages: list[str]) -> str:
     return ",".join(f"{name}/test-support" for name in TEST_SUPPORT_PACKAGES if name in packages)
 
 
-def macos_filter_packages(workspace: Workspace) -> set[str]:
-    config = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
+def macos_filter_packages(snapshot: Snapshot) -> set[str]:
+    config = tomllib.loads((REPOSITORY_ROOT / NEXTEST_CONFIG).read_text(encoding="utf-8"))
     default_filter = config.get("profile", {}).get("macos", {}).get("default-filter")
     if default_filter is None:
         sys.exit(f"error: {NEXTEST_CONFIG} has no profile.macos.default-filter")
     names = {name.strip() for name in re.findall(r"\bpackage\(([^()]*)\)", default_filter)}
-    if unknown := sorted(names - workspace.directories.keys()):
+    if unknown := sorted(names - snapshot.packages.keys()):
         sys.exit(
             f"error: profile.macos.default-filter in {NEXTEST_CONFIG} names packages "
             f"that are not workspace members: {', '.join(unknown)}"
         )
     return names
-
-
-def changes_since(base: str | None, workspace: Workspace) -> ChangeSet:
-    if base is None:
-        return ChangeSet(full_run_reason="no --base revision")
-    return classify(changed_paths(base), workspace)
-
-
-def affected_packages(changes: ChangeSet, workspace: Workspace) -> set[str]:
-    if changes.full_run_reason is not None:
-        return set(workspace.directories)
-    return workspace.with_dependents(changes.packages)
 
 
 def benchmark_scenarios() -> list[str]:
@@ -359,37 +634,98 @@ def benchmark_scenarios() -> list[str]:
     return scenarios
 
 
-def list_macos_packages(base: str | None) -> None:
-    workspace = load_workspace()
-    affected = affected_packages(changes_since(base, workspace), workspace)
-    for name in sorted(macos_filter_packages(workspace) & affected):
+def list_macos_packages(base_revision: str | None) -> None:
+    head = take_snapshot(REPOSITORY_ROOT)
+    affected = pending_checks(head, snapshot_of(base_revision), frozenset()).tests
+    for name in sorted(macos_filter_packages(head) & affected.keys()):
         print(name)
 
 
-def plan(base: str | None, timings_path: Path | None) -> None:
-    workspace = load_workspace()
-    changes = changes_since(base, workspace)
-    full = changes.full_run_reason is not None
-    affected = affected_packages(changes, workspace)
-    tested = affected | changes.packages_tested_without_dependents
-    shards = build_shards(package_costs(workspace, tested, load_timings(timings_path)))
+def load_passed(path: Path | None) -> frozenset[str]:
+    if path is None or not path.exists():
+        return frozenset()
+    return frozenset(json.loads(path.read_text(encoding="utf-8")))
 
-    if full:
-        report(f"full run: {changes.full_run_reason}")
-    report(f"changed packages: {' '.join(sorted(changes.packages)) or 'none'}")
-    if scanners := sorted(changes.packages_tested_without_dependents):
-        report(f"tested for source scans: {' '.join(scanners)}")
-    report(f"affected packages: {len(affected)}")
-    report(f"tested packages: {len(tested)}")
+
+def plan(
+    base_revision: str | None,
+    timings_path: Path | None,
+    passed_path: Path | None,
+    output_path: Path,
+) -> None:
+    head = take_snapshot(REPOSITORY_ROOT)
+    base = snapshot_of(base_revision)
+    passed = load_passed(passed_path)
+    pending = pending_checks(head, base, passed)
+    shards = build_shards(package_costs(head, pending.tests, load_timings(timings_path)))
+    matrix = [shard.matrix_entry() for shard in shards]
+
+    if base is None:
+        report("full run: no --base revision")
+    elif head.global_digest != base.global_digest:
+        changed = head.global_inputs.items() ^ base.global_inputs.items()
+        report(f"full run: {' '.join(sorted({path for path, _ in changed}))} changed")
+    changed_tests = pending_checks(head, base, frozenset()).tests
+    report(f"affected packages: {len(changed_tests)}")
+    report(f"already passed: {len(changed_tests) - len(pending.tests)}")
+    report(f"packages to test: {' '.join(pending.tests) or 'none'}")
+    report(f"jobs to run: {' '.join(pending.jobs) or 'none'}")
     for shard in shards:
         report(f"shard {shard.name} (~{shard.seconds:.0f}s): {' '.join(shard.packages)}")
 
-    matrix = json.dumps([shard.matrix_entry() for shard in shards], separators=(",", ":"))
-    scenarios = benchmark_scenarios() if PERFORMANCE_PACKAGE in affected else []
-    print(f"rust={json.dumps(full or bool(affected))}")
-    print(f"dylint={json.dumps(full or changes.lints or DYLINT_PACKAGE in affected)}")
+    output_path.write_text(
+        json.dumps({"tests": pending.tests, "jobs": pending.jobs, "shards": matrix}, indent=2),
+        encoding="utf-8",
+    )
+    for job in JOBS:
+        if job != "performance":
+            print(f"{job}={json.dumps(job in pending.jobs)}")
+    scenarios = benchmark_scenarios() if "performance" in pending.jobs else []
     print(f"performance={json.dumps(scenarios, separators=(',', ':'))}")
-    print(f"shards={matrix}")
+    print(f"shards={json.dumps(matrix, separators=(',', ':'))}")
+
+
+def failed_packages(junit_file: Path) -> set[str]:
+    return {
+        testcase.attrib["classname"].split("::", 1)[0]
+        for testcase in ElementTree.parse(junit_file).getroot().iter("testcase")
+        if testcase.find("failure") is not None or testcase.find("error") is not None
+    }
+
+
+def shard_passes(shard: dict[str, str], report_directory: Path) -> set[str]:
+    packages = set(shard["packages"].split())
+    exit_code_file = report_directory / "exit-code"
+    if not exit_code_file.exists():
+        return set()
+    exit_code = int(exit_code_file.read_text(encoding="utf-8"))
+    if exit_code == 0:
+        return packages
+    if exit_code != NEXTEST_TESTS_FAILED:
+        return set()
+    failed = failed_packages(report_directory / "junit.xml")
+    return packages - failed if failed else set()
+
+
+def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict]) -> set[str]:
+    failed: set[str] = set()
+    for index, shard in enumerate(plan_content["shards"]):
+        failed |= set(shard["packages"].split()) - shard_passes(shard, reports / f"junit-{index}")
+    keys = {key for name, key in plan_content["tests"].items() if name not in failed}
+    keys |= {
+        key
+        for job, key in plan_content["jobs"].items()
+        if job_results.get(job, {}).get("result") == "success"
+    }
+    return keys
+
+
+def record(plan_path: Path, reports: Path, job_results: str, passed_path: Path) -> None:
+    keys = passed_keys(
+        json.loads(plan_path.read_text(encoding="utf-8")), reports, json.loads(job_results)
+    )
+    report(f"checks that passed in this run: {len(keys)}")
+    passed_path.write_text(json.dumps(sorted(load_passed(passed_path) | keys)), encoding="utf-8")
 
 
 def junit_test_seconds(directory: Path) -> dict[str, float]:
@@ -413,8 +749,15 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--base")
     plan_parser.add_argument("--timings", type=Path)
+    plan_parser.add_argument("--passed", type=Path)
+    plan_parser.add_argument("--output", type=Path, required=True)
     macos_parser = commands.add_parser("macos-packages")
     macos_parser.add_argument("--base")
+    record_parser = commands.add_parser("record")
+    record_parser.add_argument("--plan", type=Path, required=True)
+    record_parser.add_argument("--reports", type=Path, required=True)
+    record_parser.add_argument("--job-results", required=True)
+    record_parser.add_argument("--passed", type=Path, required=True)
     timings_parser = commands.add_parser("timings")
     timings_parser.add_argument("--junit", type=Path, required=True)
     timings_parser.add_argument("--previous", type=Path)
@@ -425,9 +768,11 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> None:
     arguments = parse_arguments()
     if arguments.command == "plan":
-        plan(arguments.base, arguments.timings)
+        plan(arguments.base, arguments.timings, arguments.passed, arguments.output)
     elif arguments.command == "macos-packages":
         list_macos_packages(arguments.base)
+    elif arguments.command == "record":
+        record(arguments.plan, arguments.reports, arguments.job_results, arguments.passed)
     else:
         merge_timings(arguments.junit, arguments.previous, arguments.output)
 
